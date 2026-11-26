@@ -2,15 +2,23 @@
 
 The asset, restore and dismissal commands settle their own read failures. A
 refused refresh still reaches the worker, which defers the run, and the next
-run completes the command.
+run completes the command. While a write's outcome is unknown, the command
+settles the failure as it always has.
 """
 
+import json
+from unittest.mock import create_autospec
+
 import pytest
+import requests
 from sqlalchemy.exc import OperationalError
 
 from shuffify.models.db import PendingRaidTrack
+from shuffify.services import credential_refresher
+from shuffify.services.credential_refresher import CredentialRefresher
 from shuffify.services.operations.commands.assets import HANDLERS as ASSET_HANDLERS
 from shuffify.services.operations.commands.dismissal import pending_dismiss
+from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_asset_commands import asset_operation as asset_operation
@@ -32,6 +40,13 @@ def assert_deferred(repository, operation_id):
     pending = repository.get(operation_id)
     assert pending.state == "running" and pending.completed_at is None
     assert pending.journal["read_retry"]["next_attempt_at"]
+
+
+def dismissal_worker(inbox, api_factory):
+    return OperationWorker(
+        inbox.app, repository=inbox.repository, handlers={"pending_dismiss": pending_dismiss},
+        api_factory=api_factory, heartbeat_interval=0,
+    )
 
 
 @pytest.mark.parametrize("kind", ["pair_create", "raid_link_create", "setup_playlist_create"])
@@ -57,22 +72,79 @@ def test_an_asset_run_whose_refresh_is_refused_is_deferred_then_completes(db_app
 def test_a_dismissal_whose_refresh_is_refused_is_deferred_then_cleans_up(inbox):
     row = inbox.enqueue_dismiss()
 
-    def worker(api_factory):
-        return OperationWorker(
-            inbox.app, repository=inbox.repository, handlers={"pending_dismiss": pending_dismiss},
-            api_factory=api_factory, heartbeat_interval=0,
-        )
-
-    assert worker(refused_refresh).run_once(row.id) is False
+    assert dismissal_worker(inbox, refused_refresh).run_once(row.id) is False
     assert_deferred(inbox.repository, row.id)
     assert PendingRaidTrack.query.filter_by(status="dismissed").count() == 2
     assert inbox.world.writes == []
 
     make_due(inbox, row.id)
-    assert worker(inbox.factory).run_once(row.id) is True
+    assert dismissal_worker(inbox, inbox.factory).run_once(row.id) is True
     completed = inbox.repository.get(row.id)
     assert completed.state == "succeeded"
     assert completed.journal["result"]["source_status"] == "complete"
+
+
+def test_a_refresh_refused_inside_a_writes_401_retry_defers_the_run_with_no_further_write(inbox, monkeypatch):
+    """The cleanup's DELETE is answered 401, and the refresh its retry makes is refused."""
+    sent = []
+
+    def answered_401(user):
+        api = inbox.factory(user)
+        world = api._http._session.request
+
+        def expired_access_token(method, url, **kwargs):
+            sent.append(method)
+            if sent == ["DELETE"]:
+                reply = requests.Response()
+                reply.status_code = 401
+                reply._content = json.dumps({"error": {"status": 401, "message": "The access token expired"}}).encode()
+                return reply
+            return world(method, url, **kwargs)
+
+        api._http._session.request = expired_access_token
+        # The worker's client refreshes from the users row on a 401.
+        api._auth_manager = CredentialRefresher(create_autospec(SpotifyAuthManager, instance=True), user.id)
+        api._http._on_token_refresh = api._handle_token_refresh
+        return api
+
+    def row_lock_held(storage, user_id):
+        raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(credential_refresher, "_locked_stored_token", row_lock_held)
+    row = inbox.enqueue_dismiss()
+
+    assert dismissal_worker(inbox, answered_401).run_once(row.id) is False
+    assert_deferred(inbox.repository, row.id)
+    assert sent == ["DELETE"] and inbox.world.writes == []
+
+    make_due(inbox, row.id)
+    assert dismissal_worker(inbox, inbox.factory).run_once(row.id) is True
+    assert inbox.repository.get(row.id).state == "succeeded"
+    assert [method for method, _, _ in inbox.world.writes] == ["DELETE"]
+
+
+def test_a_refusal_while_a_write_is_dispatched_is_settled_by_the_command_not_deferred(inbox):
+    """The journal marks the DELETE dispatched before sending it, and the refusal is raised before it is sent."""
+
+    def refused_at_dispatch(user):
+        api = inbox.factory(user)
+
+        def dispatch(method, path, body):
+            refused_refresh(user)
+
+        api.dispatch_journaled_batch = dispatch
+        return api
+
+    row = inbox.enqueue_dismiss()
+
+    assert dismissal_worker(inbox, refused_at_dispatch).run_once(row.id) is True
+    completed = inbox.repository.get(row.id)
+    assert "read_retry" not in completed.journal
+    # The failure recorded is the command's own; the write it can't confirm is left for review.
+    assert completed.journal["runtime"]["failure"]["result"]["error_code"] == "collection_cleanup_failed"
+    assert completed.state == "needs_attention"
+    assert completed.journal["result"]["database_status"] == "complete"
+    assert inbox.world.writes == []
 
 
 def test_a_restore_whose_refresh_is_refused_is_deferred_then_restores(restoration):
