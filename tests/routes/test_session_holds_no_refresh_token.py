@@ -197,7 +197,9 @@ class TestNoAccessToken:
 
 
 @pytest.mark.parametrize("token", [EXPIRED, None], ids=["expired-access-token", "no-access-token"])
-def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(spotify_app, monkeypatch, token):
+def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(
+    spotify_app, monkeypatch, shuffify_logs, token,
+):
     spotify = Spotify(monkeypatch)
     db.session.add(User(spotify_id="alice", encrypted_refresh_token="not-a-fernet-token"))
     db.session.commit()
@@ -207,6 +209,8 @@ def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(spotify_
             session["spotify_token"] = token
         assert require_auth() is None
     assert spotify.grants == []
+    assert "cannot be decrypted" in shuffify_logs.text
+    assert "not-a-fernet-token" not in shuffify_logs.text
 
 
 def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(spotify_app, monkeypatch):
