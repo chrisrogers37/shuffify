@@ -288,7 +288,14 @@ because a fake built that way agrees with the app's mistakes.
   |---|---|
   | `app_rejected` | 400 `{"error": "invalid_client", ...}`: Spotify refusing the app |
   | `grant_revoked` | 400 `{"error": "invalid_grant", ...}`: Spotify refusing the refresh token or the code |
-  | `rotate_refresh` | a refresh answered with a new refresh token; the one presented is refused from then on (until a reset), as a PKCE refresh may do |
+  | `rotate_refresh` | a refresh answered with a new refresh token; the one presented is refused from then on (until a reset), as Spotify's documentation says a refresh may be |
+
+  Unarmed, the token endpoint answers as Spotify does: a refresh returns no
+  new refresh token and the one presented keeps working; a refresh token the
+  fake did not issue gets 400 `{"error": "invalid_grant", "error_description":
+  "Invalid refresh token"}`, and a request that does not carry the fake's
+  client ID and secret 400 `{"error": "invalid_client", "error_description":
+  "Invalid client"}`.
 
   `operation` is one of the operations in `shapes.json`, or the token
   endpoint for those three, and `playlist_id`
