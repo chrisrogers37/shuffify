@@ -3,8 +3,9 @@
 The chain starts from the schema `flask create-schema` built at the identity
 revision's parent, kept as the DDL create_all emitted for each dialect
 (``schema_41b97c86ad20.<dialect>.sql``). Upgraded through the identity
-revision and this one, it must be what create_all builds from the models
-today: every table, column, key, constraint, index and sequence, by name.
+revision, this one and every later one, it must be what create_all builds
+from the models today: every table, column, key, constraint, index and
+sequence, by name.
 
 The snapshot is taken from the models at the identity revision's parent, so a
 chain whose identity revision moves onto a new parent needs a new snapshot:
@@ -29,6 +30,8 @@ from tests.postgres_server import LOCAL_HOSTS
 HERE = Path(__file__).resolve().parent
 SCRIPT = ScriptDirectory(str(HERE.parents[1] / "migrations"))
 REVISION = "cd5eff54070c"
+# The revisions after this one, which the chain runs to reach the models' schema.
+LATER_REVISIONS = ("430c4a295400",)
 IDENTITY_REVISION = "2dbd3eab76c1"
 SNAPSHOT_REVISION = "41b97c86ad20"
 SNAPSHOT_PATH = HERE / "schema_41b97c86ad20.{dialect}.sql"
@@ -65,8 +68,11 @@ CHECKED_VALUES = {
 
 
 def test_new_revision_extends_the_identity_revision_without_a_fork():
-    assert SCRIPT.get_heads() == [REVISION]
+    assert SCRIPT.get_heads() == [LATER_REVISIONS[-1]]
     assert SCRIPT.get_revision(REVISION).down_revision == IDENTITY_REVISION
+    assert [SCRIPT.get_revision(later).down_revision for later in LATER_REVISIONS] == [
+        REVISION, *LATER_REVISIONS[:-1]
+    ]
 
 
 def test_the_snapshot_is_the_schema_at_the_identity_revisions_parent():
@@ -101,6 +107,12 @@ def build_before(connection):
     for statement in snapshot_statements(connection.dialect.name):
         connection.exec_driver_sql(statement)
     upgrade(connection, IDENTITY_REVISION)
+
+
+def upgrade_to_head(connection):
+    """This revision, then every later one."""
+    for revision in (REVISION, *LATER_REVISIONS):
+        upgrade(connection, revision)
 
 
 def build_reference(connection):
@@ -222,7 +234,7 @@ def test_the_chain_builds_the_models_schema_on_sqlite():
     try:
         with upgraded_engine.begin() as connection:
             build_before(connection)
-            upgrade(connection, REVISION)
+            upgrade_to_head(connection)
             upgraded = describe(connection)
         with reference_engine.begin() as connection:
             build_reference(connection)
@@ -260,7 +272,7 @@ def in_scratch_schemas(postgres_url, *steps):
 def test_the_chain_builds_the_models_schema_on_postgres(postgres_url):
     def upgraded(connection, schema):
         build_before(connection)
-        upgrade(connection, REVISION)
+        upgrade_to_head(connection)
         return describe(connection, schema)
 
     def reference(connection, schema):
