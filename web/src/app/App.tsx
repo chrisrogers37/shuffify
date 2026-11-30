@@ -9,6 +9,7 @@ import { activityRoutes } from "./activity-routes";
 import { libraryRoutes } from "./library-routes";
 import { workshopToolsRoutes } from "./workshop-tools-routes";
 import { routinesRoutes } from "./routines-routes";
+import { setupRoutes } from "./setup-routes";
 export function createAppRoutes(services: Services) {
   return [
     {
@@ -29,6 +30,7 @@ export function createAppRoutes(services: Services) {
         ...libraryRoutes(),
         ...routinesRoutes(),
         ...workshopToolsRoutes(),
+        ...setupRoutes(),
         {
           path: "*",
           element: (

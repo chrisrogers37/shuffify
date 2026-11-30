@@ -11,6 +11,7 @@ import { libraryRoutes } from "./library-routes";
 import { WorkshopToolsHarness } from "../fixtures/WorkshopToolsHarness";
 import { workshopToolsRoutes } from "./workshop-tools-routes";
 import { routinesRoutes } from "./routines-routes";
+import { setupRoutes } from "./setup-routes";
 import { AppShell, PublicShell } from "../shell/Shell";
 import { ErrorPage } from "../pages/errors/ErrorPage";
 import {
@@ -517,6 +518,7 @@ export function createFixtureRouter(services: Services) {
         ...libraryRoutes(),
         ...routinesRoutes(),
         ...workshopToolsRoutes(),
+        ...setupRoutes(),
         {
           path: "/__foundation/workshop-sources/:playlistId",
           element: <AppShell><AuthGuard><WorkshopSourceHarness /></AuthGuard></AppShell>,

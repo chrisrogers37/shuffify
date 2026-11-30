@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SettingsContext } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
+import { LogoutForm } from "../../auth/LogoutForm";
 import { useServices, useSession } from "../../auth/SessionProvider";
 import { Button, Field, Input, Select } from "../../components/ui/controls";
 import { State } from "../../components/ui/States";
@@ -100,10 +101,6 @@ export function SettingsPage() {
     saveSequence = useRef(0);
   const seconds = useRetrySeconds(retryUntil),
     dirty = !!context && !!draft && isDirty(draft, context.settings);
-  const csrf =
-    session.status === "ready" && session.session.signed_in
-      ? session.session.csrf_token
-      : "";
   const identity =
     session.status === "ready" && session.session.signed_in
       ? session.session.user.display_name || session.session.user.id
@@ -459,18 +456,7 @@ export function SettingsPage() {
                     </dd>
                   </div>
                 </dl>
-                <form
-                  id="settings-logout-form"
-                  action="/logout"
-                  method="post"
-                  data-navigation
-                  data-app-logout
-                >
-                  <input type="hidden" name="csrf_token" value={csrf} />
-                  <Button type="submit" variant="secondary" disabled={saving}>
-                    Log out
-                  </Button>
-                </form>
+                <LogoutForm id="settings-logout-form" disabled={saving} />
               </section>
             </>
           )

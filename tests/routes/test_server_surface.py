@@ -25,6 +25,7 @@ def test_only_oauth_health_and_assets_exist_outside_the_api(app):
 @pytest.mark.parametrize("path", [
     "/", "/terms", "/privacy", "/schedules", "/settings", "/activity", "/workshop",
     "/workshop/example-playlist", "/playlist/example-playlist/routines/new", "/playlist/example-playlist/setup",
+    "/setup", "/setup/1", "/setup/problem",
 ])
 def test_browser_paths_belong_to_the_frontend(client, path):
     response = client.get(path)
