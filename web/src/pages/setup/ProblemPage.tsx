@@ -48,7 +48,10 @@ function fix(reason: BrokenReason, account: string | null) {
               Add the redirect URL and your account, then paste the new client
               ID.
             </li>
-            <li>Connect Spotify with {original}.</li>
+            <li>
+              Connect Spotify with the same account as before
+              {account ? `, ${account}` : ""}.
+            </li>
           </ol>
           {restart(true)}
         </Fix>

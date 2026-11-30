@@ -31,8 +31,11 @@ for (const [state, [app, index, step, problem, landing]] of Object.entries(table
     for (const path of setupStepPaths) {
       assert.equal(resolveSetupRoute(state, path), step, path);
       assert.equal(resolveSetupRoute(state, `${path}/`), step, `${path}/`);
+      assert.equal(resolveSetupRoute(state, path.toUpperCase()), step, path.toUpperCase());
     }
     assert.equal(resolveSetupRoute(state, "/setup/problem"), problem);
+    assert.equal(resolveSetupRoute(state, "/Setup/Problem"), problem, "/Setup/Problem");
+    assert.equal(resolveSetupRoute(state, "/SETUP"), index, "/SETUP");
     assert.equal(resolveSetupRoute(state, "/"), landing);
   });
 

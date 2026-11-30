@@ -52,17 +52,21 @@ export function StepThree() {
     input = useRef<HTMLInputElement>(null),
     [value, setValue] = useState(""),
     [invalid, setInvalid] = useState(false),
+    // Mirrors `invalid` for checks that run after the render they were made in.
+    showing = useRef(false),
     [saving, setSaving] = useState(false),
     [outcome, setOutcome] = useState<SaveOutcome | null>(null);
   if (!session) return null;
-  const showError = () => {
-    if (!invalid) announce(formatError, crypto.randomUUID(), "assertive");
-    setInvalid(true);
+  const mark = (next: boolean) => {
+    if (next && !showing.current)
+      announce(formatError, crypto.randomUUID(), "assertive");
+    showing.current = next;
+    setInvalid(next);
   };
   const check = (candidate: string) => {
-    if (isClientId(candidate)) setInvalid(false);
-    else showError();
-    return isClientId(candidate);
+    const valid = isClientId(candidate);
+    mark(!valid);
+    return valid;
   };
   const saved =
     outcome?.kind === "saved" || session.setup.spotify_app === "unchecked";
@@ -87,7 +91,7 @@ export function StepThree() {
             setOutcome(null);
             void saveClientId(services.api, value).then(async (result) => {
               if (result.kind === "saved") await services.session.revalidate();
-              if (result.kind === "invalid") showError();
+              if (result.kind === "invalid") mark(true);
               setOutcome(result);
               setSaving(false);
             });

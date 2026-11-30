@@ -2818,7 +2818,8 @@
     line-height: var(--sh-type-leading-subheading);
   }
 
-  .sh-spotify-setup-panel p,
+  /* The panel's own copy only: a value, a badge, a field's error and a notice keep their colours. */
+  .sh-spotify-setup-panel > p:not([class]),
   .sh-spotify-setup-steps,
   .sh-spotify-setup-dead-ends dd {
     color: var(--sh-muted);
@@ -2883,16 +2884,6 @@
     line-height: var(--sh-type-leading-caption);
   }
 
-  /* Callouts inside a panel keep their own colour over the panel's muted text. */
-  .sh-spotify-setup-panel .sh-spotify-setup-badge {
-    color: var(--sh-error);
-  }
-
-  .sh-spotify-setup-panel .sh-spotify-setup-notice p,
-  .sh-spotify-setup-panel .sh-routine-callout p {
-    color: inherit;
-  }
-
   .sh-spotify-setup-dead-ends {
     display: grid;
     gap: var(--sh-space-3);
@@ -2907,6 +2898,11 @@
     flex-wrap: wrap;
     justify-content: space-between;
     gap: var(--sh-space-3);
+  }
+
+  /* The way forward sits at the end, with or without a Back beside it. */
+  .sh-spotify-setup-footer .sh-button {
+    margin-inline-start: auto;
   }
 }
 

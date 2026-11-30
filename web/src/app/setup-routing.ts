@@ -29,8 +29,11 @@ export function setupState(session: SessionContext): SetupState {
 
 type Column = "landing" | "index" | "step" | "problem" | "unknown" | "app";
 
+/** Reads a path as the router matches it: case-insensitive, a trailing slash ignored. */
 function column(pathname: string): Column {
-  const path = pathname.length > 1 ? pathname.replace(/\/+$/u, "") : pathname;
+  const path = (
+    pathname.length > 1 ? pathname.replace(/\/+$/u, "") : pathname
+  ).toLowerCase();
   if (path === "/") return "landing";
   if (path === "/setup") return "index";
   if (steps.has(path)) return "step";
