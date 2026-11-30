@@ -17,7 +17,7 @@ from flask_limiter.util import get_qualified_name, get_remote_address
 
 import shuffify
 from shuffify.models.db import db
-from tests.workspaces import make_connected_workspace, session_values, workspace_of, workspace_or_none
+from tests.workspaces import make_workspace, session_values, workspace_of, workspace_or_none
 
 GOOGLE_CALLBACK = "/auth/google/callback"
 
@@ -216,7 +216,7 @@ SIGNED_OUT_QUEUE_GUARDS = [
 def _signed_in(app, spotify_id):
     """A client signed in as the person whose workspace has the given Spotify account."""
     with app.app_context():
-        workspace = workspace_or_none(spotify_id) or make_connected_workspace(spotify_id, spotify_id)
+        workspace = workspace_or_none(spotify_id) or make_workspace(spotify_id, spotify_id)
         db.session.commit()
         values = session_values(workspace)
     client = app.test_client()

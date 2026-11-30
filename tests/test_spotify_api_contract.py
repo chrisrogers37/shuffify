@@ -64,8 +64,11 @@ class TestApiCallSites:
 
 
 class TestInjectedClient:
-    def test_require_auth_returns_a_spotify_api(self, app, sample_token):
+    def test_require_auth_returns_a_spotify_api(self, app):
         from flask import session
+
+        from shuffify.models.db import db
+        from tests.workspaces import make_workspace, session_values
 
         # Config reads these at class-definition time, so the env vars the app
         # fixture exports land too late to reach current_app.config. Set them
@@ -77,8 +80,12 @@ class TestInjectedClient:
             SPOTIFY_REDIRECT_URI="http://localhost:5000/callback",
         )
 
+        with app.app_context():
+            workspace = make_workspace()
+            db.session.commit()
+            signed_in = session_values(workspace)
         with app.test_request_context():
-            session["spotify_token"] = sample_token
+            session.update(signed_in)
             assert isinstance(require_auth(), SpotifyAPI)
 
     def test_no_route_still_declares_a_client_kwarg(self):

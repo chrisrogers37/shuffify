@@ -42,10 +42,10 @@ def test_unexpected_errors_are_bounded_json_and_preserve_signed_in_session(error
 
     with error_app.test_client() as client:
         with client.session_transaction() as session:
-            session["user_data"] = {"id": "unchanged-owner"}
+            session["google_sub"] = "unchanged-owner"
         response = client.get(path, headers=headers)
         with client.session_transaction() as session:
-            assert session["user_data"]["id"] == "unchanged-owner"
+            assert session["google_sub"] == "unchanged-owner"
     assert response.status_code == 500
     assert response.json["success"] is False
     assert "private implementation detail" not in response.get_data(as_text=True)

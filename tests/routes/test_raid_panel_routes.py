@@ -92,7 +92,6 @@ class TestRaidDbUnavailable:
                     "access_token": "t",
                     "expires_at": time.time() + 3600,
                 }
-                sess["user_data"] = {"id": "user123"}
             resp = client.get(
                 api_path("/playlist/p1/raid-status")
             )

@@ -15,31 +15,23 @@ from shuffify.services.playlist_pair_service import (
     PlaylistPairNotFoundError,
     PlaylistPairService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("user123", "Test User")
+        yield result
 
 
 @pytest.fixture
 def user2(db_app):
     """Provide a second test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "user456",
-            "display_name": "Test User 2",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("user456", "Test User 2")
+        yield result
 
 
 # =============================================================================

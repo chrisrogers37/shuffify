@@ -374,10 +374,10 @@ def auth_client(db_app):
     """
     from shuffify.models.db import db
     from shuffify.services.user_settings_service import UserSettingsService
-    from tests.workspaces import make_connected_workspace, session_values
+    from tests.workspaces import make_workspace, session_values
 
     with db_app.app_context():
-        workspace = make_connected_workspace("user123", "Test User")
+        workspace = make_workspace("user123", "Test User")
         db.session.commit()
         UserSettingsService.get_or_create(workspace.id)
         values = session_values(workspace)

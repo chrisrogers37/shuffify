@@ -119,8 +119,8 @@ def test_library_without_a_saved_default_does_not_choose_basic(library_route):
 
 
 def test_library_without_display_name_keeps_nullable_profile_facts(library_route):
-    with library_route.client.session_transaction() as stored:
-        stored["user_data"]["display_name"] = None
+    workspace_of("user123").user.display_name = None
+    db.session.commit()
     result = assert_library(library_route, {"algorithm": None, "params": {}})
     assert result["greeting"]["display_name"] is None
 
@@ -148,4 +148,4 @@ def test_library_personalization_failure_is_bounded_json_and_keeps_session(libra
     assert response.headers["Cache-Control"] == "no-store"
     assert "private failure" not in response.get_data(as_text=True)
     with library_route.client.session_transaction() as stored:
-        assert stored["user_data"]["id"] == "user123"
+        assert stored["google_sub"] == "google-user123"

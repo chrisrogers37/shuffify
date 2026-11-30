@@ -69,7 +69,8 @@ def assert_upgraded(connection, tables, *, cascades):
         # Without enforced foreign keys the kept person's rows are all still there.
         assert KEPT in owners(connection, tables["workspaces"], "user_id")
         assert KEPT in owners(connection, tables["activity_log"], "workspace_id")
-    columns = {column["name"]: column for column in sa.inspect(connection).get_columns("users", schema=tables["users"].schema)}
+    inspector = sa.inspect(connection)
+    columns = {column["name"]: column for column in inspector.get_columns("users", schema=tables["users"].schema)}
     assert columns["google_sub"]["nullable"] is False
 
 

@@ -7,13 +7,13 @@ import pytest
 
 from shuffify.models.db import ActivityLog, JobExecution
 from shuffify.services.live_playlist_service import LivePlaylistService
-from shuffify.services.user_service import UserService
 from tests.mutable_spotify import MutableSpotify, uri
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def owner(db_app):
-    return UserService.sign_in_from_spotify({"id": "direct-owner", "display_name": "Owner", "images": []}).workspace
+    return saved_workspace("direct-owner", "Owner")
 
 
 def seed_history(session, states, index=None):

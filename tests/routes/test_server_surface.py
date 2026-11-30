@@ -18,7 +18,8 @@ def test_backend_keeps_the_complete_api_contract(app):
 
 def test_only_oauth_health_and_assets_exist_outside_the_api(app):
     assert {rule.endpoint for rule in app.url_map.iter_rules() if not rule.rule.startswith("/api/")} == {
-        "static", "auth.login", "auth.callback", "auth.logout", "site.health",
+        "static", "auth.login", "auth.google_callback", "auth.spotify_connect", "auth.spotify_callback", "auth.logout",
+        "site.health",
     }
 
 

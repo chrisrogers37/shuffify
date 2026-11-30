@@ -80,6 +80,8 @@
       "category": "success",
       "signed_in": false,
       "user": null,
+      "workspace": null,
+      "setup": null,
       "notice": null,
       "csrf_token": "forbidden"
     }
@@ -97,6 +99,15 @@
         "display_name": "Alice",
         "image_url": null
       },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "ok",
+        "spotify_connected": true,
+        "redirect_url": "https://raccoon.example/spotify/callback"
+      },
       "notice": null
     }
   },
@@ -109,6 +120,8 @@
       "category": "success",
       "signed_in": false,
       "user": null,
+      "workspace": null,
+      "setup": null,
       "notice": {
         "code": "query-text",
         "category": "error",
@@ -129,6 +142,62 @@
         "display_name": "Alice",
         "image_url": null,
         "displayName": "Alice"
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "ok",
+        "spotify_connected": true,
+        "redirect_url": "https://raccoon.example/spotify/callback"
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "signed-in-requires-workspace-setup",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "spotify-app-status-must-be-known",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "gone",
+        "spotify_connected": true,
+        "redirect_url": "https://raccoon.example/spotify/callback"
       },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
@@ -1895,7 +1964,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,
@@ -2136,7 +2205,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,
@@ -2378,7 +2447,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,

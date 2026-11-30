@@ -33,11 +33,11 @@ def signed_in_limiter_client(limiter_app):
 
     Every client for one account shares that person and workspace.
     """
-    from tests.workspaces import make_connected_workspace, session_values, workspace_or_none
+    from tests.workspaces import make_workspace, session_values, workspace_or_none
 
     def sign_in(spotify_id):
         with limiter_app.app_context():
-            workspace = workspace_or_none(spotify_id) or make_connected_workspace(spotify_id, "Workshop user")
+            workspace = workspace_or_none(spotify_id) or make_workspace(spotify_id, "Workshop user")
             db.session.commit()
             values = session_values(workspace)
         client = limiter_app.test_client()

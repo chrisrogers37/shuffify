@@ -9,7 +9,7 @@ from shuffify.models.db import JobExecution, db
 from tests.paths import api_path
 from tests.queued_operations import run_operation
 from tests.services.test_live_metadata_service import MetadataSpotify
-from tests.workspaces import new_workspace, workspace_of
+from tests.workspaces import new_workspace, session_values, workspace_of
 
 
 def check_contract(payload):
@@ -77,12 +77,12 @@ def test_operation_poll_returns_stored_terminal_result_without_spotify(auth_clie
 
 
 def test_outstanding_cap_is_per_user_and_releases_capacity_on_completion(auth_client, db_app, sample_token):
-    db.session.add(new_workspace(spotify_id="second-user"))
+    second = new_workspace(spotify_id="second-user")
+    db.session.add(second)
     db.session.commit()
     other_client = db_app.test_client()
     with other_client.session_transaction() as session:
-        session["spotify_token"] = sample_token
-        session["user_data"] = {"id": "second-user"}
+        session.update(session_values(second))
 
     def submit(client, target, key, *, public=True):
         return client.post(api_path(f"/playlist/{target}/toggle-visibility"),

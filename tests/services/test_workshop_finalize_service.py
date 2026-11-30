@@ -11,7 +11,6 @@ from shuffify.services.operations.executors.collect_storage import stage_pending
 from shuffify.services.pending_raid_service import PendingRaidService
 from shuffify.services.playlist_pair_service import PlaylistPairService
 from shuffify.services.raid_link_service import RaidLinkService
-from shuffify.services.user_service import UserService
 from shuffify.services.workshop_finalize_service import (
     WorkshopFinalizeResult,
     WorkshopFinalizeService,
@@ -25,6 +24,7 @@ from shuffify.spotify.exceptions import (
 )
 from tests.paths import api_path
 from tests.queued_operations import post_and_run
+from tests.workspaces import saved_workspace
 
 A, B, C = ["spotify:track:" + char * 22 for char in "abc"]
 MODULE = "shuffify.services.workshop_finalize_service"
@@ -93,7 +93,7 @@ def stage(workspace, tracks):
 @pytest.fixture
 def ctx(db_app):
     with db_app.app_context():
-        workspace = UserService.sign_in_from_spotify({"id": "alice", "images": []}).workspace
+        workspace = saved_workspace("alice")
         api = SourceAPI()
         RaidLinkService.create_link(workspace.id, "target", "raid")
         PlaylistPairService.create_pair(workspace.id, "target", "archive")
@@ -210,7 +210,7 @@ def test_raid_no_link_transitions_db_only(ctx):
 @pytest.mark.parametrize("invalid", ["unowned", "dismissed", "wrong_target", "missing"])
 def test_raid_rejects_entire_invalid_captured_selection(ctx, invalid):
     if invalid == "unowned":
-        other = UserService.sign_in_from_spotify({"id": "bob", "images": []}).workspace
+        other = saved_workspace("bob")
         ctx.record.workspace_id = other.id
     elif invalid == "dismissed":
         ctx.record.status = PendingRaidStatus.DISMISSED
@@ -473,7 +473,7 @@ def test_real_finalizer_route_handles_201_captured_records_without_target_rewrit
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.workspace.spotify_connection.spotify_id})
+            session.update(spotify_token=sample_token)
         response = post_and_run(client, ctx.api,
             api_path(f"/playlist/target/pending-raids/{endpoint}"),
             json={
@@ -578,7 +578,6 @@ def test_real_route_rejection_respects_inspection_and_immutable_payload(
             return_value=None if gate == "auth" else ctx.api,
         ),
         patch("shuffify.is_db_available", return_value=gate != "database"),
-        patch("shuffify.routes.is_authenticated", return_value=gate != "auth"),
         patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
@@ -630,7 +629,7 @@ def test_verified_noop_retry_does_not_duplicate_actual_activity(
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.workspace.spotify_connection.spotify_id})
+            session.update(spotify_token=sample_token)
         initial = post_and_run(client, ctx.api, api_path(f"/playlist/target/{path}"), json=payload)
         assert initial.status_code == 200
         assert initial.get_json()["status"] == "complete"
@@ -666,7 +665,7 @@ def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app, s
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.workspace.spotify_connection.spotify_id})
+            session.update(spotify_token=sample_token)
         completed = post_and_run(client, ctx.api, api_path("/playlist/target/pending-raids/finalize"), json=payload)
         assert completed.get_json()["status"] == "complete"
         assert completed.get_json()["affected_count"] == 1

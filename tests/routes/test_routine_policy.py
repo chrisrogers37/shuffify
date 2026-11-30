@@ -9,7 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule, UpstreamSource, db
 from shuffify.services.schedule_utils import schedule_revision
 from tests.playlist_setup_fixtures import SetupSpotify
-from tests.workspaces import new_workspace, workspace_of
+from tests.workspaces import new_workspace, session_values, workspace_of
 
 SOURCE = "s" * 22
 HOURLY = {"kind": "advanced", "expression": "0 * * * *", "timezone": "UTC"}
@@ -29,20 +29,22 @@ def provider(monkeypatch):
     assert spotify.writes == []
 
 
-def sign_in(app, spotify_id, token):
+def sign_in(app, spotify_id):
+    with app.app_context():
+        signed_in = session_values(workspace_of(spotify_id))
     client = app.test_client()
     with client.session_transaction() as session:
-        session.update(user_data={"id": spotify_id}, spotify_token=token)
+        session.update(signed_in)
     return client
 
 
 @pytest.fixture
-def accounts(limiter_app, sample_token, provider):
+def accounts(limiter_app, provider):
     # Temporary session files, in-memory SQLite and no shared Redis or worker.
     with limiter_app.app_context():
         db.session.add_all([new_workspace(spotify_id=name, display_name=name) for name in ("user123", "bob")])
         db.session.commit()
-        yield [sign_in(limiter_app, name, sample_token) for name in ("user123", "bob")]
+        yield [sign_in(limiter_app, name) for name in ("user123", "bob")]
         db.session.remove()
         db.engine.dispose()
 

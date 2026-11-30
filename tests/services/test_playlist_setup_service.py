@@ -21,7 +21,6 @@ from shuffify.services.live_review_scope import STEP_ROWS
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_setup_service import PlaylistSetupService
-from shuffify.services.user_service import UserService
 from shuffify.spotify.exceptions import SpotifyForbiddenError, SpotifyRateLimitError
 from tests.playlist_setup_fixtures import (
     TARGET,
@@ -33,18 +32,19 @@ from tests.playlist_setup_fixtures import (
     assert_never_scheduled,
     collect_sources,
 )
+from tests.workspaces import saved_workspace
 
 pytestmark = pytest.mark.usefixtures("no_scraping")
 
 
 @pytest.fixture
 def workspace(db_app):
-    return UserService.sign_in_from_spotify({"id": "user123", "display_name": "Test User", "images": []}).workspace
+    return saved_workspace("user123", "Test User")
 
 
 @pytest.fixture
 def other_user(db_app):
-    return UserService.sign_in_from_spotify({"id": "user456", "display_name": "Other", "images": []}).workspace
+    return saved_workspace("user456", "Other")
 
 
 @pytest.fixture

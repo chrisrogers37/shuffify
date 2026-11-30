@@ -241,10 +241,11 @@ def private_redis_url(tmp_path):
 
 
 @pytest.mark.integration
-def test_two_app_instances_share_capacity(private_redis_url, fake_transport, sample_token, tmp_path, monkeypatch):
+def test_two_app_instances_share_capacity(private_redis_url, fake_transport, tmp_path, monkeypatch):
     from config import TestConfig
     from shuffify import create_app
-    from shuffify.services import UserService
+    from shuffify.models.db import db
+    from tests.workspaces import make_workspace, session_values
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(TestConfig, "REDIS_URL", private_redis_url)
@@ -252,13 +253,14 @@ def test_two_app_instances_share_capacity(private_redis_url, fake_transport, sam
     for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
         monkeypatch.setenv(name, "fixture")
         monkeypatch.setattr(TestConfig, name, "fixture")
-    profile = {"id": "alice", "display_name": "Alice"}
     first, second = (create_app("testing").test_client() for _ in range(2))
     with first.application.app_context():
-        UserService.sign_in_from_spotify(profile)
+        workspace = make_workspace("alice", "Alice")
+        db.session.commit()
+        signed_in = session_values(workspace)
     for client in (first, second):
         with client.session_transaction() as session:
-            session.update(user_data=profile, spotify_token=sample_token)
+            session.update(signed_in)
     cold_searches(first, CAPACITY - 2)
     assert first.get("/api/user-playlists", environ_base=SHARED_IP).status_code == 200
     assert second.post(SEARCH, json={"query": "last unit"}, environ_base=OTHER_IP).status_code == 200

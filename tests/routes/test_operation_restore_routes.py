@@ -7,14 +7,13 @@ from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
-from tests.workspaces import new_workspace
+from tests.workspaces import new_workspace, session_values
 
 
 def client(case, token):
     result = case.app.test_client()
     with result.session_transaction() as session:
-        session["spotify_token"] = token
-        session["user_data"] = {"id": case.workspace.spotify_connection.spotify_id}
+        session.update(session_values(case.workspace))
     return result
 
 

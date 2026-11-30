@@ -18,8 +18,7 @@ from shuffify.services.upstream_source_service import (
     UpstreamSourceNotFoundError,
     UpstreamSourceService,
 )
-from shuffify.services.user_service import UserService
-from tests.workspaces import workspace_of
+from tests.workspaces import saved_workspace, workspace_of
 
 # An id no workspace in these tests has.
 MISSING_WORKSPACE_ID = 987654
@@ -34,11 +33,7 @@ def owner_id(spotify_id="user123"):
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        UserService.sign_in_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
+        saved_workspace("user123", "Test User")
         yield
 
 
@@ -205,11 +200,7 @@ class TestUpstreamSourceServiceDelete:
             owner_id(), "target", "source"
         )
 
-        UserService.sign_in_from_spotify({
-            "id": "other",
-            "display_name": "Other",
-            "images": [],
-        })
+        saved_workspace("other", "Other")
 
         with pytest.raises(UpstreamSourceNotFoundError):
             UpstreamSourceService.delete_source(

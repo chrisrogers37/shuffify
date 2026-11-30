@@ -3,6 +3,9 @@
 import time
 from uuid import uuid4
 
+from cryptography.fernet import Fernet
+
+from config import TestConfig
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.auth_service import token_binding
@@ -10,13 +13,16 @@ from shuffify.services.auth_service import token_binding
 # The client ID a connection made at sign-in carries, as the test app is configured.
 CLIENT_ID = "test_id"
 
+# A refresh token stored as the test app stores one, under its key.
+STORED_REFRESH_TOKEN = Fernet(TestConfig.TOKEN_ENCRYPTION_KEY.encode()).encrypt(b"test-refresh-token").decode()
+
 
 def new_workspace(
     spotify_id="user123",
     display_name="Test User",
     *,
     id=None,
-    encrypted_refresh_token=None,
+    encrypted_refresh_token=STORED_REFRESH_TOKEN,
     country=None,
     spotify_product=None,
     spotify_uri=None,
@@ -24,11 +30,12 @@ def new_workspace(
 ):
     """A person, their workspace and a connected Spotify account, not yet in any session.
 
-    ``id`` is the workspace's. ``person`` holds the person's own columns
-    (google_sub, email, profile_image_url, login_count, last_login_at,
-    is_active, ...); the Google subject is derived from the Spotify account
-    unless given. Adding the workspace to a session adds the person and the
-    connection with it.
+    The connection holds a stored refresh token, so it can act;
+    ``encrypted_refresh_token=None`` leaves it without one. ``id`` is the
+    workspace's. ``person`` holds the person's own columns (google_sub, email,
+    profile_image_url, login_count, last_login_at, is_active, ...); the Google
+    subject is derived from the Spotify account unless given. Adding the
+    workspace to a session adds the person and the connection with it.
     """
     person.setdefault("google_sub", f"google-{spotify_id}" if spotify_id else f"google-{uuid4().hex}")
     workspace = Workspace(id=id, user=User(display_name=display_name, **person))
@@ -54,12 +61,11 @@ def make_workspace(spotify_id="user123", display_name="Test User", *, session=No
     return workspace
 
 
-def make_connected_workspace(spotify_id="user123", display_name="Test User", **fields):
-    """``make_workspace`` with a refresh token stored on the connection, so it can act."""
-    from shuffify.services.token_service import TokenService
-
-    fields.setdefault("encrypted_refresh_token", TokenService.encrypt_token(f"refresh-{spotify_id}"))
-    return make_workspace(spotify_id, display_name, **fields)
+def saved_workspace(spotify_id="user123", display_name="Test User", **fields):
+    """``make_workspace``, committed."""
+    workspace = make_workspace(spotify_id, display_name, **fields)
+    db.session.commit()
+    return workspace
 
 
 def session_values(workspace, *, access_token="test_token"):

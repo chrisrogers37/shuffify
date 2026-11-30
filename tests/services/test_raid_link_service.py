@@ -15,31 +15,23 @@ from shuffify.services.raid_link_service import (
     RaidLinkNotFoundError,
     RaidLinkService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "raiduser1",
-            "display_name": "Raid Test User",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("raiduser1", "Raid Test User")
+        yield result
 
 
 @pytest.fixture
 def user2(db_app):
     """Provide a second test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "raiduser2",
-            "display_name": "Raid Test User 2",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("raiduser2", "Raid Test User 2")
+        yield result
 
 
 # =========================================================

@@ -9,8 +9,7 @@ from jsonschema import Draft7Validator
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.state_service import StateService
-from shuffify.services.user_service import UserService
-from tests.workspaces import workspace_of
+from tests.workspaces import saved_workspace, workspace_of
 
 
 def uri(index):
@@ -95,7 +94,7 @@ def test_a_playlist_id_outside_the_strict_pattern_is_refused_before_queue(auth_c
                                                    ("needs_attention", "playlist_needs_review")])
 def test_a_refusal_never_names_another_users_operation(auth_client, local_sources, forbid_spotify, state,
                                                        error_code):
-    other = UserService.sign_in_from_spotify({"id": "other", "display_name": "Other", "images": []}).workspace
+    other = saved_workspace("other", "Other")
     repository = OperationRepository()
     blocking = repository.enqueue(kind="shuffle", workspace_id=other.id, targets=["target"], payload={})
     lease = repository.claim(operation_id=blocking.id)

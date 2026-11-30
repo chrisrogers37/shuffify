@@ -165,11 +165,13 @@ export function createWorkshopFixtures(scenario: string) {
     if (url === "/api/session" && scenario === "workshop-auth-loss")
       return json(
         authLost
-          ? { success: true, signed_in: false, user: null, notice: null }
+          ? { success: true, signed_in: false, user: null, workspace: null, setup: null, notice: null }
           : {
               success: true,
               signed_in: true,
               user: { id: "alice", display_name: "Alice", image_url: null },
+              workspace: { id: 1, name: "My workspace" },
+              setup: { spotify_app: "ok", spotify_connected: true, redirect_url: null },
               csrf_token: "fixture-csrf-token",
               notice: null,
             },

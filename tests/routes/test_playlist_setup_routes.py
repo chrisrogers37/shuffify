@@ -234,9 +234,9 @@ def test_field_errors_answer_invalid_changes(auth_client, api, workspace):
 
 
 def test_another_users_source_is_not_found(auth_client, api, workspace):
-    from shuffify.services.user_service import UserService
+    from tests.workspaces import saved_workspace
 
-    other = UserService.sign_in_from_spotify({"id": "user456", "display_name": "Other", "images": []}).workspace
+    other = saved_workspace("user456", "Other")
     theirs = add_source(other, "ext1")
     response = post_impact(auth_client, api, [{"op": "remove_source", "source_id": theirs.id}])
     assert response.status_code == 400
@@ -376,13 +376,12 @@ def test_csrf_refuses_writes_and_reviews_before_anything_runs(
         spy.assert_not_called()
 
 
-def test_a_valid_csrf_token_reaches_the_view(csrf_client, csrf_headers, db_app, api, sample_token):
-    from shuffify.services.user_service import UserService
+def test_a_valid_csrf_token_reaches_the_view(csrf_client, csrf_headers, db_app, api):
+    from tests.workspaces import saved_workspace, session_values
 
-    workspace = UserService.sign_in_from_spotify({"id": "user123", "display_name": "Test User", "images": []}).workspace
+    workspace = saved_workspace("user123", "Test User")
     with csrf_client.session_transaction() as session:
-        session["spotify_token"] = sample_token
-        session["user_data"] = {"id": "user123"}
+        session.update(session_values(workspace))
     with as_user(api), patch("shuffify.routes.get_db_workspace", return_value=workspace):
         response = post_and_run(csrf_client, api,
             CREATE, json={"purpose": "archive", "name": "Old Mix"}, headers=csrf_headers("valid")
