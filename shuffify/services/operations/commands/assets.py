@@ -6,14 +6,20 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from shuffify.services.operations.control import propagate_control
+from shuffify.services.operations.control import propagate_control, propagate_refused_refresh
 from shuffify.services.operations.executors.creation import CreationConfig, execute_creation
 from shuffify.services.operations.journal import OperationDeferred
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.playlist_lock import playlist_configuration_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistError, PlaylistNotFoundError
 from shuffify.services.playlist_setup_service import TARGET_NOT_EDITABLE, TARGET_NOT_FOUND
-from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyError, SpotifyNotFoundError, SpotifyRateLimitError
+from shuffify.spotify.exceptions import (
+    SpotifyAppUnavailable,
+    SpotifyAuthError,
+    SpotifyError,
+    SpotifyNotFoundError,
+    SpotifyRateLimitError,
+)
 from shuffify.spotify.observation import observe_mutations
 
 from .asset_capture import AssetCaptureRejected, recapture_asset
@@ -88,6 +94,8 @@ def _preflight_failure(error):
             "http_status": 503,
             "retryable": True,
         }
+    if any(isinstance(item, SpotifyAppUnavailable) for item in chain):
+        return None
     if any(isinstance(item, (PlaylistError, SpotifyError)) for item in chain):
         return {
             "error_code": "spotify_unavailable",
@@ -184,6 +192,7 @@ class AssetHandler:
             return OperationResult("needs_attention", result)
         except Exception as error:
             _control(error)
+            propagate_refused_refresh(error, runtime.journal)
             result = _known_creation(runtime)
             attempted = result["outcome"] in {"created", "unknown"}
             facts = getattr(error, "result", None)

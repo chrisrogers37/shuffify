@@ -23,16 +23,19 @@ produce one when a test needs it:
   Dashboard", Spotify's answer for an account that isn't on a
   development-mode app's user list.
 
-Three more arm the token endpoint, ``"POST /api/token"``, for either grant
-(a refusal answers before the token request is checked):
+Three more arm the token endpoint, ``"POST /api/token"``. The two refusals
+answer a token request of either grant, before it is checked:
 
 - ``app_rejected``: 400 ``invalid_client``, Spotify refusing the app.
 - ``grant_revoked``: 400 ``invalid_grant``, Spotify refusing the refresh
   token (access removed) or the code.
 - ``rotate_refresh``: a refresh is answered with a new refresh token, and
-  the one presented stops working, as a PKCE refresh may do
+  the one presented stops working, as Spotify's documentation says a
+  refresh may be
   (https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens).
-  Without it the fake keeps every refresh token working.
+  A code exchange is answered as usual. Without it a refresh is answered
+  with no refresh token, as Spotify answers one, and every refresh token
+  keeps working.
 
 ``POST /_fake/faults`` arms one for an operation (``"GET /me"``, as in
 shapes.json, or the token endpoint), optionally only for one playlist. It
