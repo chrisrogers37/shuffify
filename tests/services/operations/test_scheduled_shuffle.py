@@ -87,7 +87,7 @@ def test_shuffle_with_no_unlocked_tracks_never_runs_the_algorithm_or_writes(setu
     assert world.calls == 0
 
 
-@pytest.mark.parametrize("user_id,target", [(999, PLAYLIST), (1, "unleased")])
+@pytest.mark.parametrize("workspace_id,target", [(999, PLAYLIST), (1, "unleased")])
 def test_shuffle_rejects_a_foreign_user_or_unleased_target_before_api_access(workspace_id, target):
     runtime = SimpleNamespace(workspace=SimpleNamespace(id=1), lease=SimpleNamespace(targets=(PLAYLIST,)))
     with pytest.raises(ValueError):
