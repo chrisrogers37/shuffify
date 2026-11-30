@@ -106,7 +106,6 @@ export interface AlgorithmOption { value: string; label: string }
 export type Theme = 'light' | 'dark' | 'system';
 export interface UserSettings {
   id: DatabaseId;
-  user_id: DatabaseId;
   default_algorithm: string | null;
   /** Stored preferences retain parameters from custom or unavailable algorithms. */
   default_algorithm_params: JsonRecord;
@@ -217,7 +216,6 @@ export interface ActivityExecution extends JobExecution {
 }
 export interface Activity {
   id: DatabaseId;
-  user_id: DatabaseId;
   activity_type: string;
   description: string;
   playlist_id: string | null;
@@ -278,7 +276,6 @@ export interface RoutineDefinition {
 }
 export interface Schedule extends RoutineDefinition {
   id: DatabaseId;
-  user_id: DatabaseId;
   is_enabled: boolean;
   last_run_at: Timestamp | null;
   last_status: string | null;
@@ -367,7 +364,6 @@ export interface WorkshopTrack {
 }
 export interface UpstreamSource {
   id: DatabaseId;
-  user_id: DatabaseId;
   target_playlist_id: string;
   source_playlist_id: string | null;
   source_url: string | null;

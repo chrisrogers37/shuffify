@@ -305,7 +305,6 @@ test("named draft lost response is reconciled by an exact read and never automat
       const body = JSON.parse(init.body);
       saved = {
         id: 17,
-        user_id: 1,
         playlist_id: "target",
         ...body,
         track_count: body.track_uris.length,
@@ -578,7 +577,6 @@ test("saved-draft read cannot discard source staging that arrived after it began
       success: true,
       session: {
         id: 1,
-        user_id: 1,
         playlist_id: "target",
         session_name: "Saved",
         track_uris: [uri(1)],

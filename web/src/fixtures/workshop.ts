@@ -311,7 +311,6 @@ export function createWorkshopFixtures(scenario: string) {
         };
         const d: NamedDraft = {
           id: draftId++,
-          user_id: 1,
           playlist_id: "target",
           session_name: body.session_name,
           track_uris: body.track_uris,

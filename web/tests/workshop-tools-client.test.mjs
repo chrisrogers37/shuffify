@@ -130,7 +130,6 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
       locks: [
         {
           id: 1,
-          user_id: 1,
           spotify_playlist_id: "other",
           track_uri: uri(1),
           position: 0,
@@ -146,7 +145,6 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
     response({
       snapshot: {
         id: 1,
-        user_id: 1,
         playlist_id: "other",
         playlist_name: "Other",
         track_uris: [uri(1)],

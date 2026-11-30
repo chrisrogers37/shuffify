@@ -327,7 +327,6 @@ export function parseActivityContext(value: unknown): ActivityContext {
       (event) =>
         record(event) &&
         id(event.id) &&
-        id(event.user_id) &&
         text(event.activity_type) &&
         text(event.description) &&
         nullableText(event.playlist_id) &&

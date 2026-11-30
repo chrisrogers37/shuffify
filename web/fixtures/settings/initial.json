@@ -4,7 +4,6 @@
   "message": "Settings loaded.",
   "settings": {
     "id": 1,
-    "user_id": 1,
     "default_algorithm": "BasicShuffle",
     "default_algorithm_params": {
       "custom_mode": {

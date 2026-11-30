@@ -356,9 +356,6 @@
         "id": {
           "$ref": "#/definitions/DatabaseId"
         },
-        "user_id": {
-          "$ref": "#/definitions/DatabaseId"
-        },
         "activity_type": {
           "type": "string"
         },
@@ -403,7 +400,6 @@
       },
       "required": [
         "id",
-        "user_id",
         "activity_type",
         "description",
         "playlist_id",
@@ -546,9 +542,6 @@
         "id": {
           "$ref": "#/definitions/DatabaseId"
         },
-        "user_id": {
-          "$ref": "#/definitions/DatabaseId"
-        },
         "is_enabled": {
           "type": "boolean"
         },
@@ -611,8 +604,7 @@
         "target_playlist_id",
         "target_playlist_name",
         "timezone",
-        "updated_at",
-        "user_id"
+        "updated_at"
       ],
       "additionalProperties": false
     },
