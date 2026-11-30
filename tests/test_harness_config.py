@@ -16,6 +16,8 @@ from sqlalchemy import create_engine
 from config import (
     HARNESS_FAKE_CLIENT_ID,
     HARNESS_FAKE_CLIENT_SECRET,
+    HARNESS_FAKE_GOOGLE_CLIENT_ID,
+    HARNESS_FAKE_GOOGLE_CLIENT_SECRET,
     HarnessConfig,
     HarnessSafetyError,
     _libpq_conninfo,
@@ -29,6 +31,9 @@ SAFE = {
     "SENTRY_DSN": "",
     "SPOTIFY_CLIENT_ID": HARNESS_FAKE_CLIENT_ID,
     "SPOTIFY_CLIENT_SECRET": HARNESS_FAKE_CLIENT_SECRET,
+    "GOOGLE_CLIENT_ID": HARNESS_FAKE_GOOGLE_CLIENT_ID,
+    "GOOGLE_CLIENT_SECRET": HARNESS_FAKE_GOOGLE_CLIENT_SECRET,
+    "PUBLIC_ORIGIN": "http://127.0.0.1:8000",
     "SECRET_KEY": "harness-test-secret",
 }
 
@@ -40,8 +45,11 @@ def harness(monkeypatch):
         monkeypatch.setattr(HarnessConfig, name, value)
     for name in ("SHUFFIFY_ALLOW_SCHEMA_DRIFT", "PGHOSTADDR", "PGSERVICE"):
         monkeypatch.delenv(name, raising=False)
-    # As if SPOTIFY_BASE_URL pointed at the local fake when the client loaded.
+    # As if SPOTIFY_BASE_URL and GOOGLE_BASE_URL pointed at the local fakes
+    # when the clients loaded.
     monkeypatch.setattr("shuffify.spotify.endpoints.API_BASE_URL", "http://127.0.0.1:8900/v1")
+    monkeypatch.setattr("shuffify.services.google_oidc.AUTHORIZE_URL", "http://127.0.0.1:8901/o/oauth2/v2/auth")
+    monkeypatch.setattr("shuffify.services.google_oidc.TOKEN_URL", "http://127.0.0.1:8901/token")
     return HarnessConfig
 
 
@@ -148,6 +156,12 @@ def test_libpq_redirecting_environment_refused(harness, monkeypatch, name, value
         ("SENTRY_DSN", "https://key@o0.ingest.sentry.io/0", "SENTRY_DSN"),
         ("SPOTIFY_CLIENT_ID", "any-other-client-id", "credentials"),
         ("SPOTIFY_CLIENT_SECRET", "any-other-client-secret", "credentials"),
+        ("GOOGLE_CLIENT_ID", "any-other-google-client-id", "Google client credentials"),
+        ("GOOGLE_CLIENT_SECRET", "any-other-google-client-secret", "Google client credentials"),
+        ("GOOGLE_CLIENT_SECRET", None, "Google client credentials"),
+        ("PUBLIC_ORIGIN", "https://shuffify.app", "PUBLIC_ORIGIN"),
+        ("PUBLIC_ORIGIN", "http://127.attacker.example:8000", "PUBLIC_ORIGIN"),
+        ("PUBLIC_ORIGIN", "", "PUBLIC_ORIGIN"),
         ("SECRET_KEY", None, "SECRET_KEY"),
     ],
 )
@@ -161,6 +175,18 @@ def test_real_spotify_hosts_refused(harness, monkeypatch):
     """Without SPOTIFY_BASE_URL the client would talk to api.spotify.com."""
     monkeypatch.setattr("shuffify.spotify.endpoints.API_BASE_URL", "https://api.spotify.com/v1")
     with pytest.raises(HarnessSafetyError, match="SPOTIFY_BASE_URL"):
+        harness.assert_safe()
+
+
+@pytest.mark.parametrize("url_name", ["AUTHORIZE_URL", "TOKEN_URL"])
+def test_real_google_hosts_refused(harness, monkeypatch, url_name):
+    """Without GOOGLE_BASE_URL the sign-in would talk to Google."""
+    real = {
+        "AUTHORIZE_URL": "https://accounts.google.com/o/oauth2/v2/auth",
+        "TOKEN_URL": "https://oauth2.googleapis.com/token",
+    }
+    monkeypatch.setattr(f"shuffify.services.google_oidc.{url_name}", real[url_name])
+    with pytest.raises(HarnessSafetyError, match="GOOGLE_BASE_URL"):
         harness.assert_safe()
 
 

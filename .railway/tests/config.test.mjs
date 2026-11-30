@@ -122,6 +122,13 @@ test("split API requires the owner-supplied browser origin", () => {
   assert.equal(worker.variables.PUBLIC_ORIGIN, undefined);
 });
 
+test("only the API, which signs people in, gets the Google sign-in settings", () => {
+  for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]) {
+    assert.deepEqual(api.variables[name], { type: "sharedReference", name });
+    assert.equal(worker.variables[name], undefined);
+  }
+});
+
 
 test("both services declare the exact owner-supplied repository and branch without leaking authoring inputs into containers", () => {
   const expected = { type: "github", repo: sourceInputs[repoInput], branch: sourceInputs[branchInput] };
@@ -200,10 +207,12 @@ test("an injected shared-reference context is preserved", async () => {
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  shared.PUBLIC_ORIGIN = { type: "sharedReference", name: "provided_PUBLIC_ORIGIN" };
+  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"];
+  for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {
     for (const name of names) assert.equal(service.variables[name], shared[name]);
   }
-  assert.equal(injected.resources.find(resource => resource.name === "api").variables.PUBLIC_ORIGIN, shared.PUBLIC_ORIGIN);
+  const injectedApi = injected.resources.find(resource => resource.name === "api");
+  for (const name of apiOnly) assert.equal(injectedApi.variables[name], shared[name]);
 });

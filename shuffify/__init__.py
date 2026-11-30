@@ -965,11 +965,14 @@ def create_app(config_name=None):
     app.request_class = BoundedRequest
     app.config.from_object(config[config_name])
 
+    from shuffify.csrf_origin import CanonicalCsrfOrigin, is_local_http_origin
+
     # Trust one level of proxy so request.remote_addr reflects the real client IP.
     public_origin = app.config.get("PUBLIC_ORIGIN", "")
-    if public_origin:
-        from shuffify.csrf_origin import CanonicalCsrfOrigin
-
+    # A local http origin, outside production, is the site the test harness
+    # serves: the browser and the app see the same host, so there is nothing
+    # to canonicalize. Any other origin must pass CanonicalCsrfOrigin's checks.
+    if public_origin and not (config_name != "production" and is_local_http_origin(public_origin)):
         app.wsgi_app = CanonicalCsrfOrigin(
             app.wsgi_app, public_origin,
             app.config.get("WTF_CSRF_METHODS", {"POST", "PUT", "PATCH", "DELETE"}),

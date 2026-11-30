@@ -25,6 +25,9 @@ The `production` environment's shared variables hold every value that
 - `SPOTIFY_REDIRECT_URI` (`https://shuffify.app/callback`)
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
 - `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
+  (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
+  which only the API reads
 - `WORKER_CONTROL_TOKEN`
 
 The services reference these shared variables, so `railway config plan` proposes no
