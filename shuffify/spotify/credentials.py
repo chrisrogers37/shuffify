@@ -25,7 +25,7 @@ class SpotifyCredentials:
 
     Example:
         # Get them for whoever the call acts for
-        credentials = credentials_for(user)
+        credentials = credentials_for(connection)
 
         # Or create directly
         credentials = SpotifyCredentials(
@@ -75,8 +75,8 @@ class SpotifyCredentials:
 def credentials_for(owner) -> SpotifyCredentials:
     """The Spotify app credentials to act for ``owner``: the only way any code gets them.
 
-    ``owner`` is the signed-in ``User``, or None where no user row is at hand
-    (signing in, and a request before its row is loaded). Every owner gets the
+    ``owner`` is the ``SpotifyConnection`` the call acts through, or None where
+    none is at hand (signing in, and a web request). Every owner gets the
     site's app, from the Flask config of the running app.
 
     Raises:

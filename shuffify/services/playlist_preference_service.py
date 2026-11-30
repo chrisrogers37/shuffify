@@ -1,5 +1,5 @@
 """
-Service for managing per-user playlist display preferences.
+Service for managing per-workspace playlist display preferences.
 
 Handles sort ordering, hide/show toggling, pin toggling, and
 bulk order updates for the dashboard playlist grid.
@@ -33,18 +33,18 @@ class PlaylistPreferenceService:
     """Manages PlaylistPreference CRUD operations."""
 
     @staticmethod
-    def get_user_preferences(
-        user_id: int,
+    def get_workspace_preferences(
+        workspace_id: int,
     ) -> Dict[str, PlaylistPreference]:
         """
-        Get all playlist preferences for a user.
+        Get all playlist preferences for a workspace.
 
         Returns:
             Dict mapping spotify_playlist_id to
             PlaylistPreference.
         """
         prefs = PlaylistPreference.query.filter_by(
-            user_id=user_id
+            workspace_id=workspace_id
         ).all()
         return {
             p.spotify_playlist_id: p for p in prefs
@@ -52,7 +52,7 @@ class PlaylistPreferenceService:
 
     @staticmethod
     def save_order(
-        user_id: int,
+        workspace_id: int,
         ordered_playlist_ids: List[str],
     ) -> int:
         """
@@ -68,7 +68,7 @@ class PlaylistPreferenceService:
         existing = {
             p.spotify_playlist_id: p
             for p in PlaylistPreference.query.filter_by(
-                user_id=user_id
+                workspace_id=workspace_id
             ).all()
         }
 
@@ -84,7 +84,7 @@ class PlaylistPreferenceService:
                 )
             else:
                 pref = PlaylistPreference(
-                    user_id=user_id,
+                    workspace_id=workspace_id,
                     spotify_playlist_id=playlist_id,
                     sort_order=index,
                 )
@@ -93,14 +93,14 @@ class PlaylistPreferenceService:
 
         safe_commit(
             f"save playlist order ({count} items) "
-            f"for user {user_id}",
+            f"for workspace {workspace_id}",
             PlaylistPreferenceError,
         )
         return count
 
     @staticmethod
     def toggle_hidden(
-        user_id: int,
+        workspace_id: int,
         spotify_playlist_id: str,
     ) -> bool:
         """
@@ -111,7 +111,7 @@ class PlaylistPreferenceService:
             The new is_hidden value.
         """
         pref = PlaylistPreference.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=spotify_playlist_id,
         ).first()
 
@@ -120,7 +120,7 @@ class PlaylistPreferenceService:
             pref.updated_at = datetime.now(timezone.utc)
         else:
             pref = PlaylistPreference(
-                user_id=user_id,
+                workspace_id=workspace_id,
                 spotify_playlist_id=spotify_playlist_id,
                 is_hidden=True,
             )
@@ -128,14 +128,14 @@ class PlaylistPreferenceService:
 
         safe_commit(
             f"toggle hidden for playlist "
-            f"{spotify_playlist_id} (user {user_id})",
+            f"{spotify_playlist_id} (workspace {workspace_id})",
             PlaylistPreferenceError,
         )
         return pref.is_hidden
 
     @staticmethod
     def toggle_pinned(
-        user_id: int,
+        workspace_id: int,
         spotify_playlist_id: str,
     ) -> bool:
         """
@@ -146,7 +146,7 @@ class PlaylistPreferenceService:
             The new is_pinned value.
         """
         pref = PlaylistPreference.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=spotify_playlist_id,
         ).first()
 
@@ -155,7 +155,7 @@ class PlaylistPreferenceService:
             pref.updated_at = datetime.now(timezone.utc)
         else:
             pref = PlaylistPreference(
-                user_id=user_id,
+                workspace_id=workspace_id,
                 spotify_playlist_id=spotify_playlist_id,
                 is_pinned=True,
             )
@@ -163,25 +163,25 @@ class PlaylistPreferenceService:
 
         safe_commit(
             f"toggle pinned for playlist "
-            f"{spotify_playlist_id} (user {user_id})",
+            f"{spotify_playlist_id} (workspace {workspace_id})",
             PlaylistPreferenceError,
         )
         return pref.is_pinned
 
     @staticmethod
-    def reset_preferences(user_id: int) -> int:
+    def reset_preferences(workspace_id: int) -> int:
         """
-        Delete all playlist preferences for a user.
+        Delete all playlist preferences for a workspace.
 
         Returns:
             Number of records deleted.
         """
         count = PlaylistPreference.query.filter_by(
-            user_id=user_id
+            workspace_id=workspace_id
         ).delete()
         safe_commit(
             f"reset all playlist preferences "
-            f"({count} deleted) for user {user_id}",
+            f"({count} deleted) for workspace {workspace_id}",
             PlaylistPreferenceError,
         )
         return count

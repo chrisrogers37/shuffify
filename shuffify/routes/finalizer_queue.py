@@ -18,13 +18,13 @@ CAPTURES = {
 }
 
 
-def admit_finalizer(user, playlist_id, kind, parsed):
+def admit_finalizer(workspace, playlist_id, kind, parsed):
     capture, count_key = CAPTURES[kind]
     values = parsed.model_dump(exclude={"inspect_only"})
 
     def build(storage):
         try:
-            return capture(storage, user.id, playlist_id, **values), None
+            return capture(storage, workspace.id, playlist_id, **values), None
         except FinalizerCaptureRejected as error:
             result = WorkshopFinalizeResult.request_rejected(
                 values, error.message, error.http_status, count_key, error_code=error.code
@@ -32,4 +32,4 @@ def admit_finalizer(user, playlist_id, kind, parsed):
             body = dict(result.to_dict(), retryable=error.retryable)
             raise AdmissionRejected((jsonify(body), error.http_status)) from error
 
-    return enqueue_command(user, kind, {"playlist_id": playlist_id, **values}, build)
+    return enqueue_command(workspace, kind, {"playlist_id": playlist_id, **values}, build)

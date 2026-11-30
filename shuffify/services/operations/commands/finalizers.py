@@ -49,7 +49,7 @@ class RequiredCommitError(RuntimeError):
 def _binding(runtime, command):
     def capture():
         with Session(runtime.repository.engine) as storage:
-            current = recapture(storage, runtime.user.id, command)
+            current = recapture(storage, runtime.workspace.id, command)
             return {"command": current.model_dump(mode="json")}
 
     return type(command).model_validate(runtime.prepare(BINDING_KEY, capture)["command"])
@@ -57,7 +57,7 @@ def _binding(runtime, command):
 
 def _config(runtime, command):
     values = dict(
-        user_id=runtime.user.id,
+        workspace_id=runtime.workspace.id,
         target_playlist_id=command.playlist_id,
         source_playlist_id=command.source_playlist_id,
         linked_source_playlist_id=command.linked_source_playlist_id,
@@ -67,7 +67,7 @@ def _config(runtime, command):
         return FinalizeRaidsConfig(
             **values,
             pending_rows=tuple(
-                FinalizeRow(row.id, runtime.user.id, command.playlist_id, row.track_uri, row.status)
+                FinalizeRow(row.id, runtime.workspace.id, command.playlist_id, row.track_uri, row.status)
                 for row in command.pending_rows
             ),
         )
@@ -85,23 +85,23 @@ def _commit(runtime, command, storage, applied):
                 select(PendingRaidTrack.id)
                 .where(
                     PendingRaidTrack.id.in_(command.track_ids),
-                    PendingRaidTrack.user_id == runtime.user.id,
+                    PendingRaidTrack.workspace_id == runtime.workspace.id,
                     PendingRaidTrack.target_playlist_id == command.playlist_id,
                 )
                 .order_by(PendingRaidTrack.id)
                 .with_for_update()
             ).all()
-        recapture(storage, runtime.user.id, command)
+        recapture(storage, runtime.workspace.id, command)
         result, receipt = deepcopy(applied["result"]), {}
         if isinstance(command, FinalizeRaidsCommand):
             rows = applied["local_actions"]["pending_promotion"]["rows"]
             receipt["promoted_ids"] = promote_pending(
-                storage, runtime.user.id, command.playlist_id, [row for row in rows if row["status"] == "pending"]
+                storage, runtime.workspace.id, command.playlist_id, [row for row in rows if row["status"] == "pending"]
             )
             result["database_status"] = "complete"
         activity = None
         if result["status"] == "complete" and (result["affected_count"] or 0) > 0:
-            book = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+            book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
             raid = isinstance(command, FinalizeRaidsCommand)
             restore = isinstance(command, FinalizeRestoreCommand)
             activity = book.optional(
@@ -153,7 +153,7 @@ class FinalizerHandler:
                 nonlocal applied
                 # The binding remains frozen across our own pending→promoted receipt.
                 with Session(runtime.repository.engine) as storage:
-                    recapture(storage, runtime.user.id, command)
+                    recapture(storage, runtime.workspace.id, command)
                 applied = self.execute(runtime, _config(runtime, command), prepare_key=PLAN_KEY)
                 return applied
 

@@ -45,7 +45,7 @@ def _preflight(message, status_code):
 
 @api_bp.route("/shuffle/<playlist_id>", methods=["POST"])
 @require_session_and_db(on_preflight_error=_preflight)
-def shuffle(playlist_id, user=None):
+def shuffle(playlist_id, workspace=None):
     # Optional reviewed binding: absent leaves the request unbound; a malformed one never reads Spotify.
     try:
         reviewed = request_binding(request, "shuffle")
@@ -66,22 +66,22 @@ def shuffle(playlist_id, user=None):
                              params=parsed.get_algorithm_params(), reviewed=reviewed)
 
     def build(storage):
-        binding, _mapping = capture_direct_history(user, playlist_id, "shuffle", storage=storage)
+        binding, _mapping = capture_direct_history(workspace, playlist_id, "shuffle", storage=storage)
         return command, binding
 
-    return enqueue_command(user, "shuffle", command.model_dump(mode="json"), build)
+    return enqueue_command(workspace, "shuffle", command.model_dump(mode="json"), build)
 
 
 @api_bp.route("/undo/<playlist_id>", methods=["POST"])
 @require_session_and_db(on_preflight_error=_preflight)
-def undo(playlist_id, user=None):
+def undo(playlist_id, workspace=None):
     try:
         reviewed = request_binding(request, "undo")
     except ReviewBindingError:
         return _respond(invalid_binding_result("undo"))
 
     def build(storage):
-        binding, mapping = capture_direct_history(user, playlist_id, "undo", storage=storage)
+        binding, mapping = capture_direct_history(workspace, playlist_id, "undo", storage=storage)
         try:
             selection = StateService.peek_undo(mapping, playlist_id)
             LivePlaylistService.validate_order(selection.desired_uris)
@@ -89,7 +89,7 @@ def undo(playlist_id, user=None):
             raise AdmissionRejected(_history_error(error, "undo")) from error
         return UndoCommand(playlist_id=playlist_id, selection=selection.state_dict(), reviewed=reviewed), binding
 
-    return enqueue_command(user, "undo", {"playlist_id": playlist_id, "reviewed": reviewed}, build)
+    return enqueue_command(workspace, "undo", {"playlist_id": playlist_id, "reviewed": reviewed}, build)
 
 
 def _history_error(error, kind):

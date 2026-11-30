@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass
 
-from shuffify.models.db import User, db
+from shuffify.models.db import Workspace, db
 from shuffify.services.operations.repository import TERMINAL_STATES
 
 
@@ -40,9 +40,9 @@ class OperationRuntime:
         self.repository = repository
         self.lease = lease
         self.operation = repository.get(lease.operation_id)
-        self.user = db.session.get(User, self.operation.user_id)
-        if self.user is None:
-            raise ValueError("Operation user is unavailable")
+        self.workspace = db.session.get(Workspace, self.operation.workspace_id)
+        if self.workspace is None:
+            raise ValueError("Operation workspace is unavailable")
         self._api_factory = api_factory
         self._api = None
         self._journal = None
@@ -104,7 +104,7 @@ class OperationRuntime:
                 if not isinstance(binding, dict) or not isinstance(binding.get("revisions"), dict):
                     raise HistoryError("The command's saved history binding is unavailable.")
                 self._history = HistoryStore(self.repository.engine).session_for(
-                    self.user.id, binding.get("scope"), self.operation.targets or [],
+                    self.workspace.id, binding.get("scope"), self.operation.targets or [],
                     legacy=binding.get("imports"), expected_revisions=binding["revisions"],
                 )
                 working = self.get_journal().get("runtime", {}).get("history_working")
@@ -121,7 +121,7 @@ class OperationRuntime:
         if mapping is None or playlist_id not in mapping.revisions:
             raise HistoryError("The command's saved history revision is unavailable.")
         HistoryStore(self.repository.engine).assert_revision(
-            self.user.id, mapping.scope, playlist_id, mapping.revisions[playlist_id],
+            self.workspace.id, mapping.scope, playlist_id, mapping.revisions[playlist_id],
         )
 
     def history_working(self, document):
@@ -168,9 +168,9 @@ class OperationRuntime:
             if self._api_factory is None:
                 from shuffify.services.executors.base_executor import JobExecutorService
 
-                self._api = JobExecutorService._get_spotify_api(self.user)
+                self._api = JobExecutorService._get_spotify_api(self.workspace)
             else:
-                self._api = self._api_factory(self.user)
+                self._api = self._api_factory(self.workspace)
         return self._api
 
     def get_journal(self):
@@ -342,8 +342,9 @@ class OperationRuntime:
         from shuffify.services.workshop_commit_service import IncompletePlaylistRead
 
         reader = PlaylistService(self.api)
-        first = reader.validate_user_can_edit(playlist_id, self.user.spotify_id, skip_cache=True)
-        second = reader.validate_user_can_edit(playlist_id, self.user.spotify_id, skip_cache=True)
+        account = self.workspace.spotify_connection.spotify_id
+        first = reader.validate_user_can_edit(playlist_id, account, skip_cache=True)
+        second = reader.validate_user_can_edit(playlist_id, account, skip_cache=True)
         fields = ("name", "public", "description")
         if any(first.get(name) != second.get(name) for name in fields):
             raise IncompletePlaylistRead("Playlist metadata changed during reconciliation")
@@ -355,7 +356,7 @@ class OperationRuntime:
         from shuffify.services.workshop_commit_service import IncompletePlaylistRead
 
         metadata = PlaylistService(self.api).validate_user_can_edit(
-            playlist_id, self.user.spotify_id, skip_cache=True,
+            playlist_id, self.workspace.spotify_connection.spotify_id, skip_cache=True,
         )
         snapshot = metadata.get("snapshot_id")
         if not isinstance(snapshot, str) or not snapshot:
@@ -374,9 +375,10 @@ class OperationRuntime:
         from shuffify.spotify.exceptions import SpotifyReadTransientError
 
         reader = WorkshopCommitService(self.api)
+        account = self.workspace.spotify_connection.spotify_id
         try:
-            first = reader.read_complete(playlist_id, self.user.spotify_id)
-            second = reader.read_complete(playlist_id, self.user.spotify_id)
+            first = reader.read_complete(playlist_id, account)
+            second = reader.read_complete(playlist_id, account)
         except PlaylistChangedDuringRead as error:
             raise SpotifyReadTransientError("The playlist changed while it was being read") from error
         if first.track_uris != second.track_uris or first.snapshot_id != second.snapshot_id:

@@ -78,7 +78,7 @@ class VisibilityCommand(ReviewedCommand):
 class SnapshotPayload(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: Annotated[int, Field(gt=0)]
-    user_id: Annotated[int, Field(gt=0)]
+    workspace_id: Annotated[int, Field(gt=0)]
     playlist_id: PlaylistID
     playlist_name: str | None = None
     track_uris: Annotated[list[TrackURI], Field(min_length=1)]

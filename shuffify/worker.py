@@ -113,11 +113,14 @@ class OperationWorker:
                 return False, False
             try:
                 row = self.repository.get(lease.operation_id)
-                # One run at a time per user. The refresh token needs no lock here: every refresh
-                # locks the users row in its own short transaction, so a web refresh never waits
-                # for a run.
-                locks = sorted({*lease.targets, f"credential:{row.user_id}"})
-                acquired = stack.enter_context(self.repository.target_locks(locks))
+                # One run at a time per Spotify connection. The refresh token needs no lock here:
+                # every refresh locks the connection row in its own short transaction, so a web
+                # refresh never waits for a run.
+                locks = set(lease.targets)
+                connection_id = self.repository.connection_id(row.workspace_id)
+                if connection_id is not None:
+                    locks.add(f"credential:{connection_id}")
+                acquired = stack.enter_context(self.repository.target_locks(sorted(locks)))
                 conflict = self.repository.begin_execution(lease, row) if acquired else "busy"
             except LeaseLost:
                 return False, True

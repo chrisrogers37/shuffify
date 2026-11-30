@@ -68,7 +68,7 @@ def build_result(runtime, command, state, *, error_code=None, message=None, http
     accepted = {item["name"]: item for item in boundaries.get("accepted", [])}
     current = boundaries.get("current")
     kind, target = command.definition.job_type, command.playlist_id
-    operation = LiveOperation(kind, None, runtime.user)
+    operation = LiveOperation(kind, None, runtime.workspace)
     operation.locked_target = target
     operation.error_code = error_code
     operation.book("execution_record", "complete", affected_count=0)

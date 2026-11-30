@@ -8,13 +8,13 @@ from shuffify.schemas.workshop_finalize_requests import PlaylistID
 from shuffify.spotify.exceptions import SpotifyForbiddenError, SpotifyNotFoundError
 
 
-def playlist_editor_request_error(playlist_id, user):
-    """Bind the provider path and the database user to this signed-in request."""
+def playlist_editor_request_error(playlist_id, workspace):
+    """Bind the provider path and the database workspace to this signed-in request."""
     try:
         TypeAdapter(PlaylistID).validate_python(playlist_id)
     except ValidationError:
         return json_error("Invalid playlist ID.", 400)
-    if user.spotify_id != (session.get("user_data") or {}).get("id"):
+    if workspace.spotify_connection.spotify_id != (session.get("user_data") or {}).get("id"):
         return json_error("Please log in again.", 401)
 
 

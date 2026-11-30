@@ -18,7 +18,7 @@ from flask import (
 from shuffify.enums import ActivityType
 from shuffify.routes import (
     auth_bp,
-    get_db_user,
+    get_db_workspace,
     log_activity,
     site_bp,
 )
@@ -156,45 +156,39 @@ def callback():
         session["spotify_token"] = session_token(TokenInfo.from_dict(token_data))
         session["user_data"] = user_data
 
-        # Upsert user record in database (non-blocking)
+        # Save the person, their workspace and its Spotify connection, with
+        # the refresh token: its only home, which the web's and the worker's
+        # refreshes both use (non-blocking).
         is_new_user = False
-        db_user = None
+        workspace = None
         try:
-            result = UserService.upsert_from_spotify(user_data)
+            result = UserService.sign_in_from_spotify(
+                user_data, token_data.get("refresh_token")
+            )
             is_new_user = result.is_new
-            db_user = result.user
+            workspace = result.workspace
             previous = result.previous_login_at
             session["previous_login_at"] = previous.isoformat() if previous else None
+            if token_data.get("refresh_token"):
+                logger.debug(
+                    "Stored encrypted refresh token for user %s", workspace.user_id
+                )
         except Exception as e:
             # Database failure should NOT block login
             logger.warning(
-                f"Failed to upsert user to database: {e}. "
-                f"Login continues without persistence."
+                f"Failed to save the sign-in to the database: {e}. "
+                f"Login continues without persistence, and the session "
+                f"signs out when its access token expires."
             )
 
         session["is_new_user"] = is_new_user
 
-        # The users row is the refresh token's only home: the web's and the
-        # worker's refreshes both use it.
-        if db_user and token_data.get("refresh_token"):
-            try:
-                UserService.store_refresh_token(
-                    db_user,
-                    token_data["refresh_token"],
-                )
-                logger.debug("Stored encrypted refresh token for user %s", db_user.id)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to store refresh token: {e}. "
-                    f"The session signs out when its access token expires."
-                )
-
         # Record login event (non-blocking)
-        if db_user:
+        if workspace:
             try:
                 flask_session_id = getattr(session, "sid", None)
                 LoginHistoryService.record_login(
-                    user_id=db_user.id,
+                    user_id=workspace.user_id,
                     request=request,
                     session_id=flask_session_id,
                     login_type="oauth_initial",
@@ -209,16 +203,16 @@ def callback():
         session.modified = True
 
         # Log login activity (non-blocking)
-        if db_user:
+        if workspace:
             log_activity(
-                user_id=db_user.id,
+                workspace_id=workspace.id,
                 activity_type=ActivityType.LOGIN,
                 description=("Logged in via Spotify OAuth"),
             )
 
         logger.info(
             "User %s authenticated successfully",
-            db_user.id if db_user else "without a stored record",
+            workspace.user_id if workspace else "without a stored record",
         )
         return redirect("/")
 
@@ -252,15 +246,15 @@ def logout():
 
     # Record logout event and activity before clearing session
     try:
-        db_user = get_db_user()
-        if db_user:
+        workspace = get_db_workspace()
+        if workspace:
             flask_session_id = getattr(session, "sid", None)
             LoginHistoryService.record_logout(
-                user_id=db_user.id,
+                user_id=workspace.user_id,
                 session_id=flask_session_id,
             )
             log_activity(
-                user_id=db_user.id,
+                workspace_id=workspace.id,
                 activity_type=ActivityType.LOGOUT,
                 description="Logged out",
             )

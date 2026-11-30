@@ -1,7 +1,7 @@
-"""Refresh a person's Spotify access token from the refresh token stored in their users row.
+"""Refresh a workspace's Spotify access token from the refresh token stored on its Spotify connection.
 
-The users row is the refresh token's only home: the session keeps none, and the
-web and the worker both refresh through ``CredentialRefresher``. Spotify may
+The connection row is the refresh token's only home: the session keeps none,
+and the web and the worker both refresh through ``CredentialRefresher``. Spotify may
 answer a refresh with a new refresh token and stop accepting the one it
 replaced, so a refresh reads the stored token, refreshes and stores the new
 one as one serialised step: a short transaction of its own that locks the row
@@ -18,7 +18,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import User, db
+from shuffify.models.db import SpotifyConnection, db
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.exceptions import (
@@ -58,7 +58,7 @@ class _KeptToken:
         return "<_KeptToken>"
 
 
-# Rotated refresh tokens this process has not stored, by users row id. Each is
+# Rotated refresh tokens this process has not stored, by connection row id. Each is
 # kept from the moment Spotify issues it, under the row lock, so the row's next
 # refresh in this process uses it, one already waiting for the lock included,
 # while the stored token is still the one it replaced. It is dropped once a
@@ -67,32 +67,32 @@ _kept: dict = {}
 _kept_lock = threading.Lock()
 
 
-def _kept_for(user_id: int, stored: str) -> Optional[str]:
+def _kept_for(connection_id: int, stored: str) -> Optional[str]:
     """The kept token for this row while it still replaces ``stored``; a stale one is dropped."""
     with _kept_lock:
-        kept = _kept.get(user_id)
+        kept = _kept.get(connection_id)
         if kept is not None and kept.replaces != stored:
-            del _kept[user_id]
+            del _kept[connection_id]
             kept = None
         return kept.token if kept is not None else None
 
 
-def _keep(user_id: int, kept: _KeptToken) -> None:
+def _keep(connection_id: int, kept: _KeptToken) -> None:
     with _kept_lock:
-        _kept[user_id] = kept
+        _kept[connection_id] = kept
 
 
-def _holds(user_id: int, kept: _KeptToken) -> bool:
+def _holds(connection_id: int, kept: _KeptToken) -> bool:
     """Whether ``kept`` is still the row's kept token, not used since by a later refresh that kept its own."""
     with _kept_lock:
-        return _kept.get(user_id) is kept
+        return _kept.get(connection_id) is kept
 
 
-def _forget(user_id: int, kept: _KeptToken) -> None:
+def _forget(connection_id: int, kept: _KeptToken) -> None:
     """Drop ``kept`` while it is the row's kept token; one a later refresh kept in its place stays."""
     with _kept_lock:
-        if _kept.get(user_id) is kept:
-            del _kept[user_id]
+        if _kept.get(connection_id) is kept:
+            del _kept[connection_id]
 
 
 def _bound_lock_wait(storage: Session) -> None:
@@ -109,46 +109,51 @@ def _bound_lock_wait(storage: Session) -> None:
         )
 
 
-def _locked_stored_token(storage: Session, user_id: int) -> Optional[str]:
-    """Lock the users row and read its stored refresh token.
+def _locked_stored_token(storage: Session, connection_id: int) -> Optional[str]:
+    """Lock the connection row and read its stored refresh token.
 
-    FOR NO KEY UPDATE, the lock ``lock_user_inventory`` takes
-    (services/base.py), so inserts into the tables that reference the user
-    don't wait for the refresh.
+    FOR NO KEY UPDATE: two refreshes of one connection take turns, and a
+    write that only references the row doesn't wait for a refresh.
     """
     return storage.execute(
-        select(User.encrypted_refresh_token).where(User.id == user_id).with_for_update(key_share=True)
+        select(SpotifyConnection.encrypted_refresh_token)
+        .where(SpotifyConnection.id == connection_id)
+        .with_for_update(key_share=True)
     ).scalar_one_or_none()
 
 
-def _store(storage: Session, user_id: int, refresh_token: str) -> None:
+def _store(storage: Session, connection_id: int, refresh_token: str) -> None:
     storage.execute(
-        update(User).where(User.id == user_id).values(
+        update(SpotifyConnection).where(SpotifyConnection.id == connection_id).values(
             encrypted_refresh_token=TokenService.encrypt_token(refresh_token)
         )
     )
 
 
-def _decrypt(stored: str, user_id: int) -> str:
+def _decrypt(stored: str, connection_id: int) -> str:
     try:
         return TokenService.decrypt_token(stored)
     except TokenEncryptionError as error:
-        raise SpotifyTokenError(f"The stored refresh token for user {user_id} cannot be decrypted") from error
+        raise SpotifyTokenError(
+            f"The stored refresh token for connection {connection_id} cannot be decrypted"
+        ) from error
 
 
-def refresh_unavailable(error: SQLAlchemyError, user_id: Optional[int]) -> SpotifyRefreshUnavailable:
+def refresh_unavailable(error: SQLAlchemyError, connection_id: Optional[int]) -> SpotifyRefreshUnavailable:
     """The transient refusal for a database error on the way to the stored refresh token.
 
     Its log line carries the error type and the row id only.
     """
-    logger.warning("Token refresh for user %s could not use the database (%s)", user_id, type(error).__name__)
+    logger.warning(
+        "Token refresh for connection %s could not use the database (%s)", connection_id, type(error).__name__
+    )
     return SpotifyRefreshUnavailable(
         "The stored refresh token could not be read just now.", retry_after=LOCK_TIMEOUT_SECONDS,
     )
 
 
 class CredentialRefresher:
-    """Refresh a person's access token from the refresh token stored in their users row.
+    """Refresh a workspace's access token from the refresh token stored on its Spotify connection.
 
     ``SpotifyAPI`` takes it in place of the bare ``SpotifyAuthManager``. It
     calls only ``refresh_token`` and ``ensure_valid_token``, and the refresh
@@ -156,12 +161,12 @@ class CredentialRefresher:
     refresh token, so no client holds one.
 
     Each refresh is one transaction: the lock timeout set for it alone, the
-    users row locked, the stored token read and refreshed with Spotify, a
+    connection row locked, the stored token read and refreshed with Spotify, a
     rotated token stored, then commit, which releases the lock. Any database
     error in it raises ``SpotifyRefreshUnavailable``, which is transient.
 
-    ``user_id`` is the users row, or a callable that finds it when a refresh
-    first needs it and returns None when the person has none.
+    ``connection_id`` is the connection row, or a callable that finds it when a
+    refresh first needs it and returns None when the workspace has none.
     ``on_typed_failure`` is called with a ``SpotifyAppRejected`` or
     ``SpotifyGrantRevoked`` once the refresh's transaction has ended.
     """
@@ -169,12 +174,12 @@ class CredentialRefresher:
     def __init__(
         self,
         auth_manager: SpotifyAuthManager,
-        user_id: Union[Optional[int], Callable[[], Optional[int]]],
+        connection_id: Union[Optional[int], Callable[[], Optional[int]]],
         *,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
     ):
         self._auth_manager = auth_manager
-        self._user_id = user_id
+        self._connection_id = connection_id
         self._on_typed_failure = on_typed_failure
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -204,27 +209,27 @@ class CredentialRefresher:
             raise
 
     def _row(self) -> int:
-        user_id = self._user_id
-        if callable(user_id):
+        connection_id = self._connection_id
+        if callable(connection_id):
             try:
-                user_id = user_id()
+                connection_id = connection_id()
             except SQLAlchemyError as error:
                 raise refresh_unavailable(error, None) from error
-        if user_id is None:
+        if connection_id is None:
             raise SpotifyTokenError("There is no stored refresh token to refresh with")
-        return user_id
+        return connection_id
 
     def _refresh(self) -> TokenInfo:
-        user_id = self._row()
+        connection_id = self._row()
         rotated = None
         try:
             with Session(db.engine) as storage, storage.begin():
                 _bound_lock_wait(storage)
-                stored = _locked_stored_token(storage, user_id)
+                stored = _locked_stored_token(storage, connection_id)
                 if not stored:
-                    raise SpotifyTokenError(f"User {user_id} has no stored refresh token")
-                kept = _kept_for(user_id, stored)
-                presented = kept if kept is not None else _decrypt(stored, user_id)
+                    raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
+                kept = _kept_for(connection_id, stored)
+                presented = kept if kept is not None else _decrypt(stored, connection_id)
                 fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
                 # Store what Spotify answered with whenever the stored token is
                 # behind it: after a rotation, or while a kept token stands in.
@@ -232,44 +237,45 @@ class CredentialRefresher:
                     rotated = _KeptToken(fresh.refresh_token, stored)
                     # Kept while the row is locked, before the commit can fail: a
                     # refresh waiting for the lock takes it as soon as this one ends.
-                    _keep(user_id, rotated)
-                    _store(storage, user_id, fresh.refresh_token)
+                    _keep(connection_id, rotated)
+                    _store(storage, connection_id, fresh.refresh_token)
         except SQLAlchemyError as error:
             # rotated is set only once Spotify has answered, so fresh is bound whenever the refresh goes on.
             if rotated is None:
-                raise refresh_unavailable(error, user_id) from error
-            self._store_again(user_id, rotated, error)
+                raise refresh_unavailable(error, connection_id) from error
+            self._store_again(connection_id, rotated, error)
         else:
             if rotated is not None:
-                _forget(user_id, rotated)
+                _forget(connection_id, rotated)
         return replace(fresh, refresh_token=None)
 
     @staticmethod
-    def _store_again(user_id: int, rotated: _KeptToken, error: SQLAlchemyError) -> None:
+    def _store_again(connection_id: int, rotated: _KeptToken, error: SQLAlchemyError) -> None:
         """Spotify has rotated the token and storing it failed: try once more.
 
         The token stays kept in this process until a store succeeds or a newer
         token takes its place.
         """
         logger.warning(
-            "Storing the rotated refresh token for user %s failed (%s); trying once more",
-            user_id, type(error).__name__,
+            "Storing the rotated refresh token for connection %s failed (%s); trying once more",
+            connection_id, type(error).__name__,
         )
         try:
             with Session(db.engine) as storage, storage.begin():
                 _bound_lock_wait(storage)
-                if _locked_stored_token(storage, user_id) != rotated.replaces or not _holds(user_id, rotated):
+                if (_locked_stored_token(storage, connection_id) != rotated.replaces
+                        or not _holds(connection_id, rotated)):
                     # A newer token was stored since, or a later refresh here used this one and kept its own.
-                    _forget(user_id, rotated)
+                    _forget(connection_id, rotated)
                     return
-                _store(storage, user_id, rotated.token)
+                _store(storage, connection_id, rotated.token)
         except SQLAlchemyError as again:
             logger.warning(
-                "Storing the rotated refresh token for user %s failed again (%s); keeping it in this process",
-                user_id, type(again).__name__,
+                "Storing the rotated refresh token for connection %s failed again (%s); keeping it in this process",
+                connection_id, type(again).__name__,
             )
         else:
-            _forget(user_id, rotated)
+            _forget(connection_id, rotated)
 
     def _report(self, failure: Exception) -> None:
         """Hand a typed failure to the hook, which can't change it."""

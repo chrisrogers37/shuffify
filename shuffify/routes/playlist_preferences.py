@@ -1,7 +1,7 @@
 """
 Playlist preference routes.
 
-Manages per-user playlist display ordering, visibility,
+Manages per-workspace playlist display ordering, visibility,
 and pinning.
 """
 
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
     methods=["POST"],
 )
 @require_auth_and_db
-def save_playlist_order(api=None, user=None):
+def save_playlist_order(api=None, workspace=None):
     """Save reordered playlist IDs."""
     req, err = validate_json(SaveOrderRequest)
     if err:
@@ -38,7 +38,7 @@ def save_playlist_order(api=None, user=None):
 
     try:
         count = PlaylistPreferenceService.save_order(
-            user.id, req.playlist_ids
+            workspace.id, req.playlist_ids
         )
         return json_success(
             f"Saved order for {count} playlists",
@@ -58,13 +58,13 @@ def save_playlist_order(api=None, user=None):
 )
 @require_auth_and_db
 def toggle_playlist_hidden(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Toggle hidden state for a playlist."""
     try:
         is_hidden = (
             PlaylistPreferenceService.toggle_hidden(
-                user.id, playlist_id
+                workspace.id, playlist_id
             )
         )
         action = "hidden" if is_hidden else "shown"
@@ -88,13 +88,13 @@ def toggle_playlist_hidden(
 )
 @require_auth_and_db
 def toggle_playlist_pinned(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Toggle pinned state for a playlist."""
     try:
         is_pinned = (
             PlaylistPreferenceService.toggle_pinned(
-                user.id, playlist_id
+                workspace.id, playlist_id
             )
         )
         action = (
@@ -122,13 +122,13 @@ def toggle_playlist_pinned(
 )
 @require_auth_and_db
 def reset_playlist_preferences(
-    api=None, user=None
+    api=None, workspace=None
 ):
     """Reset all playlist preferences."""
     try:
         count = (
             PlaylistPreferenceService.reset_preferences(
-                user.id
+                workspace.id
             )
         )
         return json_success(

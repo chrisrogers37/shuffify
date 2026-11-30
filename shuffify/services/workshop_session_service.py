@@ -11,14 +11,14 @@ from typing import List, Optional
 from shuffify.models.db import WorkshopSession, db
 from shuffify.services.base import (
     get_owned_entity,
-    get_user_or_raise,
+    get_workspace_or_raise,
     safe_commit,
 )
 from shuffify.services.storage_limits import StorageLimitReached, check_storage_growth, lock_storage_inventory
 
 logger = logging.getLogger(__name__)
 
-# Maximum number of saved sessions per user per playlist
+# Maximum number of saved sessions per workspace per playlist
 MAX_SESSIONS_PER_PLAYLIST = 10
 
 
@@ -35,7 +35,7 @@ class WorkshopSessionNotFoundError(WorkshopSessionError):
 
 
 class WorkshopSessionLimitError(WorkshopSessionError):
-    """Raised when user has too many saved sessions for a playlist."""
+    """Raised when workspace has too many saved sessions for a playlist."""
 
     pass
 
@@ -45,16 +45,16 @@ class WorkshopSessionService:
 
     @staticmethod
     def save_session(
-        spotify_id: str,
+        workspace_id: int,
         playlist_id: str,
         session_name: str,
         track_uris: List[str],
     ) -> WorkshopSession:
         """
-        Save a workshop session for a user.
+        Save a workshop session for a workspace.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
             playlist_id: The Spotify playlist ID.
             session_name: A user-provided name for this saved session.
             track_uris: Ordered list of track URIs.
@@ -63,8 +63,8 @@ class WorkshopSessionService:
             The created WorkshopSession instance.
 
         Raises:
-            WorkshopSessionError: If the user does not exist.
-            WorkshopSessionLimitError: If the user already has the max
+            WorkshopSessionError: If the workspace does not exist.
+            WorkshopSessionLimitError: If the workspace already has the max
                 number of sessions for this playlist.
         """
         if not session_name or not session_name.strip():
@@ -74,14 +74,14 @@ class WorkshopSessionService:
 
         session_name = session_name.strip()
 
-        user = get_user_or_raise(
-            spotify_id, WorkshopSessionError
+        workspace = get_workspace_or_raise(
+            workspace_id, WorkshopSessionError
         )
 
-        lock_storage_inventory(db.session, user.id)
+        lock_storage_inventory(db.session, workspace.id)
         # Check session limit per playlist
         existing_count = WorkshopSession.query.filter_by(
-            user_id=user.id, playlist_id=playlist_id
+            workspace_id=workspace.id, playlist_id=playlist_id
         ).count()
 
         if existing_count >= MAX_SESSIONS_PER_PLAYLIST:
@@ -93,13 +93,13 @@ class WorkshopSessionService:
             )
 
         try:
-            check_storage_growth(db.session, WorkshopSession, user.id, [playlist_id], row_growth=1)
+            check_storage_growth(db.session, WorkshopSession, workspace.id, [playlist_id], row_growth=1)
         except StorageLimitReached:
             db.session.rollback()
             raise
 
         ws = WorkshopSession(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id=playlist_id,
             session_name=session_name,
         )
@@ -108,7 +108,7 @@ class WorkshopSessionService:
         db.session.add(ws)
         safe_commit(
             f"save workshop session '{session_name}' for "
-            f"user {user.id}, playlist {playlist_id} "
+            f"workspace {workspace.id}, playlist {playlist_id} "
             f"({len(track_uris)} tracks)",
             WorkshopSessionError,
         )
@@ -116,25 +116,25 @@ class WorkshopSessionService:
 
     @staticmethod
     def list_sessions(
-        spotify_id: str, playlist_id: str
+        workspace_id: int, playlist_id: str
     ) -> List[WorkshopSession]:
         """
-        List all saved workshop sessions for a user and playlist.
+        List all saved workshop sessions for a workspace and playlist.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
             playlist_id: The Spotify playlist ID.
 
         Returns:
             List of WorkshopSession instances, most recent first.
         """
-        user = get_user_or_raise(spotify_id)
-        if not user:
+        workspace = get_workspace_or_raise(workspace_id)
+        if not workspace:
             return []
 
         return (
             WorkshopSession.query.filter_by(
-                user_id=user.id, playlist_id=playlist_id
+                workspace_id=workspace.id, playlist_id=playlist_id
             )
             .order_by(WorkshopSession.updated_at.desc())
             .all()
@@ -142,14 +142,14 @@ class WorkshopSessionService:
 
     @staticmethod
     def get_session(
-        session_id: int, spotify_id: str
+        session_id: int, workspace_id: int
     ) -> WorkshopSession:
         """
         Get a specific workshop session by ID.
 
         Args:
             session_id: The workshop session database ID.
-            spotify_id: The Spotify user ID (for ownership check).
+            workspace_id: The workspace's internal database ID (for ownership check).
 
         Returns:
             WorkshopSession instance.
@@ -157,20 +157,20 @@ class WorkshopSessionService:
         Raises:
             WorkshopSessionNotFoundError: If not found or not owned.
         """
-        user = get_user_or_raise(
-            spotify_id, WorkshopSessionNotFoundError
+        workspace = get_workspace_or_raise(
+            workspace_id, WorkshopSessionNotFoundError
         )
         return get_owned_entity(
             WorkshopSession,
             session_id,
-            user.id,
+            workspace.id,
             WorkshopSessionNotFoundError,
         )
 
     @staticmethod
     def update_session(
         session_id: int,
-        spotify_id: str,
+        workspace_id: int,
         track_uris: List[str],
         session_name: Optional[str] = None,
     ) -> WorkshopSession:
@@ -179,7 +179,7 @@ class WorkshopSessionService:
 
         Args:
             session_id: The workshop session database ID.
-            spotify_id: The Spotify user ID (for ownership check).
+            workspace_id: The workspace's internal database ID (for ownership check).
             track_uris: The new ordered list of track URIs.
             session_name: Optional new name for the session.
 
@@ -191,7 +191,7 @@ class WorkshopSessionService:
             WorkshopSessionError: If the update fails.
         """
         ws = WorkshopSessionService.get_session(
-            session_id, spotify_id
+            session_id, workspace_id
         )
 
         ws.track_uris = track_uris
@@ -206,14 +206,14 @@ class WorkshopSessionService:
 
     @staticmethod
     def delete_session(
-        session_id: int, spotify_id: str
+        session_id: int, workspace_id: int
     ) -> bool:
         """
         Delete a saved workshop session.
 
         Args:
             session_id: The workshop session database ID.
-            spotify_id: The Spotify user ID (for ownership check).
+            workspace_id: The workspace's internal database ID (for ownership check).
 
         Returns:
             True if deleted successfully.
@@ -223,10 +223,10 @@ class WorkshopSessionService:
             WorkshopSessionError: If the deletion fails.
         """
         ws = WorkshopSessionService.get_session(
-            session_id, spotify_id
+            session_id, workspace_id
         )
 
-        lock_storage_inventory(db.session, ws.user_id)
+        lock_storage_inventory(db.session, ws.workspace_id)
         db.session.delete(ws)
         safe_commit(
             f"delete workshop session {session_id}",

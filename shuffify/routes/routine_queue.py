@@ -24,24 +24,24 @@ def _capture(build, on_rejection):
         raise AdmissionRejected(on_rejection(message, 400)) from error
 
 
-def admit_schedule(user, schedule_id, *, reviewed, on_rejection):
+def admit_schedule(workspace, schedule_id, *, reviewed, on_rejection):
     """Replay an accepted key before reading this routine's current definition."""
     def build(storage):
-        return _capture(lambda: capture_schedule(storage, user.id, schedule_id, reviewed=reviewed), on_rejection)
+        return _capture(lambda: capture_schedule(storage, workspace.id, schedule_id, reviewed=reviewed), on_rejection)
 
-    return enqueue_command(user, "schedule_run", {"schedule_id": schedule_id, "reviewed": reviewed}, build,
+    return enqueue_command(workspace, "schedule_run", {"schedule_id": schedule_id, "reviewed": reviewed}, build,
                            schedule_id=schedule_id)
 
 
-def admit_direct(user, playlist_id, kind, *, source_playlist_ids=None, reviewed=None, on_rejection):
+def admit_direct(workspace, playlist_id, kind, *, source_playlist_ids=None, reviewed=None, on_rejection):
     """Reserve the captured collection/archive without authenticating Spotify."""
     operation_kind = DIRECT_MODELS[kind].kind
 
     def build(storage):
         return _capture(
-            lambda: capture_direct(storage, user.id, playlist_id, kind,
+            lambda: capture_direct(storage, workspace.id, playlist_id, kind,
                                    source_playlist_ids=source_playlist_ids, reviewed=reviewed), on_rejection,
         )
 
     intent = {"playlist_id": playlist_id, "source_playlist_ids": source_playlist_ids, "reviewed": reviewed}
-    return enqueue_command(user, operation_kind, intent, build)
+    return enqueue_command(workspace, operation_kind, intent, build)

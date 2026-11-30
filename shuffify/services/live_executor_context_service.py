@@ -85,10 +85,10 @@ def _resources(steps, ids, names):
     ]
 
 
-def _rows(steps, user_id, target_id, link_message):
+def _rows(steps, workspace_id, target_id, link_message):
     """The fresh rows ``steps`` read; a Drip step needs a linked collection."""
     try:
-        rows = read_inputs(steps, user_id, target_id)
+        rows = read_inputs(steps, workspace_id, target_id)
     except SQLAlchemyError:
         logger.warning("Executor review settings could not be read", exc_info=True)
         db.session.rollback()
@@ -108,9 +108,10 @@ def _configured(build):
         raise DirectFailure(409, "invalid_configuration", _INVALID) from None
 
 
-def _require_authorization(user):
+def _require_authorization(workspace):
     # Executors authorize with the stored refresh token, never the session token.
-    if not user.encrypted_refresh_token:
+    connection = workspace.spotify_connection
+    if connection is None or not connection.encrypted_refresh_token:
         raise DirectFailure(
             409, "authorization_unavailable",
             "Sign in again so Raccoon can run this for you. Nothing was changed.",
@@ -128,17 +129,17 @@ class LiveExecutorContextService:
     def __init__(self, api):
         self.playlists = PlaylistService(api)
 
-    def direct(self, kind, target_id, user, extras):
+    def direct(self, kind, target_id, workspace, extras):
         """(payload, status) reviewing a Collect, Drip or Raid + Drip of ``target_id``."""
         try:
-            return {"success": True, "context": self._direct(kind, target_id, user, extras)}, 200
+            return {"success": True, "context": self._direct(kind, target_id, workspace, extras)}, 200
         except DirectFailure as failure:
             return failure_rejected(kind, failure)
 
-    def schedule(self, schedule_id, user):
+    def schedule(self, schedule_id, workspace):
         """(payload, status) reviewing one run of an owned saved routine, now."""
         try:
-            schedule = SchedulerService.get_schedule(schedule_id, user.id)
+            schedule = SchedulerService.get_schedule(schedule_id, workspace.id)
         except ScheduleNotFoundError:
             return context_rejected("schedule_not_found", 404, "Schedule not found.", kind="schedule")
         except Exception:
@@ -150,21 +151,21 @@ class LiveExecutorContextService:
                 retryable=True, kind="schedule",
             )
         try:
-            return {"success": True, "context": self._schedule(schedule, user)}, 200
+            return {"success": True, "context": self._schedule(schedule, workspace)}, 200
         except DirectFailure as failure:
             return failure_rejected("schedule", failure)
 
-    def _direct(self, kind, target_id, user, extras):
+    def _direct(self, kind, target_id, workspace, extras):
         steps = DIRECT_STEPS[kind]
-        _require_authorization(user)
-        rows = _rows(steps, user.id, target_id, "Link a collection playlist before adding collected tracks.")
+        _require_authorization(workspace)
+        rows = _rows(steps, workspace.id, target_id, "Link a collection playlist before adding collected tracks.")
         link, sources = rows.get("link"), rows.get("sources", [])
         if "raid" in steps and not sources and not extras:
             raise DirectFailure(400, "no_sources", "Watch a discovery source before collecting. Nothing was changed.")
         parts = _configured(lambda: direct_parts(kind, rows, extras))
         # Saved values that no longer fingerprint are a configuration problem, found before any Spotify read.
         scope = _configured(lambda: direct_scope(kind, target_id, parts))
-        ids, names = self._playlists(user, target_id, rows)
+        ids, names = self._playlists(workspace, target_id, rows)
         collection = {"id": ids["collection"], "name": names["collection"]} if link else None
         current, action = {}, {}
         if "raid" in steps:
@@ -183,19 +184,19 @@ class LiveExecutorContextService:
             scope=scope, current=current, action=action,
         )
 
-    def _schedule(self, schedule, user):
-        _require_authorization(user)
+    def _schedule(self, schedule, workspace):
+        _require_authorization(workspace)
         steps = JOB_STEPS.get(schedule.job_type)
         if steps is None:
             raise DirectFailure(409, "invalid_configuration", _INVALID)
         target_id = schedule.target_playlist_id
-        rows = _rows(steps, user.id, target_id, "Link a collection playlist before running this routine.")
+        rows = _rows(steps, workspace.id, target_id, "Link a collection playlist before running this routine.")
         if "rotate" in steps and rows.get("pair") is None:
             raise DirectFailure(409, "invalid_configuration", "Pair an archive playlist before running this rotation.")
         # The step parts own every saved-settings check (algorithm, parameters, rotation).
         parts = _configured(lambda: routine_parts(schedule, steps, rows))
         scope = _configured(lambda: schedule_scope(schedule.id, schedule.job_type, target_id, parts))
-        ids, names = self._playlists(user, target_id, rows)
+        ids, names = self._playlists(workspace, target_id, rows)
         job_type = str(schedule.job_type)
         algorithm = schedule.algorithm_name if "shuffle" in steps else None
         rotate = parts.get("rotate")
@@ -219,7 +220,7 @@ class LiveExecutorContextService:
             scope=scope, current=current, action=action,
         )
 
-    def _playlists(self, user, target_id, rows):
+    def _playlists(self, workspace, target_id, rows):
         """(ids, fresh names) of the playlists the rows name; neither collection nor archive may be the target."""
         link, pair = rows.get("link"), rows.get("pair")
         ids = {
@@ -232,9 +233,9 @@ class LiveExecutorContextService:
                 409, "invalid_configuration",
                 "A linked collection or paired archive must be a different playlist. Nothing was changed.",
             )
-        return ids, self._names(user, ids)
+        return ids, self._names(workspace, ids)
 
-    def _names(self, user, ids):
+    def _names(self, workspace, ids):
         """Fresh authorized names; an unreadable or non-editable playlist blocks the review."""
         names, seen = {}, {}
         for role in ("target", "collection", "archive"):
@@ -242,14 +243,16 @@ class LiveExecutorContextService:
             if not playlist_id:
                 continue
             if playlist_id not in seen:
-                seen[playlist_id] = self._name(playlist_id, user, role)
+                seen[playlist_id] = self._name(playlist_id, workspace, role)
             names[role] = seen[playlist_id]
         names["inbox"] = names["target"]
         return names
 
-    def _name(self, playlist_id, user, role):
+    def _name(self, playlist_id, workspace, role):
         try:
-            metadata = self.playlists.validate_user_can_edit(playlist_id, user.spotify_id, skip_cache=True)
+            metadata = self.playlists.validate_user_can_edit(
+                playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
+            )
         except Exception as error:
             noun = _ROLE_NAMES[role]
             failure = read_failure(error, noun)

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import PlaylistPair, User
+from shuffify.models.db import PlaylistPair, Workspace
 from shuffify.schemas.workshop_finalize_requests import PlaylistID, TrackURI
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
 from shuffify.services.operations.control import propagate_control
@@ -47,19 +47,19 @@ class UnarchiveCommand(BaseModel):
         return self
 
 
-def capture_unarchive(storage, user_id, playlist_id, track_uris):
+def capture_unarchive(storage, workspace_id, playlist_id, track_uris):
     try:
         with storage.no_autoflush:
             if (
-                type(user_id) is not int
-                or user_id < 1
-                or storage.scalar(select(User.id).where(User.id == user_id)) is None
+                type(workspace_id) is not int
+                or workspace_id < 1
+                or storage.scalar(select(Workspace.id).where(Workspace.id == workspace_id)) is None
             ):
                 raise ArchiveMoveRejected("user_not_found", "The authenticated user is unavailable.", 404)
             pair = (
                 storage.execute(
                     select(PlaylistPair.__table__).where(
-                        PlaylistPair.user_id == user_id,
+                        PlaylistPair.workspace_id == workspace_id,
                         PlaylistPair.production_playlist_id == playlist_id,
                     )
                 )
@@ -81,8 +81,8 @@ def capture_unarchive(storage, user_id, playlist_id, track_uris):
         raise ArchiveMoveRejected("configuration_changed", "Review the archive pair before moving tracks.") from None
 
 
-def recapture(storage, user_id, command):
-    current = capture_unarchive(storage, user_id, command.playlist_id, command.track_uris)
+def recapture(storage, workspace_id, command):
+    current = capture_unarchive(storage, workspace_id, command.playlist_id, command.track_uris)
     if current != command:
         raise ArchiveMoveRejected("configuration_changed", "The archive pair changed. Review it before moving tracks.")
     return current
@@ -120,19 +120,19 @@ class UnarchiveHandler:
 
             def bind():
                 with Session(runtime.repository.engine) as storage:
-                    current = recapture(storage, runtime.user.id, command)
+                    current = recapture(storage, runtime.workspace.id, command)
                     return {"command": current.model_dump(mode="json")}
 
             command = UnarchiveCommand.model_validate(runtime.prepare("unarchive.binding.v1", bind)["command"])
             config = UnarchiveConfig(
-                runtime.user.id, command.playlist_id, command.archive_playlist_id, tuple(command.track_uris)
+                runtime.workspace.id, command.playlist_id, command.archive_playlist_id, tuple(command.track_uris)
             )
 
             def apply():
                 nonlocal applied
                 prepare_unarchive(runtime, config, prepare_key="unarchive.plan.v1")
                 with Session(runtime.repository.engine) as storage:
-                    recapture(storage, runtime.user.id, command)
+                    recapture(storage, runtime.workspace.id, command)
                 applied = execute_unarchive(runtime, config, prepare_key="unarchive.plan.v1")
                 return applied
 
@@ -156,8 +156,8 @@ class UnarchiveHandler:
 
             def commit(storage, value):
                 try:
-                    recapture(storage, runtime.user.id, command)
-                    book = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+                    recapture(storage, runtime.workspace.id, command)
+                    book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
                     locks = {
                         resource: book.reconcile_locks(resource, after["track_uris"])
                         for resource, after in value["after"].items()

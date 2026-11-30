@@ -5,11 +5,11 @@ from shuffify.routes import api_bp, json_error, json_success, no_store, require_
 
 @api_bp.get("/operations/<int:operation_id>")
 @require_session_and_db
-def operation_status(operation_id, user=None):
+def operation_status(operation_id, workspace=None):
     """Return bounded progress and the stored result without private command or journal data."""
     from shuffify.services.operations.repository import OperationRepository
 
-    operation = OperationRepository().get_owned(user.id, operation_id)
+    operation = OperationRepository().get_owned(workspace.id, operation_id)
     if operation is None:
         return json_error("Operation not found.", 404)
     return json_success("Operation loaded.", operation=operation)
@@ -26,12 +26,12 @@ def _restore_error(error):
     ), error.http_status
 
 
-def _restore_parent(operation_id, user_id):
+def _restore_parent(operation_id, workspace_id):
     from shuffify.services.operations.repository import OperationRepository
     from shuffify.services.operations.restoration import RestoreUnavailable
 
     parent = OperationRepository().get(operation_id)
-    if parent is None or parent.user_id != user_id:
+    if parent is None or parent.workspace_id != workspace_id:
         raise RestoreUnavailable("operation_not_found", "Operation not found.", 404)
     return parent
 
@@ -39,7 +39,7 @@ def _restore_parent(operation_id, user_id):
 @api_bp.get("/operations/<int:operation_id>/restore-context")
 @no_store
 @require_session_and_db
-def operation_restore_context(operation_id, user=None):
+def operation_restore_context(operation_id, workspace=None):
     """Read fresh authorized comparison facts after the original owner's local check."""
     from shuffify.routes import require_auth
     from shuffify.services.operations.control import propagate_control
@@ -47,22 +47,22 @@ def operation_restore_context(operation_id, user=None):
     from shuffify.services.operations.restore_review import build_context, read_metadata, read_tracks
 
     try:
-        parent = _restore_parent(operation_id, user.id)
-        captured = capture_restore(parent, user.id)
+        parent = _restore_parent(operation_id, workspace.id)
+        captured = capture_restore(parent, workspace.id)
         from sqlalchemy.orm import Session
 
         from shuffify.services.operations.repository import OperationRepository
         from shuffify.services.operations.restore_attempts import require_no_attempt
 
         with Session(OperationRepository().engine) as storage:
-            require_no_attempt(storage, user.id, operation_id)
+            require_no_attempt(storage, workspace.id, operation_id)
         api = require_auth()
         if api is None:
             return json_error("Please log in first.", 401)
         context = build_context(
             captured,
-            lambda resource: read_tracks(api, user, resource),
-            lambda resource: read_metadata(api, user, resource),
+            lambda resource: read_tracks(api, workspace, resource),
+            lambda resource: read_metadata(api, workspace, resource),
         )
         return json_success("Restoration review loaded.", context=context)
     except RestoreUnavailable as error:
@@ -119,7 +119,7 @@ def operation_restore_context(operation_id, user=None):
 @api_bp.post("/operations/<int:operation_id>/restore")
 @no_store
 @require_session_and_db
-def operation_restore_admit(operation_id, user=None):
+def operation_restore_admit(operation_id, workspace=None):
     """Queue one immutable server-derived restoration; no provider work at admission."""
     from flask import request, session
     from pydantic import ValidationError
@@ -132,7 +132,7 @@ def operation_restore_admit(operation_id, user=None):
     from shuffify.services.state_service import PLAYLIST_STATES_KEY
 
     try:
-        _restore_parent(operation_id, user.id)
+        _restore_parent(operation_id, workspace.id)
     except RestoreUnavailable as error:
         return _restore_error(error)
 
@@ -147,16 +147,16 @@ def operation_restore_admit(operation_id, user=None):
 
     def build(storage):
         try:
-            command = capture_command(storage, user.id, operation_id, value.reviewed)
+            command = capture_command(storage, workspace.id, operation_id, value.reviewed)
         except RestoreUnavailable as error:
             raise AdmissionRejected(_restore_error(error)) from error
         binding = HistoryStore(session=storage).capture(
-            user.id, get_history_scope(session), command.reserved_targets, legacy=session.get(PLAYLIST_STATES_KEY)
+            workspace.id, get_history_scope(session), command.reserved_targets, legacy=session.get(PLAYLIST_STATES_KEY)
         )
         return command, binding
 
     return enqueue_command(
-        user,
+        workspace,
         "operation_restore",
         {"operation_id": operation_id, "reviewed": value.reviewed.model_dump(mode="json")},
         build,
@@ -166,14 +166,14 @@ def operation_restore_admit(operation_id, user=None):
 @api_bp.route("/playlist/<playlist_id>/operation-review", methods=["GET", "POST"])
 @no_store
 @require_auth_and_db
-def playlist_operation_review(playlist_id, api=None, user=None):
+def playlist_operation_review(playlist_id, api=None, workspace=None):
     """Review and acknowledge one playlist hold with the current editor's own credential."""
     from flask import request
 
     from shuffify.routes.playlist_editor import playlist_editor_request_error, read_editor_playlist
     from shuffify.services.operations.repository import OperationRepository
 
-    error = playlist_editor_request_error(playlist_id, user)
+    error = playlist_editor_request_error(playlist_id, workspace)
     if error:
         return error
     applying = request.method == "POST"
@@ -182,14 +182,16 @@ def playlist_operation_review(playlist_id, api=None, user=None):
         if not isinstance(body, dict) or set(body) != {"review"} or not isinstance(body["review"], dict):
             return json_error("Load a playlist review before acknowledging it.", 400)
 
-    playlist, error = read_editor_playlist(api, playlist_id, user.spotify_id, with_snapshot=True)
+    playlist, error = read_editor_playlist(
+        api, playlist_id, workspace.spotify_connection.spotify_id, with_snapshot=True
+    )
     if error:
         return error
     snapshot = playlist["snapshot_id"]
     repo = OperationRepository()
     if applying:
-        if not repo.attention_review(user.id, playlist_id, snapshot, confirmation=body["review"]):
+        if not repo.attention_review(workspace.id, playlist_id, snapshot, confirmation=body["review"]):
             return json_error("This review has changed or expired. Review the playlist again.", 409)
         return json_success("Released the reviewed hold on this playlist.")
-    review = repo.attention_review(user.id, playlist_id, snapshot)
+    review = repo.attention_review(workspace.id, playlist_id, snapshot)
     return json_success("Playlist review loaded.", review=review)

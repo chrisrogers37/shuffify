@@ -7,10 +7,10 @@ from shuffify.services.api_response import error_payload
 from shuffify.services.operations.commands.asset_capture import AssetCaptureRejected, capture_asset
 
 
-def admit_asset(user, playlist_id, kind, values):
+def admit_asset(workspace, playlist_id, kind, values):
     def build(storage):
         try:
-            return capture_asset(storage, user.id, playlist_id, kind=kind, **values), None
+            return capture_asset(storage, workspace.id, playlist_id, kind=kind, **values), None
         except AssetCaptureRejected as error:
             raise AdmissionRejected(
                 (
@@ -27,4 +27,4 @@ def admit_asset(user, playlist_id, kind, values):
                 )
             ) from error
 
-    return enqueue_command(user, kind, {"playlist_id": playlist_id, **values}, build)
+    return enqueue_command(workspace, kind, {"playlist_id": playlist_id, **values}, build)

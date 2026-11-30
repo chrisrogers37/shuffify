@@ -7,9 +7,9 @@ from sqlalchemy import select
 
 from shuffify.enums import ScheduleType
 from shuffify.models.db import Schedule, db
-from shuffify.services.base import lock_user_inventory
+from shuffify.services.base import lock_workspace_inventory
 
-MAX_PER_USER = 20
+MAX_PER_WORKSPACE = 20
 MAX_PER_TARGET = 6
 MIN_CRON_INTERVAL = timedelta(hours=1)
 
@@ -74,31 +74,31 @@ def check_timing(schedule_type, value):
             raise RoutinePolicyError("invalid_definition", 422, "invalid cron expression") from error
 
 
-def _check_capacity(user_id, target, existing_id):
+def _check_capacity(workspace_id, target, existing_id):
     others = select(Schedule.id)
     if existing_id is None:
         # Distinct targets have distinct configuration locks. Raid auto-watch
         # already holds this same owner lock for the source it staged.
-        lock_user_inventory(user_id)
+        lock_workspace_inventory(workspace_id)
     else:
         # Editing or resuming cannot grow the owner's inventory. The destination
         # configuration lock covers target moves as well as same-target edits.
         others = others.where(Schedule.id != existing_id)
-    user_slots = others.where(Schedule.user_id == user_id).offset(MAX_PER_USER - 1).limit(1)
-    if db.session.scalar(user_slots) is not None:
+    workspace_slots = others.where(Schedule.workspace_id == workspace_id).offset(MAX_PER_WORKSPACE - 1).limit(1)
+    if db.session.scalar(workspace_slots) is not None:
         raise RoutinePolicyError("routine_user_limit", 409,
-                                 f"You can save up to {MAX_PER_USER} routines. Delete a routine to free a slot.")
+                                 f"You can save up to {MAX_PER_WORKSPACE} routines. Delete a routine to free a slot.")
     target_slots = others.where(Schedule.target_playlist_id == target).offset(MAX_PER_TARGET - 1).limit(1)
     if db.session.scalar(target_slots) is not None:
         raise RoutinePolicyError("routine_target_limit", 409,
                                  f"This playlist can have up to {MAX_PER_TARGET} routines across all users.")
 
 
-def check_routine_write(user_id, target, schedule_type, value, *, existing_id=None):
+def check_routine_write(workspace_id, target, schedule_type, value, *, existing_id=None):
     """Check the projected write. A refusal releases locks and discards staged source changes."""
     try:
         check_timing(schedule_type, value)
-        _check_capacity(user_id, target, existing_id)
+        _check_capacity(workspace_id, target, existing_id)
     except RoutinePolicyError:
         db.session.rollback()
         raise
