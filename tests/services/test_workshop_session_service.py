@@ -20,7 +20,7 @@ from shuffify.services.workshop_session_service import (
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "user123",
             "display_name": "Test User",
             "images": [],
@@ -201,7 +201,7 @@ class TestWorkshopSessionServiceGet:
         )
 
         # Create another user
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "other_user",
             "display_name": "Other",
             "images": [],
@@ -282,7 +282,7 @@ class TestWorkshopSessionServiceDelete:
             "user123", "p1", "Test", ["uri"]
         )
 
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "other_user",
             "display_name": "Other",
             "images": [],

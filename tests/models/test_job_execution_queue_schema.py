@@ -29,6 +29,13 @@ UNIQUE_INDEXES = {
     "uq_job_executions_schedule_fire": ("schedule_id", "scheduled_for"),
     "uq_job_executions_user_request": ("user_id", "request_key"),
 }
+# The model as it is now: the owner column this revision added became the
+# workspace's, required and keyed (revision cd5eff54070c, tested there).
+MODEL_QUEUE_COLUMNS = QUEUE_COLUMNS - {"user_id"}
+MODEL_UNIQUE_INDEXES = {
+    "uq_job_executions_schedule_fire": ("schedule_id", "scheduled_for"),
+    "uq_job_executions_workspace_request": ("workspace_id", "request_key"),
+}
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
@@ -67,7 +74,7 @@ def _migrate(connection, direction):
         getattr(_migration(), direction)()
 
 
-@pytest.mark.parametrize("name", sorted(QUEUE_COLUMNS))
+@pytest.mark.parametrize("name", sorted(MODEL_QUEUE_COLUMNS))
 def test_model_queue_columns_are_nullable_without_defaults(name):
     assert name in JobExecution.__table__.columns
     column = JobExecution.__table__.columns[name]
@@ -79,7 +86,7 @@ def test_model_queue_columns_are_nullable_without_defaults(name):
 
 def test_model_queue_types_and_legacy_serializer_are_preserved():
     table = JobExecution.__table__
-    assert isinstance(table.c.user_id.type, sa.Integer)
+    assert isinstance(table.c.workspace_id.type, sa.Integer)
     for name in ("targets", "payload", "journal"):
         assert isinstance(table.c[name].type, sa.JSON)
     for name in ("lease_expires_at", "heartbeat_at", "scheduled_for"):
@@ -100,7 +107,7 @@ def test_schedule_definition_floor_is_nullable_without_defaults():
     assert column.default is column.server_default is None
 
 
-@pytest.mark.parametrize("name,columns", UNIQUE_INDEXES.items())
+@pytest.mark.parametrize("name,columns", MODEL_UNIQUE_INDEXES.items())
 def test_model_unique_indexes_compile_with_distinct_nulls(name, columns):
     indexes = {index.name: index for index in JobExecution.__table__.indexes}
     assert name in indexes
@@ -114,7 +121,7 @@ def test_model_unique_indexes_compile_with_distinct_nulls(name, columns):
 
 def test_migration_extends_the_base_without_a_fork():
     script = ScriptDirectory(str(ROOT / "migrations"))
-    assert script.get_heads() == ["2dbd3eab76c1"]
+    assert script.get_heads() == ["cd5eff54070c"]
     assert script.get_revision(REVISION).down_revision == "f7a8b9c0d1e2"
 
 

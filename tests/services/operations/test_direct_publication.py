@@ -16,7 +16,7 @@ from tests.services.operations.test_direct_worker_integration import SCOPE, acce
 
 @pytest.fixture(params=["shuffle", "workshop_commit", "undo", "snapshot_restore"])
 def direct(request, setup, monkeypatch):
-    app, user_id, repository, world, algorithms = setup
+    app, workspace_id, repository, world, algorithms = setup
     before = list(world.playlists["target"]["track_uris"])
     desired = [uri(2), uri(1), uri(1)]
     monkeypatch.setattr("shuffify.services.live_playlist_service.ShuffleService.execute", lambda *a, **k: desired)
@@ -28,17 +28,17 @@ def direct(request, setup, monkeypatch):
         if request.param == "workshop_commit"
         else {"selection": legacy["target"]}
         if request.param == "undo"
-        else {"snapshot": {"id": 17, "user_id": user_id, "playlist_id": "target", "track_uris": desired}}
+        else {"snapshot": {"id": 17, "workspace_id": workspace_id, "playlist_id": "target", "track_uris": desired}}
     )
-    row = accept(repository, user_id, request.param, command, legacy=legacy if request.param == "undo" else None)
+    row = accept(repository, workspace_id, request.param, command, legacy=legacy if request.param == "undo" else None)
     runner = worker_for(app, repository, world)
     runner.handlers["workshop_commit"] = workshop_commit
-    return app, user_id, repository, world, before, desired, row, runner, request.param
+    return app, workspace_id, repository, world, before, desired, row, runner, request.param
 
 
 @pytest.mark.parametrize("fault", ["history_marker", "target_output"])
 def test_verified_direct_effect_is_not_compensated_for_local_publication_outage(direct, monkeypatch, fault):
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     checkpoint, failures = OperationRuntime.checkpoint, []
 
     def unavailable_history(*args, **kwargs):
@@ -81,11 +81,11 @@ def test_verified_direct_effect_is_not_compensated_for_local_publication_outage(
     assert "private" not in str(body)
     assert world.playlists["target"]["track_uris"] == desired
     assert len(world.writes) == 1
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, "target") == (None, None)
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, "target") == (None, None)
 
 
 def test_history_failure_with_a_successful_marker_keeps_verified_direct_effect(direct, monkeypatch):
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
 
     def unavailable(*args, **kwargs):
         raise ValueError("private history unavailable")
@@ -98,12 +98,12 @@ def test_history_failure_with_a_successful_marker_keeps_verified_direct_effect(d
     assert world.playlists["target"]["track_uris"] == desired
     assert len(world.writes) == 1
     assert completed.journal["runtime"]["history_unconfirmed"] is True
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, "target") == (None, None)
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, "target") == (None, None)
 
 
 def test_verified_visibility_output_checkpoint_outage_does_not_revert_metadata(setup, monkeypatch):
-    app, user_id, repository, world, algorithms = setup
-    row = accept(repository, user_id, "visibility", {"public": True})
+    app, workspace_id, repository, world, algorithms = setup
+    row = accept(repository, workspace_id, "visibility", {"public": True})
     runner = worker_for(app, repository, world)
     checkpoint, failures = OperationRuntime.checkpoint, []
 
@@ -124,10 +124,10 @@ def test_verified_visibility_output_checkpoint_outage_does_not_revert_metadata(s
 
 
 def test_rich_shuffle_projection_failure_after_provider_proof_is_guarded(setup, monkeypatch):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     desired = [uri(2), uri(1), uri(1)]
     monkeypatch.setattr("shuffify.services.live_playlist_service.ShuffleService.execute", lambda *a, **k: desired)
-    row = accept(repository, user_id, "shuffle", {"algorithm": "BasicShuffle", "params": {}})
+    row = accept(repository, workspace_id, "shuffle", {"algorithm": "BasicShuffle", "params": {}})
     runner = worker_for(app, repository, world)
     from shuffify.services.live_playlist_service import LivePlaylistService
 
@@ -149,7 +149,7 @@ def test_rich_shuffle_projection_failure_after_provider_proof_is_guarded(setup, 
 def test_lost_publication_reply_recovers_durable_result_without_another_write(direct, monkeypatch, receipt):
     from shuffify.models.db import ActivityLog
 
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     checkpoint, local_step, failures = OperationRuntime.checkpoint, repository.local_step, []
 
     def lost_output(runtime, document):
@@ -175,7 +175,7 @@ def test_lost_publication_reply_recovers_durable_result_without_another_write(di
     assert completed.state == "succeeded"
     assert world.playlists["target"]["track_uris"] == desired
     assert len(world.writes) == 1
-    entry, revision = HistoryStore(repository.engine).load(user_id, SCOPE, "target")
+    entry, revision = HistoryStore(repository.engine).load(workspace_id, SCOPE, "target")
     assert revision == row.id
     assert entry["states"][entry["current_index"]] == desired
     assert ActivityLog.query.count() == int(kind != "undo")
@@ -186,7 +186,7 @@ def test_lost_publication_reply_recovers_durable_result_without_another_write(di
 def test_publication_outage_keeps_verified_operation_recoverable_without_compensation(direct, monkeypatch):
     from tests.services.operations.test_direct_worker_integration import expire
 
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     checkpoint, get, blocked = OperationRuntime.checkpoint, repository.get, []
 
     def unavailable(self, document):
@@ -224,7 +224,7 @@ def test_controls_after_verified_target_proof_keep_their_direction(direct, monke
     from shuffify.services.operations.repository import LeaseLost
     from tests.services.operations.test_direct_worker_integration import expire
 
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     protect, stopped = OperationRuntime.protect_verified, []
 
     def interrupted(self, name, body):
@@ -255,8 +255,8 @@ def test_controls_after_verified_target_proof_keep_their_direction(direct, monke
 
 @pytest.mark.parametrize("lost_ack", [False, True])
 def test_visibility_publication_receipt_failure_retains_exact_metadata(setup, monkeypatch, lost_ack):
-    app, user_id, repository, world, _ = setup
-    row = accept(repository, user_id, "visibility", {"public": True})
+    app, workspace_id, repository, world, _ = setup
+    row = accept(repository, workspace_id, "visibility", {"public": True})
     runner = worker_for(app, repository, world)
     checkpoint, failed = OperationRuntime.checkpoint, []
 
@@ -285,7 +285,7 @@ def test_recovery_checkpoint_failure_after_fresh_provider_proof_never_compensate
     from tests.services.operations.test_crash_recovery import Crash
     from tests.services.operations.test_direct_worker_integration import expire
 
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     checkpoint, stopped = OperationRuntime.checkpoint, []
 
     def crash(self, document):
@@ -320,7 +320,7 @@ def test_recovery_checkpoint_failure_after_fresh_provider_proof_never_compensate
 
 @pytest.mark.parametrize("checkpoint_failure", [False, True])
 def test_external_edit_after_service_proof_invalidates_retained_current_claims(direct, monkeypatch, checkpoint_failure):
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     protect, checkpoint, edited, failed = OperationRuntime.protect_verified, OperationRuntime.checkpoint, [], []
 
     def edit_after_proof(self, name, body, **options):
@@ -350,13 +350,13 @@ def test_external_edit_after_service_proof_invalidates_retained_current_claims(d
     assert "current_tracks" not in body
     assert "saved_track_uris" not in body
     assert all("current_track_uris" not in resource for resource in body.get("operation", {}).get("resources", []))
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, "target") == (None, None)
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, "target") == (None, None)
 
 
 @pytest.mark.parametrize("checkpoint_failure", [False, True])
 def test_metadata_conflict_after_proof_never_claims_old_visibility(setup, monkeypatch, checkpoint_failure):
-    app, user_id, repository, world, _ = setup
-    row = accept(repository, user_id, "visibility", {"public": True})
+    app, workspace_id, repository, world, _ = setup
+    row = accept(repository, workspace_id, "visibility", {"public": True})
     runner = worker_for(app, repository, world)
     protect, checkpoint, edited, failed = OperationRuntime.protect_verified, OperationRuntime.checkpoint, [], []
 
@@ -389,11 +389,11 @@ def test_metadata_conflict_after_proof_never_claims_old_visibility(setup, monkey
 def test_preverification_access_failure_never_installs_publication_guard(direct, monkeypatch):
     from shuffify.spotify.exceptions import SpotifyForbiddenError
 
-    app, user_id, repository, world, before, desired, row, runner, kind = direct
+    app, workspace_id, repository, world, before, desired, row, runner, kind = direct
     factory, protect, calls = runner.api_factory, OperationRuntime.protect_verified, []
 
-    def no_access(user):
-        api = factory(user)
+    def no_access(workspace):
+        api = factory(workspace)
 
         def forbidden(*args, **kwargs):
             raise SpotifyForbiddenError("private provider denial")

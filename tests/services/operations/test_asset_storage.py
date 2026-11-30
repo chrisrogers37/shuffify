@@ -3,18 +3,19 @@
 import pytest
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, db
 from shuffify.services.operations.commands.asset_capture import AssetCaptureRejected, capture_asset
 from shuffify.services.operations.commands.asset_storage import commit_asset
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def storage_context(db_app):
-    user = User(spotify_id="example-owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="example-owner")
+    db.session.add(workspace)
     db.session.commit()
     with Session(db.engine) as storage:
-        yield storage, user.id
+        yield storage, workspace.id
 
 
 @pytest.mark.parametrize(
@@ -25,8 +26,8 @@ def storage_context(db_app):
     ],
 )
 def test_association_receipt_flushes_without_committing(storage_context, kind, model, key):
-    storage, user_id = storage_context
-    command = capture_asset(storage, user_id, "target", kind=kind, target_playlist_name="Example")
+    storage, workspace_id = storage_context
+    command = capture_asset(storage, workspace_id, "target", kind=kind, target_playlist_name="Example")
     applied = {
         "result": {
             "success": True,
@@ -36,18 +37,20 @@ def test_association_receipt_flushes_without_committing(storage_context, kind, m
             "creation_unknown": False,
         }
     }
-    result = commit_asset(storage, user_id, None, command, applied)
+    result = commit_asset(storage, workspace_id, None, command, applied)
     assert result["result"][key]["id"]
-    assert result["result"][key]["user_id"] == user_id
-    assert storage.scalar(db.select(model)).id == result["result"][key]["id"]
+    row = storage.scalar(db.select(model))
+    assert (row.id, row.workspace_id) == (result["result"][key]["id"], workspace_id)
     storage.rollback()
     assert storage.scalar(db.select(model)) is None
     assert storage.scalar(db.select(ActivityLog)) is None
 
 
 def test_setup_creation_records_activity_without_an_association(storage_context):
-    storage, user_id = storage_context
-    command = capture_asset(storage, user_id, "target", kind="setup_playlist_create", purpose="archive", name="New")
+    storage, workspace_id = storage_context
+    command = capture_asset(
+        storage, workspace_id, "target", kind="setup_playlist_create", purpose="archive", name="New",
+    )
     applied = {
         "result": {
             "success": True,
@@ -57,7 +60,7 @@ def test_setup_creation_records_activity_without_an_association(storage_context)
             "creation_unknown": False,
         }
     }
-    result = commit_asset(storage, user_id, None, command, applied)
+    result = commit_asset(storage, workspace_id, None, command, applied)
     assert result["result"]["playlist"]["id"] == "created"
     assert storage.scalar(db.select(PlaylistPair)) is None
     assert storage.scalar(db.select(RaidPlaylistLink)) is None
@@ -66,12 +69,12 @@ def test_setup_creation_records_activity_without_an_association(storage_context)
 
 
 def test_privacy_uncertainty_cannot_create_an_association(storage_context):
-    storage, user_id = storage_context
-    command = capture_asset(storage, user_id, "target", kind="pair_create")
+    storage, workspace_id = storage_context
+    command = capture_asset(storage, workspace_id, "target", kind="pair_create")
     with pytest.raises(ValueError):
         commit_asset(
             storage,
-            user_id,
+            workspace_id,
             None,
             command,
             {
@@ -88,14 +91,14 @@ def test_privacy_uncertainty_cannot_create_an_association(storage_context):
 
 
 def test_concurrent_association_is_not_replaced(storage_context):
-    storage, user_id = storage_context
-    command = capture_asset(storage, user_id, "target", kind="pair_create")
-    storage.add(PlaylistPair(user_id=user_id, production_playlist_id="target", archive_playlist_id="other"))
+    storage, workspace_id = storage_context
+    command = capture_asset(storage, workspace_id, "target", kind="pair_create")
+    storage.add(PlaylistPair(workspace_id=workspace_id, production_playlist_id="target", archive_playlist_id="other"))
     storage.commit()
     with pytest.raises(AssetCaptureRejected):
         commit_asset(
             storage,
-            user_id,
+            workspace_id,
             None,
             command,
             {

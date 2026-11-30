@@ -30,7 +30,7 @@ def world():
 def config(world, kind):
     finalizers = module()
     common = dict(
-        user_id=1,
+        workspace_id=1,
         target_playlist_id="target",
         source_playlist_id="collection" if kind == "raids" else "archive",
         linked_source_playlist_id="collection" if kind == "raids" else "archive",
@@ -65,7 +65,7 @@ def test_pending_preparation_has_only_frozen_read_facts_and_exact_local_selectio
     assert world.writes == []
     assert (world.saved or {}).get("plans", []) == []
     assert prepared["local_actions"]["pending_promotion"]["rows"] == [
-        {"id": 17, "user_id": 1, "target_playlist_id": "target", "track_uri": uri(1), "status": "pending"},
+        {"id": 17, "workspace_id": 1, "target_playlist_id": "target", "track_uri": uri(1), "status": "pending"},
     ]
     assert prepared["result"]["promoted_count"] == 1
     assert prepared["result"]["affected_count"] == 1  # Unique selected record, not two source occurrences.
@@ -291,7 +291,7 @@ def test_input_edit_during_recovery_stops_remaining_source_batches_without_resto
 
 
 @pytest.mark.parametrize(
-    "field,value", [("user_id", 2), ("target_playlist_id", "other"), ("status", "dismissed"), ("id", True)]
+    "field,value", [("workspace_id", 2), ("target_playlist_id", "other"), ("status", "dismissed"), ("id", True)]
 )
 def test_foreign_or_invalid_pending_capture_is_rejected_before_reads(world, field, value):
     finalizers = module()
@@ -317,8 +317,8 @@ def test_real_runtime_authorizes_each_complete_resource_before_cleanup(routine, 
 
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         metadata = value.get_playlist
 
         def read(resource, **kwargs):
@@ -335,12 +335,12 @@ def test_real_runtime_authorizes_each_complete_resource_before_cleanup(routine, 
     lease = routine.repository.claim(operation_id=row.id)
     runtime = OperationRuntime(routine.repository, lease, api_factory=api)
     captured = module().FinalizeRaidsConfig(
-        routine.user.id,
+        routine.workspace.id,
         "target",
         "collection",
         "collection",
         tuple(routine.world.playlists["target"]["track_uris"]),
-        (module().FinalizeRow(1, routine.user.id, "target", uri(1), "pending"),),
+        (module().FinalizeRow(1, routine.workspace.id, "target", uri(1), "pending"),),
     )
     with pytest.raises(PlaylistAccessError):
         run(runtime, captured, "raids")
@@ -357,8 +357,8 @@ def test_real_runtime_reads_every_page_of_201_selected_rows_and_leaves_domain_da
     routine.world.playlists["collection"]["track_uris"] = values * 2
     factory, offsets = routine.factory, []
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
 
         def page(resource, limit=100, offset=0):
             values = routine.world.read(resource)["track_uris"]
@@ -377,13 +377,13 @@ def test_real_runtime_reads_every_page_of_201_selected_rows_and_leaves_domain_da
     row, _ = routine.enqueue("raid", direct=True)
     runtime = OperationRuntime(routine.repository, routine.repository.claim(operation_id=row.id), api_factory=api)
     captured = module().FinalizeRaidsConfig(
-        routine.user.id,
+        routine.workspace.id,
         "target",
         "collection",
         "collection",
         tuple(routine.world.playlists["target"]["track_uris"]),
         tuple(
-            module().FinalizeRow(index + 1, routine.user.id, "target", value, "pending")
+            module().FinalizeRow(index + 1, routine.workspace.id, "target", value, "pending")
             for index, value in enumerate(values)
         ),
     )

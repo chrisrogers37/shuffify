@@ -348,7 +348,7 @@ def test_one_invalid_timezone_does_not_block_other_enabled_or_disabled_rows(sche
     from shuffify.models.db import Schedule
 
     invalid = Schedule(
-        user_id=schedule.user_id,
+        workspace_id=schedule.workspace_id,
         job_type="shuffle",
         target_playlist_id="invalid",
         algorithm_name="BasicShuffle",
@@ -358,7 +358,7 @@ def test_one_invalid_timezone_does_not_block_other_enabled_or_disabled_rows(sche
         created_at=NOW,
     )
     paused = Schedule(
-        user_id=schedule.user_id,
+        workspace_id=schedule.workspace_id,
         job_type="shuffle",
         target_playlist_id="paused",
         algorithm_name="BasicShuffle",

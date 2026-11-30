@@ -5,10 +5,11 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from tests.paths import api_path
 from tests.queued_operations import run_operation
 from tests.services.test_live_metadata_service import MetadataSpotify
+from tests.workspaces import new_workspace, workspace_of
 
 
 def check_contract(payload):
@@ -29,14 +30,14 @@ def test_operation_poll_is_owned_and_omits_private_storage(auth_client, db_app, 
 
     monkeypatch.setattr("shuffify.services.AuthService.get_authenticated_api", forbidden_spotify)
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
+        workspace = workspace_of("user123")
         owned = JobExecution(
-            user_id=user.id, kind="shuffle", targets=["example-playlist"], state="queued", status="queued",
+            workspace_id=workspace.id, kind="shuffle", targets=["example-playlist"], state="queued", status="queued",
             payload={"private_command": "example-payload"},
             journal={"baseline": ["private-track-order"]}, lease_owner="private-claim-token",
         )
-        foreign = JobExecution(user_id=user.id + 100, kind="shuffle", state="queued", status="queued")
-        legacy = JobExecution(status="success")
+        foreign = JobExecution(workspace_id=workspace.id + 100, kind="shuffle", state="queued", status="queued")
+        legacy = JobExecution(workspace_id=workspace.id, status="success")
         db.session.add_all([owned, foreign, legacy])
         db.session.commit()
         owned_id, foreign_id, legacy_id = owned.id, foreign.id, legacy.id
@@ -61,9 +62,9 @@ def test_operation_poll_returns_stored_terminal_result_without_spotify(auth_clie
         AssertionError("Polling must not use Spotify")
     ))
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
+        workspace = workspace_of("user123")
         operation = JobExecution(
-            user_id=user.id, kind="workshop_commit", targets=["example-playlist"], state="succeeded",
+            workspace_id=workspace.id, kind="workshop_commit", targets=["example-playlist"], state="succeeded",
             status="success", journal={"result": {"success": True, "target_status": "applied"}},
         )
         db.session.add(operation)
@@ -76,7 +77,7 @@ def test_operation_poll_returns_stored_terminal_result_without_spotify(auth_clie
 
 
 def test_outstanding_cap_is_per_user_and_releases_capacity_on_completion(auth_client, db_app, sample_token):
-    db.session.add(User(spotify_id="second-user"))
+    db.session.add(new_workspace(spotify_id="second-user"))
     db.session.commit()
     other_client = db_app.test_client()
     with other_client.session_transaction() as session:

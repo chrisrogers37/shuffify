@@ -7,10 +7,11 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, PendingRaidTrack, RaidPlaylistLink, User
+from shuffify.models.db import JobExecution, PendingRaidTrack, RaidPlaylistLink
 from shuffify.services.operations.commands.finalizer_capture import capture_raids
 from shuffify.services.operations.commands.finalizers import _commit
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
@@ -18,15 +19,16 @@ def test_postgres_exact_promotion_locks_selected_rows_and_accepts_the_same_recei
     repository = postgres_repository
     uri = "spotify:track:" + "a" * 22
     with Session(repository.engine) as storage, storage.begin():
-        user = User(spotify_id="example-finalize-owner")
-        storage.add(user)
+        workspace = new_workspace(spotify_id="example-finalize-owner")
+        storage.add(workspace)
         storage.flush()
-        user_id = user.id
+        workspace_id = workspace.id
         selected = PendingRaidTrack(
-            user_id=user_id, target_playlist_id="target", track_uri=uri, track_name="Example", status="pending"
+            workspace_id=workspace_id, target_playlist_id="target", track_uri=uri,
+            track_name="Example", status="pending"
         )
         later = PendingRaidTrack(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id="target",
             track_uri="spotify:track:" + "b" * 22,
             track_name="Later example",
@@ -36,7 +38,7 @@ def test_postgres_exact_promotion_locks_selected_rows_and_accepts_the_same_recei
             [
                 selected,
                 later,
-                RaidPlaylistLink(user_id=user_id, target_playlist_id="target", raid_playlist_id="collection"),
+                RaidPlaylistLink(workspace_id=workspace_id, target_playlist_id="target", raid_playlist_id="collection"),
             ]
         )
         storage.flush()
@@ -44,7 +46,7 @@ def test_postgres_exact_promotion_locks_selected_rows_and_accepts_the_same_recei
     with Session(repository.engine) as storage:
         command = capture_raids(
             storage,
-            user_id,
+            workspace_id,
             "target",
             source_playlist_id="collection",
             target_track_uris=[uri],
@@ -52,12 +54,12 @@ def test_postgres_exact_promotion_locks_selected_rows_and_accepts_the_same_recei
         )
     row = repository.enqueue(
         kind=command.kind,
-        user_id=user_id,
+        workspace_id=workspace_id,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
     )
     lease = repository.claim(operation_id=row.id)
-    runtime = SimpleNamespace(user=SimpleNamespace(id=user_id), operation=row)
+    runtime = SimpleNamespace(workspace=SimpleNamespace(id=workspace_id), operation=row)
     applied = {
         "result": {"status": "not_required", "affected_count": 0, "promoted_count": 1, "database_status": "pending"},
         "local_actions": {"pending_promotion": {"rows": [{"id": selected_id, "track_uri": uri, "status": "pending"}]}},

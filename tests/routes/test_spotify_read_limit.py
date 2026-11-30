@@ -13,12 +13,13 @@ import pytest
 import redis
 import requests
 
-from shuffify.models.db import JobExecution, PlaylistPair, User, db
+from shuffify.models.db import JobExecution, PlaylistPair, db
 from shuffify.services.operations.restore_review import read_metadata
 from shuffify.spotify import SpotifyAPI, SpotifyCache, TokenInfo
 from shuffify.spotify.http_client import BASE_URL
 from tests.services.operations.test_crash_recovery import World, uri
 from tests.spotify.test_private_playlist_cache import MemoryRedis
+from tests.workspaces import workspace_of
 
 CAPACITY = 200
 SHARED_IP = {"REMOTE_ADDR": "192.0.2.10"}
@@ -148,9 +149,9 @@ def test_shared_account_capacity_cache_and_reset(spotify, signed_in_limiter_clie
 
     # Worker and recovery clients can still read with an app context alone.
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
+        workspace = workspace_of("alice")
         worker = SpotifyAPI(TokenInfo.from_dict(sample_token))
-        assert read_metadata(worker, user, "target")["metadata"]["public"] is True
+        assert read_metadata(worker, workspace, "target")["metadata"]["public"] is True
     assert bob.post(SEARCH, json={"query": "cold"}, environ_base=SHARED_IP).status_code == 200
     now.return_value += 31
     assert second.head(SETUP, environ_base=OTHER_IP).status_code == 200
@@ -254,7 +255,7 @@ def test_two_app_instances_share_capacity(private_redis_url, fake_transport, sam
     profile = {"id": "alice", "display_name": "Alice"}
     first, second = (create_app("testing").test_client() for _ in range(2))
     with first.application.app_context():
-        UserService.upsert_from_spotify(profile)
+        UserService.sign_in_from_spotify(profile)
     for client in (first, second):
         with client.session_transaction() as session:
             session.update(user_data=profile, spotify_token=sample_token)
@@ -271,8 +272,10 @@ def test_inspect_only_finalizer_preserves_unverified_outcome(spotify, signed_in_
     alice = signed_in_limiter_client("alice")
     cold_searches(alice, CAPACITY)
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
-        db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"))
+        workspace = workspace_of("alice")
+        db.session.add(
+            PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+        )
         db.session.commit()
     inspection = alice.post("/api/playlist/target/pair/archive", json={
         "inspect_only": True, "source_playlist_id": "archive", "target_track_uris": [],
@@ -287,8 +290,10 @@ def test_inspect_only_finalizer_preserves_unverified_outcome(spotify, signed_in_
 def test_multi_playlist_review_stops_before_archive(spotify, signed_in_limiter_client):
     alice = signed_in_limiter_client("alice")
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
-        db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"))
+        workspace = workspace_of("alice")
+        db.session.add(
+            PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+        )
         db.session.commit()
     cold_searches(alice, CAPACITY - 2)
     assert_limited(alice.get("/api/workshop/target/source-context?raid=0&archive=1"))
@@ -300,13 +305,13 @@ def test_multi_playlist_review_stops_before_archive(spotify, signed_in_limiter_c
 def test_full_playlist_restore_review_uses_two_units(spotify, signed_in_limiter_client):
     alice = signed_in_limiter_client("alice")
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
+        workspace = workspace_of("alice")
         journal = World([uri(1)]).journal()
         journal.begin_step("original")
         journal.freeze_replace("target", [uri(9)])
         journal.resume()
         journal._attention("external_edit")
-        parent = JobExecution(user_id=user.id, kind="shuffle", targets=["target"], state="needs_attention",
+        parent = JobExecution(workspace_id=workspace.id, kind="shuffle", targets=["target"], state="needs_attention",
                               status="failed", journal=journal.doc)
         db.session.add(parent)
         db.session.commit()

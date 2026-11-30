@@ -27,15 +27,15 @@ from shuffify.services.user_service import UserService
 
 
 @pytest.fixture
-def user(db_app):
+def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify({
+        result = UserService.sign_in_from_spotify({
             "id": "user123",
             "display_name": "Test User",
             "images": [],
         })
-        yield result.user
+        yield result.workspace
 
 
 # =============================================================================
@@ -48,7 +48,7 @@ class TestWatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_creates_source_and_schedule(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -62,7 +62,7 @@ class TestWatchPlaylist:
         assert result["source"]["source_playlist_id"] == "source1"
 
     @patch("shuffify.scheduler.add_job_for_schedule")
-    def test_watch_no_schedule(self, mock_add_job, user):
+    def test_watch_no_schedule(self, mock_add_job, workspace):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
             target_playlist_id="target1",
@@ -75,7 +75,7 @@ class TestWatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_second_source_appends(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -95,7 +95,7 @@ class TestWatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_same_source_idempotent(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -125,7 +125,7 @@ class TestWatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_custom_schedule_value(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -140,7 +140,7 @@ class TestWatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_returns_expected_keys(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -162,7 +162,7 @@ class TestUnwatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_unwatch_removes_source(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -186,7 +186,7 @@ class TestUnwatchPlaylist:
     @patch("shuffify.scheduler.add_job_for_schedule")
     @patch("shuffify.scheduler.remove_job_for_schedule")
     def test_unwatch_last_source_deletes_schedule(
-        self, mock_remove, mock_add, user
+        self, mock_remove, mock_add, workspace
     ):
         result = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -203,11 +203,11 @@ class TestUnwatchPlaylist:
         )
 
         schedule = RaidSyncService._find_raid_schedule(
-            user.id, "target1"
+            workspace.id, "target1"
         )
         assert schedule is None
 
-    def test_unwatch_nonexistent_raises(self, user):
+    def test_unwatch_nonexistent_raises(self, workspace):
         with pytest.raises(UpstreamSourceNotFoundError):
             RaidSyncService.unwatch_playlist(
                 spotify_id="user123",
@@ -217,7 +217,7 @@ class TestUnwatchPlaylist:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_unwatch_updates_remaining(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         r1 = RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -239,7 +239,7 @@ class TestUnwatchPlaylist:
         )
 
         schedule = RaidSyncService._find_raid_schedule(
-            user.id, "target1"
+            workspace.id, "target1"
         )
         assert schedule is not None
         assert "source2" in schedule.source_playlist_ids
@@ -256,7 +256,7 @@ class TestGetRaidStatus:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_status_with_sources_and_schedule(
-        self, mock_add_job, user
+        self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
             spotify_id="user123",
@@ -273,7 +273,7 @@ class TestGetRaidStatus:
         assert status["is_schedule_enabled"] is True
         assert len(status["sources"]) == 1
 
-    def test_status_empty(self, user):
+    def test_status_empty(self, workspace):
         status = RaidSyncService.get_raid_status(
             "user123", "target1"
         )
@@ -303,18 +303,19 @@ class TestWatchTransactions:
     """A failed schedule write must not leave a changed source set behind."""
 
     @patch("shuffify.scheduler.add_job_for_schedule")
-    def test_watch_create_failure_rolls_back_source(self, _job, user):
+    def test_watch_create_failure_rolls_back_source(self, _job, workspace):
         with patch.object(SchedulerService, "create_schedule", side_effect=RuntimeError("write failed")):
             with pytest.raises(RuntimeError, match="write failed"):
                 RaidSyncService.watch_playlist(
                     "user123", "target_atomic", "Target", "source_new",
                 )
 
-        assert UpstreamSource.query.filter_by(user_id=user.id, target_playlist_id="target_atomic").count() == 0
-        assert Schedule.query.filter_by(user_id=user.id, target_playlist_id="target_atomic").count() == 0
+        sources = UpstreamSource.query.filter_by(workspace_id=workspace.id, target_playlist_id="target_atomic")
+        assert sources.count() == 0
+        assert Schedule.query.filter_by(workspace_id=workspace.id, target_playlist_id="target_atomic").count() == 0
 
     @patch("shuffify.scheduler.add_job_for_schedule")
-    def test_watch_existing_schedule_failure_preserves_source_set(self, _job, user):
+    def test_watch_existing_schedule_failure_preserves_source_set(self, _job, workspace):
         first = RaidSyncService.watch_playlist(
             "user123", "target_atomic", "Target", "source_old",
         )
@@ -325,13 +326,13 @@ class TestWatchTransactions:
                 )
 
         db.session.expire_all()
-        sources = UpstreamSource.query.filter_by(user_id=user.id, target_playlist_id="target_atomic").all()
+        sources = UpstreamSource.query.filter_by(workspace_id=workspace.id, target_playlist_id="target_atomic").all()
         assert [source.source_playlist_id for source in sources] == ["source_old"]
         schedule = db.session.get(Schedule, first["schedule"]["id"])
         assert schedule.source_playlist_ids == ["source_old"]
 
     @patch("shuffify.scheduler.add_job_for_schedule")
-    def test_unwatch_schedule_failure_preserves_source(self, _job, user):
+    def test_unwatch_schedule_failure_preserves_source(self, _job, workspace):
         RaidSyncService.watch_playlist("user123", "target_atomic", "Target", "source_old")
         second = RaidSyncService.watch_playlist("user123", "target_atomic", "Target", "source_new")
         with patch.object(SchedulerService, "update_schedule", side_effect=RuntimeError("write failed")):
@@ -341,9 +342,9 @@ class TestWatchTransactions:
                 )
 
         db.session.expire_all()
-        sources = UpstreamSource.query.filter_by(user_id=user.id, target_playlist_id="target_atomic").all()
+        sources = UpstreamSource.query.filter_by(workspace_id=workspace.id, target_playlist_id="target_atomic").all()
         assert {source.source_playlist_id for source in sources} == {"source_old", "source_new"}
-        schedule = RaidSyncService._find_raid_schedule(user.id, "target_atomic")
+        schedule = RaidSyncService._find_raid_schedule(workspace.id, "target_atomic")
         assert schedule.source_playlist_ids == ["source_old", "source_new"]
 
 
@@ -355,9 +356,9 @@ class TestWatchTransactions:
 class TestFindRaidSchedule:
     """Tests for RaidSyncService._find_raid_schedule."""
 
-    def test_finds_raid_schedule(self, user):
+    def test_finds_raid_schedule(self, workspace):
         SchedulerService.create_schedule(
-            user_id=user.id,
+            workspace_id=workspace.id,
             job_type=JobType.RAID,
             target_playlist_id="target1",
             target_playlist_name="T",
@@ -366,13 +367,13 @@ class TestFindRaidSchedule:
             source_playlist_ids=["s1"],
         )
         result = RaidSyncService._find_raid_schedule(
-            user.id, "target1"
+            workspace.id, "target1"
         )
         assert result is not None
         assert result.job_type == JobType.RAID
 
-    def test_returns_none_when_no_schedule(self, user):
+    def test_returns_none_when_no_schedule(self, workspace):
         result = RaidSyncService._find_raid_schedule(
-            user.id, "nonexistent"
+            workspace.id, "nonexistent"
         )
         assert result is None

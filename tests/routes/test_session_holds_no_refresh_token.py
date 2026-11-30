@@ -1,4 +1,4 @@
-"""The session never holds a Spotify refresh token: the users row is its only home.
+"""The session never holds a Spotify refresh token: the Spotify connection is its only home.
 
 The session keeps the access token and its expiry, a cache. A request
 without a usable one gets one from the stored refresh token, and a person
@@ -12,11 +12,12 @@ import requests
 from flask import session
 from sqlalchemy.exc import OperationalError
 
-from shuffify.models.db import User, db
+from shuffify.models.db import db
 from shuffify.routes import require_auth
 from shuffify.services import credential_refresher
 from shuffify.services.token_service import TokenService
 from tests.paths import api_path
+from tests.workspaces import make_workspace, workspace_of
 
 REFRESH_KEYS = {"refresh_token", "encrypted_refresh_token"}
 EXPIRED = {"access_token": "expired-5d41", "token_type": "Bearer", "expires_at": 0}
@@ -66,17 +67,17 @@ class Spotify:
         return reply(200, {"id": "alice", "display_name": "Alice"})
 
 
-def add_user(spotify_id="alice", refresh_token="refresh-0"):
-    user = User(spotify_id=spotify_id,
-                encrypted_refresh_token=TokenService.encrypt_token(refresh_token) if refresh_token else None)
-    db.session.add(user)
+def add_workspace(spotify_id="alice", refresh_token="refresh-0"):
+    workspace = make_workspace(
+        spotify_id, encrypted_refresh_token=TokenService.encrypt_token(refresh_token) if refresh_token else None,
+    )
     db.session.commit()
-    return user
+    return workspace
 
 
 def stored(spotify_id="alice"):
     db.session.expire_all()
-    return TokenService.decrypt_token(User.query.filter_by(spotify_id=spotify_id).one().encrypted_refresh_token)
+    return TokenService.decrypt_token(workspace_of(spotify_id).spotify_connection.encrypted_refresh_token)
 
 
 def session_of(client):
@@ -103,7 +104,7 @@ def test_a_refresh_writes_the_access_token_to_the_session_and_the_rotated_token_
 ):
     spotify = Spotify(monkeypatch)
     with spotify_app.test_request_context():
-        add_user()
+        add_workspace()
         session.update(user_data={"id": "alice"}, spotify_token=EXPIRED)
         assert require_auth() is not None
         token = dict(session["spotify_token"])
@@ -130,11 +131,11 @@ class TestTheRowId:
     def test_a_session_without_the_cached_row_id_refreshes_and_then_caches_it(self, spotify_app, monkeypatch):
         spotify = Spotify(monkeypatch)
         with spotify_app.test_request_context():
-            user = add_user()
+            workspace = add_workspace()
             session.update(user_data={"id": "alice"}, spotify_token=EXPIRED)
-            assert "_db_user_id" not in session
+            assert "_db_workspace_id" not in session
             assert require_auth() is not None
-            assert session["_db_user_id"] == user.id
+            assert session["_db_workspace_id"] == workspace.id
         assert spotify.presented == ["refresh-0"]
 
     def test_a_session_whose_user_has_no_row_is_signed_out(self, spotify_app, monkeypatch):
@@ -143,6 +144,16 @@ class TestTheRowId:
             session.update(user_data={"id": "nobody"}, spotify_token=EXPIRED)
             assert require_auth() is None
         assert spotify.grants == []
+
+    def test_a_cached_workspace_id_is_used_only_while_it_names_the_sessions_account(self, spotify_app, monkeypatch):
+        spotify = Spotify(monkeypatch)
+        with spotify_app.test_request_context():
+            elsewhere = make_workspace("someone-else", encrypted_refresh_token=TokenService.encrypt_token("other"))
+            mine = add_workspace()
+            session.update(user_data={"id": "alice"}, spotify_token=EXPIRED, _db_workspace_id=elsewhere.id)
+            assert require_auth() is not None
+            assert session["_db_workspace_id"] == mine.id
+        assert spotify.presented == ["refresh-0"]
 
 
 class TestNoAccessToken:
@@ -157,7 +168,7 @@ class TestNoAccessToken:
 
     def test_with_a_stored_token_it_loads_data_without_reconnecting(self, spotify_app, monkeypatch):
         spotify = Spotify(monkeypatch)
-        add_user()
+        add_workspace()
         client = self.signed_in_without_a_token(spotify_app)
 
         response = client.get(api_path("/activity"))
@@ -168,7 +179,7 @@ class TestNoAccessToken:
 
     def test_without_a_stored_token_it_is_signed_out(self, spotify_app, monkeypatch):
         spotify = Spotify(monkeypatch)
-        add_user(refresh_token=None)
+        add_workspace(refresh_token=None)
         client = self.signed_in_without_a_token(spotify_app)
 
         response = client.get(api_path("/activity"))
@@ -179,12 +190,12 @@ class TestNoAccessToken:
 
     def test_a_database_refusal_finding_its_row_answers_503_and_keeps_the_session(self, spotify_app, monkeypatch):
         spotify = Spotify(monkeypatch)
-        add_user()
+        add_workspace()
 
-        def unavailable(spotify_id):
+        def unavailable(spotify_id, **kwargs):
             raise OperationalError("SELECT users", {}, Exception("connection lost"))
 
-        monkeypatch.setattr("shuffify.services.user_service.UserService.get_by_spotify_id", unavailable)
+        monkeypatch.setattr("shuffify.services.user_service.UserService.get_workspace", unavailable)
         client = self.signed_in_without_a_token(spotify_app)
         before = session_of(client)
 
@@ -201,7 +212,7 @@ def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(
     spotify_app, monkeypatch, shuffify_logs, token,
 ):
     spotify = Spotify(monkeypatch)
-    db.session.add(User(spotify_id="alice", encrypted_refresh_token="not-a-fernet-token"))
+    make_workspace("alice", encrypted_refresh_token="not-a-fernet-token")
     db.session.commit()
     with spotify_app.test_request_context():
         session["user_data"] = {"id": "alice"}
@@ -215,15 +226,15 @@ def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(
 
 def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(spotify_app, monkeypatch):
     spotify = Spotify(monkeypatch)
-    user = add_user()
+    workspace = add_workspace()
 
-    def unavailable(storage, user_id):
+    def unavailable(storage, connection_id):
         raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
     monkeypatch.setattr(credential_refresher, "_locked_stored_token", unavailable)
     client = spotify_app.test_client()
     with client.session_transaction() as sess:
-        sess.update(user_data={"id": "alice"}, _db_user_id=user.id, spotify_token=EXPIRED)
+        sess.update(user_data={"id": "alice"}, _db_workspace_id=workspace.id, spotify_token=EXPIRED)
     before = session_of(client)
 
     response = client.get(api_path("/activity"))

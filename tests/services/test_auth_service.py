@@ -23,16 +23,16 @@ CREDENTIALS = SpotifyCredentials(
 )
 
 
-def stored_user_id(refresh_token="stored_refresh_token"):
-    """A users row holding a refresh token, for the client's refresher to read."""
-    from shuffify.models.db import User, db
+def stored_connection_id(refresh_token="stored_refresh_token"):
+    """A Spotify connection holding a refresh token, for the client's refresher to read."""
+    from shuffify.models.db import SpotifyConnection, db
     from shuffify.services.token_service import TokenService
+    from tests.workspaces import make_workspace
 
-    user = User(spotify_id=f"user-{db.session.query(User).count()}",
-                encrypted_refresh_token=TokenService.encrypt_token(refresh_token))
-    db.session.add(user)
+    workspace = make_workspace(f"user-{db.session.query(SpotifyConnection).count()}",
+                               encrypted_refresh_token=TokenService.encrypt_token(refresh_token))
     db.session.commit()
-    return user.id
+    return workspace.spotify_connection.id
 
 
 class TestAuthServiceTokenValidation:
@@ -196,7 +196,7 @@ class TestAuthServiceGetAuthenticatedApi:
         mock_instance = Mock()
         mock_api_class.return_value = mock_instance
 
-        api = AuthService.get_authenticated_api(CREDENTIALS, sample_token, user_id=1)
+        api = AuthService.get_authenticated_api(CREDENTIALS, sample_token, connection_id=1)
 
         assert api == mock_instance
         mock_manager_class.assert_called_once_with(CREDENTIALS)
@@ -213,7 +213,7 @@ class TestAuthServiceGetAuthenticatedApi:
         """Expiry must not be pre-validated: with a stored refresh token, the
         API refreshes an expired token on construction.
         """
-        AuthService.get_authenticated_api(CREDENTIALS, sample_token, user_id=1)
+        AuthService.get_authenticated_api(CREDENTIALS, sample_token, connection_id=1)
 
         assert mock_api_class.call_args.kwargs["auto_refresh"] is True
 
@@ -228,7 +228,7 @@ class TestAuthServiceGetAuthenticatedApi:
         sentinel = object()
         mock_get_cache.return_value = sentinel
 
-        AuthService.get_authenticated_api(CREDENTIALS, sample_token, user_id=1)
+        AuthService.get_authenticated_api(CREDENTIALS, sample_token, connection_id=1)
 
         assert mock_api_class.call_args.kwargs["cache"] is sentinel
 
@@ -241,7 +241,7 @@ class TestAuthServiceGetAuthenticatedApi:
         mock_api_class.side_effect = Exception("API init error")
 
         with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.get_authenticated_api(CREDENTIALS, sample_token, user_id=1)
+            AuthService.get_authenticated_api(CREDENTIALS, sample_token, connection_id=1)
         assert "Failed to create Spotify client" in str(exc_info.value)
 
     def test_a_refused_refresh_keeps_its_cause(self, app_context, sample_token):
@@ -252,7 +252,7 @@ class TestAuthServiceGetAuthenticatedApi:
         expired = {**sample_token, "expires_at": 0}
         with patch.object(SpotifyAuthManager, "refresh_token", side_effect=refusal):
             with pytest.raises(AuthenticationError) as exc_info:
-                AuthService.get_authenticated_api(CREDENTIALS, expired, user_id=stored_user_id())
+                AuthService.get_authenticated_api(CREDENTIALS, expired, connection_id=stored_connection_id())
 
         assert exc_info.value.cause is refusal
         assert exc_info.value.__cause__ is refusal
@@ -262,7 +262,7 @@ class TestAuthServiceGetAuthenticatedApi:
     def test_a_session_without_a_usable_access_token_gets_an_expired_one(self, mock_api_class, app_context):
         """The client then refreshes from the stored refresh token before its first call."""
         for token in (None, {"access_token": "no-type"}):
-            AuthService.get_authenticated_api(CREDENTIALS, token, user_id=1)
+            AuthService.get_authenticated_api(CREDENTIALS, token, connection_id=1)
             assert mock_api_class.call_args.args[0].is_expired
 
     def test_a_database_refusal_passes_through_as_transient(self, app_context, sample_token):
@@ -275,7 +275,7 @@ class TestAuthServiceGetAuthenticatedApi:
             raise OperationalError("SELECT", {}, Exception("connection lost"))
 
         with pytest.raises(SpotifyRefreshUnavailable):
-            AuthService.get_authenticated_api(CREDENTIALS, {**sample_token, "expires_at": 0}, user_id=unavailable)
+            AuthService.get_authenticated_api(CREDENTIALS, {**sample_token, "expires_at": 0}, connection_id=unavailable)
 
 
 class TestAuthServiceGetUserData:
@@ -386,7 +386,9 @@ class TestAuthServiceTokenRefreshPersistence:
                 "refresh_token",
                 return_value=refreshed,
             ):
-                AuthService.get_authenticated_api(CREDENTIALS, session["spotify_token"], user_id=stored_user_id())
+                AuthService.get_authenticated_api(
+                    CREDENTIALS, session["spotify_token"], connection_id=stored_connection_id(),
+                )
 
             assert session["spotify_token"]["access_token"] == "refreshed_access"
             assert session.modified is True
@@ -394,10 +396,10 @@ class TestAuthServiceTokenRefreshPersistence:
     def test_a_refresh_writes_no_refresh_token_to_the_session(self, app):
         """The session gets the refreshed access token and its expiry only:
         no refresh token, plaintext or encrypted. A rotated one is stored in
-        the users row."""
+        on the Spotify connection."""
         from flask import session
 
-        from shuffify.models.db import User, db
+        from shuffify.models.db import SpotifyConnection, db
         from shuffify.services.token_service import TokenService
         from shuffify.spotify.auth import SpotifyAuthManager
 
@@ -405,7 +407,7 @@ class TestAuthServiceTokenRefreshPersistence:
 
         with app.test_request_context():
             session["spotify_token"] = self._expired_token()
-            user_id = stored_user_id()
+            connection_id = stored_connection_id()
 
             with patch("shuffify.spotify.api.SpotifyHTTPClient", autospec=True), patch.object(
                 SpotifyAuthManager,
@@ -413,10 +415,10 @@ class TestAuthServiceTokenRefreshPersistence:
                 autospec=True,
                 return_value=refreshed,
             ):
-                AuthService.get_authenticated_api(CREDENTIALS, session["spotify_token"], user_id=user_id)
+                AuthService.get_authenticated_api(CREDENTIALS, session["spotify_token"], connection_id=connection_id)
 
             stored = session["spotify_token"]
-            row = db.session.get(User, user_id)
+            row = db.session.get(SpotifyConnection, connection_id)
             db.session.refresh(row)
 
         assert set(stored) == {"access_token", "token_type", "expires_at"}
@@ -437,7 +439,7 @@ class TestAuthServiceTokenRefreshPersistence:
                 return_value=refreshed,
             ):
                 api = AuthService.get_authenticated_api(
-                    CREDENTIALS, self._expired_token(), user_id=stored_user_id(),
+                    CREDENTIALS, self._expired_token(), connection_id=stored_connection_id(),
                 )
 
         # Construction succeeded and carries the refreshed token: the callback

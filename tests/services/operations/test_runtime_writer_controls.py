@@ -5,20 +5,21 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import update
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.journal import OperationAborted, OperationDeferred
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.worker import OperationWorker
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def accepted(db_app):
-    user = User(spotify_id="runtime-writer-user")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="runtime-writer-user")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
-    row = repository.enqueue(kind="example", user_id=user.id, targets=["playlist"], payload={"version": 1})
+    row = repository.enqueue(kind="example", workspace_id=workspace.id, targets=["playlist"], payload={"version": 1})
     return repository, row
 
 
@@ -75,7 +76,7 @@ def test_worker_checks_swallowed_abort_before_interpreting_handler_success(db_ap
 
 def test_drain_continues_unrelated_ready_work_after_a_rate_limit_deferral(db_app, accepted):
     repository, first = accepted
-    second = repository.enqueue(kind="other", user_id=first.user_id, targets=["other-target"], payload={})
+    second = repository.enqueue(kind="other", workspace_id=first.workspace_id, targets=["other-target"], payload={})
     calls = []
 
     def deferred(runtime):

@@ -1,7 +1,8 @@
 """
 Tests for UserService.
 
-Tests cover user upsert, lookup, and error handling.
+Tests cover the Spotify sign-in (the person, their workspace and its
+connection), the workspace lookup, and error handling.
 """
 
 from datetime import datetime, timezone
@@ -9,16 +10,20 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import User
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import SpotifyConnection, User, Workspace, db
+from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import (
-    UpsertResult,
+    SignInResult,
     UserService,
     UserServiceError,
 )
+from shuffify.spotify.credentials import credentials_for
+from tests.workspaces import make_workspace
 
 
 class TestUserServiceUpsert:
-    """Tests for upsert_from_spotify."""
+    """Tests for sign_in_from_spotify."""
 
     def test_create_new_user(self, app_ctx):
         """Should create a new user from Spotify data."""
@@ -31,12 +36,12 @@ class TestUserServiceUpsert:
             ],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.spotify_id == "spotify_user_1"
-        assert result.user.display_name == "Test User"
-        assert result.user.email is None
-        assert result.user.profile_image_url == (
+        assert result.workspace.spotify_connection.spotify_id == "spotify_user_1"
+        assert result.workspace.user.display_name == "Test User"
+        assert result.workspace.user.email is None
+        assert result.workspace.user.profile_image_url == (
             "https://example.com/img.jpg"
         )
 
@@ -48,7 +53,7 @@ class TestUserServiceUpsert:
             "email": "old@example.com",
             "images": [],
         }
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
         updated_data = {
             "id": "spotify_user_1",
@@ -58,18 +63,18 @@ class TestUserServiceUpsert:
                 {"url": "https://example.com/new.jpg"}
             ],
         }
-        result = UserService.upsert_from_spotify(
+        result = UserService.sign_in_from_spotify(
             updated_data
         )
 
-        assert result.user.display_name == "New Name"
-        assert result.user.email is None
-        assert result.user.profile_image_url == (
+        assert result.workspace.user.display_name == "New Name"
+        assert result.workspace.user.email is None
+        assert result.workspace.user.profile_image_url == (
             "https://example.com/new.jpg"
         )
 
         # Verify only one user exists
-        count = User.query.filter_by(
+        count = SpotifyConnection.query.filter_by(
             spotify_id="spotify_user_1"
         ).count()
         assert count == 1
@@ -81,15 +86,15 @@ class TestUserServiceUpsert:
             "display_name": "No Image User",
             "images": [],
         }
-        result = UserService.upsert_from_spotify(user_data)
-        assert result.user.profile_image_url is None
+        result = UserService.sign_in_from_spotify(user_data)
+        assert result.workspace.user.profile_image_url is None
 
     def test_upsert_missing_id_raises(self, app_ctx):
         """Should raise error when spotify ID is missing."""
         with pytest.raises(
             UserServiceError, match="missing 'id'"
         ):
-            UserService.upsert_from_spotify(
+            UserService.sign_in_from_spotify(
                 {"display_name": "No ID"}
             )
 
@@ -98,12 +103,12 @@ class TestUserServiceUpsert:
         with pytest.raises(
             UserServiceError, match="missing 'id'"
         ):
-            UserService.upsert_from_spotify(
+            UserService.sign_in_from_spotify(
                 {"id": "", "display_name": "Empty"}
             )
 
     def test_create_returns_upsert_result(self, app_ctx):
-        """Should return UpsertResult with is_new=True."""
+        """Should return SignInResult with is_new=True."""
         user_data = {
             "id": "new_user",
             "display_name": "New User",
@@ -111,38 +116,38 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert isinstance(result, UpsertResult)
+        assert isinstance(result, SignInResult)
         assert result.is_new is True
-        assert result.user.spotify_id == "new_user"
+        assert result.workspace.spotify_connection.spotify_id == "new_user"
 
     def test_update_returns_upsert_result(self, app_ctx):
-        """Should return UpsertResult with is_new=False."""
+        """Should return SignInResult with is_new=False."""
         user_data = {
             "id": "returning_user",
             "display_name": "Returning",
             "images": [],
         }
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert isinstance(result, UpsertResult)
+        assert isinstance(result, SignInResult)
         assert result.is_new is False
 
     def test_previous_login_is_the_one_before_this(self, app_ctx):
         """The dashboard's "welcome back" needs the login before this one;
         the row's last_login_at is this one by the time it renders."""
         user_data = {"id": "returning_user", "display_name": "Returning", "images": []}
-        first = UserService.upsert_from_spotify(user_data)
+        first = UserService.sign_in_from_spotify(user_data)
         assert first.previous_login_at is None
-        first_login = first.user.last_login_at
+        first_login = first.workspace.user.last_login_at
 
-        second = UserService.upsert_from_spotify(user_data)
+        second = UserService.sign_in_from_spotify(user_data)
 
         assert second.previous_login_at == first_login
-        assert second.user.last_login_at >= first_login
+        assert second.workspace.user.last_login_at >= first_login
 
     def test_create_sets_login_count_to_one(self, app_ctx):
         """Should set login_count to 1 on first login."""
@@ -152,9 +157,9 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.login_count == 1
+        assert result.workspace.user.login_count == 1
 
     def test_update_increments_login_count(self, app_ctx):
         """Should increment login_count on each login."""
@@ -164,11 +169,11 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        UserService.upsert_from_spotify(user_data)
-        UserService.upsert_from_spotify(user_data)
-        result = UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.login_count == 3
+        assert result.workspace.user.login_count == 3
 
     def test_create_sets_last_login_at(self, app_ctx):
         """Should set last_login_at on first login."""
@@ -179,11 +184,11 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
         after = datetime.now(timezone.utc)
 
-        assert result.user.last_login_at is not None
-        assert before <= result.user.last_login_at <= after
+        assert result.workspace.user.last_login_at is not None
+        assert before <= result.workspace.user.last_login_at <= after
 
     def test_update_refreshes_last_login_at(self, app_ctx):
         """Should update last_login_at on re-login."""
@@ -193,17 +198,17 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        first_result = UserService.upsert_from_spotify(
+        first_result = UserService.sign_in_from_spotify(
             user_data
         )
-        first_login = first_result.user.last_login_at
+        first_login = first_result.workspace.user.last_login_at
 
-        second_result = UserService.upsert_from_spotify(
+        second_result = UserService.sign_in_from_spotify(
             user_data
         )
 
         assert (
-            second_result.user.last_login_at >= first_login
+            second_result.workspace.user.last_login_at >= first_login
         )
 
     def test_create_extracts_country(self, app_ctx):
@@ -215,9 +220,9 @@ class TestUserServiceUpsert:
             "country": "DE",
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.country == "DE"
+        assert result.workspace.spotify_connection.country == "DE"
 
     def test_create_extracts_product(self, app_ctx):
         """Should extract product as spotify_product."""
@@ -228,9 +233,9 @@ class TestUserServiceUpsert:
             "product": "premium",
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.spotify_product == "premium"
+        assert result.workspace.spotify_connection.spotify_product == "premium"
 
     def test_create_extracts_uri(self, app_ctx):
         """Should extract uri as spotify_uri."""
@@ -241,9 +246,9 @@ class TestUserServiceUpsert:
             "uri": "spotify:user:uri_user",
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.spotify_uri == (
+        assert result.workspace.spotify_connection.spotify_uri == (
             "spotify:user:uri_user"
         )
 
@@ -257,14 +262,14 @@ class TestUserServiceUpsert:
             "product": "free",
             "uri": "spotify:user:update_fields",
         }
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
         user_data["country"] = "GB"
         user_data["product"] = "premium"
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.country == "GB"
-        assert result.user.spotify_product == "premium"
+        assert result.workspace.spotify_connection.country == "GB"
+        assert result.workspace.spotify_connection.spotify_product == "premium"
 
     def test_missing_optional_fields_default_none(
         self, app_ctx
@@ -276,11 +281,11 @@ class TestUserServiceUpsert:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        assert result.user.country is None
-        assert result.user.spotify_product is None
-        assert result.user.spotify_uri is None
+        assert result.workspace.spotify_connection.country is None
+        assert result.workspace.spotify_connection.spotify_product is None
+        assert result.workspace.spotify_connection.spotify_uri is None
 
 
 class TestUserServicePreserveOnAbsent:
@@ -296,7 +301,7 @@ class TestUserServicePreserveOnAbsent:
             "images": [],
             "country": "US",
         }
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
         # Re-login without country key
         updated_data = {
@@ -304,11 +309,11 @@ class TestUserServicePreserveOnAbsent:
             "display_name": "Preserve Country",
             "images": [],
         }
-        result = UserService.upsert_from_spotify(
+        result = UserService.sign_in_from_spotify(
             updated_data
         )
 
-        assert result.user.country == "US"
+        assert result.workspace.spotify_connection.country == "US"
 
     def test_update_preserves_product_when_absent(
         self, app_ctx
@@ -320,7 +325,7 @@ class TestUserServicePreserveOnAbsent:
             "images": [],
             "product": "premium",
         }
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
         # Re-login without product key
         updated_data = {
@@ -328,11 +333,11 @@ class TestUserServicePreserveOnAbsent:
             "display_name": "Preserve Product",
             "images": [],
         }
-        result = UserService.upsert_from_spotify(
+        result = UserService.sign_in_from_spotify(
             updated_data
         )
 
-        assert result.user.spotify_product == "premium"
+        assert result.workspace.spotify_connection.spotify_product == "premium"
 
     def test_create_without_removed_fields(
         self, app_ctx
@@ -345,47 +350,47 @@ class TestUserServicePreserveOnAbsent:
             "uri": "spotify:user:no_removed_fields",
         }
 
-        result = UserService.upsert_from_spotify(
+        result = UserService.sign_in_from_spotify(
             user_data
         )
 
-        assert result.user.email is None
-        assert result.user.country is None
-        assert result.user.spotify_product is None
-        assert result.user.spotify_uri == (
+        assert result.workspace.user.email is None
+        assert result.workspace.spotify_connection.country is None
+        assert result.workspace.spotify_connection.spotify_product is None
+        assert result.workspace.spotify_connection.spotify_uri == (
             "spotify:user:no_removed_fields"
         )
 
 
 class TestUserServiceLookup:
-    """Tests for get_by_spotify_id."""
+    """Tests for get_workspace."""
 
-    def test_get_by_spotify_id_found(self, app_ctx):
+    def test_get_workspace_found(self, app_ctx):
         """Should return user when found."""
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "user_x",
             "display_name": "User X",
             "images": [],
         })
 
-        user = UserService.get_by_spotify_id("user_x")
-        assert user is not None
-        assert user.display_name == "User X"
+        workspace = UserService.get_workspace("user_x")
+        assert workspace is not None
+        assert workspace.user.display_name == "User X"
 
-    def test_get_by_spotify_id_not_found(self, app_ctx):
+    def test_get_workspace_not_found(self, app_ctx):
         """Should return None when not found."""
-        user = UserService.get_by_spotify_id("nonexistent")
-        assert user is None
+        workspace = UserService.get_workspace("nonexistent")
+        assert workspace is None
 
-    def test_get_by_spotify_id_empty(self, app_ctx):
+    def test_get_workspace_empty(self, app_ctx):
         """Should return None for empty string."""
-        user = UserService.get_by_spotify_id("")
-        assert user is None
+        workspace = UserService.get_workspace("")
+        assert workspace is None
 
-    def test_get_by_spotify_id_none(self, app_ctx):
+    def test_get_workspace_none(self, app_ctx):
         """Should return None for None."""
-        user = UserService.get_by_spotify_id(None)
-        assert user is None
+        workspace = UserService.get_workspace(None)
+        assert workspace is None
 
 
 class TestUserServiceSettingsAutoCreate:
@@ -394,8 +399,8 @@ class TestUserServiceSettingsAutoCreate:
     def test_new_user_gets_default_settings(
         self, app_ctx
     ):
-        """New user should have UserSettings auto-created."""
-        from shuffify.models.db import UserSettings
+        """New user should have WorkspaceSettings auto-created."""
+        from shuffify.models.db import WorkspaceSettings
 
         user_data = {
             "id": "auto_settings_user",
@@ -404,10 +409,10 @@ class TestUserServiceSettingsAutoCreate:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
-        settings = UserSettings.query.filter_by(
-            user_id=result.user.id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=result.workspace.id
         ).first()
         assert settings is not None
         assert settings.theme == "system"
@@ -418,10 +423,10 @@ class TestUserServiceSettingsAutoCreate:
         with patch.object(
             UserSettingsService, "get_or_create", autospec=True, side_effect=RuntimeError("settings store down")
         ):
-            result = UserService.upsert_from_spotify(
+            result = UserService.sign_in_from_spotify(
                 {"id": "settings_fail_user", "display_name": "Settings Fail User", "images": []}
             )
-        assert f"Failed to create default settings for user {result.user.id}" in shuffify_logs.text
+        assert f"Failed to create default settings for workspace {result.workspace.id}" in shuffify_logs.text
         assert "settings_fail_user" not in shuffify_logs.text
         assert "Settings Fail User" not in shuffify_logs.text
 
@@ -429,7 +434,7 @@ class TestUserServiceSettingsAutoCreate:
         self, app_ctx
     ):
         """Existing user re-login should not create duplicate settings."""
-        from shuffify.models.db import UserSettings
+        from shuffify.models.db import WorkspaceSettings
 
         user_data = {
             "id": "keep_settings_user",
@@ -437,18 +442,83 @@ class TestUserServiceSettingsAutoCreate:
             "images": [],
         }
 
-        result = UserService.upsert_from_spotify(user_data)
+        result = UserService.sign_in_from_spotify(user_data)
 
         # Verify settings exist
-        count_before = UserSettings.query.filter_by(
-            user_id=result.user.id
+        count_before = WorkspaceSettings.query.filter_by(
+            workspace_id=result.workspace.id
         ).count()
         assert count_before == 1
 
         # Re-login (upsert again)
-        UserService.upsert_from_spotify(user_data)
+        UserService.sign_in_from_spotify(user_data)
 
-        count_after = UserSettings.query.filter_by(
-            user_id=result.user.id
+        count_after = WorkspaceSettings.query.filter_by(
+            workspace_id=result.workspace.id
         ).count()
         assert count_after == 1
+
+
+class TestSignInFromSpotify:
+    """A Spotify sign-in creates the person, their workspace and its connection, and finds them again."""
+
+    @staticmethod
+    def profile(account):
+        return {"id": account, "display_name": account.title(), "images": []}
+
+    def test_two_accounts_get_two_people_two_workspaces_and_two_connections(self, app_ctx):
+        first = UserService.sign_in_from_spotify(self.profile("account-a"), "refresh-a")
+        second = UserService.sign_in_from_spotify(self.profile("account-b"), "refresh-b")
+
+        assert first.is_new and second.is_new
+        assert first.workspace.id != second.workspace.id
+        assert first.workspace.user_id != second.workspace.user_id
+        assert (User.query.count(), Workspace.query.count(), SpotifyConnection.query.count()) == (2, 2, 2)
+        for result, account in ((first, "account-a"), (second, "account-b")):
+            connection = result.workspace.spotify_connection
+            assert connection.spotify_id == account
+            assert connection.client_id == credentials_for(None).client_id
+            assert connection.status == ConnectionStatus.OK
+            assert result.workspace.user.google_sub is None
+            assert result.workspace.name == "My workspace"
+
+    def test_signing_in_again_finds_the_same_rows_and_stores_the_rotated_token_on_the_connection(self, app_ctx):
+        first = UserService.sign_in_from_spotify(self.profile("account-a"), "refresh-1")
+
+        second = UserService.sign_in_from_spotify(self.profile("account-a"), "refresh-2")
+
+        assert second.is_new is False
+        assert second.workspace.id == first.workspace.id
+        assert (User.query.count(), Workspace.query.count(), SpotifyConnection.query.count()) == (1, 1, 1)
+        stored = second.workspace.spotify_connection.encrypted_refresh_token
+        assert TokenService.decrypt_token(stored) == "refresh-2"
+        assert second.workspace.user.login_count == 2
+
+    def test_a_sign_in_without_a_refresh_token_keeps_the_stored_one(self, app_ctx):
+        UserService.sign_in_from_spotify(self.profile("account-a"), "refresh-1")
+
+        again = UserService.sign_in_from_spotify(self.profile("account-a"))
+
+        stored = again.workspace.spotify_connection.encrypted_refresh_token
+        assert TokenService.decrypt_token(stored) == "refresh-1"
+
+    def test_a_first_sign_in_that_another_one_beat_finds_its_rows(self, app_ctx, monkeypatch):
+        """Two first sign-ins of one account at once: the second's insert meets the first's connection."""
+        winner = make_workspace("account-a", "Account-A")
+        db.session.commit()
+        lookup, calls = UserService.get_workspace, []
+
+        def not_yet_committed(spotify_id, **kwargs):
+            calls.append(spotify_id)
+            return None if len(calls) == 1 else lookup(spotify_id, **kwargs)
+
+        monkeypatch.setattr(UserService, "get_workspace", staticmethod(not_yet_committed))
+
+        result = UserService.sign_in_from_spotify(self.profile("account-a"), "refresh-2")
+
+        assert calls == ["account-a", "account-a"]
+        assert result.is_new is False
+        assert result.workspace.id == winner.id
+        assert (User.query.count(), Workspace.query.count(), SpotifyConnection.query.count()) == (1, 1, 1)
+        stored = result.workspace.spotify_connection.encrypted_refresh_token
+        assert TokenService.decrypt_token(stored) == "refresh-2"

@@ -16,7 +16,7 @@ class Runtime:
     def __init__(self, world, history=None):
         self.world, self.journal = world, world.journal()
         self.history = SecureCookieSession(deepcopy(history or {}))
-        self.user, self.operation = SimpleNamespace(id=1, spotify_id='owner'), SimpleNamespace(id=1)
+        self.workspace, self.operation = SimpleNamespace(id=1, spotify_id='owner'), SimpleNamespace(id=1)
         self.lose_step = None
         self.local_calls = []
 
@@ -93,13 +93,13 @@ def test_lost_target_step_output_keeps_frozen_shuffle_and_original_before_histor
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute', algorithm)
     runtime.lose_step = 'direct.target.v1'
     with runtime.journal.observe(), pytest.raises(Crash):
-        LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+        LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                         algorithm='BasicShuffle', params={}, runtime=runtime)
     writes = deepcopy(world.writes)
     recovered = Runtime(world)
     with recovered.journal.observe():
         assert recovered.journal.resume()['state'] == 'succeeded'
-        result = LivePlaylistService(api).shuffle('target', recovered.user, recovered.history,
+        result = LivePlaylistService(api).shuffle('target', recovered.workspace, recovered.history,
                                                   algorithm='BasicShuffle', params={}, runtime=recovered)
     assert result['success'] is True
     assert len(calls) == 1
@@ -131,14 +131,14 @@ def test_visibility_uses_only_metadata_and_replays_an_acknowledged_change_once()
                                      read_metadata=metadata)
     runtime.lose_step = 'visibility.target.v1'
     with runtime.journal.observe(), pytest.raises(Crash):
-        LiveMetadataService(api).set_visibility('target', runtime.user, public=True, runtime=runtime)
+        LiveMetadataService(api).set_visibility('target', runtime.workspace, public=True, runtime=runtime)
     writes = deepcopy(world.writes)
     recovered = Runtime(world)
     recovered.journal = DurableJournal(lambda: world.saved, world.checkpoint, forbidden, world.dispatch,
                                        read_metadata=metadata)
     with recovered.journal.observe():
         assert recovered.journal.resume()['state'] == 'succeeded'
-        result = LiveMetadataService(api).set_visibility('target', recovered.user, public=True, runtime=recovered)
+        result = LiveMetadataService(api).set_visibility('target', recovered.workspace, public=True, runtime=recovered)
     assert result['status'] == 'success'
     assert result['public'] is True
     assert result['operation']['resources'][0]['baseline_metadata'] == {'public': False}
@@ -155,14 +155,14 @@ def test_recovered_restore_consumes_the_original_history_selection_once(kind):
     initial = {'playlist_states': {'target': {'states': [[uri(2), uri(1)], [uri(1), uri(2)]], 'current_index': 1}}}
     api, runtime = api_for(world), Runtime(world, initial)
     selected = UndoSelection(((uri(2), uri(1)), (uri(1), uri(2))), 1)
-    snapshot = SimpleNamespace(id=17, user_id=1, playlist_id='target', track_uris=[uri(2), uri(1)],
+    snapshot = SimpleNamespace(id=17, workspace_id=1, playlist_id='target', track_uris=[uri(2), uri(1)],
                                to_dict=lambda: {'id': 17, 'track_uris': [uri(2), uri(1)]})
 
     def run(rt):
         service = LivePlaylistService(api)
         if kind == 'undo':
-            return service.undo('target', rt.user, rt.history, selected=selected, runtime=rt)
-        return service.restore_snapshot(snapshot, rt.user, rt.history, runtime=rt)
+            return service.undo('target', rt.workspace, rt.history, selected=selected, runtime=rt)
+        return service.restore_snapshot(snapshot, rt.workspace, rt.history, runtime=rt)
 
     runtime.lose_step = 'direct.target.v1'
     with runtime.journal.observe(), pytest.raises(Crash):
@@ -195,13 +195,13 @@ def test_prepared_action_never_overwrites_an_external_edit_before_its_first_plan
 
     runtime.prepare = stop_after_prepare
     with runtime.journal.observe(), pytest.raises(Crash):
-        LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+        LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                         algorithm='BasicShuffle', params={}, runtime=runtime)
     world.playlists['target'].update(track_uris=[uri(99)], snapshot_id='external')
     prior = deepcopy(world.playlists)
     recovered = Runtime(world)
     with recovered.journal.observe(), pytest.raises(NeedsAttention) as attention:
-        LivePlaylistService(api).shuffle('target', recovered.user, recovered.history,
+        LivePlaylistService(api).shuffle('target', recovered.workspace, recovered.history,
                                         algorithm='BasicShuffle', params={}, runtime=recovered)
     assert world.playlists == prior
     assert world.writes == []
@@ -223,11 +223,11 @@ def test_no_write_cases_keep_the_existing_history_semantics(kind, monkeypatch):
     with runtime.journal.observe():
         service = LivePlaylistService(api)
         if kind == 'shuffle':
-            result = service.shuffle('target', runtime.user, runtime.history,
+            result = service.shuffle('target', runtime.workspace, runtime.history,
                                      algorithm='BasicShuffle', params={}, runtime=runtime)
         else:
             selected = UndoSelection(((uri(1), uri(2)), (uri(2), uri(1))), 1)
-            result = service.undo('target', runtime.user, runtime.history, selected=selected, runtime=runtime)
+            result = service.undo('target', runtime.workspace, runtime.history, selected=selected, runtime=runtime)
     assert result['success'] is True
     assert world.writes == []
     assert runtime.local_calls == []
@@ -262,10 +262,10 @@ def test_real_http_rate_limit_is_not_swallowed_or_cached_as_a_failed_service_res
         'shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: [uri(2), uri(1)])
     with runtime.journal.observe(), pytest.raises(OperationDeferred):
         if kind == 'shuffle':
-            LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+            LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                             algorithm='BasicShuffle', params={}, runtime=runtime)
         else:
-            LiveMetadataService(api).set_visibility('target', runtime.user, public=True, runtime=runtime)
+            LiveMetadataService(api).set_visibility('target', runtime.workspace, public=True, runtime=runtime)
     assert len(calls) == 1
     assert not world.saved.get('runtime', {}).get('steps')
     assert runtime.history == {}
@@ -298,10 +298,10 @@ def test_a_lost_acknowledgment_fence_is_not_swallowed_by_api_or_service(kind, mo
         'shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: [uri(2), uri(1)])
     with runtime.journal.observe(), pytest.raises(LeaseLost):
         if kind == 'shuffle':
-            LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+            LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                             algorithm='BasicShuffle', params={}, runtime=runtime)
         else:
-            LiveMetadataService(api).set_visibility('target', runtime.user, public=True, runtime=runtime)
+            LiveMetadataService(api).set_visibility('target', runtime.workspace, public=True, runtime=runtime)
     assert len(world.writes) == 1
     assert not world.saved.get('runtime', {}).get('steps')
     assert runtime.history == {}
@@ -328,7 +328,7 @@ def test_a_known_first_batch_rejection_retains_zero_effect_retryable_facts(monke
     monkeypatch.setattr(
         'shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: [uri(2), uri(1)])
     with runtime.journal.observe():
-        result = LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+        result = LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                                 algorithm='BasicShuffle', params={}, runtime=runtime)
     assert result['http_status'] == status
     assert result['operation']['error_code'] == 'write_rejected'
@@ -361,7 +361,7 @@ def test_a_no_write_action_whose_confirming_read_is_refused_reports_its_resource
     monkeypatch.setattr(
         'shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: [uri(1), uri(2)])
     with runtime.journal.observe():
-        result = LivePlaylistService(api).shuffle('target', runtime.user, runtime.history,
+        result = LivePlaylistService(api).shuffle('target', runtime.workspace, runtime.history,
                                                 algorithm='BasicShuffle', params={}, runtime=runtime)
     assert len(reads) == 2
     assert (result['status'], result['http_status']) == ('failed', 404)
@@ -380,12 +380,12 @@ def test_a_no_write_action_whose_confirming_read_is_refused_reports_its_resource
 def test_restoring_an_empty_snapshot_is_refused_before_any_read_or_write():
     world = World([uri(1), uri(2)])
     api, runtime = api_for(world), Runtime(world)
-    empty = SimpleNamespace(id=17, user_id=runtime.user.id, playlist_id='target', track_uris=[],
+    empty = SimpleNamespace(id=17, workspace_id=runtime.workspace.id, playlist_id='target', track_uris=[],
                             to_dict=lambda: {'id': 17, 'playlist_id': 'target', 'track_uris': []})
     reads = []
     api.get_playlist = api.get_playlist_items_raw = lambda *args, **kwargs: reads.append(args)
     with runtime.journal.observe():
-        result = LivePlaylistService(api).restore_snapshot(empty, runtime.user, runtime.history, runtime=runtime)
+        result = LivePlaylistService(api).restore_snapshot(empty, runtime.workspace, runtime.history, runtime=runtime)
     assert (result['status'], result['http_status']) == ('failed', 400)
     assert result['operation']['error_code'] == 'empty_snapshot'
     assert result['operation']['resources'] == []

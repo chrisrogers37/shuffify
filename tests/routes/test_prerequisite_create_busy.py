@@ -7,7 +7,7 @@ from threading import Event, Thread
 
 import pytest
 
-from shuffify.models.db import JobExecution, PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import JobExecution, PlaylistPair, RaidPlaylistLink, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
@@ -15,6 +15,7 @@ from shuffify.worker import OperationWorker
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import SetupSpotify
 from tests.queued_operations import run_operation
+from tests.workspaces import workspace_of
 
 
 @contextmanager
@@ -86,8 +87,8 @@ def test_creation_defers_the_same_operation_before_spotify_while_a_target_lock_i
 
 
 def test_existing_raid_link_is_accepted_once_and_finishes_without_spotify(auth_client, db_app, monkeypatch):
-    user = User.query.filter_by(spotify_id="user123").one()
-    db.session.add(RaidPlaylistLink(user_id=user.id, target_playlist_id="p1", raid_playlist_id="existing"))
+    workspace = workspace_of("user123")
+    db.session.add(RaidPlaylistLink(workspace_id=workspace.id, target_playlist_id="p1", raid_playlist_id="existing"))
     db.session.commit()
     monkeypatch.setattr("shuffify.routes.require_auth", forbidden)
     response = auth_client.post(api_path("/playlist/p1/raid-link"), json={"create_new": True})
@@ -101,8 +102,8 @@ def test_existing_raid_link_is_accepted_once_and_finishes_without_spotify(auth_c
 
 
 def test_existing_pair_rejects_before_spotify_creation(auth_client, monkeypatch):
-    user = User.query.filter_by(spotify_id="user123").one()
-    db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="p1", archive_playlist_id="existing"))
+    workspace = workspace_of("user123")
+    db.session.add(PlaylistPair(workspace_id=workspace.id, production_playlist_id="p1", archive_playlist_id="existing"))
     db.session.commit()
     monkeypatch.setattr("shuffify.routes.require_auth", forbidden)
     response = auth_client.post(api_path("/playlist/p1/pair"), json={"create_new": True})

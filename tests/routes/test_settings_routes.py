@@ -5,26 +5,27 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from shuffify.models.db import User, UserSettings, db
+from shuffify.models.db import WorkspaceSettings, db
 from shuffify.spotify.api import SpotifyAPI
 from tests.paths import api_path
+from tests.workspaces import new_workspace, workspace_of
 
 
 @pytest.fixture
-def test_user(db_app):
+def workspace(db_app):
     """Create a test user."""
     with db_app.app_context():
-        user = User(
+        workspace = new_workspace(
             spotify_id="route_test_user",
             display_name="Route Test User",
         )
-        db.session.add(user)
+        db.session.add(workspace)
         db.session.commit()
-        return user
+        return workspace
 
 
 @pytest.fixture
-def auth_client(db_app, test_user):
+def auth_client(db_app, workspace):
     """Authenticated test client with mocked Spotify auth."""
     with db_app.test_client() as client:
         with client.session_transaction() as sess:
@@ -47,7 +48,7 @@ class TestSettingsGetRoute:
 
     @patch("shuffify.routes.AuthService")
     def test_returns_json_for_ajax_request(
-        self, mock_auth, auth_client, test_user
+        self, mock_auth, auth_client, workspace
     ):
         """Should return JSON settings data for AJAX GET."""
         mock_client = MagicMock()
@@ -81,7 +82,7 @@ class TestSettingsPostRoute:
 
     @patch("shuffify.routes.require_auth")
     def test_update_settings_via_form(
-        self, mock_auth, auth_client, db_app, test_user
+        self, mock_auth, auth_client, db_app, workspace
     ):
         """Should update settings from form submission."""
         mock_auth.return_value = MagicMock()
@@ -131,7 +132,7 @@ class TestSettingsHiddenInputRegression:
 
     @patch("shuffify.routes.require_auth")
     def test_route_honors_checkbox_over_hidden_default(
-        self, mock_auth, auth_client, db_app, test_user
+        self, mock_auth, auth_client, db_app, workspace
     ):
         """If both ``false`` (hidden) and ``true`` (checkbox) are
         submitted, the truthy value wins. Werkzeug's test client
@@ -153,18 +154,16 @@ class TestSettingsHiddenInputRegression:
             )
             assert response.status_code == 200
 
-            user = User.query.filter_by(
-                spotify_id="route_test_user"
-            ).one()
-            settings = UserSettings.query.filter_by(
-                user_id=user.id
+            workspace = workspace_of("route_test_user")
+            settings = WorkspaceSettings.query.filter_by(
+                workspace_id=workspace.id
             ).first()
             assert settings is not None
             assert settings.auto_snapshot_enabled is True
 
     @patch("shuffify.routes.require_auth")
     def test_route_treats_hidden_only_as_unchecked(
-        self, mock_auth, auth_client, db_app, test_user
+        self, mock_auth, auth_client, db_app, workspace
     ):
         """If only ``false`` (hidden) is submitted — i.e. the
         checkbox was unchecked — the field persists as
@@ -172,11 +171,9 @@ class TestSettingsHiddenInputRegression:
         mock_auth.return_value = MagicMock()
 
         with db_app.app_context():
-            user = User.query.filter_by(
-                spotify_id="route_test_user"
-            ).one()
-            existing = UserSettings(
-                user_id=user.id,
+            workspace = workspace_of("route_test_user")
+            existing = WorkspaceSettings(
+                workspace_id=workspace.id,
                 auto_snapshot_enabled=True,
             )
             db.session.add(existing)
@@ -194,25 +191,23 @@ class TestSettingsHiddenInputRegression:
             )
             assert response.status_code == 200
 
-            settings = UserSettings.query.filter_by(
-                user_id=user.id
+            settings = WorkspaceSettings.query.filter_by(
+                workspace_id=workspace.id
             ).first()
             assert settings.auto_snapshot_enabled is False
 
     @patch("shuffify.routes.require_auth")
     def test_route_treats_missing_field_as_unchecked(
-        self, mock_auth, auth_client, db_app, test_user
+        self, mock_auth, auth_client, db_app, workspace
     ):
         """If the field is absent entirely (an unchecked checkbox
         with no hidden input), the field persists as ``False``."""
         mock_auth.return_value = MagicMock()
 
         with db_app.app_context():
-            user = User.query.filter_by(
-                spotify_id="route_test_user"
-            ).one()
-            existing = UserSettings(
-                user_id=user.id,
+            workspace = workspace_of("route_test_user")
+            existing = WorkspaceSettings(
+                workspace_id=workspace.id,
                 auto_snapshot_enabled=True,
             )
             db.session.add(existing)
@@ -228,8 +223,8 @@ class TestSettingsHiddenInputRegression:
             )
             assert response.status_code == 200
 
-            settings = UserSettings.query.filter_by(
-                user_id=user.id
+            settings = WorkspaceSettings.query.filter_by(
+                workspace_id=workspace.id
             ).first()
             assert settings.auto_snapshot_enabled is False
 
@@ -241,9 +236,9 @@ class TestDedicatedSettings:
         ("system", False, False), ("dark", True, True), ("light", True, False), ("system", False, True),
     ])
     def test_json_changes_preserve_unedited_preferences(self, auth_client, theme, notifications, checked):
-        user_id = User.query.filter_by(spotify_id="route_test_user").one().id
-        db.session.add(UserSettings(
-            user_id=user_id, theme=theme, notifications_enabled=notifications,
+        workspace_id = workspace_of("route_test_user").id
+        db.session.add(WorkspaceSettings(
+            workspace_id=workspace_id, theme=theme, notifications_enabled=notifications,
             default_algorithm="BasicShuffle", auto_snapshot_enabled=not checked,
             dashboard_show_recent_activity=not checked,
         ))
@@ -255,7 +250,7 @@ class TestDedicatedSettings:
             })
         assert response.status_code == 200
         assert response.json["success"] is True
-        settings = UserSettings.query.filter_by(user_id=user_id).one()
+        settings = WorkspaceSettings.query.filter_by(workspace_id=workspace_id).one()
         assert (settings.theme, settings.notifications_enabled) == (theme, notifications)
         assert settings.auto_snapshot_enabled is settings.dashboard_show_recent_activity is checked
         assert settings.default_algorithm is None and settings.max_snapshots_per_playlist == 17
@@ -267,17 +262,17 @@ class TestDedicatedSettings:
         ({"max_snapshots_per_playlist": 17}, "BasicShuffle"),
     ])
     def test_clearing_default_differs_from_omitting_it(
-        self, mock_auth, auth_client, db_app, test_user, payload, expected,
+        self, mock_auth, auth_client, db_app, workspace, payload, expected,
     ):
         with db_app.app_context():
-            user = User.query.filter_by(spotify_id="route_test_user").one()
-            user_id = user.id
-            db.session.add(UserSettings(user_id=user_id, default_algorithm="BasicShuffle"))
+            workspace = workspace_of("route_test_user")
+            workspace_id = workspace.id
+            db.session.add(WorkspaceSettings(workspace_id=workspace_id, default_algorithm="BasicShuffle"))
             db.session.commit()
         response = auth_client.post(api_path("/settings"), json=payload)
         assert response.status_code == 200
         with db_app.app_context():
-            saved = UserSettings.query.filter_by(user_id=user_id).one()
+            saved = WorkspaceSettings.query.filter_by(workspace_id=workspace_id).one()
             assert saved.default_algorithm == expected
 
 
@@ -299,7 +294,7 @@ def test_settings_bound_counts_compact_utf8_bytes_before_writing(auth_client, fi
         assert field in refused.json["message"] and "16,384 bytes" in refused.json["message"]
         spotify.assert_not_called()
         update.assert_not_called()
-        assert getattr(UserSettings.query.one(), field) == value
+        assert getattr(WorkspaceSettings.query.one(), field) == value
 
 
 @pytest.mark.parametrize("field", ["extra", "default_algorithm_params"])
@@ -314,4 +309,4 @@ def test_settings_omission_and_null_preserve_an_object_and_empty_clears_it(auth_
         ]:
             response = auth_client.post(path, json=payload)
             assert response.status_code == 200
-            assert getattr(UserSettings.query.one(), field) == expected
+            assert getattr(WorkspaceSettings.query.one(), field) == expected

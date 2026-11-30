@@ -26,11 +26,11 @@ def move(routine):  # noqa: F811
 
     def enqueue(values=(1, 1, 7), *, legacy=None):
         with Session(db.engine) as storage:
-            command = capture_unarchive(storage, routine.user.id, "target", [uri(value) for value in values])
-        binding = HistoryStore().capture(routine.user.id, routine.scope, command.reserved_targets, legacy=legacy)
+            command = capture_unarchive(storage, routine.workspace.id, "target", [uri(value) for value in values])
+        binding = HistoryStore().capture(routine.workspace.id, routine.scope, command.reserved_targets, legacy=legacy)
         return routine.repository.enqueue(
             kind=command.kind,
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             targets=command.reserved_targets,
             payload={"version": 1, "command": command.model_dump(mode="json"), "history": binding},
         )
@@ -63,8 +63,8 @@ def test_move_preserves_requested_occurrences_and_accepts_both_histories_once(mo
         ("POST", "/playlists/target/items"),
         ("DELETE", "/playlists/archive/items"),
     ]
-    target = HistoryStore().load(move.user.id, move.scope, "target")[0]
-    archive = HistoryStore().load(move.user.id, move.scope, "archive")[0]
+    target = HistoryStore().load(move.workspace.id, move.scope, "target")[0]
+    archive = HistoryStore().load(move.workspace.id, move.scope, "archive")[0]
     assert target["states"] == [[uri(i) for i in (1, 2, 3)], [uri(i) for i in (1, 2, 3, 1, 1, 7)]]
     assert archive["states"] == [[uri(6), uri(1), uri(1)], [uri(6)]]
     assert len(completed.journal["boundaries"]["accepted"]) == 1
@@ -99,7 +99,7 @@ def test_move_caps_each_history_independently_and_both_can_be_undone(move):
         "archive": legacy["archive"]["states"][1:] + [archive_after],
     }
     for playlist, expected in expected_histories.items():
-        history, revision = store.load(move.user.id, move.scope, playlist)
+        history, revision = store.load(move.workspace.id, move.scope, playlist)
         assert revision == completed.id
         assert history == {"states": expected, "current_index": len(expected) - 1}
         assert move.world.playlists[playlist]["track_uris"] == expected[-1]
@@ -109,21 +109,21 @@ def test_move_caps_each_history_independently_and_both_can_be_undone(move):
         api_factory=move.factory, heartbeat_interval=0,
     )
     for playlist, expected in expected_histories.items():
-        selection, _ = store.load(move.user.id, move.scope, playlist)
+        selection, _ = store.load(move.workspace.id, move.scope, playlist)
         row = move.repository.enqueue(
             kind="undo",
-            user_id=move.user.id,
+            workspace_id=move.workspace.id,
             targets=[playlist],
             payload={
                 "version": 1,
                 "command": {"playlist_id": playlist, "selection": selection},
-                "history": store.capture(move.user.id, move.scope, [playlist]),
+                "history": store.capture(move.workspace.id, move.scope, [playlist]),
             },
         )
         assert worker.run_once(row.id)
         assert move.repository.get(row.id).state == "succeeded"
         assert move.world.playlists[playlist]["track_uris"] == expected[-2]
-        assert store.load(move.user.id, move.scope, playlist) == (
+        assert store.load(move.workspace.id, move.scope, playlist) == (
             {"states": expected, "current_index": len(expected) - 2}, row.id,
         )
 
@@ -142,8 +142,8 @@ def test_pair_relink_after_admission_refuses_before_authentication(move):
 def test_source_rejection_compensates_current_move_to_both_baselines(move):
     baseline = deepcopy(move.world.playlists)
 
-    def factory(user):
-        api = move.factory(user)
+    def factory(workspace):
+        api = move.factory(workspace)
         send = api._http._session.request
 
         def reject(method, url, **kwargs):
@@ -256,6 +256,6 @@ def test_http_admission_worker_and_owned_status_publish_both_histories(move, sam
     assert polled.json["operation"]["result"]["unarchived_count"] == 3
     assert len(move.world.writes) == 2
     for resource in ["target", "archive"]:
-        entry, receipt_id = HistoryStore().load(move.user.id, binding["scope"], resource)
+        entry, receipt_id = HistoryStore().load(move.workspace.id, binding["scope"], resource)
         assert receipt_id == operation_id
         assert entry["states"][entry["current_index"]] == move.world.playlists[resource]["track_uris"]

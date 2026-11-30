@@ -66,24 +66,24 @@ class TestWorkshopPreviewShuffle:
     """Tests for POST /workshop/<playlist_id>/preview-shuffle."""
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.ShuffleService")
     def test_preview_shuffle_returns_shuffled_uris(
         self,
         mock_shuffle_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Preview shuffle should return reordered URIs without API call."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_playlist = _make_mock_playlist()
         shuffled = [f"spotify:track:track{i}" for i in [3, 1, 5, 2, 4]]
@@ -119,21 +119,21 @@ class TestWorkshopPreviewShuffle:
         assert response.status_code == 401
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_preview_shuffle_requires_json_body(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Preview without JSON body should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/playlist123/preview-shuffle"),
@@ -143,23 +143,23 @@ class TestWorkshopPreviewShuffle:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.ShuffleService")
     def test_preview_refuses_a_section_count_outside_the_algorithm_range(
         self,
         mock_shuffle_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """A section_count outside the algorithm's declared range is a 400, and nothing is shuffled."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/playlist123/preview-shuffle"),
@@ -199,7 +199,7 @@ class TestWorkshopCommit:
         with (
             patch("shuffify.is_db_available", return_value=True),
             patch(
-                "shuffify.routes.get_db_user",
+                "shuffify.routes.get_db_workspace",
                 return_value=Mock(id=1, spotify_id="user123"),
             ),
             patch("shuffify.routes.require_auth", return_value=Mock()) as auth,
@@ -221,7 +221,7 @@ class TestWorkshopCommit:
         with (
             patch("shuffify.routes.require_auth", autospec=True, return_value=api),
             patch("shuffify.is_db_available", autospec=True, return_value=db_available),
-            patch("shuffify.routes.get_db_user", autospec=True, return_value=None),
+            patch("shuffify.routes.get_db_workspace", autospec=True, return_value=None),
             patch(
                 "shuffify.routes.workshop.WorkshopCommitService",
                 autospec=True,
@@ -644,7 +644,7 @@ class TestSaveWorkshopSession:
             json={"session_name": "Evening", "track_uris": ["spotify:track:a"]},
         )
         assert resp.status_code == 200
-        user_id = UserService.get_by_spotify_id("user123").id
-        assert f"User {user_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
-        assert f"save workshop session 'Evening' for user {user_id}, playlist p1" in shuffify_logs.text
+        workspace_id = UserService.get_workspace("user123").id
+        assert f"User {workspace_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
+        assert f"save workshop session 'Evening' for user {workspace_id}, playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text

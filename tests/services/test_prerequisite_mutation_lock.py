@@ -5,20 +5,21 @@ from datetime import datetime, timezone
 
 import pytest
 
-from shuffify.models.db import RaidPlaylistLink, UpstreamSource, User, db
+from shuffify.models.db import RaidPlaylistLink, UpstreamSource, db
 from shuffify.services.playlist_lock import PlaylistBusyError
 from shuffify.services.playlist_pair_service import PlaylistPairService
 from shuffify.services.raid_link_service import RaidLinkService
 from shuffify.services.upstream_source_service import UpstreamSourceNotFoundError, UpstreamSourceService
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def owner(db_app):
     with db_app.app_context():
-        user = User(spotify_id="lock-owner")
-        db.session.add(user)
+        workspace = new_workspace(spotify_id="lock-owner")
+        db.session.add(workspace)
         db.session.commit()
-        yield user
+        yield workspace
 
 
 @pytest.mark.parametrize("mutation", [
@@ -28,11 +29,11 @@ def owner(db_app):
 ])
 def test_commit_mutators_refuse_busy_target_before_writing(owner, monkeypatch, mutation):
     source = UpstreamSource(
-        user_id=owner.id, target_playlist_id="target", source_playlist_id="existing",
+        workspace_id=owner.id, target_playlist_id="target", source_playlist_id="existing",
         source_type="external",
     )
     link = RaidPlaylistLink(
-        user_id=owner.id, target_playlist_id="target", raid_playlist_id="collection",
+        workspace_id=owner.id, target_playlist_id="target", raid_playlist_id="collection",
     )
     db.session.add_all([source, link])
     pair = PlaylistPairService.create_pair(owner.id, "target", "archive", commit=False)
@@ -62,9 +63,9 @@ def test_commit_mutators_refuse_busy_target_before_writing(owner, monkeypatch, m
         actions[mutation]()
     assert error.value.error_code == "playlist_busy"
     db.session.expire_all()
-    assert UpstreamSource.query.filter_by(user_id=owner.id, target_playlist_id="target").count() == 1
+    assert UpstreamSource.query.filter_by(workspace_id=owner.id, target_playlist_id="target").count() == 1
     assert source.raid_count != 9
-    assert RaidPlaylistLink.query.filter_by(user_id=owner.id, target_playlist_id="target").one().drip_count != 9
+    assert RaidPlaylistLink.query.filter_by(workspace_id=owner.id, target_playlist_id="target").one().drip_count != 9
     assert pair.auto_archive_on_remove is True
 
 
@@ -94,7 +95,7 @@ def test_implicit_target_delete_refuses_reused_id_on_another_target(owner, monke
         # updating the ORM's pre-lock identity-map copy of the original row.
         db.session.execute(UpstreamSource.__table__.delete().where(UpstreamSource.id == source_id))
         db.session.execute(UpstreamSource.__table__.insert().values(
-            id=source_id, user_id=owner.id, target_playlist_id="replacement",
+            id=source_id, workspace_id=owner.id, target_playlist_id="replacement",
             source_playlist_id="other", source_type="external", raid_count=5,
             created_at=datetime.now(timezone.utc),
         ))

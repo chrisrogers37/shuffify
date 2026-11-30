@@ -12,34 +12,35 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from shuffify.enums import LockTier
-from shuffify.models.db import TrackLock, User, db
+from shuffify.models.db import TrackLock, db
 from shuffify.services.track_lock_service import (
     TrackLockService,
 )
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
-def test_user(app_ctx):
+def workspace(app_ctx):
     """Create a test user."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="lock_svc_user",
         display_name="Lock User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 @pytest.fixture
 def other_user(app_ctx):
     """Create another test user."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="other_lock_user",
         display_name="Other User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 PLAYLIST_ID = "playlist_abc"
@@ -48,7 +49,7 @@ TRACK_B = "spotify:track:trackB"
 TRACK_C = "spotify:track:trackC"
 
 
-def add_lock(user, track_uri, position, tier):
+def add_lock(workspace, track_uri, position, tier):
     """Arrange a lock row directly; a standard lock expires on schedule."""
     expires_at = None
     if tier == LockTier.STANDARD:
@@ -57,7 +58,7 @@ def add_lock(user, track_uri, position, tier):
         )
     db.session.add(
         TrackLock(
-            user_id=user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id=PLAYLIST_ID,
             track_uri=track_uri,
             position=position,
@@ -72,10 +73,10 @@ class TestToggleLock:
     """Tests for toggle_lock (cycle: unlocked -> standard -> super -> unlocked)."""
 
     def test_first_toggle_creates_standard_lock(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         result = TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         assert result is not None
         assert result["lock_tier"] == LockTier.STANDARD
@@ -83,42 +84,42 @@ class TestToggleLock:
         assert result["expires_at"] is not None
 
     def test_second_toggle_upgrades_to_super(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         result = TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         assert result is not None
         assert result["lock_tier"] == LockTier.SUPER
         assert result["expires_at"] is None
 
     def test_third_toggle_unlocks(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         result = TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         assert result is None
 
         assert TrackLockService.get_locked_uris(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         ) == set()
 
     def test_toggle_expired_lock_creates_new_standard(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Toggling an expired lock should start fresh."""
         lock = TrackLock(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id=PLAYLIST_ID,
             track_uri=TRACK_A,
             position=0,
@@ -130,7 +131,7 @@ class TestToggleLock:
         db.session.commit()
 
         result = TrackLockService.toggle_lock(
-            test_user.id, PLAYLIST_ID, TRACK_A, 0
+            workspace.id, PLAYLIST_ID, TRACK_A, 0
         )
         assert result is not None
         assert result["lock_tier"] == LockTier.STANDARD
@@ -139,41 +140,41 @@ class TestToggleLock:
 class TestUnlock:
     """Tests for unlock and bulk_unlock."""
 
-    def test_unlock_existing(self, app_ctx, test_user):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
+    def test_unlock_existing(self, app_ctx, workspace):
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
         removed = TrackLockService.unlock(
-            test_user.id, PLAYLIST_ID, TRACK_A
+            workspace.id, PLAYLIST_ID, TRACK_A
         )
         assert removed is True
         assert TrackLockService.get_locked_uris(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         ) == set()
 
     def test_unlock_nonexistent_returns_false(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         removed = TrackLockService.unlock(
-            test_user.id, PLAYLIST_ID, TRACK_A
+            workspace.id, PLAYLIST_ID, TRACK_A
         )
         assert removed is False
 
-    def test_bulk_unlock_all(self, app_ctx, test_user):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+    def test_bulk_unlock_all(self, app_ctx, workspace):
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
         count = TrackLockService.bulk_unlock(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert count == 2
 
-    def test_bulk_unlock_specific(self, app_ctx, test_user):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+    def test_bulk_unlock_specific(self, app_ctx, workspace):
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
         count = TrackLockService.bulk_unlock(
-            test_user.id, PLAYLIST_ID, [TRACK_A]
+            workspace.id, PLAYLIST_ID, [TRACK_A]
         )
         assert count == 1
         assert TrackLockService.get_locked_uris(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         ) == {TRACK_B}
 
 
@@ -181,12 +182,12 @@ class TestGetLocks:
     """Tests for query methods."""
 
     def test_get_locks_excludes_expired(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        add_lock(test_user, TRACK_A, 0, LockTier.SUPER)
+        add_lock(workspace, TRACK_A, 0, LockTier.SUPER)
         # Create an expired lock directly
         expired_lock = TrackLock(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id=PLAYLIST_ID,
             track_uri=TRACK_B,
             position=1,
@@ -198,33 +199,33 @@ class TestGetLocks:
         db.session.commit()
 
         locks = TrackLockService.get_locks_for_playlist(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert len(locks) == 1
         assert locks[0].track_uri == TRACK_A
 
     def test_get_locked_positions(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 3, LockTier.SUPER)
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 3, LockTier.SUPER)
         positions = TrackLockService.get_locked_positions(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert positions == {0: TRACK_A, 3: TRACK_B}
 
-    def test_get_locked_uris(self, app_ctx, test_user):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+    def test_get_locked_uris(self, app_ctx, workspace):
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
         uris = TrackLockService.get_locked_uris(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert uris == {TRACK_A, TRACK_B}
 
     def test_locks_isolated_between_users(
-        self, app_ctx, test_user, other_user
+        self, app_ctx, workspace, other_user
     ):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
         assert TrackLockService.get_locked_uris(
             other_user.id, PLAYLIST_ID
         ) == set()
@@ -233,46 +234,46 @@ class TestGetLocks:
 class TestUpdatePositions:
     """Tests for update_positions_after_reorder."""
 
-    def test_updates_positions(self, app_ctx, test_user):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+    def test_updates_positions(self, app_ctx, workspace):
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
 
         # Reverse order
         new_order = [TRACK_B, TRACK_A]
         updated = (
             TrackLockService.update_positions_after_reorder(
-                test_user.id, PLAYLIST_ID, new_order
+                workspace.id, PLAYLIST_ID, new_order
             )
         )
         assert updated == 2
 
         positions = TrackLockService.get_locked_positions(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert positions == {0: TRACK_B, 1: TRACK_A}
 
     def test_deletes_orphaned_locks(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
 
         # Track B removed from playlist
         new_order = [TRACK_A]
         TrackLockService.update_positions_after_reorder(
-            test_user.id, PLAYLIST_ID, new_order
+            workspace.id, PLAYLIST_ID, new_order
         )
 
         assert TrackLockService.get_locked_uris(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         ) == {TRACK_A}
 
     def test_no_locks_returns_zero(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         updated = (
             TrackLockService.update_positions_after_reorder(
-                test_user.id, PLAYLIST_ID,
+                workspace.id, PLAYLIST_ID,
                 [TRACK_A, TRACK_B],
             )
         )
@@ -283,16 +284,16 @@ class TestSafeReconcilePositions:
     """The bookkeeping wrapper a verified save calls reconciles like the plain call."""
 
     def test_reconciles_positions_like_update_positions_after_reorder(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        add_lock(test_user, TRACK_A, 0, LockTier.STANDARD)
-        add_lock(test_user, TRACK_B, 1, LockTier.SUPER)
+        add_lock(workspace, TRACK_A, 0, LockTier.STANDARD)
+        add_lock(workspace, TRACK_B, 1, LockTier.SUPER)
 
         TrackLockService.safe_reconcile_positions(
-            test_user.id, PLAYLIST_ID, [TRACK_B, TRACK_A]
+            workspace.id, PLAYLIST_ID, [TRACK_B, TRACK_A]
         )
 
         positions = TrackLockService.get_locked_positions(
-            test_user.id, PLAYLIST_ID
+            workspace.id, PLAYLIST_ID
         )
         assert positions == {0: TRACK_B, 1: TRACK_A}

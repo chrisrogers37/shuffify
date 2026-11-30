@@ -36,7 +36,7 @@ def test_direct_csrf_precedes_authorization_and_has_no_execution_receipt(
         "operation": {"aggregate_status": "complete"},
     }, csrf_headers(token_state), (
         "shuffify.routes.require_auth",
-        "shuffify.routes.get_db_user",
+        "shuffify.routes.get_db_workspace",
         "shuffify.services.live_playlist_service.LivePlaylistService.shuffle",
         "shuffify.services.live_playlist_service.LivePlaylistService.undo",
         "shuffify.services.live_playlist_service.LivePlaylistService.restore_snapshot",
@@ -68,7 +68,7 @@ def test_review_csrf_failure_changes_and_claims_nothing(csrf_client, csrf_header
     response = _csrf_post(
         csrf_client, api_path("/playlist/untrusted-target/live-context"), {"kind": "undo"}, csrf_headers(token_state), (
             "shuffify.routes.require_auth",
-            "shuffify.routes.get_db_user",
+            "shuffify.routes.get_db_workspace",
             "shuffify.services.live_action_context_service.LiveActionContextService.resolve_parsed",
         ),
     )
@@ -94,7 +94,7 @@ def test_check_csrf_failure_is_unknown_never_a_known_no_effect(csrf_client, csrf
     response = _csrf_post(
         csrf_client, api_path("/playlist/untrusted-target/inspect-live"), body, csrf_headers(token_state), (
         "shuffify.routes.require_auth",
-        "shuffify.routes.get_db_user",
+        "shuffify.routes.get_db_workspace",
         "shuffify.services.live_playlist_service.LivePlaylistService.inspect_tracks",
         "shuffify.services.live_metadata_service.LiveMetadataService.inspect_visibility",
         ),

@@ -2,25 +2,26 @@
 
 import pytest
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.workspaces import new_workspace
 
 
 def client(case, token):
     result = case.app.test_client()
     with result.session_transaction() as session:
         session["spotify_token"] = token
-        session["user_data"] = {"id": case.user.spotify_id}
+        session["user_data"] = {"id": case.workspace.spotify_connection.spotify_id}
     return result
 
 
 def test_owned_review_then_local_only_acceptance_replay_and_worker_completion(restoration, sample_token, monkeypatch):
     browser = client(restoration, sample_token)
     base = f"/api/operations/{restoration.parent_id}"
-    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.user))
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.workspace))
     context = browser.get(base + "/restore-context")
     assert context.status_code == 200
     assert context.json["context"]["operation_id"] == restoration.parent_id
@@ -69,11 +70,11 @@ def test_owned_review_then_local_only_acceptance_replay_and_worker_completion(re
 
 
 def test_other_owners_parent_is_404_before_provider_construction(restoration, sample_token, monkeypatch):
-    other = User(spotify_id="other-owner")
+    other = new_workspace(spotify_id="other-owner")
     db.session.add(other)
     db.session.commit()
     parent = db.session.get(JobExecution, restoration.parent_id)
-    parent.user_id = other.id
+    parent.workspace_id = other.id
     db.session.commit()
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Owner check must happen first"))
     browser = client(restoration, sample_token)
@@ -218,7 +219,9 @@ def test_worker_recapture_enforces_scope_limit_without_provider_access(restorati
     parent = db.session.get(JobExecution, restoration.parent_id)
     parent.targets = sorted(["target", *(f"guard{index}" for index in range(100))])
     db.session.commit()
-    finished, completed = restoration.run_restore(row, lambda user: pytest.fail("Oversized scope must refuse locally"))
+    finished, completed = restoration.run_restore(
+        row, lambda workspace: pytest.fail("Oversized scope must refuse locally"),
+    )
     assert finished and completed.state == "failed"
     assert completed.journal["result"]["error_code"] == "restore_scope_too_large"
     assert restoration.world.writes == []
@@ -234,10 +237,10 @@ def test_pre_handler_hold_refusal_allows_the_parent_to_be_reviewed_and_restored_
     child = restoration.enqueue_restore()
     # Stand in for a co-admitted operation which reached needs_attention after
     # this restoration was accepted, before the worker acquired the target.
-    other = User(spotify_id="another-editor")
+    other = new_workspace(spotify_id="another-editor")
     db.session.add(other)
     db.session.flush()
-    db.session.add(JobExecution(kind="example", user_id=other.id, targets=["target"], state="needs_attention",
+    db.session.add(JobExecution(kind="example", workspace_id=other.id, targets=["target"], state="needs_attention",
                                 journal={"plans": [{"resource": "target", "batches": [{"last_http_status": 200}]}]}))
     db.session.commit()
     if interrupt_publication:
@@ -255,11 +258,11 @@ def test_pre_handler_hold_refusal_allows_the_parent_to_be_reviewed_and_restored_
     # Keep the current playlist for both pending holds. This does not restore
     # the original parent, which can still be reviewed on its own merits.
     for _ in range(2):
-        review = repo.attention_review(restoration.user.id, "target", "snapshot")
-        assert repo.attention_review(restoration.user.id, "target", "snapshot", confirmation=review)
+        review = repo.attention_review(restoration.workspace.id, "target", "snapshot")
+        assert repo.attention_review(restoration.workspace.id, "target", "snapshot", confirmation=review)
     browser = client(restoration, sample_token)
     base = f"/api/operations/{restoration.parent_id}"
-    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.user))
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.workspace))
     context = browser.get(base + "/restore-context")
     assert context.status_code == 200
     attempt = browser.post(base + "/restore", json={"reviewed": context.json["context"]["reviewed"]})

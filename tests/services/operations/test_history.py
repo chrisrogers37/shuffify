@@ -29,15 +29,19 @@ def entry(*states, index=None):
             "current_index": len(states) - 1 if index is None else index}
 
 
-def accepted(repository, *, target="playlist", key=None, user_id=1):
-    operation = repository.enqueue(kind="shuffle", user_id=user_id, targets=[target], payload={}, request_key=key)
+def accepted(repository, *, target="playlist", key=None, workspace_id=1):
+    operation = repository.enqueue(
+        kind="shuffle", workspace_id=workspace_id, targets=[target], payload={}, request_key=key,
+    )
     return operation, repository.claim(operation_id=operation.id)
 
 
-def complete(stores, scope, *, legacy=None, after=("after",), state="succeeded", target="playlist", user_id=1):
+def complete(stores, scope, *, legacy=None, after=("after",), state="succeeded", target="playlist", workspace_id=1):
     repository, history = stores
-    operation, lease = accepted(repository, target=target, user_id=user_id)
-    session = history.session_for(user_id, scope, [target], legacy={target: legacy} if legacy is not None else None)
+    operation, lease = accepted(repository, target=target, workspace_id=workspace_id)
+    session = history.session_for(
+        workspace_id, scope, [target], legacy={target: legacy} if legacy is not None else None,
+    )
     StateService.record_verified_change(session, target, before_uris=["before"], after_uris=list(after))
     journal = history.stage({"version": 1, "progress": {"batches_done": 1}}, session, state=state, confirmed=True)
     repository.checkpoint(lease, journal)

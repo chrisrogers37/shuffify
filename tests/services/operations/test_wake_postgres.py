@@ -20,7 +20,7 @@ def test_committed_admission_wakes_a_registered_listener(postgres_repository):
         assert listener.ready.is_set()
         assert listener.backend_pid is not None
         received.clear()
-        row = repository.enqueue(kind='example', user_id=1, targets=['target'], payload={'version': 1})
+        row = repository.enqueue(kind='example', workspace_id=1, targets=['target'], payload={'version': 1})
         assert received.wait(3)
         assert repository.get(row.id).state == 'queued'
 
@@ -57,7 +57,7 @@ def test_reconnection_wakes_for_commits_missed_while_disconnected(postgres_repos
         with repository.engine.begin() as admin:
             assert admin.scalar(text('SELECT pg_terminate_backend(:pid)'), {'pid': first_pid}) is True
         assert reconnecting.wait(3)
-        accepted = repository.enqueue(kind='example', user_id=1, targets=['missed-target'], payload={'version': 1})
+        accepted = repository.enqueue(kind='example', workspace_id=1, targets=['missed-target'], payload={'version': 1})
         assert not received.is_set()
         allow_reconnect.set()
         assert received.wait(3)

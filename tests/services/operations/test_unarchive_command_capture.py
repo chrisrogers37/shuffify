@@ -3,20 +3,21 @@
 import pytest
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import PlaylistPair, User, db
+from shuffify.models.db import PlaylistPair, db
+from tests.workspaces import new_workspace
 
 A = "spotify:track:" + "a" * 22
 
 
 @pytest.fixture
 def pair(db_app):
-    user = User(spotify_id="example-owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="example-owner")
+    db.session.add(workspace)
     db.session.flush()
-    row = PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive")
+    row = PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive")
     db.session.add(row)
     db.session.commit()
-    return user, row
+    return workspace, row
 
 
 def test_capture_is_local_strict_and_retains_duplicate_occurrences(pair, monkeypatch):
@@ -27,9 +28,9 @@ def test_capture_is_local_strict_and_retains_duplicate_occurrences(pair, monkeyp
 
     monkeypatch.setattr("shuffify.spotify.api.SpotifyAPI.__init__", forbidden)
     monkeypatch.setattr("requests.sessions.Session.request", forbidden)
-    user, row = pair
+    workspace, row = pair
     with Session(db.engine) as storage:
-        command = capture_unarchive(storage, user.id, "target", [A, A])
+        command = capture_unarchive(storage, workspace.id, "target", [A, A])
     assert command.track_uris == [A, A]
     assert command.reserved_targets == ["archive", "target"]
     assert command.pair_id == row.id
@@ -39,13 +40,13 @@ def test_capture_is_local_strict_and_retains_duplicate_occurrences(pair, monkeyp
 def test_relinked_pair_refuses_captured_identity(pair):
     from shuffify.services.operations.commands.archive_move import ArchiveMoveRejected, capture_unarchive, recapture
 
-    user, row = pair
+    workspace, row = pair
     with Session(db.engine) as storage:
-        captured = capture_unarchive(storage, user.id, "target", [A])
+        captured = capture_unarchive(storage, workspace.id, "target", [A])
     row.archive_playlist_id = "replacement"
     db.session.commit()
     with Session(db.engine) as storage, pytest.raises(ArchiveMoveRejected, match="changed"):
-        recapture(storage, user.id, captured)
+        recapture(storage, workspace.id, captured)
 
 
 @pytest.mark.parametrize(

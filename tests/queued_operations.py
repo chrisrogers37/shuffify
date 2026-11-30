@@ -177,14 +177,14 @@ def run_operation(client, provider, operation_id, accepted_response):
 
 
 def scoped_history(client, playlist_id):
-    from shuffify.models.db import User
     from shuffify.services.operations.history import HistoryStore
+    from tests.workspaces import workspace_of
 
     with client.session_transaction() as session:
         scope = session.get("history_scope")
         legacy = deepcopy(session.get("playlist_states", {}).get(playlist_id))
         spotify_id = session["user_data"]["id"]
-    user = User.query.filter_by(spotify_id=spotify_id).one()
+    workspace = workspace_of(spotify_id)
     if scope is None:
         return legacy
-    return HistoryStore().load(user.id, scope, playlist_id, legacy=legacy)[0]
+    return HistoryStore().load(workspace.id, scope, playlist_id, legacy=legacy)[0]

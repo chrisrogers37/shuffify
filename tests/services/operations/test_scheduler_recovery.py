@@ -138,7 +138,7 @@ def test_restart_never_backfills_a_slot_before_current_definition_became_eligibl
         schedule.definition_changed_at = floor
     else:
         db.session.add(RoutineActivationReceipt(
-            user_id=schedule.user_id, request_key="activation", payload_hash="a" * 64,
+            workspace_id=schedule.workspace_id, request_key="activation", payload_hash="a" * 64,
             schedule_id=schedule.id, schedule_created_at=schedule.created_at, accepted_at=floor,
         ))
     db.session.commit()

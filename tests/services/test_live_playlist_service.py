@@ -13,7 +13,7 @@ from tests.mutable_spotify import MutableSpotify, uri
 
 @pytest.fixture
 def owner(db_app):
-    return UserService.upsert_from_spotify({"id": "direct-owner", "display_name": "Owner", "images": []}).user
+    return UserService.sign_in_from_spotify({"id": "direct-owner", "display_name": "Owner", "images": []}).workspace
 
 
 def seed_history(session, states, index=None):

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from shuffify.models.db import JobExecution, Schedule, User, db
+from shuffify.models.db import JobExecution, Schedule, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
@@ -12,6 +12,7 @@ from shuffify.worker import OperationWorker
 from tests.queued_operations import worker_api
 from tests.services.test_live_metadata_service import MetadataSpotify
 from tests.services.test_workshop_commit_service import PlaylistAPI
+from tests.workspaces import workspace_of
 
 
 @pytest.mark.parametrize("scheduled_bob", [False, True], ids=["interactive", "scheduled-fire"])
@@ -29,8 +30,8 @@ def test_worker_gives_bob_a_turn_before_alices_backlog_drains(
     if scheduled_bob:
         with limiter_app.app_context():
             due = datetime.now(timezone.utc)
-            user = User.query.filter_by(spotify_id="bob").one()
-            schedule = Schedule(user_id=user.id, job_type="shuffle", target_playlist_id="bob1",
+            workspace = workspace_of("bob")
+            schedule = Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id="bob1",
                                 algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
                                 timezone="UTC", created_at=due - timedelta(days=2))
             db.session.add(schedule)
@@ -41,9 +42,12 @@ def test_worker_gives_bob_a_turn_before_alices_backlog_drains(
     else:
         bob_id = submit(bob, "bob1")
 
-    def fake_api(user):
-        provider = PlaylistAPI([]) if scheduled_bob and user.spotify_id == "bob" else MetadataSpotify()
-        provider.owner = user.spotify_id
+    def fake_api(workspace):
+        provider = (
+            PlaylistAPI([]) if scheduled_bob and workspace.spotify_connection.spotify_id == "bob"
+            else MetadataSpotify()
+        )
+        provider.owner = workspace.spotify_connection.spotify_id
         return worker_api(provider, sample_token)
 
     runner = OperationWorker(limiter_app, handlers=COMMAND_HANDLERS, api_factory=fake_api, heartbeat_interval=0)

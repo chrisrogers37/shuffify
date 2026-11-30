@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, Schedule, User, db
+from shuffify.models.db import ActivityLog, Schedule, db
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import SetupSpotify
+from tests.workspaces import workspace_of
 
 
 def helper_module():
@@ -30,8 +31,8 @@ class FlaskCalls:
 
 @pytest.fixture
 def flow(auth_client):
-    user = User.query.filter_by(spotify_id="user123").one()
-    user.encrypted_refresh_token = "stored-test-token"
+    workspace = workspace_of("user123")
+    workspace.spotify_connection.encrypted_refresh_token = "stored-test-token"
     db.session.commit()
     api = SetupSpotify()
     with patch("shuffify.routes.require_auth", return_value=api, autospec=True):

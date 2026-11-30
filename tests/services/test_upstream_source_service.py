@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.dialects import postgresql
 
-from shuffify.models.db import UpstreamSource, User, db
+from shuffify.models.db import UpstreamSource, db
 from shuffify.services.upstream_source_service import (
     UpstreamSourceError,
     UpstreamSourceLimitError,
@@ -19,13 +19,14 @@ from shuffify.services.upstream_source_service import (
     UpstreamSourceService,
 )
 from shuffify.services.user_service import UserService
+from tests.workspaces import workspace_of
 
 
 @pytest.fixture
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "user123",
             "display_name": "Test User",
             "images": [],
@@ -64,17 +65,17 @@ class TestUpstreamSourceServiceAdd:
     def test_adding_a_source_logs_the_user_by_internal_id(self, app_ctx, shuffify_logs):
         UpstreamSourceService.add_source("user123", "target_1", "source_1")
         UpstreamSourceService.add_source("user123", "target_1", "source_1")
-        user_id = User.query.filter_by(spotify_id="user123").one().id
-        assert f"Success: add upstream source: source_1 -> target_1 for user {user_id}" in shuffify_logs.text
-        assert f"Upstream source already exists: source_1 -> target_1 for user {user_id}" in shuffify_logs.text
+        workspace_id = workspace_of("user123").id
+        assert f"Success: add upstream source: source_1 -> target_1 for user {workspace_id}" in shuffify_logs.text
+        assert f"Upstream source already exists: source_1 -> target_1 for user {workspace_id}" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text
 
     def test_adding_a_search_source_logs_the_user_by_internal_id(self, app_ctx, shuffify_logs):
         UpstreamSourceService.add_search_source("user123", "target_1", "lofi")
         UpstreamSourceService.add_search_source("user123", "target_1", "lofi")
-        user_id = User.query.filter_by(spotify_id="user123").one().id
-        assert f"Success: add search source: 'lofi' -> target_1 for user {user_id}" in shuffify_logs.text
-        assert f"Search source already exists: 'lofi' -> target_1 for user {user_id}" in shuffify_logs.text
+        workspace_id = workspace_of("user123").id
+        assert f"Success: add search source: 'lofi' -> target_1 for user {workspace_id}" in shuffify_logs.text
+        assert f"Search source already exists: 'lofi' -> target_1 for user {workspace_id}" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text
 
     def test_add_source_invalid_type_raises(self, app_ctx):
@@ -163,7 +164,7 @@ class TestUpstreamSourceServiceList:
         )
 
         all_sources = (
-            UpstreamSourceService.list_all_sources_for_user(
+            UpstreamSourceService.list_all_sources_for_workspace(
                 "user123"
             )
         )
@@ -196,7 +197,7 @@ class TestUpstreamSourceServiceDelete:
             "user123", "target", "source"
         )
 
-        UserService.upsert_from_spotify({
+        UserService.sign_in_from_spotify({
             "id": "other",
             "display_name": "Other",
             "images": [],
@@ -330,10 +331,10 @@ class TestStagedWrites:
         assert UpstreamSourceService.list_sources("user123", "t1") == []
 
     def test_staged_count_and_delete_flush_without_committing(self, app_ctx):
-        user = User.query.filter_by(spotify_id="user123").one()
+        workspace = workspace_of("user123")
         source = UpstreamSourceService.add_source("user123", "t1", "s1")
         with patch("shuffify.services.base.safe_commit") as commit:
-            staged = UpstreamSourceService.update_raid_count(user.id, "t1", source.id, 9, commit=False)
+            staged = UpstreamSourceService.update_raid_count(workspace.id, "t1", source.id, 9, commit=False)
             assert staged.raid_count == 9
             assert UpstreamSourceService.delete_source(source.id, "user123", "t1", commit=False) is True
         commit.assert_not_called()

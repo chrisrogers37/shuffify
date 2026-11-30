@@ -19,7 +19,7 @@ from tests.services.operations.test_crash_recovery import Crash, World, uri
 class Runtime:
     def __init__(self, world):
         self.world, self.journal = world, world.journal()
-        self.user = SimpleNamespace(id=1, spotify_id='owner')
+        self.workspace = SimpleNamespace(id=1, spotify_connection=SimpleNamespace(spotify_id='owner'))
         self.lease = SimpleNamespace(targets=tuple(world.playlists))
         self.api = object.__new__(SpotifyAPI)
         self.api._cache, self.api._user_id = None, None

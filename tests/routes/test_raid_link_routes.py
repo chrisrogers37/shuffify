@@ -236,15 +236,15 @@ def _seed_source(db_app, spotify_id, target_playlist_id, raid_count=5):
     from shuffify.services.user_service import UserService
 
     with db_app.app_context():
-        user = UserService.upsert_from_spotify(
+        workspace = UserService.sign_in_from_spotify(
             {
                 "id": spotify_id,
                 "display_name": spotify_id,
                 "images": [],
             }
-        ).user
+        ).workspace
         source = UpstreamSource(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,
             source_playlist_id=f"src-{target_playlist_id}",
             source_type="external",

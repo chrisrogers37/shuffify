@@ -5,22 +5,23 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PlaylistPair, User
+from shuffify.models.db import ActivityLog, PlaylistPair
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.commands.assets import HANDLERS
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_asset_commands import asset_operation as asset_operation
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 
 def enqueue(case, repository):
     with Session(repository.engine) as storage, storage.begin():
-        storage.add(User(id=case.user.id, spotify_id="owner"))
+        storage.add(new_workspace(id=case.workspace.id, spotify_id="owner"))
         storage.flush()
-        command = capture_asset(storage, case.user.id, "target", kind="pair_create")
+        command = capture_asset(storage, case.workspace.id, "target", kind="pair_create")
     return repository.enqueue(
         kind=command.kind,
-        user_id=case.user.id,
+        workspace_id=case.workspace.id,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
     )
@@ -85,10 +86,12 @@ def test_new_association_before_required_receipt_keeps_verified_orphan_without_o
     row = enqueue(case, repository)
     original = assets.commit_asset
 
-    def raced(storage, user_id, operation_id, command, applied):
+    def raced(storage, workspace_id, operation_id, command, applied):
         with Session(repository.engine) as other, other.begin():
-            other.add(PlaylistPair(user_id=user_id, production_playlist_id="target", archive_playlist_id="external"))
-        return original(storage, user_id, operation_id, command, applied)
+            other.add(PlaylistPair(
+                workspace_id=workspace_id, production_playlist_id="target", archive_playlist_id="external",
+            ))
+        return original(storage, workspace_id, operation_id, command, applied)
 
     monkeypatch.setattr(assets, "commit_asset", raced)
     worker = OperationWorker(

@@ -29,8 +29,8 @@ def parent_order(case, size):
 
 
 def factory(case):
-    def create(user):
-        api = case.factory(user)
+    def create(workspace):
+        api = case.factory(workspace)
         original = api.get_playlist_items_raw
 
         def page(resource, limit=100, offset=0):
@@ -107,8 +107,8 @@ def test_retry_after_retains_original_restore_and_resumes_only_after_the_hint(re
     attempted = []
     base_factory = factory(restoration)
 
-    def api_factory(user):
-        api = base_factory(user)
+    def api_factory(workspace):
+        api = base_factory(workspace)
         send = api._http._session.request
 
         def limited(method, url, **kwargs):
@@ -150,8 +150,8 @@ def test_failed_later_restore_batch_rolls_back_only_the_child_and_never_resolves
     before = deepcopy(restoration.world.playlists["target"])
     base_factory = factory(restoration)
 
-    def api_factory(user):
-        api = base_factory(user)
+    def api_factory(workspace):
+        api = base_factory(workspace)
         send = api._http._session.request
         attempts = []
 

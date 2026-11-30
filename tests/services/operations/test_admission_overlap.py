@@ -28,15 +28,15 @@ def repo(request):
 @pytest.mark.parametrize("state", ["running", "needs_attention"])
 def test_conflict_queries_return_only_overlapping_executions(repo, state):
     noise = [
-        dict(id=i, user_id=i, kind="shuffle", state=status, targets=[f"unrelated-{i}"])
+        dict(id=i, workspace_id=i, kind="shuffle", state=status, targets=[f"unrelated-{i}"])
         for i, status in enumerate(["running", "needs_attention"] * 128, start=1)
     ]
     # An older attention row must lose to an active row. For a restore this
     # same row is its exempt parent, so the next unresolved match must win.
     matches = [
-        dict(id=301, user_id=1, kind="shuffle", state="needs_attention", targets=["shared"]),
-        dict(id=302, user_id=2, kind="shuffle", state=state, targets=["other", "shared"]),
-        dict(id=303, user_id=3, kind="shuffle", state=state, targets=["shared", "third"]),
+        dict(id=301, workspace_id=1, kind="shuffle", state="needs_attention", targets=["shared"]),
+        dict(id=302, workspace_id=2, kind="shuffle", state=state, targets=["other", "shared"]),
+        dict(id=303, workspace_id=3, kind="shuffle", state=state, targets=["shared", "third"]),
     ]
     for row in noise + matches:
         row["journal"] = {"plans": [{"resource": row["targets"][-1], "batches": [{"last_http_status": 201}]}]}
@@ -52,7 +52,7 @@ def test_conflict_queries_return_only_overlapping_executions(repo, state):
     event.listen(repo.engine, "before_cursor_execute", record_select)
     try:
         with pytest.raises(BusyOperation) as blocked:
-            repo.enqueue(kind="operation_restore", user_id=None, targets=["new", "shared"],
+            repo.enqueue(kind="operation_restore", workspace_id=None, targets=["new", "shared"],
                          payload={"command": {"capture": {"operation_id": 301}}})
     finally:
         event.remove(repo.engine, "before_cursor_execute", record_select)
@@ -86,9 +86,9 @@ def test_upgrade_preserves_existing_blockers(repo):
     assert target_index() is None
     with engine.begin() as conn:
         conn.execute(JobExecution.__table__.insert(), [
-            dict(id=1, user_id=6, kind="shuffle", state="running", targets=["a", "b"],
+            dict(id=1, workspace_id=6, kind="shuffle", state="running", targets=["a", "b"],
                  journal={"plans": [{"resource": "b", "batches": [{"last_http_status": 200}]}]}),
-            dict(id=2, user_id=7, kind="shuffle", state="needs_attention", targets=["c", "d"],
+            dict(id=2, workspace_id=7, kind="shuffle", state="needs_attention", targets=["c", "d"],
                  journal={"plans": [{"resource": "d", "batches": [{"last_http_status": 200}]}]}),
         ])
     with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
@@ -96,7 +96,7 @@ def test_upgrade_preserves_existing_blockers(repo):
     assert target_index() == fresh_index
     for target, expected, blocker in [("b", BusyOperation, (1, 6)), ("d", PlaylistNeedsReview, (2, 7))]:
         with pytest.raises(expected) as blocked:
-            repo.enqueue(kind="shuffle", user_id=9, targets=["new", target], payload={})
+            repo.enqueue(kind="shuffle", workspace_id=9, targets=["new", target], payload={})
         assert type(blocked.value) is expected
         assert (blocked.value.operation_id, blocked.value.owner_id) == blocker
 
@@ -104,7 +104,7 @@ def test_upgrade_preserves_existing_blockers(repo):
 @pytest.mark.parametrize("terminal", [False, True])
 @pytest.mark.parametrize("phase", ["plans", "compensation"])
 def test_only_actual_write_responses_reserve_their_own_shared_target(repo, phase, terminal):
-    active = repo.enqueue(kind="example", user_id=1, targets=["written", "other"], payload={})
+    active = repo.enqueue(kind="example", workspace_id=1, targets=["written", "other"], payload={})
     lease = repo.claim(operation_id=active.id)
     repo.checkpoint(lease, {phase: [
         {"resource": "written", "batches": [{"last_http_status": 204}]},
@@ -115,9 +115,9 @@ def test_only_actual_write_responses_reserve_their_own_shared_target(repo, phase
     if terminal:
         repo.finish(lease, "needs_attention")
     with pytest.raises(PlaylistNeedsReview if terminal else BusyOperation) as blocked:
-        repo.enqueue(kind="example", user_id=2, targets=["written"], payload={})
+        repo.enqueue(kind="example", workspace_id=2, targets=["written"], payload={})
     assert blocked.value.operation_id == active.id
-    assert repo.enqueue(kind="example", user_id=2, targets=["other", "created"], payload={}).state == "queued"
+    assert repo.enqueue(kind="example", workspace_id=2, targets=["other", "created"], payload={}).state == "queued"
 
 
 def test_concurrent_acknowledgements_preserve_each_target_and_reject_stale_reviews(repo, app):
@@ -127,7 +127,8 @@ def test_concurrent_acknowledgements_preserve_each_target_and_reject_stale_revie
     plans = [{"resource": target, "batches": [{"last_http_status": 200}]} for target in targets]
     with repo.engine.begin() as conn:
         conn.execute(JobExecution.__table__.insert(), [
-            dict(id=i, user_id=1, kind="example", state="needs_attention", targets=targets, journal={"plans": plans})
+            dict(id=i, workspace_id=1, kind="example", state="needs_attention",
+                 targets=targets, journal={"plans": plans})
             for i in (1, 2)
         ])
     with app.app_context():
@@ -146,22 +147,22 @@ def test_concurrent_acknowledgements_preserve_each_target_and_reject_stale_revie
             assert repo.attention_review(2, target, "snap") != tokens[i]
     assert repo.get(1).journal == {
         "plans": plans, "runtime": {"acknowledgements": {
-            target: {"snapshot_id": "snap", "user_id": 2} for target in targets
+            target: {"snapshot_id": "snap", "workspace_id": 2} for target in targets
         }},
     }
     assert repo.get(2).journal == {"plans": plans}
 
 
 def test_releasing_one_hold_preserves_the_same_owners_other_targets(repo, app):
-    parent = repo.enqueue(kind="example", user_id=1, targets=["left", "right"], payload={})
+    parent = repo.enqueue(kind="example", workspace_id=1, targets=["left", "right"], payload={})
     repo.finish(repo.claim(operation_id=parent.id), "needs_attention")
     with app.app_context():
         # An existing row without write evidence is only visible to its owner.
         assert repo.attention_review(2, "right", "snap") is None
         token = repo.attention_review(1, "left", "snap")
         assert repo.attention_review(1, "left", "snap", confirmation=token)
-    assert repo.enqueue(kind="example", user_id=1, targets=["left"], payload={}).state == "queued"
+    assert repo.enqueue(kind="example", workspace_id=1, targets=["left"], payload={}).state == "queued"
     with pytest.raises(PlaylistNeedsReview) as blocked:
-        repo.enqueue(kind="example", user_id=1, targets=["right"], payload={})
+        repo.enqueue(kind="example", workspace_id=1, targets=["right"], payload={})
     assert blocked.value.operation_id == parent.id
     assert repo.get_owned(1, parent.id)["recovery"]["acknowledged_targets"] == ["left"]

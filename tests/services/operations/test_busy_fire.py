@@ -15,6 +15,7 @@ from tests.services.operations.test_repository import postgres_repository as pos
 from tests.services.operations.test_scheduled_admission import NOW
 from tests.services.operations.test_scheduled_admission import schedule as schedule
 from tests.services.operations.test_scheduler_recovery import scheduler_clock as scheduler_clock
+from tests.workspaces import workspace_of
 
 
 def prepare(schedule):
@@ -32,7 +33,7 @@ def test_busy_fire_is_readmitted_at_original_slot_after_worker_restart(schedule,
     monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **kw: pytest.fail("Network during admission"))
     schedule_id, cadence = prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     # This observed slot is earlier than the next cadence fire. Only the durable retry can recover it.
     due = NOW - timedelta(minutes=5)
     with worker(db_app, repo, scheduler_clock) as first:
@@ -62,7 +63,7 @@ def test_running_scheduler_readmits_after_busy_without_shifting_cadence(schedule
 
     schedule_id, _ = prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     deferred, admitted = Event(), Event()
 
     def observe(name, _):
@@ -87,14 +88,14 @@ def test_running_scheduler_readmits_after_busy_without_shifting_cadence(schedule
 def test_busy_expiry_is_visible_once_to_owner_and_keeps_foreign_id_private(
     schedule, auth_client, db_app, sample_token, monkeypatch,
 ):
-    from shuffify.models.db import DeferredScheduleFire, User
+    from shuffify.models.db import DeferredScheduleFire
 
-    foreign_owner = schedule.user_id
-    schedule.user_id = User.query.filter_by(spotify_id="user123").one().id
+    foreign_owner = schedule.workspace_id
+    schedule.workspace_id = workspace_of("user123").id
     db.session.commit()
     prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=foreign_owner, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=foreign_owner, targets=["target"], payload={})
     lease = repo.claim(operation_id=blocker.id)
     repo.checkpoint(lease, {"plans": [{"resource": "target", "batches": [{"last_http_status": 204}]}]})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
@@ -131,7 +132,7 @@ def test_retry_rechecks_current_policy_and_exact_grace_boundary(schedule, change
 
     prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
     repo.finish(repo.claim(operation_id=blocker.id), "needs_attention" if change == "attention" else "succeeded")
     if change == "paused":
@@ -141,7 +142,7 @@ def test_retry_rechecks_current_policy_and_exact_grace_boundary(schedule, change
     db.session.commit()
     if change == "capacity":
         for n in range(5):
-            repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=[f"other-{n}"], payload={})
+            repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=[f"other-{n}"], payload={})
     outcome = attempt(repo, schedule, NOW, NOW + timedelta(hours=1), retry=True, leader=change != "handoff")
     assert outcome.code == code
     assert DeferredScheduleFire.query.count() == int(change == "handoff")
@@ -159,7 +160,7 @@ def test_postgres_same_slot_contenders_share_deferral_and_one_queue_row(postgres
     schedule = make_schedule(repo)
     with Session(repo.engine) as storage, storage.begin():
         storage.get(type(schedule), schedule.id).definition_changed_at = schedule.created_at
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert [r.state for r in race(lambda _: attempt(repo, schedule, NOW, NOW))] == ["deferred", "deferred"]
     with Session(repo.engine) as storage:
         assert storage.scalars(select(DeferredScheduleFire)).one().blocking_operation_id == blocker.id
@@ -180,7 +181,7 @@ def test_dropped_fire_records_one_history_row_without_taking_the_queue_key(sched
     prepare(schedule)
     repo = OperationRepository()
     if reason == "fire_conflict":
-        repo.enqueue(kind="different", user_id=schedule.user_id, schedule_id=schedule.id,
+        repo.enqueue(kind="different", workspace_id=schedule.workspace_id, schedule_id=schedule.id,
                      scheduled_for=NOW, targets=[], payload={})
     for offset in [timedelta(0), timedelta(hours=2) if reason == "fire_conflict" else timedelta(0)]:
         assert attempt(repo, schedule, NOW, NOW + offset).code == reason
@@ -221,7 +222,7 @@ def test_postgres_blocker_commit_wakes_leader_before_retry_timer(postgres_reposi
     schedule = make_schedule(repo)
     with Session(repo.engine) as storage, storage.begin():
         storage.get(type(schedule), schedule.id).definition_changed_at = schedule.created_at
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     admitted, deferred, registered = Event(), Event(), Event()
 
     def observe(name, _):
@@ -252,7 +253,7 @@ def test_postgres_blocker_commit_wakes_leader_before_retry_timer(postgres_reposi
 def test_sqlite_lost_wake_retries_before_four_second_grace_remainder(schedule, db_app, scheduler_clock):
     repo = OperationRepository()
     prepare(schedule)
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     due = NOW
     scheduler_clock[0] = due + timedelta(hours=1) - timedelta(seconds=4)
     admitted, waiting = Event(), Event()
@@ -318,7 +319,7 @@ def test_transient_history_write_recovers_without_admitting_expired_slot(
 def test_capacity_skip_does_not_occupy_fire_key_on_readmission(schedule):
     prepare(schedule)
     repo = OperationRepository()
-    active = [repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=[f"other-{n}"], payload={})
+    active = [repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=[f"other-{n}"], payload={})
               for n in range(5)]
     assert attempt(repo, schedule, NOW, NOW).code == "outstanding_operation_limit"
     repo.finish(repo.claim(operation_id=active[0].id), "succeeded")
@@ -338,7 +339,7 @@ def test_postgres_busy_capture_does_not_deadlock_with_routine_finalization(postg
     schedule = make_schedule(repo)
     with Session(repo.engine) as storage, storage.begin():
         storage.get(type(schedule), schedule.id).definition_changed_at = schedule.created_at
-    blocker = repo.enqueue(kind="schedule_run", user_id=schedule.user_id, targets=["target"], payload={},
+    blocker = repo.enqueue(kind="schedule_run", workspace_id=schedule.workspace_id, targets=["target"], payload={},
                            schedule_id=schedule.id, scheduled_for=NOW - timedelta(days=1))
     lease = repo.claim(operation_id=blocker.id)
     execution_locked, schedule_locked = Event(), Event()
@@ -386,7 +387,7 @@ def test_postgres_delete_waits_for_parent_before_removing_retry_or_history(
     schedule = make_schedule(repo)
     with Session(repo.engine) as storage, storage.begin():
         storage.get(type(schedule), schedule.id).definition_changed_at = schedule.created_at
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
     repo.finish(repo.claim(operation_id=blocker.id), "succeeded")
     db.session.remove()
@@ -405,7 +406,7 @@ def test_postgres_delete_waits_for_parent_before_removing_retry_or_history(
 
     def delete():
         with db_app.app_context():
-            SchedulerService.delete_schedule(schedule.id, schedule.user_id)
+            SchedulerService.delete_schedule(schedule.id, schedule.workspace_id)
 
     monkeypatch.setattr(scheduled_admission, "capture_schedule", pause_capture)
     event.listen(repo.engine, "before_cursor_execute", observe_delete)
@@ -428,7 +429,7 @@ def test_postgres_delete_waits_for_parent_before_removing_retry_or_history(
 def test_expired_retry_records_misfire_when_blocker_finished_inside_grace(schedule):
     prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
     repo.finish(repo.claim(operation_id=blocker.id), "succeeded")
     db.session.get(JobExecution, blocker.id).completed_at = NOW + timedelta(minutes=2)
@@ -442,7 +443,7 @@ def test_first_busy_attempt_crossing_deadline_keeps_observed_blocker(schedule, m
 
     schedule_id, cadence = prepare(schedule)
     repo = OperationRepository()
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     now = [NOW + timedelta(hours=1)]
     find_blocker = repo._admission_blocker
 
@@ -472,7 +473,7 @@ def test_leader_lost_while_expired_retry_waits_for_schedule_preserves_pending(po
     schedule = make_schedule(repo)
     with Session(repo.engine) as storage, storage.begin():
         storage.get(Schedule, schedule.id).definition_changed_at = schedule.created_at
-    repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
     waiting, leader = Event(), Event()
     leader.set()
@@ -506,7 +507,7 @@ def test_loss_of_leadership_during_busy_lookup_creates_no_deferral(schedule, mon
 
     schedule_id, cadence = prepare(schedule)
     repo = OperationRepository()
-    repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     leader = Event()
     leader.set()
     find_blocker = repo._admission_blocker
@@ -527,7 +528,7 @@ def test_expired_busy_slot_switches_to_one_history_only_job(schedule, db_app, sc
 
     repo = OperationRepository()
     schedule_id, cadence = prepare(schedule)
-    blocker = repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     due = scheduler_clock[0] - timedelta(minutes=1)
     with worker(db_app, repo, scheduler_clock) as runtime:
         assert runtime.ready.wait(2)
@@ -560,7 +561,7 @@ def test_leadership_loss_during_history_flush_rolls_back_and_preserves_waiter(sc
 
     schedule_id, cadence = prepare(schedule)
     repo = OperationRepository()
-    repo.enqueue(kind="shuffle", user_id=schedule.user_id, targets=["target"], payload={})
+    repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
     assert attempt(repo, schedule, NOW, NOW).state == "deferred"
     leader = Event()
     leader.set()

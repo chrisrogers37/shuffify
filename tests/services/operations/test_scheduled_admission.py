@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from shuffify.models.db import JobExecution, Schedule, User, db
+from shuffify.models.db import JobExecution, Schedule, db
 from shuffify.services.operations.repository import OperationRepository
+from tests.workspaces import new_workspace
 
 # Nine hours behind the real clock, on the minute. The code under test reads
 # this clock but APScheduler's own loop reads the real one, so a slot due at NOW
@@ -20,11 +21,11 @@ def module():
 
 @pytest.fixture
 def schedule(db_app):
-    user = User(spotify_id="scheduler-owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="scheduler-owner")
+    db.session.add(workspace)
     db.session.flush()
     row = Schedule(
-        user_id=user.id,
+        workspace_id=workspace.id,
         job_type="shuffle",
         target_playlist_id="target",
         algorithm_name="BasicShuffle",
@@ -78,7 +79,8 @@ def test_fresh_fire_shares_manual_capacity_and_exact_fire_still_replays(schedule
     first = submit(repository, schedule)
     repository.finish(repository.claim(operation_id=first.operation_id), "succeeded")
 
-    manual = [repository.enqueue(kind="shuffle", user_id=schedule.user_id, targets=[f"manual-{i}"], payload={})
+    manual = [repository.enqueue(kind="shuffle", workspace_id=schedule.workspace_id,
+                                 targets=[f"manual-{i}"], payload={})
               for i in range(5)]
     running = repository.claim(operation_id=manual[0].id)
     compensating = repository.claim(operation_id=manual[1].id)
@@ -227,18 +229,18 @@ def test_recreated_cron_incarnation_cannot_consume_an_old_registration_fire(sche
 @pytest.mark.parametrize("written", [False, True])
 def test_foreign_attention_only_holds_a_fire_until_its_playlist_is_acknowledged(schedule, written, db_app):
     repo = OperationRepository()
-    author = User(spotify_id="other")
+    author = new_workspace(spotify_id="other")
     db.session.add(author)
     db.session.commit()
-    parent = repo.enqueue(kind="shuffle", user_id=author.id, targets=["target"], payload={})
+    parent = repo.enqueue(kind="shuffle", workspace_id=author.id, targets=["target"], payload={})
     lease = repo.claim(operation_id=parent.id)
     if written:
         repo.checkpoint(lease, {"plans": [{"resource": "target", "batches": [{"last_http_status": 204}]}]})
     repo.finish(lease, "needs_attention")
     if written:
         assert submit(repo, schedule).code == "needs_attention"
-        review = repo.attention_review(schedule.user_id, "target", "snapshot")
-        assert repo.attention_review(schedule.user_id, "target", "snapshot", confirmation=review)
+        review = repo.attention_review(schedule.workspace_id, "target", "snapshot")
+        assert repo.attention_review(schedule.workspace_id, "target", "snapshot", confirmation=review)
     accepted = submit(repo, schedule)
     assert accepted.state == "admitted"
     assert submit(repo, schedule).operation_id == accepted.operation_id

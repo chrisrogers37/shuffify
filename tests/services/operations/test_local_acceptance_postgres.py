@@ -4,24 +4,25 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, JobExecution, User
+from shuffify.models.db import ActivityLog, JobExecution
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
 def test_postgres_hides_the_local_effect_and_acceptance_until_the_same_commit(postgres_repository):
     repository = postgres_repository
     with Session(repository.engine) as session, session.begin():
-        user = User(spotify_id="atomic-acceptance-owner")
-        session.add(user)
+        workspace = new_workspace(spotify_id="atomic-acceptance-owner")
+        session.add(workspace)
         session.flush()
-        user_id = user.id
-    row = repository.enqueue(kind="example", user_id=user_id, targets=["target"], payload={})
+        workspace_id = workspace.id
+    row = repository.enqueue(kind="example", workspace_id=workspace_id, targets=["target"], payload={})
     lease = repository.claim(operation_id=row.id)
 
     def apply(storage):
-        result = OperationBookkeeping(storage, user_id, row.id).activity("raid", "Collected")
+        result = OperationBookkeeping(storage, workspace_id, row.id).activity("raid", "Collected")
         storage.flush()
         with Session(repository.engine) as observer:
             assert observer.scalar(select(func.count(ActivityLog.id))) == 0

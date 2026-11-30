@@ -25,11 +25,11 @@ def test_stale_pinned_revisions_and_restore_parents_survive_expiry(postgres_repo
     def terminal(document, completed_at=old):
         marker = {"state": "succeeded", "done": True}
         journal = {"version": 1, "runtime": {"terminal_finalization": marker}, **document}
-        return JobExecution(user_id=7, kind="visibility", state="succeeded", status="success",
+        return JobExecution(workspace_id=7, kind="visibility", state="succeeded", status="success",
                             completed_at=completed_at, journal=journal)
 
     def history(playlist):
-        return {"history": {"version": 1, "confirmed": True, "state": "succeeded", "user_id": 7, "scope": scope,
+        return {"history": {"version": 1, "confirmed": True, "state": "succeeded", "workspace_id": 7, "scope": scope,
                             "entries": {playlist: {"entry": None}}}}
 
     with Session(engine) as storage, storage.begin():
@@ -39,10 +39,10 @@ def test_stale_pinned_revisions_and_restore_parents_survive_expiry(postgres_repo
         storage.flush()
         # A newer valid clear supersedes both old revisions. A pending worker still owns the old IDs.
         storage.add_all([terminal(history("a"), cutoff), terminal(history("b"), cutoff)])
-        undo = JobExecution(user_id=7, kind="undo", state="running",
+        undo = JobExecution(workspace_id=7, kind="undo", state="running",
                             payload={"history": {"revisions": {"a": captured.id}}},
                             journal={"history": {"entries": {"b": {"parent_revision": staged.id}}}})
-        child = JobExecution(user_id=7, kind="operation_restore", state="failed", completed_at=old,
+        child = JobExecution(workspace_id=7, kind="operation_restore", state="failed", completed_at=old,
                              payload={"command": {"capture": {"operation_id": parent.id}}})
         storage.add_all([undo, child])
         storage.flush()
@@ -67,15 +67,15 @@ def test_cleanup_preserves_a_captured_revision_before_admission_insert(postgres_
     repo, scope = postgres_repository, "b" * 32
     entry = {"entry": {"states": [["before"], ["after"]], "current_index": 1}}
     journal = {"version": 1, "runtime": {"terminal_finalization": {"state": "succeeded", "done": True}},
-               "history": {"version": 1, "confirmed": True, "state": "succeeded", "user_id": 7,
+               "history": {"version": 1, "confirmed": True, "state": "succeeded", "workspace_id": 7,
                            "scope": scope, "entries": {"target": entry}}}
     with Session(repo.engine) as storage, storage.begin():
-        old = JobExecution(user_id=7, kind="shuffle", state="succeeded", status="success", journal=journal,
+        old = JobExecution(workspace_id=7, kind="shuffle", state="succeeded", status="success", journal=journal,
                            completed_at=datetime.now(timezone.utc) - timedelta(days=91))
         storage.add(old)
         storage.flush()
         old_id = old.id
-    newer = repo.enqueue(kind="shuffle", user_id=7, targets=["target"], payload={})
+    newer = repo.enqueue(kind="shuffle", workspace_id=7, targets=["target"], payload={})
     lease = repo.claim(operation_id=newer.id)
     repo.checkpoint(lease, journal)
 
@@ -89,7 +89,9 @@ def test_cleanup_preserves_a_captured_revision_before_admission_insert(postgres_
         return ["target"], {"history": binding}
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(repo.enqueue, kind="undo", user_id=7, command_factory=capture, intent={"undo": "target"})
+        future = pool.submit(
+            repo.enqueue, kind="undo", workspace_id=7, command_factory=capture, intent={"undo": "target"},
+        )
         try:
             assert captured.wait(5)
             repo.finish(lease, "succeeded")

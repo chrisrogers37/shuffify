@@ -21,7 +21,7 @@ def cleanup(routine):  # noqa: F811
 
     pending = [
         PendingRaidTrack(
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             target_playlist_id="target",
             track_uri=uri(i),
             track_name="Example track",
@@ -49,11 +49,11 @@ def cleanup(routine):  # noqa: F811
         values.update(overrides)
         with Session(db.engine) as storage:
             command = {"raids": capture_raids, "append": capture_append, "restore": capture_restore}[kind](
-                storage, routine.user.id, "target", **values
+                storage, routine.workspace.id, "target", **values
             )
         return routine.repository.enqueue(
             kind=command.kind,
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             targets=command.reserved_targets,
             payload={"version": 1, "command": command.model_dump(mode="json")},
         )
@@ -127,7 +127,7 @@ def test_confirmed_finalizer_rollback_reports_restored_source_and_no_database_tr
     selected = [uri(index) for index in range(101)]
     pending = [
         PendingRaidTrack(
-            user_id=cleanup.user.id,
+            workspace_id=cleanup.workspace.id,
             target_playlist_id="target",
             track_uri=value,
             track_name="Example track",
@@ -154,8 +154,8 @@ def test_confirmed_finalizer_rollback_reports_restored_source_and_no_database_tr
 
     cleanup.world.dispatch = dispatch
 
-    def factory(user):
-        api = cleanup.factory(user)
+    def factory(workspace):
+        api = cleanup.factory(workspace)
         original_page = api.get_playlist_items_raw
 
         def page(resource, limit=100, offset=0):
@@ -206,7 +206,7 @@ def test_changed_selected_identity_refuses_before_authentication(cleanup, change
 def test_later_inbox_rows_never_expand_the_captured_selection(cleanup):
     row = cleanup.enqueue_cleanup()
     later = PendingRaidTrack(
-        user_id=cleanup.user.id,
+        workspace_id=cleanup.workspace.id,
         target_playlist_id="target",
         track_uri=uri(4),
         track_name="Later example",
@@ -304,8 +304,8 @@ def test_crash_after_atomic_promotion_resumes_same_receipt_and_frozen_statuses(c
 
 
 def test_rejected_source_write_never_changes_target_or_promotes(cleanup):
-    def factory(user):
-        api = cleanup.factory(user)
+    def factory(workspace):
+        api = cleanup.factory(workspace)
         send = api._http._session.request
 
         def reject(method, url, **kwargs):
@@ -425,8 +425,8 @@ def test_initial_provider_read_rejection_preserves_authored_source_contract(clea
     from shuffify.services.workshop_commit_service import IncompletePlaylistRead, UnsupportedPlaylistItems
     from shuffify.spotify.exceptions import SpotifyAuthError
 
-    def factory(user):
-        api = cleanup.factory(user)
+    def factory(workspace):
+        api = cleanup.factory(workspace)
 
         def fail(*args, **kwargs):
             raise {
@@ -552,8 +552,8 @@ def test_first_source_refusal_retains_proven_no_effect_facts(cleanup, shared_sou
     original_source = deepcopy(cleanup.world.playlists[source])
     rejected = []
 
-    def factory(user):
-        api = cleanup.factory(user)
+    def factory(workspace):
+        api = cleanup.factory(workspace)
         send = api._http._session.request
 
         def reject(method, url, **kwargs):
@@ -593,8 +593,8 @@ def test_first_quota_refusal_with_external_source_edit_keeps_unknown_facts(clean
     original_target = deepcopy(cleanup.world.playlists["target"])
     rejected = []
 
-    def factory(user):
-        api = cleanup.factory(user)
+    def factory(workspace):
+        api = cleanup.factory(workspace)
         send = api._http._session.request
 
         def reject(method, url, **kwargs):

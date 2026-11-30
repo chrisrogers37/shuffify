@@ -108,7 +108,7 @@ def test_partial_cleanup_recovery_keeps_dismissed_rows_and_never_replays_the_ack
         storage.add_all(
             [
                 PendingRaidTrack(
-                    user_id=inbox.user.id,
+                    workspace_id=inbox.workspace.id,
                     target_playlist_id="target",
                     track_uri=value,
                     track_name="Example",
@@ -123,8 +123,8 @@ def test_partial_cleanup_recovery_keeps_dismissed_rows_and_never_replays_the_ack
     original = inbox.repository.checkpoint
     cut = []
 
-    def factory(user):
-        api = inbox.factory(user)
+    def factory(workspace):
+        api = inbox.factory(workspace)
         original_items = api.get_playlist_items_raw
 
         def items(resource, limit=100, offset=0):
@@ -261,7 +261,7 @@ def test_relinked_source_after_local_acceptance_is_never_followed(inbox, monkeyp
             with Session(inbox.repository.engine) as storage:
                 storage.execute(
                     update(RaidPlaylistLink)
-                    .where(RaidPlaylistLink.user_id == inbox.user.id)
+                    .where(RaidPlaylistLink.workspace_id == inbox.workspace.id)
                     .values(raid_playlist_id="replacement")
                 )
                 storage.commit()
@@ -399,8 +399,8 @@ def test_real_http_retry_after_defers_same_accepted_dismissal_without_duplicate_
 
     attempts = []
 
-    def factory(user):
-        api = inbox.factory(user)
+    def factory(workspace):
+        api = inbox.factory(workspace)
         send = api._http._session.request
 
         def limited(method, url, **kwargs):
@@ -475,7 +475,7 @@ def test_rejected_later_cleanup_batch_restores_only_source_and_keeps_accepted_db
         storage.add_all(
             [
                 PendingRaidTrack(
-                    user_id=inbox.user.id,
+                    workspace_id=inbox.workspace.id,
                     target_playlist_id="target",
                     track_uri=value,
                     track_name="Example",
@@ -488,8 +488,8 @@ def test_rejected_later_cleanup_batch_restores_only_source_and_keeps_accepted_db
     target = deepcopy(inbox.world.playlists["target"])
     attempts = []
 
-    def factory(user):
-        api = inbox.factory(user)
+    def factory(workspace):
+        api = inbox.factory(workspace)
         read_page, send = api.get_playlist_items_raw, api._http._session.request
 
         def items(resource, limit=100, offset=0):

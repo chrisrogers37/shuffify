@@ -10,10 +10,10 @@ URI = 'spotify:track:' + 'a' * 22
 
 
 class GuardRuntime:
-    def __init__(self, payload, targets=('target',), user_id=9):
+    def __init__(self, payload, targets=('target',), workspace_id=9):
         self.operation = SimpleNamespace(payload=payload, targets=list(targets))
         self.lease = SimpleNamespace(targets=tuple(targets))
-        self.user = SimpleNamespace(id=user_id)
+        self.workspace = SimpleNamespace(id=workspace_id)
 
     @property
     def api(self):
@@ -29,7 +29,7 @@ COMMANDS = [
     (undo, {'playlist_id': 'target', 'selection': {'states': [[URI], []], 'current_index': 1}}),
     (visibility, {'playlist_id': 'target', 'public': True}),
     (snapshot_restore, {'playlist_id': 'target', 'snapshot': {
-        'id': 17, 'user_id': 9, 'playlist_id': 'target', 'track_uris': [URI],
+        'id': 17, 'workspace_id': 9, 'playlist_id': 'target', 'track_uris': [URI],
     }}),
 ]
 
@@ -51,7 +51,7 @@ def test_command_target_must_match_the_complete_lease(handler, command, targets)
 def test_frozen_snapshot_must_belong_to_the_runtime_user():
     handler, command = COMMANDS[-1]
     with pytest.raises(ValueError):
-        handler(GuardRuntime({'version': 1, 'command': command}, user_id=10))
+        handler(GuardRuntime({'version': 1, 'command': command}, workspace_id=10))
 
 
 @pytest.mark.parametrize('handler,command', [COMMANDS[0], COMMANDS[1], COMMANDS[3]])

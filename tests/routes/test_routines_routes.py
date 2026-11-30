@@ -4,11 +4,12 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule, User
+from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule
 from shuffify.services import playlist_setup_service as setup_service
 from shuffify.services.scheduler_service import ScheduleBusyError, SchedulerService
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import SetupSpotify
+from tests.workspaces import workspace_of
 
 BASE = "/playlist/target/routines"
 
@@ -19,11 +20,11 @@ def api():
 
 
 @pytest.fixture
-def user(auth_client):
-    return User.query.filter_by(spotify_id="user123").one()
+def workspace(auth_client):
+    return workspace_of("user123")
 
 
-def test_context_and_review_are_read_only(auth_client, user, api):
+def test_context_and_review_are_read_only(auth_client, workspace, api):
     with patch("shuffify.routes.require_auth", return_value=api):
         context = auth_client.get(api_path(f"{BASE}/context"))
         review = auth_client.post(api_path(f"{BASE}/review"), json={

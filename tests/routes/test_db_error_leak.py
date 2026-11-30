@@ -15,11 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from shuffify.enums import SnapshotType
-from shuffify.models.db import Schedule, User, db
+from shuffify.models.db import Schedule, db
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.user_settings_service import UserSettingsService
 from shuffify.services.workshop_session_service import WorkshopSessionService
 from tests.paths import api_path
+from tests.workspaces import workspace_of
 
 STATEMENT = "INSERT INTO sentinel_table_zq (sentinel_column_zq) VALUES (?)"
 BOUND_VALUE = "SENTINEL-BOUND-VALUE-ZQ"
@@ -51,8 +52,8 @@ def failing_commit(request, db_app):
 
 
 @pytest.fixture
-def user(auth_client):
-    return User.query.filter_by(spotify_id="user123").one()
+def workspace(auth_client):
+    return workspace_of("user123")
 
 
 def assert_authored(resp, status, message):
@@ -75,9 +76,9 @@ class TestWriteFailuresReturnAuthoredMessages:
         assert_authored(resp, 500, "Failed to create snapshot.")
         assert "SENTINEL-NAME" not in resp.get_data(as_text=True)
 
-    def test_delete_snapshot(self, mock_auth, auth_client, user, failing_commit):
+    def test_delete_snapshot(self, mock_auth, auth_client, workspace, failing_commit):
         mock_auth.return_value = MagicMock()
-        snapshot = PlaylistSnapshotService.create_snapshot(user.id, "p1", "Name", [], SnapshotType.MANUAL)
+        snapshot = PlaylistSnapshotService.create_snapshot(workspace.id, "p1", "Name", [], SnapshotType.MANUAL)
         with failing_commit():
             resp = auth_client.delete(api_path(f"/snapshots/{snapshot.id}"))
         assert_authored(resp, 500, "Failed to delete snapshot.")
@@ -110,9 +111,9 @@ class TestWriteFailuresReturnAuthoredMessages:
             resp = auth_client.delete(api_path(f"/workshop/sessions/{session_id}"))
         assert_authored(resp, 500, "Failed to delete session.")
 
-    def test_update_settings(self, mock_auth, auth_client, user, failing_commit):
+    def test_update_settings(self, mock_auth, auth_client, workspace, failing_commit):
         mock_auth.return_value = MagicMock()
-        UserSettingsService.get_or_create(user.id)
+        UserSettingsService.get_or_create(workspace.id)
         with failing_commit():
             resp = auth_client.post(api_path("/settings"), json={"max_snapshots_per_playlist": 7})
         assert_authored(resp, 500, "Failed to save settings.")
@@ -129,10 +130,10 @@ class TestWriteFailuresReturnAuthoredMessages:
             resp = auth_client.delete(api_path("/playlist/target/raid-link"))
         assert_authored(resp, 500, "Failed to delete raid link")
 
-    def test_delete_schedule(self, mock_auth, auth_client, user, failing_commit):
+    def test_delete_schedule(self, mock_auth, auth_client, workspace, failing_commit):
         mock_auth.return_value = MagicMock()
         row = Schedule(
-            user_id=user.id, job_type="shuffle", target_playlist_id="target",
+            workspace_id=workspace.id, job_type="shuffle", target_playlist_id="target",
             target_playlist_name="Target", algorithm_name="BasicShuffle", algorithm_params={},
         )
         db.session.add(row)

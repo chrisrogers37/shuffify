@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import User
+from tests.workspaces import workspace_of
 
 
 def test_activity_context_requires_authentication(client):
@@ -15,7 +15,7 @@ def test_activity_context_requires_authentication(client):
 
 @pytest.mark.parametrize("populated", [False, True])
 def test_activity_context_preserves_stats_records_and_owned_read_limits(auth_client, populated):
-    user_id = User.query.filter_by(spotify_id="user123").one().id
+    workspace_id = workspace_of("user123").id
     stats = {"total_shuffles": 42, "total_raids": 7}
     activities = [{"activity_type": "shuffle", "description": "Shuffled playlist", "metadata": {}}] if populated else []
     executions = [{"id": 1, "status": "success", "result_detail": {"version": 1}}] if populated else []
@@ -34,6 +34,6 @@ def test_activity_context_preserves_stats_records_and_owned_read_limits(auth_cli
     if populated:
         assert response.json["activities"][0]["description"] == "Shuffled playlist"
         assert response.json["executions"][0]["result_detail"] == {"version": 1}
-    read_stats.assert_called_once_with(user_id)
-    read_activity.assert_called_once_with(user_id, limit=100)
-    read_executions.assert_called_once_with(user_id, limit=20)
+    read_stats.assert_called_once_with(workspace_id)
+    read_activity.assert_called_once_with(workspace_id, limit=100)
+    read_executions.assert_called_once_with(workspace_id, limit=20)

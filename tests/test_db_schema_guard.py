@@ -729,6 +729,38 @@ class TestCreateSchemaOnPostgreSQL:
         assert set(db.metadata.tables) <= _tables(postgres_database_app)
 
 
+@pytest.mark.integration
+class TestUpgradeOverRowsOnPostgreSQL:
+    """The chain upgraded from the schema before the identity revision, over a database that holds rows."""
+
+    def test_the_upgrade_is_refused_and_rolled_back_whole(self, postgres_database_app, caplog):
+        from shuffify.models.db import db
+        from tests.models.test_rekey_to_workspace_schema import SNAPSHOT_REVISION, describe, snapshot_statements
+
+        with postgres_database_app.app_context():
+            with db.engine.begin() as conn:
+                for statement in snapshot_statements("postgresql"):
+                    conn.exec_driver_sql(statement)
+                conn.execute(text(
+                    "INSERT INTO users (spotify_id, login_count, is_active, created_at, updated_at) "
+                    "VALUES ('alice', 0, true, now(), now())"
+                ))
+            _stamp(postgres_database_app, SNAPSHOT_REVISION)
+            with db.engine.connect() as conn:
+                before = describe(conn, "public")
+
+        result = postgres_database_app.test_cli_runner().invoke(args=["db", "upgrade"])
+
+        assert result.exit_code == 1
+        assert "users has rows" in caplog.text and "flask create-schema" in caplog.text
+        assert _revision(postgres_database_app) == SNAPSHOT_REVISION
+        with postgres_database_app.app_context(), db.engine.connect() as conn:
+            # The identity revision ran first in the same transaction: its tables are gone with it.
+            assert describe(conn, "public") == before
+            assert "workspaces" not in before
+            assert conn.scalar(text("SELECT spotify_id FROM users")) == "alice"
+
+
 class TestUpgradeNeverBuildsADatabase:
     """The base revision creates nothing, so a database joins the chain by stamp."""
 

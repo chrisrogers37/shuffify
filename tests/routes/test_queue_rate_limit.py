@@ -6,10 +6,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from shuffify.models.db import JobExecution, Schedule, User, db
+from shuffify.models.db import JobExecution, Schedule, db
 from shuffify.services import AuthService
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
+from tests.workspaces import workspace_of
 
 SHARED_IP = {"REMOTE_ADDR": "192.0.2.10"}
 OTHER_IP = {"REMOTE_ADDR": "198.51.100.20"}
@@ -102,14 +103,26 @@ def test_replay_identity_user_isolation_and_window_reset(full_budget, signed_in_
     assert not spotify_client.return_value.mock_calls
 
 
+def test_accounts_that_share_a_display_name_keep_separate_budgets(full_budget, signed_in_limiter_client):
+    alice, _ = full_budget
+    namesake = signed_in_limiter_client("alice-namesake")
+    with alice.session_transaction() as session:
+        shared = session["user_data"]["display_name"]
+    with namesake.session_transaction() as session:
+        assert session["user_data"]["display_name"] == shared
+
+    assert_limited(alice.post(SHUFFLE, environ_base=SHARED_IP))
+    assert namesake.post(SHUFFLE, environ_base=SHARED_IP).status_code == 202
+
+
 def test_scheduled_fires_can_fill_capacity_while_the_interactive_window_is_exhausted(full_budget, spotify_client):
     alice, _ = full_budget
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
+        workspace = workspace_of("alice")
         due = datetime.now(timezone.utc)
         repo = OperationRepository()
         for i in range(5):
-            schedule = Schedule(user_id=user.id, job_type="shuffle", target_playlist_id=f"scheduled{i}",
+            schedule = Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id=f"scheduled{i}",
                                 algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
                                 timezone="UTC", created_at=due - timedelta(days=2))
             db.session.add(schedule)

@@ -345,7 +345,7 @@ def test_paired_reads_that_disagree_after_a_write_defer_instead_of_failing(monke
 
     class Runtime(OperationRuntime):
         api = object()
-        user = SimpleNamespace(spotify_id="owner")
+        workspace = SimpleNamespace(spotify_connection=SimpleNamespace(spotify_id="owner"))
 
     with pytest.raises(Exception) as caught:
         Runtime.read_resource(object.__new__(Runtime), "target")

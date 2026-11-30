@@ -71,7 +71,7 @@ class TestPlaylistServiceLeanEditability:
     """validate_user_can_edit(lean=True): one uncached summary read, the same 403 and 404 handling."""
 
     @staticmethod
-    def check(summary=None, error=None, user="alice"):
+    def check(summary=None, error=None, workspace="alice"):
         from unittest.mock import Mock
 
         from shuffify.spotify.api import SpotifyAPI
@@ -80,7 +80,7 @@ class TestPlaylistServiceLeanEditability:
         api.get_playlist_summary.return_value = summary
         api.get_playlist_summary.side_effect = error
         try:
-            return PlaylistService(api).validate_user_can_edit("p1", user, lean=True)
+            return PlaylistService(api).validate_user_can_edit("p1", workspace, lean=True)
         finally:
             api.get_playlist_summary.assert_called_once_with("p1")
             api.get_playlist.assert_not_called()

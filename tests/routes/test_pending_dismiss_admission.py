@@ -3,21 +3,22 @@
 import pytest
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, RaidPlaylistLink, User, db
+from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, RaidPlaylistLink, db
 from shuffify.services.operations.commands.dismissal import pending_dismiss
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_dismiss_commands import inbox as inbox
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.workspaces import workspace_of
 
 
 @pytest.mark.parametrize("suffix", ["dismiss", "dismiss-all"])
 def test_dismiss_admission_is_local_and_same_key_replays_before_pending_or_binding_changes(
     auth_client, monkeypatch, suffix
 ):
-    user = User.query.filter_by(spotify_id="user123").one()
+    workspace = workspace_of("user123")
     rows = [
         PendingRaidTrack(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id="target",
             track_uri=f"spotify:track:{index:022d}",
             track_name="Track",
@@ -26,7 +27,7 @@ def test_dismiss_admission_is_local_and_same_key_replays_before_pending_or_bindi
         for index in (1, 2)
     ]
     db.session.add_all(
-        [*rows, RaidPlaylistLink(user_id=user.id, target_playlist_id="target", raid_playlist_id="source")]
+        [*rows, RaidPlaylistLink(workspace_id=workspace.id, target_playlist_id="target", raid_playlist_id="source")]
     )
     db.session.commit()
     ids = [row.id for row in rows]
@@ -63,8 +64,8 @@ def test_accepted_dismissal_runs_real_observed_worker_then_status_get_reads_with
     with inbox.app.test_client() as client:
         with client.session_transaction() as session:
             session["spotify_token"] = sample_token
-            session["user_data"] = {"id": inbox.user.spotify_id}
-            session["_db_user_id"] = inbox.user.id
+            session["user_data"] = {"id": inbox.workspace.spotify_connection.spotify_id}
+            session["_db_workspace_id"] = inbox.workspace.id
         before = list(inbox.world.writes)
         response = client.post(
             f"/api/playlist/target/pending-raids/{suffix}",

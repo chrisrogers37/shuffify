@@ -1,7 +1,7 @@
 """
 Tests for JobExecutorService._get_spotify_api.
 
-Covers how a worker's Spotify client is built from a user's stored
+Covers how a worker's Spotify client is built from a workspace's stored
 refresh token, and that a refresh token Spotify rotates is stored.
 """
 
@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from shuffify.models.db import User, db
+from shuffify.models.db import SpotifyConnection, db
 from shuffify.services.executors import (
     JobExecutionError,
     JobExecutorService,
@@ -18,6 +18,7 @@ from shuffify.services.executors import (
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.exceptions import SpotifyTokenError
+from tests.workspaces import new_workspace
 
 # TestRotatedRefreshTokenIsStored stores tokens through db.session, so every
 # test in this module needs the shared app_ctx fixture (tests/conftest.py).
@@ -25,13 +26,13 @@ pytestmark = pytest.mark.usefixtures("app_ctx")
 
 
 @pytest.fixture
-def mock_user():
-    """Create a mock User model instance."""
-    user = Mock()
-    user.id = 1
-    user.spotify_id = "test_user"
-    user.encrypted_refresh_token = "encrypted_token_data"
-    return user
+def mock_workspace():
+    """Create a mock Workspace model instance with its Spotify connection."""
+    workspace = Mock()
+    workspace.id = 1
+    workspace.spotify_connection = Mock(id=7, spotify_id="test_user", encrypted_refresh_token="encrypted_token_data")
+    return workspace
+    return workspace
 
 
 class TestGetSpotifyApi:
@@ -54,23 +55,23 @@ class TestGetSpotifyApi:
         mock_creds,
         mock_auth,
         mock_api_class,
-        mock_user,
+        mock_workspace,
         app_context,
     ):
         """The client starts expired, so its first call refreshes, and every
-        refresh goes through the refresher for this user's row."""
+        refresh goes through the refresher for this workspace's row."""
         from shuffify.services.credential_refresher import CredentialRefresher
 
         mock_api_instance = Mock()
         mock_api_class.return_value = mock_api_instance
 
         result = JobExecutorService._get_spotify_api(
-            mock_user
+            mock_workspace
         )
         token_info, refresher = mock_api_class.call_args.args
         assert token_info.is_expired and token_info.refresh_token is None
         assert isinstance(refresher, CredentialRefresher)
-        assert refresher._user_id == mock_user.id
+        assert refresher._connection_id == mock_workspace.spotify_connection.id
         assert "on_token_refresh" not in mock_api_class.call_args.kwargs
         assert result == mock_api_instance
 
@@ -92,34 +93,34 @@ class TestGetSpotifyApi:
         mock_auth,
         mock_api_class,
         mock_get_cache,
-        mock_user,
+        mock_workspace,
         app_context,
     ):
         """The Redis cache is injected into the executor's SpotifyAPI so
-        background jobs share cached playlist/user data."""
+        background jobs share cached playlist/workspace data."""
         mock_api_instance = Mock()
         mock_api_class.return_value = mock_api_instance
         sentinel = object()
         mock_get_cache.return_value = sentinel
 
-        JobExecutorService._get_spotify_api(mock_user)
+        JobExecutorService._get_spotify_api(mock_workspace)
 
         assert mock_api_class.call_args.kwargs["cache"] is sentinel
 
-    def test_no_refresh_token_raises(self, mock_user):
-        """Should raise when user has no stored token."""
-        mock_user.encrypted_refresh_token = None
+    def test_no_refresh_token_raises(self, mock_workspace):
+        """Should raise when workspace has no stored token."""
+        mock_workspace.spotify_connection.encrypted_refresh_token = None
 
         with pytest.raises(
             JobExecutionError,
             match="no stored refresh token",
         ):
-            JobExecutorService._get_spotify_api(mock_user)
+            JobExecutorService._get_spotify_api(mock_workspace)
 
     def test_decrypt_failure_is_chained_without_its_text_or_the_user(self):
         """The stored token is decrypted by the first refresh, at construction."""
-        user = User(spotify_id="undecryptable_user", encrypted_refresh_token="stored-ciphertext")
-        db.session.add(user)
+        workspace = new_workspace("undecryptable_user", encrypted_refresh_token="stored-ciphertext")
+        db.session.add(workspace)
         db.session.commit()
         cause = TokenEncryptionError("Decryption failed: upstream-7f3c")
 
@@ -128,13 +129,13 @@ class TestGetSpotifyApi:
             patch("shuffify.services.executors.base_executor.credentials_for", autospec=True),
             pytest.raises(JobExecutionError) as exc_info,
         ):
-            JobExecutorService._get_spotify_api(user)
+            JobExecutorService._get_spotify_api(workspace)
 
         assert "upstream-7f3c" not in str(exc_info.value)
-        assert user.spotify_id not in str(exc_info.value)
+        assert workspace.spotify_connection.spotify_id not in str(exc_info.value)
         assert exc_info.value.__cause__.__cause__ is cause
 
-    def test_refresh_failure_is_chained_without_its_text_or_the_user(self, mock_user, app_context):
+    def test_refresh_failure_is_chained_without_its_text_or_the_user(self, mock_workspace, app_context):
         cause = SpotifyTokenError("Token refresh failed: upstream-7f3c")
         executor = "shuffify.services.executors.base_executor"
 
@@ -144,10 +145,10 @@ class TestGetSpotifyApi:
             patch(f"{executor}.SpotifyAPI", autospec=True, side_effect=cause),
             pytest.raises(JobExecutionError) as exc_info,
         ):
-            JobExecutorService._get_spotify_api(mock_user)
+            JobExecutorService._get_spotify_api(mock_workspace)
 
         assert "upstream-7f3c" not in str(exc_info.value)
-        assert mock_user.spotify_id not in str(exc_info.value)
+        assert mock_workspace.spotify_connection.spotify_id not in str(exc_info.value)
         assert exc_info.value.__cause__ is cause
         assert exc_info.value.cause is cause
 
@@ -169,17 +170,17 @@ class TestRotatedRefreshTokenIsStored:
         )
 
     @pytest.fixture
-    def user(self):
-        user = User(
+    def workspace(self):
+        workspace = new_workspace(
             spotify_id="rotating_user",
             display_name="Rotating",
             encrypted_refresh_token=TokenService.encrypt_token("refresh_v1"),
         )
-        db.session.add(user)
+        db.session.add(workspace)
         db.session.commit()
-        return user
+        return workspace
 
-    def _job_api(self, user, *refreshes):
+    def _job_api(self, workspace, *refreshes):
         """A real SpotifyAPI from _get_spotify_api with its Spotify calls
         stubbed, and the 401 callback the HTTP client would invoke.
 
@@ -196,39 +197,39 @@ class TestRotatedRefreshTokenIsStored:
             "shuffify.spotify.api.SpotifyHTTPClient", autospec=True,
         ) as http_cls:
             auth_cls.return_value.refresh_token.side_effect = list(refreshes)
-            api = JobExecutorService._get_spotify_api(user)
+            api = JobExecutorService._get_spotify_api(workspace)
             return api, http_cls.call_args.kwargs["on_token_refresh"]
 
     @staticmethod
-    def _stored(user):
+    def _stored(workspace):
         db.session.expire_all()
-        return db.session.get(User, user.id).encrypted_refresh_token
+        return db.session.get(SpotifyConnection, workspace.spotify_connection.id).encrypted_refresh_token
 
-    def test_a_token_rotated_at_construction_is_stored(self, user):
-        self._job_api(user, self._token("refresh_v2"))
-        assert TokenService.decrypt_token(self._stored(user)) == "refresh_v2"
+    def test_a_token_rotated_at_construction_is_stored(self, workspace):
+        self._job_api(workspace, self._token("refresh_v2"))
+        assert TokenService.decrypt_token(self._stored(workspace)) == "refresh_v2"
 
-    def test_a_token_rotated_on_a_401_mid_job_is_stored(self, user):
-        _, on_401 = self._job_api(user, self._token("refresh_v1"), self._token("refresh_v2"))
-        assert TokenService.decrypt_token(self._stored(user)) == "refresh_v1"
+    def test_a_token_rotated_on_a_401_mid_job_is_stored(self, workspace):
+        _, on_401 = self._job_api(workspace, self._token("refresh_v1"), self._token("refresh_v2"))
+        assert TokenService.decrypt_token(self._stored(workspace)) == "refresh_v1"
         on_401()  # what the HTTP client calls when Spotify answers 401
-        assert TokenService.decrypt_token(self._stored(user)) == "refresh_v2"
+        assert TokenService.decrypt_token(self._stored(workspace)) == "refresh_v2"
 
-    def test_a_token_rotated_on_expiry_mid_job_is_stored(self, user):
-        api, _ = self._job_api(user, self._token("refresh_v1", expired=True), self._token("refresh_v2"))
+    def test_a_token_rotated_on_expiry_mid_job_is_stored(self, workspace):
+        api, _ = self._job_api(workspace, self._token("refresh_v1", expired=True), self._token("refresh_v2"))
         api.get_current_user()  # finds the token expired and refreshes first
-        assert TokenService.decrypt_token(self._stored(user)) == "refresh_v2"
+        assert TokenService.decrypt_token(self._stored(workspace)) == "refresh_v2"
 
-    def test_each_new_token_is_stored_once(self, user):
+    def test_each_new_token_is_stored_once(self, workspace):
         """Fernet ciphertext differs on every encryption, so a repeat write
         of the same token would show as a changed column."""
-        _, on_401 = self._job_api(user, self._token("refresh_v2"), self._token("refresh_v2"))
-        stored = self._stored(user)
+        _, on_401 = self._job_api(workspace, self._token("refresh_v2"), self._token("refresh_v2"))
+        stored = self._stored(workspace)
         on_401()
-        assert self._stored(user) == stored
+        assert self._stored(workspace) == stored
 
-    def test_the_client_holds_no_refresh_token(self, user):
-        api, on_401 = self._job_api(user, self._token("refresh_v2"), self._token("refresh_v3"))
+    def test_the_client_holds_no_refresh_token(self, workspace):
+        api, on_401 = self._job_api(workspace, self._token("refresh_v2"), self._token("refresh_v3"))
         assert api.token_info.refresh_token is None
         on_401()
         assert api.token_info.refresh_token is None
@@ -236,11 +237,11 @@ class TestRotatedRefreshTokenIsStored:
 
 class TestMissingRefreshToken:
     """The error a job fails with reaches the worker's log, so it names the
-    user by internal id."""
+    workspace by internal id."""
 
-    def test_names_the_user_by_internal_id(self, mock_user):
-        mock_user.encrypted_refresh_token = None
+    def test_names_the_user_by_internal_id(self, mock_workspace):
+        mock_workspace.spotify_connection.encrypted_refresh_token = None
         with pytest.raises(JobExecutionError) as error:
-            JobExecutorService._get_spotify_api(mock_user)
-        assert str(error.value).startswith(f"User {mock_user.id} has no stored refresh token")
-        assert mock_user.spotify_id not in str(error.value)
+            JobExecutorService._get_spotify_api(mock_workspace)
+        assert str(error.value).startswith(f"Workspace {mock_workspace.id} has no stored refresh token")
+        assert mock_workspace.spotify_connection.spotify_id not in str(error.value)
