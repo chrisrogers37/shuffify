@@ -82,6 +82,15 @@ def test_refresh_preserves_unchanged_interval_and_tracks_definition_revision(sch
         assert runtime.registration_snapshot([schedule.id])["registrations"][str(schedule.id)] is None
 
 
+def test_a_refresh_wait_is_bounded_and_ends_once_that_refresh_is_applied(db_app):
+    runtime = controller(db_app)
+    request = runtime.request_refresh()
+    assert runtime.wait_applied(request, 0.05) is False
+    with runtime:
+        assert runtime.wait_applied(request, 5) is True
+        assert runtime.wait_applied(runtime.request_refresh(), 5) is True
+
+
 def test_due_executor_receives_exact_times_coalesces_and_respects_grace():
     received, events, finished = [], [], threading.Event()
     executor = module().DurableAdmissionExecutor(clock=lambda: NOW, max_workers=4)

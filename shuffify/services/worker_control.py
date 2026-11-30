@@ -1,4 +1,7 @@
-"""Bounded private worker control; registration reads inspect memory only."""
+"""Bounded private worker control; registration reads inspect memory only.
+
+A wake is a refresh hint. A wake that names a wait also answers whether the worker applied that refresh in time.
+"""
 
 import hmac
 import json
@@ -16,10 +19,16 @@ logger = logging.getLogger(__name__)
 MAX_IDS = 5000
 MAX_BODY = 64 * 1024
 MAX_REPLY = 2 * 1024 * 1024
+REFRESH_WAIT_S = 2.0
+MAX_WAIT_S = 5.0
 
 
 def valid_ids(ids):
     return isinstance(ids, list) and len(ids) <= MAX_IDS and all(type(value) is int and value > 0 for value in ids)
+
+
+def valid_wait(seconds):
+    return type(seconds) in (int, float) and 0 < seconds <= MAX_WAIT_S
 
 
 class WorkerControlClient:
@@ -38,9 +47,10 @@ class WorkerControlClient:
             ):
                 self.url = None
 
-    def _post(self, path, body):
+    def _post(self, path, body, budget=None):
         if not self.url or not isinstance(self.token, str) or not self.token:
             return None
+        budget = budget or self.timeout
         started = time.monotonic()
         session = self._session or requests.Session()
         session.trust_env = False
@@ -49,7 +59,7 @@ class WorkerControlClient:
                 self.url.rstrip("/") + path,
                 json=body,
                 headers={"Authorization": "Bearer " + self.token},
-                timeout=(min(0.2, self.timeout), self.timeout),
+                timeout=(min(0.2, self.timeout), budget),
                 allow_redirects=False,
                 stream=True,
             )
@@ -66,13 +76,13 @@ class WorkerControlClient:
                     stream = reply.iter_content(1)
                 for chunk in stream:
                     length += len(chunk)
-                    if length > MAX_REPLY or time.monotonic() - started > self.timeout:
+                    if length > MAX_REPLY or time.monotonic() - started > budget:
                         return None
                     chunks.append(chunk)
                 value = json.loads(b"".join(chunks))
             else:
                 value = reply.json()
-            return value if isinstance(value, dict) and time.monotonic() - started <= self.timeout else None
+            return value if isinstance(value, dict) and time.monotonic() - started <= budget else None
         except (requests.RequestException, HTTPError, ValueError, TypeError):
             # Never include request objects, URLs, credentials or response bodies in logs.
             logger.debug("Worker control unavailable")
@@ -85,6 +95,10 @@ class WorkerControlClient:
 
     def poke(self):
         return self._post("/internal/wake", {}) == {"accepted": True}
+
+    def refresh(self, wait=REFRESH_WAIT_S):
+        """Request a refresh; whether the worker applied it within ``wait`` seconds."""
+        return self._post("/internal/wake", {"wait": wait}, self.timeout + wait) == {"accepted": True, "applied": True}
 
     def registrations(self, ids):
         if not valid_ids(ids):
@@ -185,11 +199,16 @@ class WorkerControlServer:
                     body = json.loads(self.rfile.read(length)) if length else {}
                     if not isinstance(body, dict):
                         raise ValueError()
-                    if self.path == "/internal/wake" and body == {}:
-                        owner.controller.request_refresh()
+                    if self.path == "/internal/wake" and (
+                        body == {} or (set(body) == {"wait"} and valid_wait(body["wait"]))
+                    ):
+                        request = owner.controller.request_refresh()
                         if owner._wake is not None:
                             owner._wake()
-                        return self.send_json(200, {"accepted": True})
+                        reply = {"accepted": True}
+                        if body:
+                            reply["applied"] = owner.controller.wait_applied(request, body["wait"])
+                        return self.send_json(200, reply)
                     if self.path == "/internal/health" and body == {}:
                         return self.send_json(
                             200,

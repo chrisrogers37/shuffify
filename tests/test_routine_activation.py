@@ -1,5 +1,6 @@
 """Contract checks for reviewed exact-ID routine activation."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -618,6 +619,61 @@ def test_resume_pause_interleaving_cannot_leave_a_registered_job(file_db_app):
     db.session.expire_all()
     assert db.session.get(Schedule, routine_id).is_enabled is False
     assert registered == set()
+
+
+LATE_REFRESH_S = 0.3
+
+
+@contextmanager
+def _worker_refreshing_late(app, monkeypatch):
+    """The worker's scheduler behind its private control for this app, each refresh after its first one late."""
+    from shuffify.services.worker_control import WorkerControlServer
+    from shuffify.services.worker_scheduler import WorkerScheduler
+
+    monkeypatch.setitem(app.config, "SCHEDULER_ENABLED", True)
+    status = {"running": True, "stopping": False, "queue_checked": True}
+    with WorkerScheduler(app) as scheduler, WorkerControlServer(
+        scheduler, lambda: status, token="test-secret", port=0,
+    ) as server:
+        assert scheduler.ready.wait(5)
+        refresh = scheduler._refresh
+
+        def late_refresh():
+            time.sleep(LATE_REFRESH_S)
+            return refresh()
+
+        scheduler._refresh = late_refresh
+        monkeypatch.setitem(app.config, "WORKER_CONTROL_URL", server.url)
+        monkeypatch.setitem(app.config, "WORKER_CONTROL_TOKEN", "test-secret")
+        yield
+
+
+@pytest.mark.parametrize(("change", "state", "registration"), [
+    ("activate", "active", "registered"),
+    ("pause", "paused", "paused"),
+    ("resume", "active", "registered"),
+])
+def test_reply_reports_the_state_the_worker_applied_when_its_refresh_lands_late(
+    db_app, monkeypatch, change, state, registration,
+):
+    workspace = new_workspace(spotify_id="user123")
+    db.session.add(workspace)
+    db.session.commit()
+    api = SetupSpotify()
+    if change != "activate":
+        routine = add_routine(workspace, "shuffle", enabled=change == "pause")
+        routine.algorithm_name = "BasicShuffle"
+        db.session.commit()
+    with _worker_refreshing_late(db_app, monkeypatch):
+        if change == "activate":
+            request = _request("late-refresh")
+            answer, status = _activate(workspace, api, request, _review(workspace, api, request))
+        else:
+            answer, status = RoutineActivationService.set_state(api, workspace, routine.id, {
+                "desired_enabled": change == "resume", "expected_revision": schedule_revision(routine),
+            })
+    assert status == 200, answer
+    assert (answer["state"], answer["registration"]["status"]) == (state, registration)
 
 
 def test_legacy_edit_waits_for_activation_target_lock(file_db_app):
