@@ -71,6 +71,9 @@ def get_db_workspace():
 
     The session keeps no refresh token: one a session still carries is
     dropped here, on its next request.
+
+    A database error reading the workspace raises ``SpotifyRefreshUnavailable``,
+    which is transient: the session is not signed out.
     """
     if "session_workspace" in g:
         return g.session_workspace
@@ -80,23 +83,28 @@ def get_db_workspace():
     workspace = None
     user_id, google_sub, workspace_id = (session.get(key) for key in IDENTITY_KEYS)
     if user_id is not None or google_sub is not None or workspace_id is not None:
-        from sqlalchemy.orm import joinedload
-
-        from shuffify.models.db import Workspace, db
-
-        found = (
-            db.session.get(
-                Workspace, workspace_id,
-                options=[joinedload(Workspace.user), joinedload(Workspace.spotify_connection)],
-            )
-            if isinstance(workspace_id, int) else None
-        )
+        try:
+            found = _load_workspace(workspace_id) if isinstance(workspace_id, int) else None
+        except SQLAlchemyError as error:
+            # The same transient refusal as a refresh that can't reach the stored token.
+            raise refresh_unavailable(error, None) from error
         if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
             workspace = found
         else:
             session.clear()
     g.session_workspace = workspace
     return workspace
+
+
+def _load_workspace(workspace_id):
+    """The workspace with its person and Spotify connection, or None."""
+    from sqlalchemy.orm import joinedload
+
+    from shuffify.models.db import Workspace, db
+
+    return db.session.get(
+        Workspace, workspace_id, options=[joinedload(Workspace.user), joinedload(Workspace.spotify_connection)]
+    )
 
 
 def signed_in() -> bool:
@@ -156,11 +164,7 @@ def require_auth():
     Returns:
         SpotifyAPI if authenticated, None otherwise.
     """
-    try:
-        workspace = connected_workspace()
-    except SQLAlchemyError as error:
-        # Finding the row is the refresh's first step, here as in the refresher.
-        raise refresh_unavailable(error, None) from error
+    workspace = connected_workspace()
     if workspace is None:
         return None
     try:
