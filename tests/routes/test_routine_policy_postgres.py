@@ -46,8 +46,8 @@ def test_two_writers_compete_for_last_routine_slot(scope, postgres_repository, s
         db.session.add_all(Schedule(workspace_id=alice.id, job_type="shuffle", is_enabled=False,
                                     target_playlist_id=f"mix{i}" if shared_owner else "mix20") for i in range(count))
         db.session.commit()
-        first = sign_in(app, "user123", sample_token)
-        second = sign_in(app, "user123" if shared_owner else "bob", sample_token)
+        first = sign_in(app, "user123")
+        second = sign_in(app, "user123" if shared_owner else "bob")
         response, body = review(first, "mix20", create_another=True)
         assert response.status_code == 200, response.json
         if scope == "request_key":

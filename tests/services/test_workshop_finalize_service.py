@@ -573,12 +573,11 @@ def test_real_route_rejection_respects_inspection_and_immutable_payload(
     inspect_only,
 ):
     with (
-        patch(
-            "shuffify.routes.require_auth",
-            return_value=None if gate == "auth" else ctx.api,
-        ),
         patch("shuffify.is_db_available", return_value=gate != "database"),
-        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
+        patch(
+            "shuffify.routes.get_db_workspace",
+            return_value=None if gate == "auth" else ctx.workspace,
+        ),
         db_app.test_client() as client,
     ):
         response = client.post(

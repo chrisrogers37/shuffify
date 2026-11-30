@@ -441,7 +441,8 @@ def test_failures_outside_the_route_body_are_never_cached(auth_client, path, bod
 
 def test_api_authentication_errors_are_not_cached(auth_client):
     with auth_client.session_transaction() as session:
-        session.pop("spotify_token", None)
+        for key in ("user_id", "google_sub", "workspace_id", "spotify_token"):
+            session.pop(key, None)
     response = auth_client.post(api_path(f"/shuffle/{TARGET}"), data={"algorithm": "BasicShuffle"})
     assert response.status_code == 401
     assert response.headers["Cache-Control"] == "no-store"

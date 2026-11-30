@@ -888,7 +888,7 @@ def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spo
     ids = add_workspace(owner)
     spotify = LockProbe(stand_in, postgres_repository.engine, ids.workspace)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: spotify)
-    client = sign_in(postgres_app, owner, sample_token)
+    client = sign_in(postgres_app, owner)
 
     if path == "raid watch":
         assert raid_watch(client, "mix0").status_code == 200

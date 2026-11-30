@@ -29,7 +29,7 @@ def auth_client(db_app, workspace):
     """Authenticated test client with mocked Spotify auth."""
     with db_app.test_client() as client:
         with client.session_transaction() as sess:
-            sess.update(session_values(workspace))
+            sess.update(session_values(workspace_of("route_test_user")))
         yield client
 
 

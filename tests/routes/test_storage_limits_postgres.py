@@ -48,7 +48,7 @@ def test_two_different_playlists_compete_for_last_slot(
             limit = SESSIONS if inventory == "sessions" else SNAPSHOTS
             playlists = [f"p{i // 10}" for i in range(limit - 1)]
         seed(workspace.id, first_store, playlists)
-        worker_client, web_client = (sign_in(app, "alice", sample_token) for _ in range(2))
+        worker_client, web_client = (sign_in(app, "alice") for _ in range(2))
 
         def first_save():
             if first_store is WorkshopSession:

@@ -211,7 +211,7 @@ class TestWorkshopCommit:
         "db_available,status,message",
         [
             (False, 503, "Database is unavailable."),
-            (True, 401, "User not found."),
+            (True, 401, "Please log in first."),
         ],
     )
     def test_preflight_gate_is_retryable_without_calling_commit(

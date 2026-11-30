@@ -169,7 +169,7 @@ def exercise_cascade(connection):
     stamps = {"created_at": now, "updated_at": now}
     for user_id in (1, 2):
         connection.execute(users.insert().values(
-            id=user_id, login_count=0, is_active=True,
+            id=user_id, google_sub=f"google-sub-{user_id}", login_count=0, is_active=True,
             email_verified=False, **stamps,
         ))
         connection.execute(workspaces.insert().values(id=user_id, user_id=user_id, name="My workspace", **stamps))
