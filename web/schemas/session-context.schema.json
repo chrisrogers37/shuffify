@@ -124,6 +124,10 @@
               "type": "null"
             }
           ]
+        },
+        "setup": {
+          "$ref": "#/definitions/SessionSetup",
+          "description": "Absent from a session that signed in through Spotify, whose account is already connected."
         }
       },
       "required": [
@@ -160,6 +164,99 @@
         "image_url"
       ],
       "additionalProperties": false
+    },
+    "SessionSetup": {
+      "type": "object",
+      "properties": {
+        "spotify_app": {
+          "$ref": "#/definitions/SpotifyAppStatus"
+        },
+        "spotify_connected": {
+          "type": "boolean"
+        },
+        "redirect_url": {
+          "type": "string",
+          "description": "The URL to register as the app's redirect URI, from the site's configured origin."
+        },
+        "connect_notice": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConnectNoticeCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broken_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrokenReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set only while spotify_app is broken."
+        },
+        "paused_schedules": {
+          "$ref": "#/definitions/Count",
+          "description": "The workspace's enabled schedules while its app isn't ok, else 0."
+        },
+        "spotify_display_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The bound Spotify account's own name; null until an account is bound, or when it has none."
+        }
+      },
+      "required": [
+        "spotify_app",
+        "spotify_connected",
+        "redirect_url",
+        "connect_notice",
+        "broken_reason",
+        "paused_schedules",
+        "spotify_display_name"
+      ],
+      "additionalProperties": false
+    },
+    "SpotifyAppStatus": {
+      "type": "string",
+      "enum": [
+        "none",
+        "unchecked",
+        "ok",
+        "broken"
+      ]
+    },
+    "ConnectNoticeCode": {
+      "type": "string",
+      "enum": [
+        "access_denied",
+        "invalid_state",
+        "missing_code",
+        "oauth_failed",
+        "spotify_user_not_allowed",
+        "spotify_app_rejected",
+        "wrong_spotify_account",
+        "spotify_account_in_use_elsewhere",
+        "spotify_error",
+        "authentication_failed"
+      ]
+    },
+    "BrokenReason": {
+      "type": "string",
+      "enum": [
+        "app_rejected",
+        "access_revoked",
+        "user_not_allowed"
+      ]
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

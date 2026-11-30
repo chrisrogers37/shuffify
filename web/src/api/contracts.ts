@@ -52,6 +52,31 @@ export interface AuthNotice {
   message: string;
 }
 export interface SessionUser { id: string; display_name: string | null; image_url: string | null }
+/** The workspace's Spotify app: none before a client ID is saved, then its connection's status. */
+export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
+export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+export const brokenReasons = ['app_rejected', 'access_revoked', 'user_not_allowed'] as const;
+export type BrokenReason = (typeof brokenReasons)[number];
+/** A Spotify connect attempt's outcome, kept until the next attempt; the setup pages word each one. */
+export const connectNoticeCodes = [
+  'access_denied', 'invalid_state', 'missing_code', 'oauth_failed',
+  'spotify_user_not_allowed', 'spotify_app_rejected', 'wrong_spotify_account',
+  'spotify_account_in_use_elsewhere', 'spotify_error', 'authentication_failed',
+] as const;
+export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
+export interface SessionSetup {
+  spotify_app: SpotifyAppStatus;
+  spotify_connected: boolean;
+  /** The URL to register as the app's redirect URI, from the site's configured origin. */
+  redirect_url: string;
+  connect_notice: ConnectNoticeCode | null;
+  /** Set only while spotify_app is broken. */
+  broken_reason: BrokenReason | null;
+  /** The workspace's enabled schedules while its app isn't ok, else 0. */
+  paused_schedules: Count;
+  /** The bound Spotify account's own name; null until an account is bound, or when it has none. */
+  spotify_display_name: string | null;
+}
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;
   user: null;
@@ -63,6 +88,13 @@ export interface SignedInSession extends SuccessEnvelope {
   /** Present only when signed in; never persisted in fixtures or logs from real sessions. */
   csrf_token: string;
   notice: AuthNotice | null;
+  /** Absent from a session that signed in through Spotify, whose account is already connected. */
+  setup?: SessionSetup;
+}
+export interface SpotifyAppUpdateRequest { client_id: string }
+export interface SpotifyAppContext extends SuccessEnvelope {
+  client_id: string;
+  status: SpotifyAppStatus;
 }
 export type SessionContext = SignedOutSession | SignedInSession;
 

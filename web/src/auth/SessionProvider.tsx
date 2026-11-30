@@ -7,7 +7,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ReactNode } from "react";
+import { Navigate, useLocation } from "react-router";
 import type { ApiClient } from "../api/client";
+import { resolveSetupRoute, setupState } from "../app/setup-routing";
 import type { AuthNotice } from "../api/contracts";
 import type { SessionStore } from "./session-store";
 import { State } from "../components/ui/States";
@@ -64,11 +66,18 @@ export function useSession() {
     session.getSnapshot,
   );
 }
+/** Renders a page only where the routing table lets this session use it; elsewhere it redirects. */
 export function AuthGuard({ children }: { children: ReactNode }) {
   const snapshot = useSession(),
     { session } = useServices(),
+    { pathname } = useLocation(),
     signed = snapshot.status === "ready" && snapshot.session.signed_in;
   const mounted = useRef(false);
+  const target =
+    snapshot.status === "ready"
+      ? resolveSetupRoute(setupState(snapshot.session), pathname)
+      : null;
+  if (target) return <Navigate to={target} replace />;
   if (signed) mounted.current = true;
   return (
     <>

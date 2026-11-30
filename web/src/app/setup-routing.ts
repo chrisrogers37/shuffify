@@ -1,0 +1,61 @@
+import type { SessionContext } from "../api/contracts.ts";
+
+/** Where a person stands: signed out, or their workspace's Spotify app status. */
+export type SetupState = "signed_out" | "none" | "unchecked" | "broken" | "ok";
+
+export const setupStepPaths = [
+  "/setup/1",
+  "/setup/2",
+  "/setup/3",
+  "/setup/4",
+] as const;
+export const setupProblemPath = "/setup/problem";
+
+/** Where /setup resumes, and where any page a state can't use sends it. */
+const resume = {
+  none: "/setup/1",
+  unchecked: "/setup/4",
+  broken: setupProblemPath,
+  ok: "/library",
+} as const;
+
+const steps = new Set<string>(setupStepPaths);
+
+export function setupState(session: SessionContext): SetupState {
+  if (!session.signed_in) return "signed_out";
+  // A session without setup fields signed in through Spotify, so its account is connected.
+  return session.setup?.spotify_app ?? "ok";
+}
+
+type Column = "landing" | "index" | "step" | "problem" | "unknown" | "app";
+
+function column(pathname: string): Column {
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/u, "") : pathname;
+  if (path === "/") return "landing";
+  if (path === "/setup") return "index";
+  if (steps.has(path)) return "step";
+  if (path === setupProblemPath) return "problem";
+  if (path.startsWith("/setup/")) return "unknown";
+  return "app";
+}
+
+/**
+ * The path a guarded page redirects to, or null when it renders. Signed out,
+ * every page renders: the landing at /, the sign-in panel everywhere else.
+ */
+export function resolveSetupRoute(
+  state: SetupState,
+  pathname: string,
+): string | null {
+  if (state === "signed_out") return null;
+  switch (column(pathname)) {
+    case "app":
+      return state === "ok" ? null : resume[state];
+    case "step":
+      return state === "ok" ? resume.ok : null;
+    case "problem":
+      return state === "broken" ? null : resume[state];
+    default:
+      return resume[state];
+  }
+}

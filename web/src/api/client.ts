@@ -1,4 +1,10 @@
-import { authNoticeCodes, operationStates } from "./contracts.ts";
+import {
+  authNoticeCodes,
+  brokenReasons,
+  connectNoticeCodes,
+  operationStates,
+  spotifyAppStatuses,
+} from "./contracts.ts";
 import type {
   ApiError,
   Operation,
@@ -40,8 +46,26 @@ export type ApiResult<T> =
 type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
+const appStatuses = new Set<string>(spotifyAppStatuses);
+const reasons = new Set<string>(brokenReasons);
+const connectCodes = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
+const isSetup = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.spotify_app === "string" &&
+  appStatuses.has(value.spotify_app) &&
+  typeof value.spotify_connected === "boolean" &&
+  typeof value.redirect_url === "string" &&
+  value.redirect_url.length > 0 &&
+  (value.connect_notice === null ||
+    (typeof value.connect_notice === "string" &&
+      connectCodes.has(value.connect_notice))) &&
+  (value.spotify_app === "broken"
+    ? typeof value.broken_reason === "string" && reasons.has(value.broken_reason)
+    : value.broken_reason === null) &&
+  isCount(value.paused_schedules) &&
+  isNullableString(value.spotify_display_name);
 
 function assertApiPath(path: string): void {
   const pathname = path.split("?")[0] ?? "";
@@ -172,14 +196,19 @@ function assertSession(value: unknown): asserts value is SessionContext {
       !isNullableString(value.user.display_name) ||
       !isNullableString(value.user.image_url) ||
       typeof value.csrf_token !== "string" ||
-      value.csrf_token.length === 0
+      value.csrf_token.length === 0 ||
+      (value.setup !== undefined && !isSetup(value.setup))
     ) {
       throw new ProtocolError(
         "The signed-in session response is incomplete.",
         200,
       );
     }
-  } else if (value.user !== null || value.csrf_token !== undefined) {
+  } else if (
+    value.user !== null ||
+    value.csrf_token !== undefined ||
+    value.setup !== undefined
+  ) {
     throw new ProtocolError(
       "The signed-out session response is inconsistent.",
       200,

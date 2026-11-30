@@ -768,6 +768,52 @@ test("session rejects an unknown auth notice code instead of displaying untyped 
   await assert.rejects(client.getSession(), ProtocolError);
 });
 
+const setup = (fields = {}) => ({
+  spotify_app: "unchecked",
+  spotify_connected: false,
+  redirect_url: "https://app.example.invalid/spotify/callback",
+  connect_notice: null,
+  broken_reason: null,
+  paused_schedules: 0,
+  spotify_display_name: null,
+  ...fields,
+});
+const readSession = (body) =>
+  createApiClient({ transport: async () => response(body) }).getSession();
+
+test("session accepts each setup state, and a signed-in session without setup fields", async () => {
+  for (const fields of [
+    { spotify_app: "none" },
+    {},
+    { spotify_app: "ok", spotify_connected: true, spotify_display_name: "Alice" },
+    { spotify_app: "broken", broken_reason: "access_revoked", paused_schedules: 2 },
+    { connect_notice: "wrong_spotify_account" },
+  ])
+    assert.deepEqual((await readSession({ ...signedIn, setup: setup(fields) })).setup, setup(fields));
+  assert.equal((await readSession(signedIn)).setup, undefined);
+});
+
+test("session rejects an unknown connect notice code, like an unknown sign-in code", async () => {
+  await assert.rejects(
+    readSession({ ...signedIn, setup: setup({ connect_notice: "raw_provider_error" }) }),
+    ProtocolError,
+  );
+});
+
+test("session rejects setup fields that contradict the app status or the sign-in", async () => {
+  for (const fields of [
+    { spotify_app: "pending" },
+    { spotify_app: "broken" },
+    { broken_reason: "app_rejected" },
+    { spotify_app: "broken", broken_reason: "unknown_reason" },
+    { paused_schedules: -1 },
+    { redirect_url: "" },
+    { spotify_display_name: 7 },
+  ])
+    await assert.rejects(readSession({ ...signedIn, setup: setup(fields) }), ProtocolError, JSON.stringify(fields));
+  await assert.rejects(readSession({ ...signedOut, setup: setup() }), ProtocolError);
+});
+
 test("poll exhausts bounded transient read retries and leaves admission untouched", async () => {
   const wire = scriptedTransport(
     Array.from({ length: 4 }, () => () => {
