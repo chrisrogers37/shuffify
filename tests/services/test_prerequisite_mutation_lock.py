@@ -47,11 +47,11 @@ def test_commit_mutators_refuse_busy_target_before_writing(owner, monkeypatch, m
 
     monkeypatch.setattr("shuffify.services.playlist_lock.playlist_configuration_lock", busy)
     actions = {
-        "source_add": lambda: UpstreamSourceService.add_source("lock-owner", "target", "new"),
-        "search_add": lambda: UpstreamSourceService.add_search_source("lock-owner", "target", "new query"),
+        "source_add": lambda: UpstreamSourceService.add_source(owner.id, "target", "new"),
+        "search_add": lambda: UpstreamSourceService.add_search_source(owner.id, "target", "new query"),
         "source_update": lambda: UpstreamSourceService.update_raid_count(owner.id, "target", source.id, 9),
-        "source_delete": lambda: UpstreamSourceService.delete_source(source.id, "lock-owner", "target"),
-        "source_delete_implicit": lambda: UpstreamSourceService.delete_source(source.id, "lock-owner"),
+        "source_delete": lambda: UpstreamSourceService.delete_source(source.id, owner.id, "target"),
+        "source_delete_implicit": lambda: UpstreamSourceService.delete_source(source.id, owner.id),
         "link_create": lambda: RaidLinkService.create_link(owner.id, "target", "other"),
         "link_update": lambda: RaidLinkService.update_link(owner.id, "target", drip_count=9),
         "link_delete": lambda: RaidLinkService.delete_link(owner.id, "target"),
@@ -76,7 +76,7 @@ def test_staged_mutations_do_not_acquire_inner_lock(owner, monkeypatch):
         yield  # pragma: no cover
 
     monkeypatch.setattr("shuffify.services.playlist_lock.playlist_configuration_lock", forbidden)
-    source = UpstreamSourceService.add_source("lock-owner", "target", "source", commit=False)
+    source = UpstreamSourceService.add_source(owner.id, "target", "source", commit=False)
     link = RaidLinkService.create_link(owner.id, "target", "collection", commit=False)
     pair = PlaylistPairService.create_pair(owner.id, "target", "archive", commit=False)
     assert (source.id, link.id, pair.id) == (1, 1, 1)
@@ -84,7 +84,7 @@ def test_staged_mutations_do_not_acquire_inner_lock(owner, monkeypatch):
 
 
 def test_implicit_target_delete_refuses_reused_id_on_another_target(owner, monkeypatch):
-    source = UpstreamSourceService.add_source("lock-owner", "original", "source")
+    source = UpstreamSourceService.add_source(owner.id, "original", "source")
     source_id = source.id
 
     @contextmanager
@@ -103,7 +103,7 @@ def test_implicit_target_delete_refuses_reused_id_on_another_target(owner, monke
 
     monkeypatch.setattr("shuffify.services.playlist_lock.playlist_configuration_lock", replace_while_waiting)
     with pytest.raises(UpstreamSourceNotFoundError):
-        UpstreamSourceService.delete_source(source_id, "lock-owner")
+        UpstreamSourceService.delete_source(source_id, owner.id)
     replacement = db.session.get(UpstreamSource, source_id, populate_existing=True)
     assert replacement.target_playlist_id == "replacement"
     db.session.rollback()

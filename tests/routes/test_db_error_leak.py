@@ -95,7 +95,7 @@ class TestWriteFailuresReturnAuthoredMessages:
 
     def test_update_workshop_session(self, mock_auth, auth_client, failing_commit):
         mock_auth.return_value = MagicMock()
-        session_id = WorkshopSessionService.save_session("user123", "p1", "Saved", []).id
+        session_id = WorkshopSessionService.save_session(workspace_of("user123").id, "p1", "Saved", []).id
         with failing_commit():
             resp = auth_client.put(
                 api_path(f"/workshop/sessions/{session_id}"),
@@ -106,7 +106,7 @@ class TestWriteFailuresReturnAuthoredMessages:
 
     def test_delete_workshop_session(self, mock_auth, auth_client, failing_commit):
         mock_auth.return_value = MagicMock()
-        session_id = WorkshopSessionService.save_session("user123", "p1", "Saved", []).id
+        session_id = WorkshopSessionService.save_session(workspace_of("user123").id, "p1", "Saved", []).id
         with failing_commit():
             resp = auth_client.delete(api_path(f"/workshop/sessions/{session_id}"))
         assert_authored(resp, 500, "Failed to delete session.")
@@ -157,7 +157,7 @@ class TestDeliberateMessagesAreKept:
     def test_workshop_limit_message(self, mock_auth, auth_client):
         mock_auth.return_value = MagicMock()
         for number in range(10):
-            WorkshopSessionService.save_session("user123", "p1", f"S{number}", [])
+            WorkshopSessionService.save_session(workspace_of("user123").id, "p1", f"S{number}", [])
         resp = auth_client.post(api_path("/workshop/p1/sessions"), json={"session_name": "extra", "track_uris": []})
         assert resp.status_code == 400
         assert resp.get_json()["message"] == (

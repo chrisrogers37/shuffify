@@ -22,7 +22,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.playlist_lock import playlist_lock
-from tests.workspaces import new_workspace
+from tests.workspaces import add_owners, new_workspace
 
 
 @pytest.fixture
@@ -202,10 +202,9 @@ def test_legacy_rows_and_future_deferred_rows_are_not_claimed(repository):
         repository.renew(lease)
 
 
-@pytest.mark.parametrize("owner", [1, None], ids=["user", "ownerless"])
-def test_only_untargeted_claims_spend_a_turn_and_the_turn_survives_restart(repository, owner):
+def test_only_untargeted_claims_spend_a_turn_and_the_turn_survives_restart(repository):
     first, second, third = [
-        repository.enqueue(kind="example", workspace_id=owner, targets=[name], payload={})
+        repository.enqueue(kind="example", workspace_id=1, targets=[name], payload={})
         for name in ("first", "second", "third")
     ]
     other = repository.enqueue(kind="example", workspace_id=2, targets=["other"], payload={})
@@ -391,6 +390,7 @@ def try_lock(repository, targets):
 
 @pytest.mark.integration
 def test_postgres_concurrent_idempotency_and_overlapping_admission(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     replayed = race(lambda _: enqueue(repository))
     assert replayed[0].id == replayed[1].id
@@ -404,6 +404,7 @@ def test_postgres_concurrent_idempotency_and_overlapping_admission(postgres_repo
 
 @pytest.mark.integration
 def test_postgres_disjoint_submissions_cannot_both_take_last_user_slot(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     for i in range(4):
         enqueue(repository, target=f"existing-{i}", key=f"existing-{i}")
@@ -469,6 +470,7 @@ def test_postgres_scheduled_fire_replay_is_atomic(postgres_repository):
 
 @pytest.mark.integration
 def test_postgres_skip_locked_claim_and_fencing(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     first = enqueue(repository)
     second = enqueue(repository, target="other", key="other")
@@ -491,6 +493,7 @@ def test_postgres_skip_locked_claim_and_fencing(postgres_repository):
 
 @pytest.mark.integration
 def test_postgres_claim_rotates_after_a_committed_turn(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     alice = [enqueue(repository, target=f"alice{i}", key=f"alice{i}").id for i in range(5)]
     bob = repository.enqueue(kind="example", workspace_id=2, targets=["bob"], payload={})
@@ -504,6 +507,7 @@ def test_postgres_claim_rotates_after_a_committed_turn(postgres_repository):
 
 @pytest.mark.integration
 def test_postgres_second_claimer_can_finish_before_the_first_claim_commits(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     first = enqueue(repository)
     second = enqueue(repository, target="other", key="other")
@@ -530,6 +534,7 @@ def test_postgres_second_claimer_can_finish_before_the_first_claim_commits(postg
 
 @pytest.mark.integration
 def test_postgres_simultaneous_claims_never_share_one_operation(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     operation = enqueue(postgres_repository)
     claimed = race(lambda _: postgres_repository.claim())
     assert sum(lease is not None for lease in claimed) == 1

@@ -16,7 +16,8 @@ class Runtime:
     def __init__(self, world, history=None):
         self.world, self.journal = world, world.journal()
         self.history = SecureCookieSession(deepcopy(history or {}))
-        self.workspace, self.operation = SimpleNamespace(id=1, spotify_id='owner'), SimpleNamespace(id=1)
+        self.workspace = SimpleNamespace(id=1, spotify_connection=SimpleNamespace(spotify_id='owner'))
+        self.operation = SimpleNamespace(id=1)
         self.lose_step = None
         self.local_calls = []
 

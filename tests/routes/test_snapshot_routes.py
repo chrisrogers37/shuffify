@@ -193,7 +193,7 @@ class TestCreateManualSnapshot:
         )
         assert resp.status_code == 200
         workspace_id = UserService.get_workspace("user123").id
-        assert f"User {workspace_id} created manual snapshot for playlist p1" in shuffify_logs.text
+        assert f"Workspace {workspace_id} created manual snapshot for playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text
 
     @patch("shuffify.routes.require_auth")

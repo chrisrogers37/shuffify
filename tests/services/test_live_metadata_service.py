@@ -16,7 +16,7 @@ from shuffify.spotify.exceptions import (
     SpotifyWriteRejectedError,
 )
 
-OWNER = SimpleNamespace(spotify_id="user123")
+OWNER = SimpleNamespace(spotify_connection=SimpleNamespace(spotify_id="user123"))
 MISSING = object()
 
 
@@ -25,7 +25,7 @@ class MetadataSpotify:
 
     def __init__(self, public=False):
         self.public = public
-        self.owner = OWNER.spotify_id
+        self.owner = OWNER.spotify_connection.spotify_id
         self.reads = []
         self.writes = []
         self.read_error = None

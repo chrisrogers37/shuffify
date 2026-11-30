@@ -754,7 +754,7 @@ class TestPlaylistSnapshotServiceMaxSnapshots:
 
         assert PlaylistSnapshotService._get_max_snapshots(workspace.id) == FALLBACK_SNAPSHOTS_LIMIT
         assert (
-            f"Could not read the snapshot limit for user {workspace.id}; "
+            f"Could not read the snapshot limit for workspace {workspace.id}; "
             f"falling back to {FALLBACK_SNAPSHOTS_LIMIT} (RuntimeError)"
         ) in shuffify_logs.text
         assert "settings unavailable" not in shuffify_logs.text

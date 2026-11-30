@@ -593,18 +593,22 @@ def test_raid_add_url_rechecks_access_before_changing_existing_rows(
 
 
 def test_raid_add_url_rejects_a_stale_cached_account(store, auth, playlist_client):
-    from tests.workspaces import workspace_of
+    from shuffify.models.db import db
+    from tests.workspaces import new_workspace
 
+    owner = new_workspace("bob")
+    db.session.add(owner)
+    db.session.commit()
     sign_in_to_raid(playlist_client, auth, "carol")
     target = store.playlists[pid("bob-road-trip")]
     target.public = True
-    # The signed-in token and profile belong to Carol. An old database PK must
-    # never let the owner shortcut authorize a write to another account's rows.
+    target.followers.add("carol")
+    # The signed-in token and profile belong to Carol. A workspace id cached for
+    # the owner's account must never let the owner shortcut authorize her write.
     with playlist_client.session_transaction() as session:
-        session["_db_workspace_id"] = workspace_of("user123").id
-    target.owner = "user123"
+        session["_db_workspace_id"] = owner.id
     response = add_raid_source(playlist_client, target.id, pid("erin-workout"), True)
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert raid_rows() == ([], [])
 
 

@@ -25,7 +25,7 @@ def seed_history(session, states, index=None):
 
 @pytest.mark.parametrize("intent", [None, [], [uri(1)], [uri(2)]])
 def test_inspection_reads_only_and_cannot_infer_lost_random_intent(owner, intent):
-    api = MutableSpotify(owner, target=[uri(1)])
+    api = MutableSpotify(owner.spotify_connection, target=[uri(1)])
     with (
         patch("shuffify.services.playlist_lock._target_lock") as lock,
         patch("shuffify.services.live_playlist_service.ShuffleService.execute") as shuffle,
@@ -44,7 +44,7 @@ def test_inspection_reads_only_and_cannot_infer_lost_random_intent(owner, intent
 
 
 def test_track_inspection_reports_no_prewrite_baseline(owner):
-    api = MutableSpotify(owner, target=[uri(1), uri(1)])
+    api = MutableSpotify(owner.spotify_connection, target=[uri(1), uri(1)])
     result = LivePlaylistService(api).inspect_tracks("target", owner, desired_track_uris=[uri(1), uri(1)])
     assert result["operation"]["aggregate_status"] == "complete"
     entry = result["operation"]["resources"][0]

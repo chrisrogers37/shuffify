@@ -24,6 +24,15 @@ from shuffify.services.upstream_source_service import (
     UpstreamSourceService,
 )
 from shuffify.services.user_service import UserService
+from tests.workspaces import workspace_of
+
+# An id no workspace in these tests has.
+MISSING_WORKSPACE_ID = 987654
+
+
+def owner_id(spotify_id="user123"):
+    """The id of the workspace a signed-in Spotify account is connected to."""
+    return workspace_of(spotify_id).id
 
 
 @pytest.fixture
@@ -51,7 +60,7 @@ class TestWatchPlaylist:
         self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
@@ -64,7 +73,7 @@ class TestWatchPlaylist:
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_no_schedule(self, mock_add_job, workspace):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
@@ -78,13 +87,13 @@ class TestWatchPlaylist:
         self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
         )
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source2",
@@ -98,13 +107,13 @@ class TestWatchPlaylist:
         self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
         )
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
@@ -117,7 +126,7 @@ class TestWatchPlaylist:
         with db_app.app_context():
             with pytest.raises(RaidSyncError, match="User not found"):
                 RaidSyncService.watch_playlist(
-                    spotify_id="nonexistent",
+                    workspace_id=MISSING_WORKSPACE_ID,
                     target_playlist_id="t1",
                     target_playlist_name="T",
                     source_playlist_id="s1",
@@ -128,7 +137,7 @@ class TestWatchPlaylist:
         self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
@@ -143,7 +152,7 @@ class TestWatchPlaylist:
         self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="My Playlist",
             source_playlist_id="source1",
@@ -165,7 +174,7 @@ class TestUnwatchPlaylist:
         self, mock_add_job, workspace
     ):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="T",
             source_playlist_id="source1",
@@ -173,13 +182,13 @@ class TestUnwatchPlaylist:
         source_id = result["source"]["id"]
 
         RaidSyncService.unwatch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             source_id=source_id,
             target_playlist_id="target1",
         )
 
         sources = UpstreamSourceService.list_sources(
-            "user123", "target1"
+            owner_id(), "target1"
         )
         assert len(sources) == 0
 
@@ -189,7 +198,7 @@ class TestUnwatchPlaylist:
         self, mock_remove, mock_add, workspace
     ):
         result = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="T",
             source_playlist_id="source1",
@@ -197,7 +206,7 @@ class TestUnwatchPlaylist:
         source_id = result["source"]["id"]
 
         RaidSyncService.unwatch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             source_id=source_id,
             target_playlist_id="target1",
         )
@@ -210,7 +219,7 @@ class TestUnwatchPlaylist:
     def test_unwatch_nonexistent_raises(self, workspace):
         with pytest.raises(UpstreamSourceNotFoundError):
             RaidSyncService.unwatch_playlist(
-                spotify_id="user123",
+                workspace_id=owner_id(),
                 source_id=9999,
                 target_playlist_id="target1",
             )
@@ -220,20 +229,20 @@ class TestUnwatchPlaylist:
         self, mock_add_job, workspace
     ):
         r1 = RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="T",
             source_playlist_id="source1",
         )
         RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="T",
             source_playlist_id="source2",
         )
 
         RaidSyncService.unwatch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             source_id=r1["source"]["id"],
             target_playlist_id="target1",
         )
@@ -259,14 +268,14 @@ class TestGetRaidStatus:
         self, mock_add_job, workspace
     ):
         RaidSyncService.watch_playlist(
-            spotify_id="user123",
+            workspace_id=owner_id(),
             target_playlist_id="target1",
             target_playlist_name="T",
             source_playlist_id="source1",
         )
 
         status = RaidSyncService.get_raid_status(
-            "user123", "target1"
+            owner_id(), "target1"
         )
         assert status["source_count"] == 1
         assert status["has_schedule"] is True
@@ -275,7 +284,7 @@ class TestGetRaidStatus:
 
     def test_status_empty(self, workspace):
         status = RaidSyncService.get_raid_status(
-            "user123", "target1"
+            owner_id(), "target1"
         )
         assert status["source_count"] == 0
         assert status["has_schedule"] is False
@@ -286,7 +295,7 @@ class TestGetRaidStatus:
     def test_status_unknown_user(self, db_app):
         with db_app.app_context():
             status = RaidSyncService.get_raid_status(
-                "nonexistent", "target1"
+                MISSING_WORKSPACE_ID, "target1"
             )
             assert status["source_count"] == 0
             assert status["has_schedule"] is False
@@ -307,7 +316,7 @@ class TestWatchTransactions:
         with patch.object(SchedulerService, "create_schedule", side_effect=RuntimeError("write failed")):
             with pytest.raises(RuntimeError, match="write failed"):
                 RaidSyncService.watch_playlist(
-                    "user123", "target_atomic", "Target", "source_new",
+                    owner_id(), "target_atomic", "Target", "source_new",
                 )
 
         sources = UpstreamSource.query.filter_by(workspace_id=workspace.id, target_playlist_id="target_atomic")
@@ -317,12 +326,12 @@ class TestWatchTransactions:
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_watch_existing_schedule_failure_preserves_source_set(self, _job, workspace):
         first = RaidSyncService.watch_playlist(
-            "user123", "target_atomic", "Target", "source_old",
+            owner_id(), "target_atomic", "Target", "source_old",
         )
         with patch.object(SchedulerService, "update_schedule", side_effect=RuntimeError("write failed")):
             with pytest.raises(RuntimeError, match="write failed"):
                 RaidSyncService.watch_playlist(
-                    "user123", "target_atomic", "Target", "source_new",
+                    owner_id(), "target_atomic", "Target", "source_new",
                 )
 
         db.session.expire_all()
@@ -333,12 +342,12 @@ class TestWatchTransactions:
 
     @patch("shuffify.scheduler.add_job_for_schedule")
     def test_unwatch_schedule_failure_preserves_source(self, _job, workspace):
-        RaidSyncService.watch_playlist("user123", "target_atomic", "Target", "source_old")
-        second = RaidSyncService.watch_playlist("user123", "target_atomic", "Target", "source_new")
+        RaidSyncService.watch_playlist(owner_id(), "target_atomic", "Target", "source_old")
+        second = RaidSyncService.watch_playlist(owner_id(), "target_atomic", "Target", "source_new")
         with patch.object(SchedulerService, "update_schedule", side_effect=RuntimeError("write failed")):
             with pytest.raises(RuntimeError, match="write failed"):
                 RaidSyncService.unwatch_playlist(
-                    "user123", second["source"]["id"], "target_atomic",
+                    owner_id(), second["source"]["id"], "target_atomic",
                 )
 
         db.session.expire_all()

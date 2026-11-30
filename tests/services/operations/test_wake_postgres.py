@@ -9,10 +9,12 @@ from shuffify.services.operations.wake import OPERATION_CHANNEL, PostgresWakeLis
 from tests.services.operations.test_repository import (
     postgres_repository as postgres_repository,
 )
+from tests.workspaces import add_owners
 
 
 @pytest.mark.integration
 def test_committed_admission_wakes_a_registered_listener(postgres_repository):
+    add_owners(postgres_repository.engine, [1])
     repository = postgres_repository
     received = threading.Event()
     with PostgresWakeListener(repository, received.set) as listener:
@@ -40,6 +42,7 @@ def test_notification_is_not_delivered_before_its_transaction_commits(postgres_r
 
 @pytest.mark.integration
 def test_reconnection_wakes_for_commits_missed_while_disconnected(postgres_repository):
+    add_owners(postgres_repository.engine, [1])
     repository = postgres_repository
     received, reconnecting, allow_reconnect = threading.Event(), threading.Event(), threading.Event()
     calls = []

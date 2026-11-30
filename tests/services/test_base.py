@@ -165,43 +165,43 @@ class TestGetUserOrRaise:
     def test_returns_user_when_found(
         self, app_ctx, workspace
     ):
-        """Should return the user when found."""
+        """Should return the workspace when found."""
         workspace = get_workspace_or_raise(
-            "base_test_user", FakeError
+            workspace.id, FakeError
         )
         assert workspace is not None
         assert workspace.spotify_connection.spotify_id == "base_test_user"
 
     def test_raises_when_not_found(self, app_ctx):
-        """Should raise when user not found."""
+        """Should raise when the workspace is not found."""
         with pytest.raises(
-            FakeError, match="User not found"
+            FakeError, match="Workspace 987654 not found"
         ):
-            get_workspace_or_raise("ghost", FakeError)
+            get_workspace_or_raise(987654, FakeError)
 
     def test_returns_none_when_no_exception_class(
         self, app_ctx
     ):
         """Should return None when no exception class."""
-        result = get_workspace_or_raise("ghost")
+        result = get_workspace_or_raise(987654)
         assert result is None
 
-    def test_exception_message_contains_spotify_id(
+    def test_exception_message_contains_the_workspace_id(
         self, app_ctx
     ):
-        """Should include spotify_id in error message."""
+        """Should include the workspace id in the error message."""
         with pytest.raises(
-            FakeError, match="nonexistent_user"
+            FakeError, match="987654"
         ):
             get_workspace_or_raise(
-                "nonexistent_user", FakeError
+                987654, FakeError
             )
 
     def test_returns_user_without_exception_class(
         self, app_ctx, workspace
     ):
-        """Should return user even when no exception class."""
-        workspace = get_workspace_or_raise("base_test_user")
+        """Should return the workspace even when no exception class."""
+        workspace = get_workspace_or_raise(workspace.id)
         assert workspace is not None
         assert workspace.spotify_connection.spotify_id == "base_test_user"
 

@@ -40,7 +40,7 @@ from tests.paths import api_path
 from tests.queued_operations import post_and_run, run_operation, scoped_history, worker_api
 from tests.routes.live_review_helpers import binding_bundle, history, post_context, seed_history, serving
 from tests.routes.test_live_raid_outcomes import MutableSpotify, uri
-from tests.workspaces import new_workspace
+from tests.workspaces import new_workspace, workspace_of
 
 DIGEST = "a" * 64
 MUTATIONS = {"raid": "raid-now", "drip": "drip-now", "raid_and_drip": "raid-and-drip"}
@@ -1084,7 +1084,7 @@ def test_a_step_refused_by_its_check_reports_its_inbox_fact_as_not_started(works
 @pytest.mark.parametrize("reviewed", [True, False])
 def test_reviewed_collect_never_raids_a_source_unwatched_during_its_lock_wait(workshop, reviewed):
     scope_digest = scope(post_context(workshop.client, "target", {"kind": "raid"}))
-    late = UpstreamSourceService.add_source("user123", "target", "extra", source_type="own")
+    late = UpstreamSourceService.add_source(workspace_of("user123").id, "target", "extra", source_type="own")
     late_id = late.id
 
     def unwatch():

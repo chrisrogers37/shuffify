@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session
 from shuffify.models.db import JobExecution
 from shuffify.services.operations.history import HistoryStore
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import add_owners
 
 
 @pytest.mark.integration
 def test_stale_pinned_revisions_and_restore_parents_survive_expiry(postgres_repository):
+    add_owners(postgres_repository.engine, [7])
     from shuffify.services.operations.retention import cleanup_page
 
     engine = postgres_repository.engine
@@ -62,6 +64,7 @@ def test_stale_pinned_revisions_and_restore_parents_survive_expiry(postgres_repo
 
 @pytest.mark.integration
 def test_cleanup_preserves_a_captured_revision_before_admission_insert(postgres_repository):
+    add_owners(postgres_repository.engine, [7])
     from shuffify.services.operations.retention import cleanup_page
 
     repo, scope = postgres_repository, "b" * 32

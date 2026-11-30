@@ -16,13 +16,16 @@ from tests.services.operations.test_repository import (
 from tests.services.operations.test_repository import (
     repository as repository,
 )
+from tests.workspaces import add_owners
 
 
 @pytest.fixture(params=[
     "repository", pytest.param("postgres_repository", marks=pytest.mark.integration),
 ])
 def repo(request):
-    return request.getfixturevalue(request.param)
+    repository = request.getfixturevalue(request.param)
+    add_owners(repository.engine, range(1, 301))
+    return repository
 
 
 @pytest.mark.parametrize("state", ["running", "needs_attention"])
@@ -52,7 +55,7 @@ def test_conflict_queries_return_only_overlapping_executions(repo, state):
     event.listen(repo.engine, "before_cursor_execute", record_select)
     try:
         with pytest.raises(BusyOperation) as blocked:
-            repo.enqueue(kind="operation_restore", workspace_id=None, targets=["new", "shared"],
+            repo.enqueue(kind="operation_restore", workspace_id=300, targets=["new", "shared"],
                          payload={"command": {"capture": {"operation_id": 301}}})
     finally:
         event.remove(repo.engine, "before_cursor_execute", record_select)

@@ -62,3 +62,11 @@ def workspace_of(spotify_id, *, session=None):
 def workspace_or_none(spotify_id, *, session=None):
     """The workspace a Spotify account is connected to, or None."""
     return _query(spotify_id, session).first()
+
+
+def add_owners(engine, ids):
+    """A person and a workspace under each of these ids, for tests that write rows by owner id alone."""
+    ids = sorted(set(ids))
+    with engine.begin() as connection:
+        connection.execute(User.__table__.insert(), [{"id": workspace_id} for workspace_id in ids])
+        connection.execute(Workspace.__table__.insert(), [{"id": i, "user_id": i} for i in ids])

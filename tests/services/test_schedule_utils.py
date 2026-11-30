@@ -183,7 +183,7 @@ def test_revision_of_null_sources_and_options_is_fixed():
         algorithm_params=None, schedule_type="interval", schedule_value="daily", timezone=None,
         is_enabled=True,
     )
-    assert schedule_revision(schedule) == "9e79cb78a1aef1b3f5254294c3295be14343310a1b180edcd1a322daf242fa21"
+    assert schedule_revision(schedule) == "dfb359c1bacd548f5a6adc9ca81902e986e3c73f9dcb99a62882f7892435b7d9"
 
 
 @pytest.mark.parametrize("column", DEFINITION_COLUMNS)

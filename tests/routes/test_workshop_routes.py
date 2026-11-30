@@ -200,7 +200,7 @@ class TestWorkshopCommit:
             patch("shuffify.is_db_available", return_value=True),
             patch(
                 "shuffify.routes.get_db_workspace",
-                return_value=Mock(id=1, spotify_id="user123"),
+                return_value=Mock(id=1, spotify_connection=Mock(spotify_id="user123")),
             ),
             patch("shuffify.routes.require_auth", return_value=Mock()) as auth,
             patch("shuffify.routes.workshop.WorkshopCommitService") as service,
@@ -645,6 +645,6 @@ class TestSaveWorkshopSession:
         )
         assert resp.status_code == 200
         workspace_id = UserService.get_workspace("user123").id
-        assert f"User {workspace_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
-        assert f"save workshop session 'Evening' for user {workspace_id}, playlist p1" in shuffify_logs.text
+        assert f"Workspace {workspace_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
+        assert f"save workshop session 'Evening' for workspace {workspace_id}, playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text

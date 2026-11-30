@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
-from tests.workspaces import new_workspace
+from tests.workspaces import add_owners, new_workspace
 
 
 def test_library_history_batches_targets_and_selects_no_full_payload_or_journal(db_app):
@@ -59,6 +59,7 @@ def test_library_history_batches_targets_and_selects_no_full_payload_or_journal(
 
 @pytest.mark.integration
 def test_postgres_projects_scoped_receipts_without_decoding_full_journals(postgres_repository):
+    add_owners(postgres_repository.engine, [1])
     repository = postgres_repository
     store, scope = HistoryStore(repository.engine), get_history_scope({})
     with Session(repository.engine) as session, session.begin():
