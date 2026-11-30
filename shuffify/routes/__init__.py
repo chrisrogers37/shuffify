@@ -107,6 +107,13 @@ def _load_workspace(workspace_id):
     )
 
 
+@auth_bp.teardown_app_request
+def _forget_session_workspace(error):
+    # The workspace is read once per request. An app context a caller pushed
+    # can span several requests, so the cached one ends with its request.
+    g.pop("session_workspace", None)
+
+
 def signed_in() -> bool:
     """Whether a person is signed in (``get_db_workspace``)."""
     return get_db_workspace() is not None
