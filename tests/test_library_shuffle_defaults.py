@@ -5,16 +5,17 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import User, db
+from shuffify.models.db import db
 from shuffify.services.user_settings_service import UserSettingsService
+from tests.workspaces import new_workspace, workspace_of
 
 
 @pytest.fixture
 def saved_settings(app_ctx):
-    user = User(spotify_id="library_defaults", display_name="Library Defaults")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="library_defaults", display_name="Library Defaults")
+    db.session.add(workspace)
     db.session.commit()
-    return UserSettingsService.get_or_create(user.id)
+    return UserSettingsService.get_or_create(workspace.id)
 
 
 @pytest.mark.parametrize("algorithm", [None, "RetiredShuffle"])
@@ -23,7 +24,7 @@ def test_missing_or_stale_algorithm_requires_a_choice(saved_settings, algorithm)
     saved_settings.default_algorithm_params = {"keep_first": 3}
     db.session.commit()
 
-    assert UserSettingsService.get_default_shuffle_settings(saved_settings.user_id) == {
+    assert UserSettingsService.get_default_shuffle_settings(saved_settings.workspace_id) == {
         "algorithm": None,
         "params": {},
     }
@@ -46,7 +47,7 @@ def test_only_valid_saved_parameters_are_exposed(saved_settings, algorithm, save
     saved_settings.default_algorithm_params = saved
     db.session.commit()
 
-    assert UserSettingsService.get_default_shuffle_settings(saved_settings.user_id) == {
+    assert UserSettingsService.get_default_shuffle_settings(saved_settings.workspace_id) == {
         "algorithm": algorithm,
         "params": expected,
     }
@@ -65,7 +66,7 @@ def test_invalid_option_does_not_discard_other_valid_options(saved_settings, sec
     }
     db.session.commit()
 
-    assert UserSettingsService.get_default_shuffle_settings(saved_settings.user_id) == {
+    assert UserSettingsService.get_default_shuffle_settings(saved_settings.workspace_id) == {
         "algorithm": "BalancedShuffle",
         "params": {"keep_first": 3},
     }
@@ -77,7 +78,7 @@ def test_malformed_parameter_storage_keeps_the_saved_method(saved_settings, para
     saved_settings.default_algorithm_params = params
     db.session.commit()
 
-    assert UserSettingsService.get_default_shuffle_settings(saved_settings.user_id) == {
+    assert UserSettingsService.get_default_shuffle_settings(saved_settings.workspace_id) == {
         "algorithm": "AlbumSequenceShuffle",
         "params": {},
     }
@@ -93,8 +94,8 @@ def library_route(auth_client, sample_playlists):
         "shuffify.routes.contexts.PlaylistService", autospec=True
     ) as playlists:
         playlists.return_value.get_user_playlists.return_value = sample_playlists
-        user = User.query.filter_by(spotify_id="user123").one()
-        yield SimpleNamespace(client=auth_client, settings=UserSettingsService.get_or_create(user.id))
+        workspace = workspace_of("user123")
+        yield SimpleNamespace(client=auth_client, settings=UserSettingsService.get_or_create(workspace.id))
 
 
 def assert_library(library_route, expected_defaults):

@@ -1,5 +1,5 @@
 """
-Settings API: read and update user preferences.
+Settings API: read and update workspace preferences.
 """
 
 import logging
@@ -31,16 +31,16 @@ logger = logging.getLogger(__name__)
 
 @api_bp.route("/settings", methods=["GET"])
 @require_auth_and_db
-def get_settings(api=None, user=None):
+def get_settings(api=None, workspace=None):
     """Read saved settings and available algorithms."""
-    return json_success("Settings loaded.", **_settings_context(user))
+    return json_success("Settings loaded.", **_settings_context(workspace))
 
 
-def _settings_context(user, settings=None):
+def _settings_context(workspace, settings=None):
     """The complete settings context returned after both reads and updates."""
     algorithms = ShuffleService.list_algorithms()
     return {
-        "settings": settings if settings is not None else UserSettingsService.get_or_create(user.id).to_dict(),
+        "settings": settings if settings is not None else UserSettingsService.get_or_create(workspace.id).to_dict(),
         "algorithms": algorithms,
         "algorithm_options": [{"value": "", "label": "No default (choose each time)"}] + [
             {"value": algorithm["class_name"], "label": algorithm["name"]} for algorithm in algorithms
@@ -110,7 +110,7 @@ def _settings_body():
 
 @api_bp.route("/settings", methods=["POST"])
 @require_auth_and_db(parse_body=_settings_body)
-def update_settings(api=None, user=None, body=None):
+def update_settings(api=None, workspace=None, body=None):
     """Update user settings and return the saved values."""
     # Leave omitted values unchanged, but an explicitly cleared algorithm
     # means "choose each time" and must clear the stored default.
@@ -124,7 +124,7 @@ def update_settings(api=None, user=None, body=None):
 
     try:
         updated = UserSettingsService.update(
-            user.id, **update_kwargs
+            workspace.id, **update_kwargs
         )
     except UserSettingsError as e:
         if is_commit_failure(e):
@@ -132,4 +132,4 @@ def update_settings(api=None, user=None, body=None):
             return json_error("Failed to save settings.", 500)
         return json_error(str(e), 400)
 
-    return json_success("Settings saved successfully.", **_settings_context(user, updated.to_dict()))
+    return json_success("Settings saved successfully.", **_settings_context(workspace, updated.to_dict()))

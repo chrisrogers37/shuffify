@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, User, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistNotFoundError, PlaylistService
 from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES
 from shuffify.services.operations.repository import ACTIVE_STATES, TERMINAL_STATES
 from tests.paths import api_path
+from tests.workspaces import workspace_of
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 CASES = json.loads((WEB / "fixtures" / "contract-cases.json").read_text())
@@ -137,10 +138,10 @@ def test_settings_save_returns_the_same_context_as_read(auth_client, page_reads)
 
 def test_library_sections_keep_preference_order_and_undo(auth_client, db_app, page_reads):
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         db.session.add_all([
-            PlaylistPreference(user_id=owner.id, spotify_playlist_id="second", is_pinned=True, sort_order=0),
-            PlaylistPreference(user_id=owner.id, spotify_playlist_id="hidden", is_hidden=True),
+            PlaylistPreference(workspace_id=owner.id, spotify_playlist_id="second", is_pinned=True, sort_order=0),
+            PlaylistPreference(workspace_id=owner.id, spotify_playlist_id="hidden", is_hidden=True),
         ])
         db.session.commit()
     with auth_client.session_transaction() as session:
@@ -171,22 +172,23 @@ def test_workshop_keeps_duplicate_occurrences_and_returns_missing_as_404(auth_cl
 def test_populated_activity_and_routines_preserve_full_contract(auth_client, db_app, page_reads):
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         schedule = Schedule(
-            user_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
             algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily", is_enabled=False,
         )
         db.session.add(schedule)
         db.session.flush()
         for index in range(105):
             db.session.add(ActivityLog(
-                user_id=owner.id, activity_type="shuffle", description="Shuffled Morning Mix",
+                workspace_id=owner.id, activity_type="shuffle", description="Shuffled Morning Mix",
                 playlist_id="first", playlist_name="Morning Mix", created_at=now + timedelta(seconds=index),
                 metadata_json={"triggered_by": "manual", "algorithm": "BasicShuffle"},
             ))
         for index in range(25):
             db.session.add(JobExecution(
-                schedule_id=schedule.id, status="success", started_at=now + timedelta(seconds=index),
+                workspace_id=owner.id, schedule_id=schedule.id, status="success",
+                started_at=now + timedelta(seconds=index),
                 result_json={"version": 1, "operation": "shuffle", "execution_id": index + 1, "outcome": "complete",
                              "steps": [{"step": "shuffle", "status": "complete", "counts": {"tracks_reordered": 2},
                                         "resources": [{"resource": "first", "status": "complete", "kind": "target",
@@ -207,9 +209,9 @@ def test_populated_activity_and_routines_preserve_full_contract(auth_client, db_
 def test_stored_routine_parameters_remain_lossless_in_read_contexts(auth_client, db_app, page_reads):
     params = {"keep_first": "2", "retired_option": {"mode": "custom"}}
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         db.session.add(Schedule(
-            user_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
             algorithm_name="BasicShuffle", algorithm_params=params,
             schedule_type="interval", schedule_value="daily", is_enabled=True,
         ))

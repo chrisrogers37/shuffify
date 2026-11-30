@@ -29,18 +29,18 @@ from shuffify.services.user_service import UserService
 
 @pytest.fixture
 def owner(db_app):
-    return UserService.upsert_from_spotify({"id": "scope-owner", "display_name": "Owner", "images": []}).user
+    return UserService.sign_in_from_spotify({"id": "scope-owner", "display_name": "Owner", "images": []}).workspace
 
 
 @pytest.fixture
 def saved(owner):
     link = RaidPlaylistLink(
-        user_id=owner.id, target_playlist_id="target", raid_playlist_id="collection", drip_count=2,
+        workspace_id=owner.id, target_playlist_id="target", raid_playlist_id="collection", drip_count=2,
         drip_enabled=False, raid_playlist_name="Collection",
     )
-    pair = PlaylistPair(user_id=owner.id, production_playlist_id="target", archive_playlist_id="archive")
+    pair = PlaylistPair(workspace_id=owner.id, production_playlist_id="target", archive_playlist_id="archive")
     sources = [
-        UpstreamSource(user_id=owner.id, target_playlist_id="target", source_playlist_id=f"source{i}",
+        UpstreamSource(workspace_id=owner.id, target_playlist_id="target", source_playlist_id=f"source{i}",
                        source_type="own", raid_count=5, source_name=f"Source {i}")
         for i in range(2)
     ]
@@ -93,7 +93,7 @@ def test_each_raid_input_changes_the_scope(owner, saved, change):
     elif change == "unpair":
         db.session.delete(saved.pair)
     elif change == "watch":
-        db.session.add(UpstreamSource(user_id=owner.id, target_playlist_id="target", search_query="late",
+        db.session.add(UpstreamSource(workspace_id=owner.id, target_playlist_id="target", search_query="late",
                                       source_type="search_query", raid_count=5))
     elif change == "unwatch":
         db.session.delete(source)
@@ -195,18 +195,18 @@ def test_rotation_settings_normalize_as_the_executor_does():
 
 
 def test_routine_parts_bind_algorithm_params_and_locks(owner, saved):
-    routine = Schedule(user_id=owner.id, job_type=JobType.RAID_AND_SHUFFLE, target_playlist_id="target",
+    routine = Schedule(workspace_id=owner.id, job_type=JobType.RAID_AND_SHUFFLE, target_playlist_id="target",
                        source_playlist_ids=["source1", "extra"], algorithm_name="BasicShuffle",
                        algorithm_params={"keep_first": 1})
     parts = routine_parts(routine, JOB_STEPS[routine.job_type])
     assert parts["raid"]["extras"] == ["extra", "source1"]
     assert parts["shuffle"] == {"algorithm": "BasicShuffle", "params": {"keep_first": 1}, "locks": []}
-    db.session.add(TrackLock(user_id=owner.id, spotify_playlist_id="target", track_uri="spotify:track:" + "1" * 22,
+    db.session.add(TrackLock(workspace_id=owner.id, spotify_playlist_id="target", track_uri="spotify:track:" + "1" * 22,
                              position=3, lock_tier=LockTier.SUPER))
     db.session.commit()
     assert routine_parts(routine, ("shuffle",))["shuffle"]["locks"] == [[3, "spotify:track:" + "1" * 22]]
     rotate = routine_parts(
-        Schedule(user_id=owner.id, job_type=JobType.ROTATE, target_playlist_id="target",
+        Schedule(workspace_id=owner.id, job_type=JobType.ROTATE, target_playlist_id="target",
                  algorithm_params={"target_size": 4}), ("rotate",),
     )["rotate"]
     assert rotate == {"pair": {"id": saved.pair.id, "archive_playlist_id": "archive"}, "mode": "swap", "count": 5,

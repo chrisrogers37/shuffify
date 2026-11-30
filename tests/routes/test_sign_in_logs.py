@@ -70,9 +70,8 @@ def test_a_sign_in_logs_no_ip_address_spotify_id_or_display_name(
         "Retrieved user",
         "Created new user",
         "Updated existing user",
-        "Success: upsert user",
+        "Success: save sign-in",
         "Stored encrypted refresh token for user",
-        "Success: store refresh token for user",
         "Success: record login for user_id=",
         "authenticated successfully",
     ):

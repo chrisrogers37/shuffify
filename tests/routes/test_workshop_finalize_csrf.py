@@ -100,7 +100,7 @@ def test_valid_csrf_allows_readonly_finalizer_inspection(
     with (
         patch("shuffify.routes.is_authenticated", return_value=True),
         patch("shuffify.routes.require_auth", return_value=Mock()),
-        patch("shuffify.routes.get_db_user", return_value=Mock(id=1)),
+        patch("shuffify.routes.get_db_workspace", return_value=Mock(id=1)),
         patch(f"shuffify.routes.{module}.WorkshopFinalizeService") as service,
     ):
         finalize = getattr(service.return_value, method)

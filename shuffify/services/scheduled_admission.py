@@ -82,27 +82,27 @@ def recovery_evidence(storage, schedules):
     )
     fires = {}
     for row in storage.execute(select(
-        JobExecution.schedule_id, JobExecution.user_id, JobExecution.scheduled_for,
+        JobExecution.schedule_id, JobExecution.workspace_id, JobExecution.scheduled_for,
     ).join(latest, and_(
         JobExecution.schedule_id == latest.c.schedule_id, JobExecution.scheduled_for == latest.c.due,
     ))):
         schedule = owners[row.schedule_id]
-        if row.user_id == schedule.user_id and row.scheduled_for >= schedule.created_at:
+        if row.workspace_id == schedule.workspace_id and row.scheduled_for >= schedule.created_at:
             fires[row.schedule_id] = row
     activations = {}
-    for schedule_id, user_id, incarnation, accepted in storage.execute(
+    for schedule_id, workspace_id, incarnation, accepted in storage.execute(
         select(
-            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.user_id,
+            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.workspace_id,
             RoutineActivationReceipt.schedule_created_at, func.max(RoutineActivationReceipt.accepted_at),
         )
         .where(RoutineActivationReceipt.schedule_id.in_(owners))
         .group_by(
-            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.user_id,
+            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.workspace_id,
             RoutineActivationReceipt.schedule_created_at,
         )
     ):
         schedule = owners[schedule_id]
-        if user_id == schedule.user_id and incarnation == schedule.created_at:
+        if workspace_id == schedule.workspace_id and incarnation == schedule.created_at:
             activations[schedule_id] = accepted
     return fires, activations
 
@@ -167,7 +167,7 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
     if revalidate_due:
         activation = storage.scalar(select(func.max(RoutineActivationReceipt.accepted_at)).where(
             RoutineActivationReceipt.schedule_id == current.id,
-            RoutineActivationReceipt.user_id == current.user_id,
+            RoutineActivationReceipt.workspace_id == current.workspace_id,
             RoutineActivationReceipt.schedule_created_at == current.created_at,
         ))
         if due < eligibility_floor(current, activation):
@@ -198,19 +198,19 @@ def admit_scheduled(
         # any fresh definition/state check, including a subsequent Pause.
         with (nullcontext(storage) if storage is not None else Session(repository.engine)) as lookup:
             owner = lookup.scalar(
-                select(JobExecution.user_id).where(
+                select(JobExecution.workspace_id).where(
                     JobExecution.schedule_id == schedule_id,
                     JobExecution.scheduled_for == due,
                 )
             )
             if owner is None:
-                owner = lookup.scalar(select(Schedule.user_id).where(Schedule.id == schedule_id))
+                owner = lookup.scalar(select(Schedule.workspace_id).where(Schedule.id == schedule_id))
         if owner is None:
             raise AdmissionSkipped("schedule_missing")
 
         def capture(storage):
             require_leader()
-            current = storage.scalar(select(Schedule).where(Schedule.id == schedule_id, Schedule.user_id == owner))
+            current = storage.scalar(select(Schedule).where(Schedule.id == schedule_id, Schedule.workspace_id == owner))
             reason = ineligible_fire(storage, current, expected_cadence, due, default_timezone, revalidate_due)
             if reason:
                 raise AdmissionSkipped(reason)
@@ -221,7 +221,7 @@ def admit_scheduled(
         intent = {"purpose": "scheduled-fire.v1", "schedule_id": schedule_id, "scheduled_for": due.isoformat()}
         row = repository.enqueue(
             kind="schedule_run",
-            user_id=owner,
+            workspace_id=owner,
             schedule_id=schedule_id,
             scheduled_for=due,
             intent=intent,

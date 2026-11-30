@@ -373,7 +373,7 @@ def auth_client(db_app):
     from shuffify.services.user_service import UserService
 
     with db_app.app_context():
-        UserService.upsert_from_spotify(
+        UserService.sign_in_from_spotify(
             {
                 "id": "user123",
                 "display_name": "Test User",

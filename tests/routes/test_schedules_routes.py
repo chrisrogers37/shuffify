@@ -6,11 +6,12 @@ Tests cover exact schedule deletion, manual execution, history and the managemen
 
 from unittest.mock import MagicMock, patch
 
-from shuffify.models.db import Schedule, User, db
+from shuffify.models.db import Schedule, db
 from tests.paths import api_path
 from tests.queued_operations import post_and_run
 from tests.routes.live_review_helpers import serving
 from tests.routes.test_live_raid_outcomes import MutableSpotify, uri
+from tests.workspaces import workspace_of
 
 
 class TestSchedulesAuth:
@@ -100,8 +101,8 @@ class TestRunScheduleNow:
 
     @staticmethod
     def routine():
-        user = User.query.filter_by(spotify_id="user123").one()
-        row = Schedule(user_id=user.id, job_type="shuffle", target_playlist_id="target",
+        workspace = workspace_of("user123")
+        row = Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id="target",
                        target_playlist_name="Target", algorithm_name="BasicShuffle", algorithm_params={})
         db.session.add(row)
         db.session.commit()
@@ -173,15 +174,16 @@ class TestScheduleHistory:
 
 class TestRoutinesContext:
     def test_reads_owned_routines_and_playlist_labels_without_editor_dependencies(self, auth_client):
-        user_id = User.query.filter_by(spotify_id="user123").one().id
+        workspace_id = workspace_of("user123").id
         with patch("shuffify.routes.require_auth", autospec=True, return_value=object()), patch(
             "shuffify.routes.contexts.PlaylistService", autospec=True
         ) as playlists, patch(
-            "shuffify.routes.contexts.SchedulerService.get_user_schedules", autospec=True, return_value=[]
+            "shuffify.routes.contexts.SchedulerService.get_workspace_schedules", autospec=True, return_value=[]
         ) as routines, patch(
-            "shuffify.services.upstream_source_service.UpstreamSourceService.list_all_sources_for_user", autospec=True
+            "shuffify.services.upstream_source_service.UpstreamSourceService.list_all_sources_for_workspace",
+            autospec=True,
         ) as sources, patch(
-            "shuffify.services.playlist_pair_service.PlaylistPairService.get_pairs_for_user", autospec=True
+            "shuffify.services.playlist_pair_service.PlaylistPairService.get_pairs_for_workspace", autospec=True
         ) as pairs, patch(
             "shuffify.services.shuffle_service.ShuffleService.list_algorithms", autospec=True
         ) as algorithms:
@@ -190,7 +192,7 @@ class TestRoutinesContext:
         assert response.status_code == 200
         assert response.json["routines"] == []
         assert response.json["playlists"] == [{"id": "target", "name": "Target"}]
-        routines.assert_called_once_with(user_id)
+        routines.assert_called_once_with(workspace_id)
         playlists.return_value.get_user_playlists.assert_called_once_with()
         sources.assert_not_called()
         pairs.assert_not_called()
@@ -198,7 +200,7 @@ class TestRoutinesContext:
 
     def test_missing_local_user_returns_bounded_json(self, auth_client):
         with patch("shuffify.routes.require_auth", autospec=True, return_value=object()), patch(
-            "shuffify.routes.get_db_user", autospec=True, return_value=None
+            "shuffify.routes.get_db_workspace", autospec=True, return_value=None
         ):
             response = auth_client.get("/api/routines")
         assert response.status_code == 401

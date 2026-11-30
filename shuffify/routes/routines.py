@@ -49,9 +49,9 @@ def _body(schema):
 @api_bp.route("/playlist/<playlist_id>/routines/context", methods=["GET"])
 @no_store
 @require_auth_and_db(on_preflight_error=context_preflight("routine_context"))
-def routine_context(playlist_id, api=None, user=None):
+def routine_context(playlist_id, api=None, workspace=None):
     requested, origin = _navigation()
-    payload, status, *headers = RoutineActivationService.context(api, user, playlist_id)
+    payload, status, *headers = RoutineActivationService.context(api, workspace, playlist_id)
     if status < 400:
         if requested is not None and not any(row["schedule_id"] == requested for row in payload["routines"]):
             abort(404)
@@ -64,22 +64,22 @@ def routine_context(playlist_id, api=None, user=None):
 @require_auth_and_db(
     on_preflight_error=context_preflight("routine_review"), parse_body=lambda: _body(RoutineReviewRequest),
 )
-def routine_review(playlist_id, api=None, user=None, body=None):
-    return json_reply(RoutineActivationService.review(api, user, playlist_id, body))
+def routine_review(playlist_id, api=None, workspace=None, body=None):
+    return json_reply(RoutineActivationService.review(api, workspace, playlist_id, body))
 
 
 @api_bp.route("/playlist/<playlist_id>/routines/activate", methods=["POST"])
 @no_store
 @require_auth_and_db(parse_body=lambda: _body(RoutineActivateRequest))
-def routine_activate(playlist_id, api=None, user=None, body=None):
-    return json_reply(RoutineActivationService.activate(api, user, playlist_id, body))
+def routine_activate(playlist_id, api=None, workspace=None, body=None):
+    return json_reply(RoutineActivationService.activate(api, workspace, playlist_id, body))
 
 
 @api_bp.route("/routines/<int:schedule_id>/state", methods=["PUT"])
 @no_store
 @require_auth_and_db
-def routine_state(schedule_id, api=None, user=None):
+def routine_state(schedule_id, api=None, workspace=None):
     body, error = _body(RoutineStateRequest)
     if error:
         return json_reply(error)
-    return json_reply(RoutineActivationService.set_state(api, user, schedule_id, body))
+    return json_reply(RoutineActivationService.set_state(api, workspace, schedule_id, body))

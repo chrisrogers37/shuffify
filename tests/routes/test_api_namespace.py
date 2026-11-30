@@ -142,10 +142,10 @@ def test_only_oauth_assets_and_health_remain_outside_the_api(app):
 
 @pytest.mark.parametrize("value,saved,status", [("17", True, 200), ("invalid", False, 400)])
 def test_settings_form_encoding_uses_the_same_json_api_contract(auth_client, db_app, value, saved, status):
-    from shuffify.models.db import UserSettings
+    from shuffify.models.db import WorkspaceSettings
 
     with db_app.app_context():
-        before = UserSettings.query.one().max_snapshots_per_playlist
+        before = WorkspaceSettings.query.one().max_snapshots_per_playlist
     with patch("shuffify.routes.require_auth", return_value=object(), autospec=True), patch(
         "shuffify.routes.AuthService.get_user_data", return_value={"id": "user123"}, autospec=True
     ):
@@ -153,5 +153,5 @@ def test_settings_form_encoding_uses_the_same_json_api_contract(auth_client, db_
     assert response.status_code == status
     assert_envelope(response)
     with db_app.app_context():
-        settings = UserSettings.query.first()
+        settings = WorkspaceSettings.query.first()
         assert settings.max_snapshots_per_playlist == (17 if saved else before)

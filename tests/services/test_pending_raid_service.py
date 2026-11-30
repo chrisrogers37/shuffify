@@ -19,15 +19,15 @@ from shuffify.services.user_service import UserService
 
 
 @pytest.fixture
-def user(db_app):
+def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify({
+        result = UserService.sign_in_from_spotify({
             "id": "user123",
             "display_name": "Test User",
             "images": [],
         })
-        yield result.user
+        yield result.workspace
 
 
 @pytest.fixture
@@ -59,9 +59,9 @@ def sample_tracks():
     ]
 
 
-def stage(user, target_playlist_id, tracks):
+def stage(workspace, target_playlist_id, tracks):
     """Stage ``tracks`` as the Collect executor does, and commit them."""
-    stage_pending(db.session, user.id, target_playlist_id, tracks)
+    stage_pending(db.session, workspace.id, target_playlist_id, tracks)
     db.session.commit()
 
 
@@ -73,22 +73,22 @@ def stage(user, target_playlist_id, tracks):
 class TestList:
     """Tests for PendingRaidService.list_pending."""
 
-    def test_list_pending(self, user, sample_tracks):
-        stage(user, "pl1", sample_tracks)
+    def test_list_pending(self, workspace, sample_tracks):
+        stage(workspace, "pl1", sample_tracks)
         pending = PendingRaidService.list_pending(
-            user.id, "pl1"
+            workspace.id, "pl1"
         )
         assert len(pending) == 3
 
     def test_list_excludes_promoted(
-        self, user, sample_tracks
+        self, workspace, sample_tracks
     ):
-        stage(user, "pl1", sample_tracks)
+        stage(workspace, "pl1", sample_tracks)
         # Promote one
         track = PendingRaidTrack.query.first()
         PendingRaidService.complete_finalize([track])
         pending = PendingRaidService.list_pending(
-            user.id, "pl1"
+            workspace.id, "pl1"
         )
         assert len(pending) == 2
 
@@ -102,9 +102,9 @@ class TestCompleteFinalize:
     """Tests for PendingRaidService.complete_finalize."""
 
     def test_complete_finalize_promotes_pending_tracks(
-        self, user, sample_tracks
+        self, workspace, sample_tracks
     ):
-        stage(user, "pl1", sample_tracks)
+        stage(workspace, "pl1", sample_tracks)
         PendingRaidService.complete_finalize(
             PendingRaidTrack.query.all()
         )
@@ -115,9 +115,9 @@ class TestCompleteFinalize:
             assert t.resolved_at is not None
 
     def test_a_retried_finalize_leaves_already_promoted_tracks_untouched(
-        self, user, sample_tracks
+        self, workspace, sample_tracks
     ):
-        stage(user, "pl1", sample_tracks)
+        stage(workspace, "pl1", sample_tracks)
         first, *rest = PendingRaidTrack.query.order_by(PendingRaidTrack.id).all()
         PendingRaidService.complete_finalize([first])
         earlier = datetime(2026, 1, 1, tzinfo=timezone.utc)

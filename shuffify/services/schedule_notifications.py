@@ -11,7 +11,7 @@ from shuffify.services.operations.wake import SCHEDULE_CHANNEL
 from shuffify.services.schedule_utils import DEFINITION_COLUMNS
 
 logger = logging.getLogger(__name__)
-_FIELDS = frozenset((*DEFINITION_COLUMNS, "user_id", "is_enabled", "created_at"))
+_FIELDS = frozenset((*DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at"))
 _KEY = "schedule_definition_notification"
 _installed = False
 

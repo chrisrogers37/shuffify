@@ -25,13 +25,13 @@ class PendingRaidService:
 
     @staticmethod
     def list_pending(
-        user_id: int,
+        workspace_id: int,
         target_playlist_id: str,
     ) -> List[PendingRaidTrack]:
         """List all pending tracks for a playlist."""
         return (
             PendingRaidTrack.query.filter_by(
-                user_id=user_id,
+                workspace_id=workspace_id,
                 target_playlist_id=target_playlist_id,
                 status=PendingRaidStatus.PENDING,
             )
@@ -40,7 +40,7 @@ class PendingRaidService:
         )
 
     @staticmethod
-    def get_for_finalize(user_id, target_playlist_id, track_ids):
+    def get_for_finalize(workspace_id, target_playlist_id, track_ids):
         """Load exactly the captured IDs, including already promoted retries.
 
         Discovery source IDs on these rows are provenance, not the linked
@@ -49,7 +49,7 @@ class PendingRaidService:
         requested = set(track_ids)
         tracks = PendingRaidTrack.query.filter(
             PendingRaidTrack.id.in_(requested),
-            PendingRaidTrack.user_id == user_id,
+            PendingRaidTrack.workspace_id == workspace_id,
             PendingRaidTrack.target_playlist_id == target_playlist_id,
             PendingRaidTrack.status.in_([
                 PendingRaidStatus.PENDING, PendingRaidStatus.PROMOTED,

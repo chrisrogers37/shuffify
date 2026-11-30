@@ -456,24 +456,25 @@ def playlist_client(monkeypatch, request):
 @pytest.mark.parametrize("actor", ["bob", "alice", "carol"])
 def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, auth, playlist_client,
                                                                         monkeypatch, actor):
-    from shuffify.models.db import User, db
+    from shuffify.models.db import db
     from shuffify.services.operations.repository import OperationRepository
+    from tests.workspaces import new_workspace
 
     auth_client = playlist_client
     playlist = store.playlists[pid("bob-road-trip")]
     playlist.public = True  # All three accounts can see the flag and snapshot.
     playlist.followers.add("carol")
     path = f"/api/playlist/{playlist.id}/operation-review"
-    editor, author = User(spotify_id=actor), User(spotify_id="original-writer")
+    editor, author = new_workspace(actor), new_workspace("original-writer")
     db.session.add_all([editor, author])
     db.session.commit()
     with auth_client.session_transaction() as session:
         session["user_data"] = {"id": actor}
-        session.pop("_db_user_id", None)
+        session.pop("_db_workspace_id", None)
     client = SpotifyAPI(log_in(auth, actor), auth)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: client)
     repo = OperationRepository()
-    parent = repo.enqueue(kind="example", user_id=author.id, targets=[playlist.id], payload={})
+    parent = repo.enqueue(kind="example", workspace_id=author.id, targets=[playlist.id], payload={})
     lease = repo.claim(operation_id=parent.id)
     plans = [{"resource": playlist.id, "batches": [{"last_http_status": 201}]}]
     repo.checkpoint(lease, {"plans": plans})
@@ -503,20 +504,21 @@ def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, 
     assert auth_client.get(path).json["review"] is None
     assert auth_client.get(f"/api/operations/{parent.id}").status_code == 404
     assert playlist.version == initial_version + 1
-    assert repo.enqueue(kind="example", user_id=editor.id, targets=[playlist.id], payload={}).state == "queued"
+    assert repo.enqueue(kind="example", workspace_id=editor.id, targets=[playlist.id], payload={}).state == "queued"
 
 
 def sign_in_to_raid(client, auth, actor):
-    from shuffify.models.db import User, db
+    from shuffify.models.db import db
+    from tests.workspaces import new_workspace
 
-    user = User(spotify_id=actor)
-    db.session.add(user)
+    workspace = new_workspace(actor)
+    db.session.add(workspace)
     db.session.commit()
     with client.session_transaction() as session:
         session["spotify_token"] = log_in(auth, actor).to_dict()
         session["user_data"] = {"id": actor}
-        session.pop("_db_user_id", None)
-    return user
+        session.pop("_db_workspace_id", None)
+    return workspace
 
 
 def add_raid_source(client, target, source, auto_schedule):
@@ -529,8 +531,9 @@ def raid_rows():
     from shuffify.models.db import Schedule, UpstreamSource, db
 
     db.session.expire_all()
-    return ([row.to_dict() for row in UpstreamSource.query.order_by(UpstreamSource.id)],
-            [row.to_dict() for row in Schedule.query.order_by(Schedule.id)])
+    return ([{**row.to_dict(), "workspace_id": row.workspace_id}
+             for row in UpstreamSource.query.order_by(UpstreamSource.id)],
+            [{**row.to_dict(), "workspace_id": row.workspace_id} for row in Schedule.query.order_by(Schedule.id)])
 
 
 @pytest.mark.parametrize("auto_schedule", [False, True])
@@ -540,7 +543,7 @@ def test_raid_add_url_checks_target_editor(store, auth, playlist_client, actor, 
     target.public = True
     target.followers.add("carol")
     target.entries.clear()  # An editor can read the protected items endpoint even when total is zero.
-    user = sign_in_to_raid(playlist_client, auth, actor)
+    workspace = sign_in_to_raid(playlist_client, auth, actor)
     source = pid("erin-workout")
     response = add_raid_source(playlist_client, target.id, source, auto_schedule)
     sources, schedules = raid_rows()
@@ -548,10 +551,10 @@ def test_raid_add_url_checks_target_editor(store, auth, playlist_client, actor, 
         assert (response.status_code, len(sources), len(schedules)) == (403, 0, 0)
         return
     assert response.status_code == 200, response.json
-    assert [(s["user_id"], s["target_playlist_id"], s["source_playlist_id"], s["source_type"])
-            for s in sources] == [(user.id, target.id, source, "external")]
-    assert [(s["user_id"], s["target_playlist_id"], s["source_playlist_ids"], s["is_enabled"])
-            for s in schedules] == ([(user.id, target.id, [source], True)] if auto_schedule else [])
+    assert [(s["workspace_id"], s["target_playlist_id"], s["source_playlist_id"], s["source_type"])
+            for s in sources] == [(workspace.id, target.id, source, "external")]
+    assert [(s["workspace_id"], s["target_playlist_id"], s["source_playlist_ids"], s["is_enabled"])
+            for s in schedules] == ([(workspace.id, target.id, [source], True)] if auto_schedule else [])
 
 
 @pytest.mark.parametrize("auto_schedule", [False, True])
@@ -590,18 +593,22 @@ def test_raid_add_url_rechecks_access_before_changing_existing_rows(
 
 
 def test_raid_add_url_rejects_a_stale_cached_account(store, auth, playlist_client):
-    from shuffify.models.db import User
+    from shuffify.models.db import db
+    from tests.workspaces import new_workspace
 
+    owner = new_workspace("bob")
+    db.session.add(owner)
+    db.session.commit()
     sign_in_to_raid(playlist_client, auth, "carol")
     target = store.playlists[pid("bob-road-trip")]
     target.public = True
-    # The signed-in token and profile belong to Carol. An old database PK must
-    # never let the owner shortcut authorize a write to another account's rows.
+    target.followers.add("carol")
+    # The signed-in token and profile belong to Carol. A workspace id cached for
+    # the owner's account must never let the owner shortcut authorize her write.
     with playlist_client.session_transaction() as session:
-        session["_db_user_id"] = User.query.filter_by(spotify_id="user123").one().id
-    target.owner = "user123"
+        session["_db_workspace_id"] = owner.id
     response = add_raid_source(playlist_client, target.id, pid("erin-workout"), True)
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert raid_rows() == ([], [])
 
 

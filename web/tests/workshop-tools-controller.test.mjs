@@ -20,7 +20,6 @@ const deferred = () => {
 };
 const lock = (n = 1, tier = "standard") => ({
   id: n,
-  user_id: 1,
   spotify_playlist_id: "target",
   track_uri: uri(n),
   position: n - 1,
@@ -30,7 +29,6 @@ const lock = (n = 1, tier = "standard") => ({
 });
 const snapshot = (id = 1, uris = [uri(1), uri(2), uri(1)]) => ({
   id,
-  user_id: 1,
   playlist_id: "target",
   playlist_name: "Evening Collection",
   track_uris: uris,

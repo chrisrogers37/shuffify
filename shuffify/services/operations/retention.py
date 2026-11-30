@@ -53,13 +53,13 @@ def _referenced(storage, row):
     # The child-to-parent link is in the immutable capture, not a foreign key.
     parent_id = JobExecution.payload["command"]["capture"]["operation_id"]
     if storage.scalar(select(JobExecution.id).where(
-        JobExecution.kind == "operation_restore", JobExecution.user_id == row.user_id,
+        JobExecution.kind == "operation_restore", JobExecution.workspace_id == row.workspace_id,
         cast(parent_id.as_string(), String) == str(row.id),
     ).limit(1)):
         return True
     if not isinstance(row.journal, dict) or "history" not in row.journal:
         return False
-    return not try_lock_history_owner(storage, row.user_id) or not HistoryStore.can_expire_receipt(storage, row)
+    return not try_lock_history_owner(storage, row.workspace_id) or not HistoryStore.can_expire_receipt(storage, row)
 
 
 def cleanup_page(engine, *, after_id=0, limit=MAX_PAGE, now=None):

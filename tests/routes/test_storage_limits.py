@@ -6,23 +6,32 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import text
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, User, UserSettings, WorkshopSession, db
+from shuffify.models.db import (
+    ActivityLog,
+    JobExecution,
+    PlaylistSnapshot,
+    WorkshopSession,
+    Workspace,
+    WorkspaceSettings,
+    db,
+)
 from shuffify.services.workshop_commit_service import WorkshopCommitService
 from tests.mutable_spotify import MutableSpotify, uri
 from tests.queued_operations import post_and_run
 from tests.routes.test_routine_policy import sign_in
 from tests.services.operations.test_crash_recovery import Crash, expire_lease
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.workspaces import new_workspace
 
 SNAPSHOTS, SESSIONS, PLAYLISTS = 200, 50, 50
 
 
-def seed(user_id, model, playlists):
+def seed(workspace_id, model, playlists):
     for playlist in playlists:
         if model is PlaylistSnapshot:
-            row = model(user_id=user_id, playlist_id=playlist, playlist_name=playlist, track_count=1)
+            row = model(workspace_id=workspace_id, playlist_id=playlist, playlist_name=playlist, track_count=1)
         else:
-            row = model(user_id=user_id, playlist_id=playlist, session_name="Draft")
+            row = model(workspace_id=workspace_id, playlist_id=playlist, session_name="Draft")
         row.track_uris = [uri(1)]
         db.session.add(row)
     db.session.commit()
@@ -43,10 +52,10 @@ def accounts(limiter_app, sample_token, monkeypatch):
     spotify = MutableSpotify(SimpleNamespace(spotify_id="alice"), target=[uri(2)])
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: spotify)
     with limiter_app.app_context():
-        alice, bob = (User(spotify_id=name, display_name=name) for name in ("alice", "bob"))
+        alice, bob = (new_workspace(spotify_id=name, display_name=name) for name in ("alice", "bob"))
         db.session.add_all([alice, bob])
         db.session.flush()
-        db.session.add(UserSettings(user_id=alice.id, max_snapshots_per_playlist=10))
+        db.session.add(WorkspaceSettings(workspace_id=alice.id, max_snapshots_per_playlist=10))
         db.session.commit()
         yield alice.id, sign_in(limiter_app, "alice", sample_token), sign_in(limiter_app, "bob", sample_token), spotify
         db.session.remove()
@@ -66,7 +75,7 @@ def test_record_capacity_is_per_owner_and_deletion_frees_one(accounts, model, li
     assert save(bob, model, "another").status_code == 200
     assert alice.delete(record_url(model, min(ids))).status_code == 200
     assert save(alice, model, "another").status_code == 200
-    assert model.query.filter_by(user_id=owner).count() == limit
+    assert model.query.filter_by(workspace_id=owner).count() == limit
 
 
 @pytest.mark.parametrize("model", [PlaylistSnapshot, WorkshopSession])
@@ -144,16 +153,16 @@ def test_direct_workshop_save_at_capacity_keeps_verified_order(accounts):
     seed(owner, PlaylistSnapshot, [f"p{i // 10}" for i in range(SNAPSHOTS)])
     service = WorkshopCommitService(spotify)
     with alice.session_transaction() as history:
-        user = db.session.get(User, owner)
-        first = service.commit("target", user, history, [uri(2)], [uri(3)])
-        again = service.commit("target", user, history, [uri(2)], [uri(3)])
+        workspace = db.session.get(Workspace, owner)
+        first = service.commit("target", workspace, history, [uri(2)], [uri(3)])
+        again = service.commit("target", workspace, history, [uri(2)], [uri(3)])
     assert (first.target_status, again.target_status) == ("saved", "already_applied")
     assert spotify.writes == [("update", "target", [uri(3)])]
     assert PlaylistSnapshot.query.count() == SNAPSHOTS
 
 
 def test_crash_after_collect_and_refused_drip_snapshots_never_repeats_provider_append(routine, monkeypatch):
-    seed(routine.user.id, PlaylistSnapshot, [f"p{i // 10}" for i in range(SNAPSHOTS)])
+    seed(routine.workspace.id, PlaylistSnapshot, [f"p{i // 10}" for i in range(SNAPSHOTS)])
     row, _ = routine.enqueue("raid_and_drip", direct=True)
     local = routine.repository.local_step
     receipts = []
@@ -181,12 +190,12 @@ def test_crash_after_collect_and_refused_drip_snapshots_never_repeats_provider_a
 
 @pytest.mark.parametrize("initial_rotation", [False, True])
 def test_multi_destination_snapshot_refusal_preserves_every_original_row(routine, initial_rotation):
-    owner = routine.user.id
+    owner = routine.workspace.id
     # One free slot for two requested snapshots, or one destination that can rotate at a full cap.
     count = SNAPSHOTS - 1
     playlists = [f"p{i // 10}" for i in range(count)]
     if initial_rotation:
-        db.session.add(UserSettings(user_id=owner, max_snapshots_per_playlist=1))
+        db.session.add(WorkspaceSettings(workspace_id=owner, max_snapshots_per_playlist=1))
         playlists.append("collection")
     seed(owner, PlaylistSnapshot, playlists)
     before = {row.id for row in PlaylistSnapshot.query.all()}
@@ -212,10 +221,10 @@ def test_rotation_keeps_new_save_when_previous_writer_clock_was_ahead(accounts):
 
 @pytest.mark.parametrize("rotating", ["target", "collection"])
 def test_worker_projects_whole_set_after_lowered_playlist_setting(routine, rotating):
-    owner = routine.user.id
+    owner = routine.workspace.id
     # Even this grandfathered owner can save: 15 old records rotate down to 10 and the other destination adds one.
     seed(owner, PlaylistSnapshot, [rotating] * 15 + [f"p{i // 10}" for i in range(SNAPSHOTS - 10)])
-    db.session.add(UserSettings(user_id=owner, max_snapshots_per_playlist=10))
+    db.session.add(WorkspaceSettings(workspace_id=owner, max_snapshots_per_playlist=10))
     db.session.commit()
     row, _ = routine.enqueue("raid", direct=True)
     assert routine.run(row).state == "succeeded"

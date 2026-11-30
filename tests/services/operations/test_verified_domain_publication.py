@@ -133,7 +133,7 @@ def test_verified_proof_checkpoint_outage_retains_provider_effects(publication, 
 def test_routine_history_error_and_marker_outage_retain_verified_effects(routine, monkeypatch):  # noqa: F811
     row, command = routine.enqueue("drip")
     binding = HistoryStore(routine.repository.engine).capture(
-        routine.user.id,
+        routine.workspace.id,
         "verified_publication_history_" + "a" * 32,
         command.reserved_targets,
     )
@@ -175,4 +175,4 @@ def test_routine_history_error_and_marker_outage_retain_verified_effects(routine
     assert target["current_track_uris"] == routine.world.playlists["target"]["track_uris"]
     assert "private" not in str(result)
     for resource in command.reserved_targets:
-        assert HistoryStore(routine.repository.engine).load(routine.user.id, binding["scope"], resource)[0] is None
+        assert HistoryStore(routine.repository.engine).load(routine.workspace.id, binding["scope"], resource)[0] is None

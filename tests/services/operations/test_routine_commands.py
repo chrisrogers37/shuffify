@@ -22,7 +22,6 @@ from shuffify.models.db import (
     RaidPlaylistLink,
     Schedule,
     UpstreamSource,
-    User,
     db,
 )
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE
@@ -34,6 +33,7 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.playlist_setup_fixtures import collect_sources
 from tests.services.operations.test_crash_recovery import Crash, World, uri
+from tests.workspaces import new_workspace
 
 
 def handlers():
@@ -48,12 +48,12 @@ def routine(db_app, sample_token, monkeypatch):
     monkeypatch.setattr(
         BasicShuffle, "shuffle", lambda self, tracks, **kwargs: [track["uri"] for track in reversed(tracks)]
     )
-    user = User(spotify_id="owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="owner")
+    db.session.add(workspace)
     db.session.commit()
     rows = [
         RaidPlaylistLink(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id="target",
             target_playlist_name="Target",
             raid_playlist_id="collection",
@@ -62,14 +62,14 @@ def routine(db_app, sample_token, monkeypatch):
             drip_enabled=True,
         ),
         PlaylistPair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="target",
             production_playlist_name="Target",
             archive_playlist_id="archive",
             archive_playlist_name="Archive",
         ),
         UpstreamSource(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id="target",
             source_playlist_id="source",
             source_type="own",
@@ -141,10 +141,10 @@ def routine(db_app, sample_token, monkeypatch):
                 source_ids=None):
         if direct:
             with Session(db.engine) as storage:
-                command = capture_direct(storage, user.id, "target", kind, reviewed=reviewed)
+                command = capture_direct(storage, workspace.id, "target", kind, reviewed=reviewed)
         else:
             schedule = Schedule(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 target_playlist_id="target",
                 target_playlist_name="Target",
                 job_type=kind,
@@ -158,10 +158,10 @@ def routine(db_app, sample_token, monkeypatch):
             db.session.add(schedule)
             db.session.commit()
             with Session(db.engine) as storage:
-                command = capture_schedule(storage, user.id, schedule.id, triggered_by=origin, reviewed=reviewed)
+                command = capture_schedule(storage, workspace.id, schedule.id, triggered_by=origin, reviewed=reviewed)
         row = repository.enqueue(
             kind=command.kind,
-            user_id=user.id,
+            workspace_id=workspace.id,
             targets=command.reserved_targets,
             schedule_id=command.definition.schedule_id,
             scheduled_for=datetime.now(timezone.utc) if origin == "scheduler" else None,
@@ -177,7 +177,7 @@ def routine(db_app, sample_token, monkeypatch):
         return repository.get(row.id)
 
     return SimpleNamespace(
-        user=user,
+        workspace=workspace,
         repository=repository,
         world=world,
         factory=factory,
@@ -350,8 +350,8 @@ def test_later_drip_failure_restores_only_drip_and_reports_retained_collect(rout
     # Return a real provider rejection through the transport while preserving the actual HTTP observer.
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send = value._http._session.request
 
         def transport(*args, **kwargs):
@@ -464,8 +464,8 @@ def test_terminal_recovery_updates_existing_activity_after_external_edit(routine
 def test_rejected_collection_is_failed_while_only_changed_target_is_restored(routine):
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send = value._http._session.request
 
         def transport(method, url, **kwargs):
@@ -666,7 +666,7 @@ def test_prepared_drip_recovery_promotes_only_frozen_pending_row_ids(routine, mo
         routine.run(row)
     frozen_ids = {item.id for item in PendingRaidTrack.query.all()}
     late = PendingRaidTrack(
-        user_id=routine.user.id,
+        workspace_id=routine.workspace.id,
         target_playlist_id="target",
         track_uri=uri(4),
         track_name="Later discovery",
@@ -691,8 +691,8 @@ def test_prepared_drip_recovery_promotes_only_frozen_pending_row_ids(routine, mo
 def test_provider_retry_hint_defers_the_same_operation_without_compensation_or_choice_replay(routine):
     factory, rejected = routine.factory, []
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send = value._http._session.request
 
         def transport(method, url, **kwargs):
@@ -863,17 +863,17 @@ def test_accepted_collect_receipt_exactly_identifies_staged_rows_and_source_trac
 def test_collect_resolves_the_owners_saved_sources_for_its_target_then_each_unsaved_extra_once(routine, monkeypatch):
     from shuffify.services.operations.executors import raid
 
-    other = User(spotify_id="other-owner")
+    other = new_workspace(spotify_id="other-owner")
     db.session.add(other)
     db.session.commit()
     db.session.add_all([
-        UpstreamSource(user_id=routine.user.id, target_playlist_id="target", source_type="search_query",
+        UpstreamSource(workspace_id=routine.workspace.id, target_playlist_id="target", source_type="search_query",
                        search_query="ambient", source_name="Ambient", raid_count=3),
-        UpstreamSource(user_id=routine.user.id, target_playlist_id="elsewhere", source_type="own",
+        UpstreamSource(workspace_id=routine.workspace.id, target_playlist_id="elsewhere", source_type="own",
                        source_playlist_id="neighbour", source_name="Neighbour"),
-        UpstreamSource(user_id=routine.user.id, target_playlist_id="elsewhere", source_type="search_query",
+        UpstreamSource(workspace_id=routine.workspace.id, target_playlist_id="elsewhere", source_type="search_query",
                        search_query="rock", source_name="Rock"),
-        UpstreamSource(user_id=other.id, target_playlist_id="target", source_type="own",
+        UpstreamSource(workspace_id=other.id, target_playlist_id="target", source_type="own",
                        source_playlist_id="foreign", source_name="Foreign"),
     ])
     db.session.commit()
@@ -948,7 +948,7 @@ def test_a_run_whose_spotify_app_is_refused_fails_with_spotify_app_rejected(rout
     from shuffify.services.executors.base_executor import JobExecutorService
     from shuffify.services.token_service import TokenService
 
-    routine.user.encrypted_refresh_token = TokenService.encrypt_token("stored-refresh")
+    routine.workspace.spotify_connection.encrypted_refresh_token = TokenService.encrypt_token("stored-refresh")
     db.session.commit()
     refused = requests.Response()
     refused.status_code = 400
@@ -978,8 +978,8 @@ def test_a_run_whose_spotify_app_is_refused_fails_with_spotify_app_rejected(rout
 def test_a_refused_write_names_a_user_not_on_the_apps_list_and_stays_as_retryable(routine, message, code):
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send = value._http._session.request
 
         def transport(method, url, **kwargs):
@@ -1070,8 +1070,8 @@ def test_detached_schedule_binding_retains_accepted_identity_and_not_started_sum
 def test_postwrite_verification_outage_does_not_republish_stale_acknowledged_current_claims(routine):
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send, metadata = value._http._session.request, value.get_playlist
         unavailable = []
 
@@ -1124,8 +1124,8 @@ def test_nonfinite_config_after_initial_binding_is_authored_configuration_change
 def test_failed_compensation_cannot_republish_forward_current_state_or_erase_accepted_prefix(routine):
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         send = value._http._session.request
 
         def transport(method, url, **kwargs):

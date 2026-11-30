@@ -7,17 +7,18 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def queue(db_app):
     from shuffify.services.operations.repository import OperationRepository
 
-    user = User(spotify_id="alice", display_name="Alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice", display_name="Alice")
+    db.session.add(workspace)
     db.session.commit()
-    return OperationRepository(), user.id
+    return OperationRepository(), workspace.id
 
 
 def worker(db_app, repository, handlers, heartbeat_interval=0):
@@ -27,8 +28,10 @@ def worker(db_app, repository, handlers, heartbeat_interval=0):
 
 
 def test_worker_finishes_the_accepted_row_and_preserves_the_result(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     calls = []
 
     def execute(runtime):
@@ -45,8 +48,10 @@ def test_worker_finishes_the_accepted_row_and_preserves_the_result(db_app, queue
 
 
 def test_unknown_command_fails_without_creating_another_execution(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="unknown", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="unknown", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     runner = worker(db_app, repository, {})
     assert runner.run_once() is True
     row = repository.get(accepted.id)
@@ -55,8 +60,10 @@ def test_unknown_command_fails_without_creating_another_execution(db_app, queue)
 
 
 def test_process_interruption_keeps_a_running_row_for_recovery(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
 
     class ProcessStopped(BaseException):
         pass
@@ -75,8 +82,10 @@ def test_process_interruption_keeps_a_running_row_for_recovery(db_app, queue):
 
 
 def test_prepare_freezes_randomized_choices_before_the_first_effect(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
 
     def execute(runtime):
         first = runtime.prepare("selection", lambda: ["track-b", "track-a"])
@@ -91,8 +100,10 @@ def test_prepare_freezes_randomized_choices_before_the_first_effect(db_app, queu
 
 
 def test_stop_prevents_new_claims_and_does_not_interrupt_the_active_command(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     runner = worker(db_app, repository, {})
     runner.request_stop()
     assert runner.run_once() is False
@@ -109,8 +120,10 @@ def test_stop_prevents_new_claims_and_does_not_interrupt_the_active_command(db_a
 
 
 def test_worker_wakes_at_a_known_lease_expiry_without_an_external_poke(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     repository.claim(operation_id=accepted.id, lease_seconds=0.08)
     calls = []
 
@@ -133,8 +146,10 @@ def test_worker_wakes_at_a_known_lease_expiry_without_an_external_poke(db_app, q
 
 
 def test_recovered_compensation_never_restarts_the_original_command(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     lease = repository.claim(operation_id=accepted.id)
     repository.checkpoint(lease, {"phase": "compensating", "plans": [], "compensation": []}, state="compensating")
     with repository.engine.begin() as connection:
@@ -152,8 +167,10 @@ def test_recovered_compensation_never_restarts_the_original_command(db_app, queu
 def test_unwritten_external_conflict_retains_needs_attention(db_app, queue):
     from shuffify.services.operations.journal import NeedsAttention
 
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
 
     def execute(runtime):
         runtime.checkpoint({"status": "needs_attention", "recovery": {
@@ -163,14 +180,16 @@ def test_unwritten_external_conflict_retains_needs_attention(db_app, queue):
 
     assert worker(db_app, repository, {"example": execute}).run_once() is True
     assert repository.get(accepted.id).state == "needs_attention"
-    recovery = repository.get_owned(user_id, accepted.id)["recovery"]
+    recovery = repository.get_owned(workspace_id, accepted.id)["recovery"]
     assert recovery["available"] is False
     assert recovery["reason"] == "operation_not_restorable"
 
 
 def test_lease_loss_while_reporting_failure_never_completes_the_fenced_row(db_app, queue):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
 
     def execute(runtime):
         repository.defer(runtime.lease)
@@ -185,7 +204,7 @@ def test_lease_loss_while_reporting_failure_never_completes_the_fenced_row(db_ap
 def test_idle_worker_claims_queued_work_on_timeout_without_a_notification(db_app, queue):
     from shuffify.worker import IDLE_POLL_SECONDS
 
-    repository, user_id = queue
+    repository, workspace_id = queue
     runner = worker(db_app, repository, {"example": lambda runtime: {"success": True, "message": "Done."}})
     timeouts, accepted = [], []
 
@@ -193,7 +212,9 @@ def test_idle_worker_claims_queued_work_on_timeout_without_a_notification(db_app
         timeouts.append(timeout)
         if len(timeouts) == 2:
             # The worker went idle; enqueue without a wake and let the wait expire.
-            accepted.append(repository.enqueue(kind="example", user_id=user_id, targets=["a"], payload={"version": 1}))
+            accepted.append(
+                repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={"version": 1}),
+            )
         elif len(timeouts) == 3:
             runner.request_stop()
         return False
@@ -207,7 +228,7 @@ def test_idle_worker_claims_queued_work_on_timeout_without_a_notification(db_app
 def test_queue_failures_shorter_than_the_window_keep_the_retry(db_app, queue, monkeypatch):
     import shuffify.worker as worker_module
 
-    repository, user_id = queue
+    repository, workspace_id = queue
     window = worker_module.QUEUE_FAILURE_SECONDS
     # Two outages, each shorter than the window, with one good iteration between them.
     outages = [(6, window), (window + 6, 2 * window)]
@@ -222,7 +243,9 @@ def test_queue_failures_shorter_than_the_window_keep_the_retry(db_app, queue, mo
         waits.append((runner._control_status()["queue_errors"], timeout))
         clock[0] += timeout
         if clock[0] >= window / 2 and not accepted:
-            accepted.append(repository.enqueue(kind="example", user_id=user_id, targets=["a"], payload={"version": 1}))
+            accepted.append(
+                repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={"version": 1}),
+            )
         if clock[0] > 2 * window + 6:
             runner.request_stop()
         return False
@@ -241,8 +264,10 @@ def test_queue_failures_shorter_than_the_window_keep_the_retry(db_app, queue, mo
 
 
 def test_database_error_after_the_claim_returns_the_operation_to_the_queue(db_app, queue, monkeypatch):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     get = repository.get
 
     def unavailable_once(operation_id):
@@ -256,8 +281,10 @@ def test_database_error_after_the_claim_returns_the_operation_to_the_queue(db_ap
 
 
 def test_heartbeat_retries_a_failed_renewal_before_giving_up_the_lease(db_app, queue, monkeypatch):
-    repository, user_id = queue
-    accepted = repository.enqueue(kind="example", user_id=user_id, targets=["playlist-a"], payload={"version": 1})
+    repository, workspace_id = queue
+    accepted = repository.enqueue(
+        kind="example", workspace_id=workspace_id, targets=["playlist-a"], payload={"version": 1},
+    )
     renewals, renewed = [], threading.Event()
 
     def renew(lease):
@@ -329,8 +356,8 @@ def test_a_worker_whose_first_claim_query_fails_ends_at_once(db_app, queue, monk
 def test_health_is_ready_once_the_first_claim_query_returns(db_app, queue, monkeypatch):
     import requests
 
-    repository, user_id = queue
-    repository.enqueue(kind="example", user_id=user_id, targets=["a"], payload={"version": 1})
+    repository, workspace_id = queue
+    repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={"version": 1})
     monkeypatch.setitem(db_app.config, "WORKER_CONTROL_TOKEN", "test-secret")
     monkeypatch.setitem(db_app.config, "WORKER_CONTROL_PORT", 0)
     claim, claiming, release = repository.claim, threading.Event(), threading.Event()

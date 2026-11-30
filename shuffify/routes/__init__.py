@@ -54,10 +54,10 @@ _SESSION_REFRESH_KEYS = frozenset({"refresh_token", "encrypted_refresh_token"})
 def is_authenticated() -> bool:
     """Check if the user has a valid session token.
 
-    The session keeps the access token and its expiry, a cache; the users
-    row is the refresh token's only home. Every signed-in request passes this
-    check, so a live session that still carries a refresh token, plaintext or
-    encrypted, has it dropped here.
+    The session keeps the access token and its expiry, a cache; the Spotify
+    connection is the refresh token's only home. Every signed-in request
+    passes this check, so a live session that still carries a refresh token,
+    plaintext or encrypted, has it dropped here.
     """
     token = session.get("spotify_token")
     if isinstance(token, dict) and not _SESSION_REFRESH_KEYS.isdisjoint(token):
@@ -66,44 +66,50 @@ def is_authenticated() -> bool:
     return AuthService.validate_session_token(token)
 
 
-def _signed_in_user_id():
-    """The signed-in person's users row id, or None when they have no row.
+def _signed_in_connection():
+    """The Spotify connection of the session's workspace, or None when there is none.
 
-    Looked up as ``get_db_user`` does, so the id is cached in the session.
+    Looked up as ``get_db_workspace`` does, so the workspace's id is cached in
+    the session.
     """
-    user = get_db_user()
-    return user.id if user is not None else None
+    workspace = get_db_workspace()
+    return workspace.spotify_connection if workspace is not None else None
+
+
+def _signed_in_connection_id():
+    connection = _signed_in_connection()
+    return connection.id if connection is not None else None
 
 
 def require_auth():
     """
     Get an authenticated Spotify API client, or None.
 
-    The client refreshes from the refresh token stored in the person's users
-    row. The session's access token is a cache: a session that names its
-    account and holds no access token gets one from the stored refresh token,
-    and without a stored token it is signed out before any client is built.
-    When the stored token can't be reached just now,
+    The client refreshes from the refresh token stored on the workspace's
+    Spotify connection. The session's access token is a cache: a session that
+    names its account and holds no access token gets one from the stored
+    refresh token, and without a stored token it is signed out before any
+    client is built. When the stored token can't be reached just now,
     ``SpotifyRefreshUnavailable`` passes through: it is not "signed out".
 
     Returns:
         SpotifyAPI if authenticated, None otherwise.
     """
-    user_id = _signed_in_user_id
+    connection_id = _signed_in_connection_id
     if not is_authenticated():
         try:
-            user = get_db_user()
+            connection = _signed_in_connection()
         except SQLAlchemyError as error:
             # Finding the row is the refresh's first step, here as in the refresher.
             raise refresh_unavailable(error, None) from error
-        if user is None or not user.encrypted_refresh_token:
+        if connection is None or not connection.encrypted_refresh_token:
             return None
-        user_id = user.id
+        connection_id = connection.id
     try:
         return AuthService.get_authenticated_api(
             credentials_for(None),
             session.get("spotify_token"),
-            user_id=user_id,
+            connection_id=connection_id,
             authenticated_user_id=(session.get("user_data") or {}).get("id"),
         )
     except (AuthenticationError, SpotifyAppUnavailable):
@@ -168,13 +174,13 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
     Checks performed in order:
     1. require_auth() -- returns 401 if not authenticated
     2. is_db_available() -- returns 503 if DB is down
-    3. get_db_user() -- returns 401 if user not found in DB
+    3. get_db_workspace() -- returns 401 if the workspace is not found in DB
 
     An optional ``parse_body`` returns (body, error response). Check it for a
     signed-in session before constructing the client, which may refresh a
     Spotify token over the network. Pass the accepted body to the view.
 
-    Injects ``api`` (SpotifyAPI) and ``user`` (User model)
+    Injects ``api`` (SpotifyAPI) and ``workspace`` (Workspace model)
     as keyword arguments to the wrapped function.
 
     ``on_preflight_error(message, status_code)`` optionally formats these
@@ -184,8 +190,8 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
         @api_bp.route("/endpoint")
         @require_auth_and_db
-        def my_route(api=None, user=None):
-            # api and user are guaranteed non-None here
+        def my_route(api=None, workspace=None):
+            # api and workspace are guaranteed non-None here
             ...
     """
     if f is None:
@@ -214,12 +220,12 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
                 "Database is unavailable.", 503
             )
 
-        user = get_db_user()
-        if not user:
+        workspace = get_db_workspace()
+        if not workspace:
             return preflight_error("User not found.", 401)
 
         kwargs["api"] = api
-        kwargs["user"] = user
+        kwargs["workspace"] = workspace
         return run_with_read_limit(f, preflight_error, *args, **kwargs)
 
     return decorated_function
@@ -239,10 +245,10 @@ def require_session_and_db(view=None, *, on_preflight_error=None):
 
         if not is_db_available():
             return preflight_error("Database is unavailable.", 503)
-        user = get_db_user()
-        if user is None:
+        workspace = get_db_workspace()
+        if workspace is None:
             return preflight_error("User not found.", 401)
-        return run_with_read_limit(view, preflight_error, *args, user=user, **kwargs)
+        return run_with_read_limit(view, preflight_error, *args, workspace=workspace, **kwargs)
 
     return authorized
 
@@ -276,40 +282,50 @@ def no_store(view):
     return view
 
 
-def get_db_user():
+def get_db_workspace():
     """
-    Get the database User record for the current session user.
+    Get the database Workspace of the session's Spotify account.
 
-    Uses a cached database PK (``_db_user_id``) when available to
-    avoid a ``spotify_id`` string lookup on every request.
+    The Spotify account in ``session["user_data"]`` finds its connection,
+    and so its workspace. The workspace's PK is cached in the session
+    (``_db_workspace_id``), and a cached workspace is used only while its
+    connection is still the session's account.
 
     Returns:
-        User model instance or None if not found.
+        Workspace model instance or None if not found.
     """
-    from shuffify.models.db import User
+    from sqlalchemy.orm import joinedload
+
+    from shuffify.models.db import Workspace, db
 
     user_data = session.get("user_data")
     if not user_data or "id" not in user_data:
         return None
+    spotify_id = user_data["id"]
 
-    # Fast path: use cached integer PK from session
-    db_user_id = session.get("_db_user_id")
-    if db_user_id:
-        user = User.query.get(db_user_id)
-        if user:
-            return user
-        # Cached ID stale — fall through to spotify_id lookup
-
-    # Slow path: lookup by spotify_id string
-    user = UserService.get_by_spotify_id(user_data["id"])
-    if user:
-        session["_db_user_id"] = user.id
+    # Fast path: the cached workspace, while it belongs to the session's account.
+    # A second call in the same request finds it in the identity map.
+    cached_id = session.get("_db_workspace_id")
+    if cached_id:
+        workspace = db.session.get(
+            Workspace, cached_id, options=[joinedload(Workspace.spotify_connection)]
+        )
+        connection = workspace.spotify_connection if workspace is not None else None
+        if connection is not None and connection.spotify_id == spotify_id:
+            return workspace
+        session.pop("_db_workspace_id", None)
         session.modified = True
-    return user
+
+    # Slow path: lookup by the account's spotify_id
+    workspace = UserService.get_workspace(spotify_id)
+    if workspace is not None:
+        session["_db_workspace_id"] = workspace.id
+        session.modified = True
+    return workspace
 
 
 def log_activity(
-    user_id: int,
+    workspace_id: int,
     activity_type,
     description: str,
     **kwargs,
@@ -321,7 +337,7 @@ def log_activity(
     silences exceptions so activity logging never disrupts route handlers.
 
     Args:
-        user_id: The internal database user ID.
+        workspace_id: The internal database workspace ID.
         activity_type: An ActivityType enum value.
         description: Human-readable description of the action.
         **kwargs: Additional keyword args passed to ActivityLogService.log()
@@ -332,7 +348,7 @@ def log_activity(
             ActivityLogService,
         )
         ActivityLogService.log(
-            user_id=user_id,
+            workspace_id=workspace_id,
             activity_type=activity_type,
             description=description,
             **kwargs,
@@ -341,7 +357,7 @@ def log_activity(
         logger.warning("Activity logging failed: %s", e)
 
 
-def load_schedule_context(db_user):
+def load_schedule_context(workspace):
     """
     Load upstream sources and playlist pairs for schedule forms.
 
@@ -357,8 +373,8 @@ def load_schedule_context(db_user):
     try:
         sources = (
             UpstreamSourceService
-            .list_all_sources_for_user(
-                db_user.spotify_id
+            .list_all_sources_for_workspace(
+                workspace.id
             )
         )
         for src in sources:
@@ -376,8 +392,8 @@ def load_schedule_context(db_user):
 
     pairs_by_playlist = {}
     try:
-        pairs = PlaylistPairService.get_pairs_for_user(
-            db_user.id
+        pairs = PlaylistPairService.get_pairs_for_workspace(
+            workspace.id
         )
         pairs_by_playlist = {
             p.production_playlist_id: p.to_dict()

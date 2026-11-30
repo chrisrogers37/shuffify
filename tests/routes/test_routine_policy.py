@@ -6,9 +6,10 @@ from uuid import uuid4
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
-from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule, UpstreamSource, User, db
+from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule, UpstreamSource, db
 from shuffify.services.schedule_utils import schedule_revision
 from tests.playlist_setup_fixtures import SetupSpotify
+from tests.workspaces import new_workspace, workspace_of
 
 SOURCE = "s" * 22
 HOURLY = {"kind": "advanced", "expression": "0 * * * *", "timezone": "UTC"}
@@ -39,7 +40,7 @@ def sign_in(app, spotify_id, token):
 def accounts(limiter_app, sample_token, provider):
     # Temporary session files, in-memory SQLite and no shared Redis or worker.
     with limiter_app.app_context():
-        db.session.add_all([User(spotify_id=name, display_name=name) for name in ("user123", "bob")])
+        db.session.add_all([new_workspace(spotify_id=name, display_name=name) for name in ("user123", "bob")])
         db.session.commit()
         yield [sign_in(limiter_app, name, sample_token) for name in ("user123", "bob")]
         db.session.remove()
@@ -194,7 +195,7 @@ def test_legacy_subhour_edit_resume_replay_and_cleanup(accounts, provider):
 
 def test_raid_auto_edit_refusal_rolls_back_staged_source(accounts, provider):
     alice, _ = accounts
-    row = Schedule(user_id=User.query.filter_by(spotify_id="user123").one().id, target_playlist_id="mix0",
+    row = Schedule(workspace_id=workspace_of("user123").id, target_playlist_id="mix0",
                    job_type="raid", schedule_type="cron", schedule_value="*/20 * * * *", source_playlist_ids=[])
     db.session.add(row)
     db.session.commit()
@@ -215,7 +216,7 @@ def test_valid_prepolicy_intent_rechecked_at_activation(accounts, provider):
     # A genuine review issued before the minimum was introduced can still be unexpired.
     body["definition"].pop("advanced_cron", None)
     body["definition"]["schedule_value"] = "0,30 * * * *"
-    owner = User.query.filter_by(spotify_id="user123").one()
+    owner = workspace_of("user123")
     body["intent"] = signed_digest.issue(INTENT_PURPOSE, _intent_payload(owner.id, "mix0", body))
     refused = activate(alice, "mix0", body)
     assert refused.status_code == 422 and "hour" in refused.json["message"]
@@ -230,7 +231,7 @@ def test_legacy_over_capacity_fires_but_edits_and_resume_require_room(accounts, 
     alice, _ = accounts
     accepted, _ = create(alice, "mix0")
     row = db.session.get(Schedule, accepted.json["schedule_id"])
-    db.session.add_all(Schedule(user_id=row.user_id, job_type="shuffle", is_enabled=False,
+    db.session.add_all(Schedule(workspace_id=row.workspace_id, job_type="shuffle", is_enabled=False,
                                 target_playlist_id=f"mix{i + 1}" if scope == "user" else "mix0") for i in range(limit))
     db.session.commit()
     fire = admit_scheduled(OperationRepository(), row.id, build_cadence(row).fingerprint,
@@ -250,9 +251,11 @@ def test_legacy_over_capacity_fires_but_edits_and_resume_require_room(accounts, 
 
 def test_setup_save_refuses_legacy_routine_edit_and_preserves_source(accounts, provider):
     alice, _ = accounts
-    owner = User.query.filter_by(spotify_id="user123").one()
-    source = UpstreamSource(user_id=owner.id, target_playlist_id="mix0", source_playlist_id=SOURCE, source_type="own")
-    row = Schedule(user_id=owner.id, job_type="raid", target_playlist_id="mix0", schedule_type="cron",
+    owner = workspace_of("user123")
+    source = UpstreamSource(
+        workspace_id=owner.id, target_playlist_id="mix0", source_playlist_id=SOURCE, source_type="own",
+    )
+    row = Schedule(workspace_id=owner.id, job_type="raid", target_playlist_id="mix0", schedule_type="cron",
                    schedule_value="*/5 * * * *", source_playlist_ids=[SOURCE])
     db.session.add_all([row, source])
     db.session.commit()
@@ -279,14 +282,14 @@ def test_scheduler_move_counts_the_destination_and_legacy_pause_still_works(acco
         assert create(alice, "mix1", create_another=True)[0].status_code == 200
     before = inventory(provider)
     with pytest.raises(ValueError, match="playlist"):
-        SchedulerService.update_schedule(row.id, row.user_id, target_playlist_id="mix1")
+        SchedulerService.update_schedule(row.id, row.workspace_id, target_playlist_id="mix1")
     assert row.target_playlist_id == "mix0" and inventory(provider) == before
     row.schedule_value = "*/5 * * * *"
     db.session.commit()
-    assert not SchedulerService.update_schedule(row.id, row.user_id, is_enabled=False).is_enabled
+    assert not SchedulerService.update_schedule(row.id, row.workspace_id, is_enabled=False).is_enabled
     before = inventory(provider)
     with pytest.raises(ValueError, match="one hour"):
-        SchedulerService.update_schedule(row.id, row.user_id, is_enabled=True)
+        SchedulerService.update_schedule(row.id, row.workspace_id, is_enabled=True)
     assert not row.is_enabled and inventory(provider) == before
 
 
@@ -343,7 +346,9 @@ def test_raid_clock_preset_and_raw_scheduler_cron_keep_distinct_fold_behavior(ac
     })
     assert response.status_code == 200, response.json
     preset = db.session.get(Schedule, response.json["schedule"]["id"])
-    raw = SchedulerService.create_schedule(preset.user_id, "shuffle", "mix1", "Mix 1", "cron", preset.schedule_value)
+    raw = SchedulerService.create_schedule(
+        preset.workspace_id, "shuffle", "mix1", "Mix 1", "cron", preset.schedule_value,
+    )
     before_fold = datetime(2027, 4, 3, 14, 30, tzinfo=timezone.utc)
     for row, expected in [(preset, timedelta(minutes=30)), (raw, timedelta(days=1, minutes=30))]:
         trigger = build_cadence(row, "Australia/Lord_Howe").trigger

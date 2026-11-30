@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -94,6 +95,16 @@ def test_high_level_replay_after_lost_step_output_reuses_the_frozen_plan(kind):
     assert replayed == first
     assert world.writes == writes
     assert len(world.saved["plans"]) == 1
+
+
+def test_a_create_through_the_journal_drops_the_accounts_cached_playlist_list():
+    """The new playlist shows in the account's playlist list at once: its cached list is dropped."""
+    world = World([uri(1)])
+    api = object.__new__(SpotifyAPI)
+    api._cache, api._user_id = Mock(), "spotify-account"
+    with world.journal().observe():
+        api.create_user_playlist("New playlist", public=False)
+    assert api._cache.invalidate_user_playlists.call_args_list == [call("spotify-account")]
 
 
 def test_mismatching_replayed_intent_stops_without_a_second_write():

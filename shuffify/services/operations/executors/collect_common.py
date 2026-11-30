@@ -9,8 +9,8 @@ from .resources import expected_baseline, observe_resources, verify_resources
 
 
 def validate(runtime, config, prepare_key, resources):
-    if type(config.user_id) is not int or config.user_id != runtime.user.id:
-        raise JobExecutionError("The captured configuration belongs to another user")
+    if type(config.workspace_id) is not int or config.workspace_id != runtime.workspace.id:
+        raise JobExecutionError("The captured configuration belongs to another workspace")
     resources = [value for value in resources if value is not None]
     if any(not isinstance(value, str) or not value for value in resources) or len(set(resources)) != len(resources):
         raise JobExecutionError("Target, collection, and archive must be distinct playlists")

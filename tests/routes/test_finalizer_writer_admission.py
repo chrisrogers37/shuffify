@@ -2,27 +2,29 @@
 
 import pytest
 
-from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, PlaylistPair, RaidPlaylistLink, db
 from shuffify.services.operations.repository import OperationRepository
+from tests.workspaces import workspace_of
 
 A = "spotify:track:" + "a" * 22
 
 
 @pytest.fixture
 def sources(auth_client):
-    user = User.query.filter_by(spotify_id="user123").one()
+    workspace = workspace_of("user123")
     pending = PendingRaidTrack(
-        user_id=user.id, target_playlist_id="target", track_uri=A, track_name="Example track", status="pending"
+        workspace_id=workspace.id, target_playlist_id="target", track_uri=A,
+        track_name="Example track", status="pending"
     )
     db.session.add_all(
         [
             pending,
-            PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"),
-            RaidPlaylistLink(user_id=user.id, target_playlist_id="target", raid_playlist_id="collection"),
+            PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+            RaidPlaylistLink(workspace_id=workspace.id, target_playlist_id="target", raid_playlist_id="collection"),
         ]
     )
     db.session.commit()
-    return user, pending
+    return workspace, pending
 
 
 @pytest.fixture
@@ -55,7 +57,7 @@ def test_exact_task_accepts_one_owned_operation_and_replays_before_recapture(
     kind,
     source,
 ):
-    user, pending = sources
+    workspace, pending = sources
     values = {"source_playlist_id": source, "target_track_uris": [A]}
     if path.startswith("pending"):
         values["track_ids"] = [pending.id]
@@ -67,7 +69,7 @@ def test_exact_task_accepts_one_owned_operation_and_replays_before_recapture(
     accepted = auth_client.post(url, json=values, headers={"Idempotency-Key": "source-task"})
     assert accepted.status_code == 202
     row = JobExecution.query.one()
-    assert (row.kind, row.user_id, row.targets) == (kind, user.id, [source, "target"])
+    assert (row.kind, row.workspace_id, row.targets) == (kind, workspace.id, [source, "target"])
     assert row.payload["command"]["target_track_uris"] == [A]
     assert "inspect_only" not in row.payload["command"]
     assert auth_client.get(accepted.headers["Location"]).json["operation"]["id"] == row.id

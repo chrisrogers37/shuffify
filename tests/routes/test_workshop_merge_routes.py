@@ -60,23 +60,23 @@ class TestApiUserPlaylists:
         assert data["success"] is False
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.playlists.PlaylistService")
     def test_returns_playlist_list(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Should return JSON list with id, name, track_count, image_url."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_ps_instance = Mock()
         mock_ps_instance.get_user_playlists.return_value = _sample_playlists()
@@ -102,23 +102,23 @@ class TestApiUserPlaylists:
         assert no_art["image_url"] is None
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.playlists.PlaylistService")
     def test_returns_correct_track_count(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Track count should be extracted from tracks.total."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_ps_instance = Mock()
         mock_ps_instance.get_user_playlists.return_value = _sample_playlists()
@@ -133,23 +133,23 @@ class TestApiUserPlaylists:
         assert source["track_count"] == 10
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.playlists.PlaylistService")
     def test_handles_empty_playlist_list(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Should return empty list when user has no playlists."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_ps_instance = Mock()
         mock_ps_instance.get_user_playlists.return_value = []
@@ -161,14 +161,14 @@ class TestApiUserPlaylists:
         assert data["playlists"] == []
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.playlists.PlaylistService")
     def test_handles_service_error(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -177,9 +177,9 @@ class TestApiUserPlaylists:
 
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_ps_instance = Mock()
         mock_ps_instance.get_user_playlists.side_effect = PlaylistError(
@@ -204,24 +204,24 @@ class TestSourcePlaylistLoading:
     """
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     def test_external_playlist_load_returns_ordered_tracks_with_required_fields(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """The read boundary retains track metadata, order and duplicate occurrences."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
         source_id = "s" * 22
 
         mock_playlist = Playlist(
@@ -273,7 +273,7 @@ class TestSourcePlaylistLoading:
         )
         assert response.status_code == 200
         mock_auth.assert_called_once_with()
-        mock_get_db_user.assert_called_once_with()
+        mock_get_db_workspace.assert_called_once_with()
         mock_playlist_svc.assert_called_once_with(mock_auth.return_value)
         mock_ps_instance.get_playlist.assert_called_once_with(source_id)
 

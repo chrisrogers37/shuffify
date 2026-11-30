@@ -41,7 +41,7 @@ class ScheduleBusyError(ScheduleError):
 
 
 @contextmanager
-def _locked_exact_schedule(schedule_id, user_id, *, destination=None, execution=False):
+def _locked_exact_schedule(schedule_id, workspace_id, *, destination=None, execution=False):
     """Re-read an owned row under its target lock before a legacy mutation.
 
     A target move locks both playlists in stable order. Definition edits take
@@ -50,7 +50,7 @@ def _locked_exact_schedule(schedule_id, user_id, *, destination=None, execution=
     the row between the initial lookup and lock acquisition, fail rather than
     mutating it under the wrong target's lock.
     """
-    initial = SchedulerService.get_schedule(schedule_id, user_id)
+    initial = SchedulerService.get_schedule(schedule_id, workspace_id)
     original_target = initial.target_playlist_id
     targets = sorted({original_target, destination or original_target})
     with ExitStack() as stack:
@@ -64,7 +64,7 @@ def _locked_exact_schedule(schedule_id, user_id, *, destination=None, execution=
             if not acquired:
                 raise public_error(ScheduleBusyError, "A routine is using this playlist. Try again.")
         db.session.expire_all()
-        schedule = SchedulerService.get_schedule(schedule_id, user_id)
+        schedule = SchedulerService.get_schedule(schedule_id, workspace_id)
         if schedule.target_playlist_id != original_target:
             raise public_error(ScheduleError, "Schedule changed while it was being updated. Try again.")
         yield schedule
@@ -74,37 +74,37 @@ class SchedulerService:
     """Service for managing scheduled job configurations."""
 
     @staticmethod
-    def get_user_schedules(user_id: int) -> List[Schedule]:
-        """Get all schedules for a user."""
+    def get_workspace_schedules(workspace_id: int) -> List[Schedule]:
+        """Get all schedules for a workspace."""
         schedules = (
-            Schedule.query.filter_by(user_id=user_id)
+            Schedule.query.filter_by(workspace_id=workspace_id)
             .order_by(Schedule.created_at.desc())
             .all()
         )
         logger.debug(
             f"Retrieved {len(schedules)} schedules "
-            f"for user {user_id}"
+            f"for workspace {workspace_id}"
         )
         return schedules
 
     @staticmethod
     def get_schedule(
-        schedule_id: int, user_id: int
+        schedule_id: int, workspace_id: int
     ) -> Schedule:
         """
         Get a single schedule, verifying ownership.
 
         Raises:
-            ScheduleNotFoundError: If not found or wrong user.
+            ScheduleNotFoundError: If not found or wrong workspace.
         """
         return get_owned_entity(
-            Schedule, schedule_id, user_id,
+            Schedule, schedule_id, workspace_id,
             ScheduleNotFoundError,
         )
 
     @staticmethod
     def create_schedule(
-        user_id: int,
+        workspace_id: int,
         job_type: str,
         target_playlist_id: str,
         target_playlist_name: str,
@@ -129,9 +129,9 @@ class SchedulerService:
         with playlist_configuration_lock(target_playlist_id, timeout_s=LOCK_WAIT_S) as acquired:
             if not acquired:
                 raise public_error(ScheduleBusyError, "A routine is using this playlist. Try again.")
-            check_routine_write(user_id, target_playlist_id, schedule_type, schedule_value)
+            check_routine_write(workspace_id, target_playlist_id, schedule_type, schedule_value)
             schedule = Schedule(
-                user_id=user_id,
+                workspace_id=workspace_id,
                 job_type=job_type,
                 target_playlist_id=target_playlist_id,
                 target_playlist_name=target_playlist_name,
@@ -147,7 +147,7 @@ class SchedulerService:
 
             db.session.add(schedule)
             safe_commit(
-                f"create schedule for user {user_id}: "
+                f"create schedule for workspace {workspace_id}: "
                 f"{job_type} on {target_playlist_name}",
                 ScheduleError,
             )
@@ -157,7 +157,7 @@ class SchedulerService:
     @staticmethod
     def update_schedule(
         schedule_id: int,
-        user_id: int,
+        workspace_id: int,
         **kwargs,
     ) -> Schedule:
         """
@@ -176,11 +176,11 @@ class SchedulerService:
         definition_edit = (set(kwargs) & allowed_fields) != {"is_enabled"}
 
         with _locked_exact_schedule(
-            schedule_id, user_id, destination=kwargs.get("target_playlist_id"),
+            schedule_id, workspace_id, destination=kwargs.get("target_playlist_id"),
             execution=definition_edit,
         ) as schedule:
             if definition_edit or kwargs.get("is_enabled"):
-                check_routine_write(user_id, kwargs.get("target_playlist_id", schedule.target_playlist_id),
+                check_routine_write(workspace_id, kwargs.get("target_playlist_id", schedule.target_playlist_id),
                                     kwargs.get("schedule_type", schedule.schedule_type),
                                     kwargs.get("schedule_value", schedule.schedule_value), existing_id=schedule_id)
             for key, value in kwargs.items():
@@ -201,7 +201,7 @@ class SchedulerService:
 
     @staticmethod
     def delete_schedule(
-        schedule_id: int, user_id: int
+        schedule_id: int, workspace_id: int
     ) -> None:
         """
         Delete a schedule and legacy history, retaining durable receipts and snapshots.
@@ -210,7 +210,7 @@ class SchedulerService:
             ScheduleNotFoundError: If not found.
             ScheduleError: If deletion fails.
         """
-        with _locked_exact_schedule(schedule_id, user_id, execution=True) as schedule:
+        with _locked_exact_schedule(schedule_id, workspace_id, execution=True) as schedule:
             try:
                 # Admission locks the parent before recording or removing a busy slot.
                 db.session.refresh(schedule, with_for_update=True)
@@ -250,11 +250,11 @@ class SchedulerService:
 
     @staticmethod
     def get_execution_history(
-        schedule_id: int, user_id: int, limit: int = 10
+        schedule_id: int, workspace_id: int, limit: int = 10
     ) -> List[Dict[str, Any]]:
         """Get recent execution history for a schedule."""
         # Verify ownership
-        SchedulerService.get_schedule(schedule_id, user_id)
+        SchedulerService.get_schedule(schedule_id, workspace_id)
 
         executions = (
             JobExecution.query.filter_by(
@@ -268,13 +268,15 @@ class SchedulerService:
         return [ex.to_dict() for ex in executions]
 
     @staticmethod
-    def get_latest_executions(user_id: int, playlist_id: Optional[str] = None) -> Dict[int, Optional[Dict[str, Any]]]:
+    def get_latest_executions(
+        workspace_id: int, playlist_id: Optional[str] = None
+    ) -> Dict[int, Optional[Dict[str, Any]]]:
         """Return one latest exact execution, or None, for every owned routine.
 
         Ranking occurs in SQL, so a management page does not materialize each
         routine's full history or issue a history query for every card.
         """
-        owned = db.select(Schedule.id).where(Schedule.user_id == user_id)
+        owned = db.select(Schedule.id).where(Schedule.workspace_id == workspace_id)
         if playlist_id is not None:
             owned = owned.where(Schedule.target_playlist_id == playlist_id)
         schedule_ids = list(db.session.scalars(owned))

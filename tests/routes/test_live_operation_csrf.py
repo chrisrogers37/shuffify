@@ -21,7 +21,7 @@ def test_live_csrf_is_known_not_started_without_resource_disclosure(
 ):
     with (
         patch("shuffify.routes.require_auth") as auth,
-        patch("shuffify.routes.get_db_user") as db_user,
+        patch("shuffify.routes.get_db_workspace") as workspace,
         patch("shuffify.routes.raid_panel.admit_direct") as direct,
         patch("shuffify.routes.schedules.admit_schedule") as saved,
         patch("shuffify.services.activity_log_service.ActivityLogService.log") as activity,
@@ -52,5 +52,5 @@ def test_live_csrf_is_known_not_started_without_resource_disclosure(
     assert "earlier Spotify changes remain" in body["message"]
     assert "untrusted" not in response.text
     assert "http_status" not in body
-    for service in (auth, db_user, direct, saved, activity):
+    for service in (auth, workspace, direct, saved, activity):
         service.assert_not_called()

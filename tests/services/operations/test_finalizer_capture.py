@@ -9,9 +9,10 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import PendingRaidTrack, PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import PendingRaidTrack, PlaylistPair, RaidPlaylistLink, Workspace, db
 from shuffify.services.auth_service import AuthService
 from shuffify.spotify.api import SpotifyAPI
+from tests.workspaces import new_workspace
 
 A, B, C = ["spotify:track:" + value * 22 for value in "abc"]
 
@@ -21,20 +22,20 @@ def saved(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'finalizers.sqlite'}")
     db.metadata.create_all(engine)
     with Session(engine) as storage:
-        storage.add_all([User(id=1, spotify_id="owner"), User(id=2, spotify_id="other"),
-                         User(id=3, spotify_id="third")])
+        storage.add_all([new_workspace(id=1, spotify_id="owner"), new_workspace(id=2, spotify_id="other"),
+                         new_workspace(id=3, spotify_id="third")])
         storage.flush()
-        link = RaidPlaylistLink(id=10, user_id=1, target_playlist_id="target", raid_playlist_id="collection")
-        pair = PlaylistPair(id=20, user_id=1, production_playlist_id="target", archive_playlist_id="archive")
-        rows = [PendingRaidTrack(id=31, user_id=1, target_playlist_id="target", track_uri=A,
+        link = RaidPlaylistLink(id=10, workspace_id=1, target_playlist_id="target", raid_playlist_id="collection")
+        pair = PlaylistPair(id=20, workspace_id=1, production_playlist_id="target", archive_playlist_id="archive")
+        rows = [PendingRaidTrack(id=31, workspace_id=1, target_playlist_id="target", track_uri=A,
                                  track_name="A", source_playlist_id="discovery", status="pending"),
-                PendingRaidTrack(id=32, user_id=1, target_playlist_id="target", track_uri=B,
+                PendingRaidTrack(id=32, workspace_id=1, target_playlist_id="target", track_uri=B,
                                  track_name="B", status="promoted"),
-                PendingRaidTrack(id=33, user_id=2, target_playlist_id="target", track_uri=A,
+                PendingRaidTrack(id=33, workspace_id=2, target_playlist_id="target", track_uri=A,
                                  track_name="Other owner", status="pending"),
-                PendingRaidTrack(id=34, user_id=1, target_playlist_id="other", track_uri=A,
+                PendingRaidTrack(id=34, workspace_id=1, target_playlist_id="other", track_uri=A,
                                  track_name="Other target", status="pending"),
-                PendingRaidTrack(id=35, user_id=1, target_playlist_id="target", track_uri=C,
+                PendingRaidTrack(id=35, workspace_id=1, target_playlist_id="target", track_uri=C,
                                  track_name="Dismissed", status="dismissed")]
         storage.add_all([link, pair, *rows])
         storage.commit()
@@ -68,7 +69,7 @@ def test_commands_capture_only_the_required_owned_binding_and_sorted_targets(sav
     assert command.source_binding.playlist_id == command.source_playlist_id == command.linked_source_playlist_id
     assert command.target_track_uris == [A, B, A]
     assert command.version == 1
-    assert not {"user_id", "session", "api", "method", "path", "inspect_only"}.intersection(command.model_fields)
+    assert not {"workspace_id", "session", "api", "method", "path", "inspect_only"}.intersection(command.model_fields)
 
 
 def test_raids_selection_is_exact_sorted_unique_ids_with_owned_uri_status_and_no_provenance_target(saved):
@@ -113,7 +114,7 @@ def test_supplied_source_never_grants_write_access_outside_owned_binding(saved, 
 def test_foreign_archive_association_is_not_a_source_binding(saved, kind):
     from shuffify.services.operations.commands.finalizer_capture import FinalizerCaptureRejected
 
-    saved.pair.user_id = 2
+    saved.pair.workspace_id = 2
     saved.storage.commit()
     with pytest.raises(FinalizerCaptureRejected, match="linked source"):
         capture(saved, kind)
@@ -143,8 +144,8 @@ def test_any_missing_foreign_wrong_target_or_dismissed_selected_row_rejects_enti
 
 
 def test_capture_is_select_only_without_spotify_auth_flush_commit_or_identity_map_refresh(saved):
-    owner = saved.storage.get(User, 1)
-    owner.display_name = "Unflushed local value"
+    owner = saved.storage.get(Workspace, 1)
+    owner.name = "Unflushed local value"
     statements = []
     event.listen(saved.engine, "before_cursor_execute", lambda connection, cursor, statement, *args:
                  statements.append(statement))
@@ -156,7 +157,7 @@ def test_capture_is_select_only_without_spotify_auth_flush_commit_or_identity_ma
         capture(saved, "restore")
     assert statements and all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
     assert owner in saved.storage.dirty
-    assert owner.display_name == "Unflushed local value"
+    assert owner.name == "Unflushed local value"
     api.assert_not_called()
     auth.assert_not_called()
 
@@ -180,9 +181,9 @@ def test_revalidation_rejects_deleted_relinked_or_replaced_association_identity(
     row = saved.link if kind == "raids" else saved.pair
     saved.storage.delete(row)
     saved.storage.flush()
-    replacement = (RaidPlaylistLink(id=11, user_id=1, target_playlist_id="target", raid_playlist_id="collection")
+    replacement = (RaidPlaylistLink(id=11, workspace_id=1, target_playlist_id="target", raid_playlist_id="collection")
                    if kind == "raids" else
-                   PlaylistPair(id=21, user_id=1, production_playlist_id="target", archive_playlist_id="archive"))
+                   PlaylistPair(id=21, workspace_id=1, production_playlist_id="target", archive_playlist_id="archive"))
     saved.storage.add(replacement)
     saved.storage.commit()
     with pytest.raises(FinalizerCaptureRejected) as caught:
@@ -200,7 +201,7 @@ def test_revalidation_refuses_selected_row_drift_without_expanding_selection(sav
         saved.storage.delete(row)
     else:
         attribute = {
-            "dismissed": "status", "owner": "user_id", "target": "target_playlist_id", "uri": "track_uri",
+            "dismissed": "status", "owner": "workspace_id", "target": "target_playlist_id", "uri": "track_uri",
         }[change]
         value = {"dismissed": "dismissed", "owner": 3, "target": "changed", "uri": "spotify:track:" + "e" * 22}[change]
         setattr(row, attribute, value)
@@ -237,7 +238,8 @@ def test_new_inbox_rows_do_not_expand_a_captured_finalize_all_selection(saved):
     from shuffify.services.operations.commands.finalizer_capture import recapture
 
     command = capture(saved)
-    saved.storage.add(PendingRaidTrack(user_id=1, target_playlist_id="target", track_uri="spotify:track:" + "d" * 22,
+    saved.storage.add(PendingRaidTrack(workspace_id=1, target_playlist_id="target",
+                                      track_uri="spotify:track:" + "d" * 22,
                                       track_name="Later", status="pending"))
     saved.storage.commit()
     assert recapture(saved.storage, 1, command).track_ids == [31, 32]
@@ -256,7 +258,8 @@ def test_names_statistics_and_unrelated_rows_are_not_configuration_changes(saved
 
 
 @pytest.mark.parametrize("kind", ["raids", "append", "restore"])
-@pytest.mark.parametrize("field,value", [("user_id", 9), ("method", "DELETE"), ("session", {}), ("inspect_only", True),
+@pytest.mark.parametrize("field,value", [("workspace_id", 9), ("method", "DELETE"),
+                                        ("session", {}), ("inspect_only", True),
                                         ("version", True), ("playlist_id", "target/path")])
 def test_private_commands_reject_raw_authority_fields_inspection_or_invalid_target(saved, kind, field, value):
     command = capture(saved, kind)
@@ -267,7 +270,7 @@ def test_private_commands_reject_raw_authority_fields_inspection_or_invalid_targ
 def test_private_rows_reject_coercion_extra_authority_noncanonical_selection_and_bad_uris(saved):
     command = capture(saved)
     for values in ([{**command.pending_rows[0].model_dump(), "id": True}],
-                   [{**command.pending_rows[0].model_dump(), "user_id": 1}],
+                   [{**command.pending_rows[0].model_dump(), "workspace_id": 1}],
                    [{**command.pending_rows[0].model_dump(), "track_uri": "invalid"}],
                    [row.model_dump() for row in reversed(command.pending_rows)],
                    [command.pending_rows[0].model_dump()] * 2):
@@ -286,7 +289,7 @@ def test_capture_does_not_read_or_flush_pending_local_binding_edits(saved):
 
 
 def test_more_than_two_hundred_exact_rows_are_captured_once_without_implicit_other_selection(saved):
-    rows = [PendingRaidTrack(user_id=1, target_playlist_id="target", track_uri="spotify:track:" + str(n).zfill(22),
+    rows = [PendingRaidTrack(workspace_id=1, target_playlist_id="target", track_uri="spotify:track:" + str(n).zfill(22),
                             track_name="Selected", status="pending") for n in range(201)]
     saved.storage.add_all(rows)
     saved.storage.commit()
@@ -315,12 +318,12 @@ def test_source_playlist_change_or_deletion_is_refused_before_using_replacement(
     assert caught.value.code == "source_changed"
 
 
-@pytest.mark.parametrize("user_id", [True, 0, -1, 999])
-def test_unknown_or_invalid_user_has_authored_local_not_found(saved, user_id):
+@pytest.mark.parametrize("workspace_id", [True, 0, -1, 999])
+def test_unknown_or_invalid_user_has_authored_local_not_found(saved, workspace_id):
     from shuffify.services.operations.commands.finalizer_capture import FinalizerCaptureNotFound, capture_raids
 
     with pytest.raises(FinalizerCaptureNotFound) as caught:
-        capture_raids(saved.storage, user_id, "target", source_playlist_id="collection",
+        capture_raids(saved.storage, workspace_id, "target", source_playlist_id="collection",
                       target_track_uris=[A, B], track_ids=[31])
     assert caught.value.http_status == 404
 
@@ -344,7 +347,7 @@ def test_command_lists_and_binding_are_detached_from_caller_values(saved, kind):
         assert command.baseline_track_uris == [C]
     with pytest.raises(ValidationError):
         type(command).model_validate({**command.model_dump(), "source_binding": {
-            **command.source_binding.model_dump(), "user_id": 1,
+            **command.source_binding.model_dump(), "workspace_id": 1,
         }})
 
 
@@ -366,7 +369,7 @@ def test_db_only_capture_cannot_follow_a_link_created_after_admission(saved):
     saved.storage.delete(saved.link)
     saved.storage.commit()
     command = capture(saved, source_playlist_id=None)
-    saved.storage.add(RaidPlaylistLink(id=11, user_id=1, target_playlist_id="target",
+    saved.storage.add(RaidPlaylistLink(id=11, workspace_id=1, target_playlist_id="target",
                                       raid_playlist_id="latecollection"))
     saved.storage.commit()
     with pytest.raises(FinalizerCaptureRejected) as caught:

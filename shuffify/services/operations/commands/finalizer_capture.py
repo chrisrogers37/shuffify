@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from shuffify.models.db import PendingRaidTrack, PlaylistPair, RaidPlaylistLink, User
+from shuffify.models.db import PendingRaidTrack, PlaylistPair, RaidPlaylistLink, Workspace
 from shuffify.services.operations.control import propagate_control
 
 from .finalizer_schemas import ArchiveAppendCommand, FinalizeRaidsCommand, FinalizeRestoreCommand
@@ -57,11 +57,11 @@ def _rows(storage, model, *conditions):
     return storage.execute(select(model.__table__).where(*conditions).order_by(model.id)).mappings().all()
 
 
-def _owner(storage, user_id):
+def _owner(storage, workspace_id):
     if (
-        type(user_id) is not int
-        or user_id < 1
-        or storage.execute(select(User.id).where(User.id == user_id)).scalar_one_or_none() is None
+        type(workspace_id) is not int
+        or workspace_id < 1
+        or storage.execute(select(Workspace.id).where(Workspace.id == workspace_id)).scalar_one_or_none() is None
     ):
         raise FinalizerCaptureNotFound()
 
@@ -77,13 +77,13 @@ def _invalid_selection():
     )
 
 
-def _binding(storage, user_id, playlist_id, source_playlist_id, *, raid):
+def _binding(storage, workspace_id, playlist_id, source_playlist_id, *, raid):
     model, target, source = (
         (RaidPlaylistLink, RaidPlaylistLink.target_playlist_id, "raid_playlist_id")
         if raid
         else (PlaylistPair, PlaylistPair.production_playlist_id, "archive_playlist_id")
     )
-    rows = _rows(storage, model, model.user_id == user_id, target == playlist_id)
+    rows = _rows(storage, model, model.workspace_id == workspace_id, target == playlist_id)
     binding = {"id": rows[0]["id"], "playlist_id": rows[0][source]} if rows else None
     linked = binding["playlist_id"] if binding is not None else None
     if source_playlist_id != linked or not raid and linked is None:
@@ -93,7 +93,7 @@ def _binding(storage, user_id, playlist_id, source_playlist_id, *, raid):
     return binding
 
 
-def _pending(storage, user_id, playlist_id, track_ids):
+def _pending(storage, workspace_id, playlist_id, track_ids):
     if (
         not isinstance(track_ids, list)
         or not track_ids
@@ -105,7 +105,7 @@ def _pending(storage, user_id, playlist_id, track_ids):
         storage,
         PendingRaidTrack,
         PendingRaidTrack.id.in_(selected),
-        PendingRaidTrack.user_id == user_id,
+        PendingRaidTrack.workspace_id == workspace_id,
         PendingRaidTrack.target_playlist_id == playlist_id,
         PendingRaidTrack.status.in_(["pending", "promoted"]),
     )
@@ -126,12 +126,12 @@ def _command(schema, values):
 
 
 @_database_read
-def capture_raids(storage, user_id, playlist_id, *, source_playlist_id, target_track_uris, track_ids):
+def capture_raids(storage, workspace_id, playlist_id, *, source_playlist_id, target_track_uris, track_ids):
     """Freeze the exact selected owned pending/promoted IDs; repeated IDs select one row."""
     with storage.no_autoflush:
-        _owner(storage, user_id)
-        binding = _binding(storage, user_id, playlist_id, source_playlist_id, raid=True)
-        rows = _pending(storage, user_id, playlist_id, track_ids)
+        _owner(storage, workspace_id)
+        binding = _binding(storage, workspace_id, playlist_id, source_playlist_id, raid=True)
+        rows = _pending(storage, workspace_id, playlist_id, track_ids)
     return _command(
         FinalizeRaidsCommand,
         {
@@ -144,10 +144,10 @@ def capture_raids(storage, user_id, playlist_id, *, source_playlist_id, target_t
     )
 
 
-def _archive(storage, user_id, playlist_id, schema, *, source_playlist_id, target_track_uris, track_uris, **extra):
+def _archive(storage, workspace_id, playlist_id, schema, *, source_playlist_id, target_track_uris, track_uris, **extra):
     with storage.no_autoflush:
-        _owner(storage, user_id)
-        binding = _binding(storage, user_id, playlist_id, source_playlist_id, raid=False)
+        _owner(storage, workspace_id)
+        binding = _binding(storage, workspace_id, playlist_id, source_playlist_id, raid=False)
     return _command(
         schema,
         {
@@ -163,12 +163,12 @@ def _archive(storage, user_id, playlist_id, schema, *, source_playlist_id, targe
 
 @_database_read
 def capture_append(
-    storage, user_id, playlist_id, *, source_playlist_id, target_track_uris, track_uris, baseline_track_uris
+    storage, workspace_id, playlist_id, *, source_playlist_id, target_track_uris, track_uris, baseline_track_uris
 ):
     """Retain the exact baseline plus ordered occurrence payload; perform no target read."""
     return _archive(
         storage,
-        user_id,
+        workspace_id,
         playlist_id,
         ArchiveAppendCommand,
         source_playlist_id=source_playlist_id,
@@ -179,11 +179,11 @@ def capture_append(
 
 
 @_database_read
-def capture_restore(storage, user_id, playlist_id, *, source_playlist_id, target_track_uris, track_uris):
+def capture_restore(storage, workspace_id, playlist_id, *, source_playlist_id, target_track_uris, track_uris):
     """Capture cleanup of an already saved target, distinct from an actual unarchive move."""
     return _archive(
         storage,
-        user_id,
+        workspace_id,
         playlist_id,
         FinalizeRestoreCommand,
         source_playlist_id=source_playlist_id,
@@ -217,22 +217,22 @@ def assert_revalidated(captured, current):
 
 
 @_database_read
-def recapture(storage, user_id, captured):
+def recapture(storage, workspace_id, captured):
     """Fresh owned reads before first preparation; never follow a replacement source."""
     values = {"source_playlist_id": captured.source_playlist_id, "target_track_uris": captured.target_track_uris}
     if isinstance(captured, FinalizeRaidsCommand):
-        current = capture_raids(storage, user_id, captured.playlist_id, track_ids=captured.track_ids, **values)
+        current = capture_raids(storage, workspace_id, captured.playlist_id, track_ids=captured.track_ids, **values)
     elif isinstance(captured, ArchiveAppendCommand):
         current = capture_append(
             storage,
-            user_id,
+            workspace_id,
             captured.playlist_id,
             track_uris=captured.track_uris,
             baseline_track_uris=captured.baseline_track_uris,
             **values,
         )
     elif isinstance(captured, FinalizeRestoreCommand):
-        current = capture_restore(storage, user_id, captured.playlist_id, track_uris=captured.track_uris, **values)
+        current = capture_restore(storage, workspace_id, captured.playlist_id, track_uris=captured.track_uris, **values)
     else:
         raise ValueError("Unsupported finalizer command")
     return assert_revalidated(captured, current)

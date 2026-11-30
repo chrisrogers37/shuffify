@@ -15,7 +15,7 @@ from .collect_common import validate
 
 @dataclass(frozen=True)
 class CreationConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     name: str
     description: str

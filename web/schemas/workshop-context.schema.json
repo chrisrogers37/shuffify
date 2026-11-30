@@ -321,9 +321,6 @@
         "id": {
           "$ref": "#/definitions/DatabaseId"
         },
-        "user_id": {
-          "$ref": "#/definitions/DatabaseId"
-        },
         "target_playlist_id": {
           "type": "string"
         },
@@ -407,7 +404,6 @@
       },
       "required": [
         "id",
-        "user_id",
         "target_playlist_id",
         "source_playlist_id",
         "source_url",

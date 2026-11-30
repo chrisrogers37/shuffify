@@ -9,7 +9,7 @@ from flask import Flask
 from shuffify.services import signed_digest
 
 PURPOSE = "shuffify.setup.ack.v1"
-PAYLOAD = {"user_id": 7, "target_id": "target", "configuration_revision": "a" * 64, "change_hash": "b" * 64}
+PAYLOAD = {"workspace_id": 7, "target_id": "target", "configuration_revision": "a" * 64, "change_hash": "b" * 64}
 NOW = 1_800_000_000
 
 
@@ -49,7 +49,7 @@ def test_a_token_for_one_purpose_never_verifies_for_another(app_ctx):
 
 
 @pytest.mark.parametrize("field, value", [
-    ("user_id", 8), ("target_id", "other"), ("configuration_revision", "c" * 64), ("change_hash", "d" * 64),
+    ("workspace_id", 8), ("target_id", "other"), ("configuration_revision", "c" * 64), ("change_hash", "d" * 64),
 ])
 def test_any_changed_payload_value_is_a_mismatch(app_ctx, field, value):
     token = signed_digest.issue(PURPOSE, PAYLOAD, now=NOW)

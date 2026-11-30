@@ -16,7 +16,7 @@ from tests.services.operations.test_scheduled_admission import schedule as sched
 def test_each_schedule_column_is_classified_exactly_once():
     """A new Schedule column fails here until it is a definition column, an extra or bookkeeping."""
     # Outside the definition, though some field sets add them, such as id in the revision.
-    extras = ("id", "user_id", "is_enabled", "created_at")
+    extras = ("id", "workspace_id", "is_enabled", "created_at")
     # Bookkeeping never stamps a definition change or notifies the worker.
     bookkeeping = (
         "definition_changed_at", "last_run_at", "last_status", "last_error", "recovery_start_at", "updated_at",
@@ -28,7 +28,7 @@ def test_each_schedule_column_is_classified_exactly_once():
 def test_the_definition_fields_are_the_definition_columns_user_id_is_enabled_and_created_at():
     """A change to any of these fields stamps a definition change and notifies the worker."""
     module = importlib.import_module("shuffify.services.schedule_notifications")
-    assert module._FIELDS == {*DEFINITION_COLUMNS, "user_id", "is_enabled", "created_at"}
+    assert module._FIELDS == {*DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at"}
 
 
 def test_orm_insert_update_delete_pokes_only_after_outer_commit(schedule, db_app, monkeypatch):
@@ -83,7 +83,7 @@ def test_definition_floor_stamps_every_changed_row_and_ignores_bookkeeping(sched
     assert schedule.definition_changed_at is not None
     monkeypatch.setattr(module, "now_utc", lambda: NOW)
     other = Schedule(
-        user_id=schedule.user_id, job_type="shuffle", target_playlist_id="second",
+        workspace_id=schedule.workspace_id, job_type="shuffle", target_playlist_id="second",
         algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
     )
     db.session.add(other)
@@ -133,7 +133,7 @@ def test_parameterized_bulk_definition_floor_does_not_stamp_bookkeeping_rows(
     module = importlib.import_module("shuffify.services.schedule_notifications")
     monkeypatch.setattr(module, "now_utc", lambda: NOW)
     other = Schedule(
-        user_id=schedule.user_id, job_type="shuffle", target_playlist_id="second",
+        workspace_id=schedule.workspace_id, job_type="shuffle", target_playlist_id="second",
         algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
     )
     db.session.add(other)

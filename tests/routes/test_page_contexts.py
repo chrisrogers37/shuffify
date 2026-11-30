@@ -4,12 +4,13 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, User, db
+from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.spotify.api import SpotifyAPI
 from tests.test_scheduler_registration import snapshot
+from tests.workspaces import workspace_of
 
 
 @pytest.fixture
@@ -76,10 +77,10 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
     context_api.get_user_playlists.return_value = [raw_playlist("regular"), raw_playlist("favorite"),
                                                   raw_playlist("hidden")]
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
+        workspace = workspace_of("user123")
         db.session.add_all([
-            PlaylistPreference(user_id=user.id, spotify_playlist_id="favorite", is_pinned=True, sort_order=0),
-            PlaylistPreference(user_id=user.id, spotify_playlist_id="hidden", is_hidden=True, sort_order=1),
+            PlaylistPreference(workspace_id=workspace.id, spotify_playlist_id="favorite", is_pinned=True, sort_order=0),
+            PlaylistPreference(workspace_id=workspace.id, spotify_playlist_id="hidden", is_hidden=True, sort_order=1),
         ])
         db.session.commit()
     history = {"regular": {"states": [["spotify:track:a"], ["spotify:track:b"]], "current_index": 1}}
@@ -103,8 +104,8 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
 
 def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_api, db_app):
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
-        db.session.add(ActivityLog(user_id=user.id, activity_type="shuffle", description="Example action",
+        workspace = workspace_of("user123")
+        db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="Example action",
                                   metadata_json={"triggered_by": "manual", "counts": {"tracks": 4}}))
         db.session.commit()
     response = auth_client.get("/api/activity")
@@ -118,8 +119,8 @@ def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_a
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):
     context_api.get_user_playlists.return_value = [raw_playlist("target")]
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
-        active, paused = [Schedule(user_id=user.id, job_type="shuffle", target_playlist_id="target",
+        workspace = workspace_of("user123")
+        active, paused = [Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id="target",
                                    target_playlist_name="Example", algorithm_name="BasicShuffle",
                                    schedule_type="interval", schedule_value="daily", is_enabled=enabled)
                           for enabled in (True, False)]

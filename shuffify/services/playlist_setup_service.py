@@ -212,9 +212,9 @@ class PlaylistSetupError(Exception):
 
 @dataclass(frozen=True)
 class SetupState:
-    """One fresh read of a user's shared configuration for a target and every routine on it."""
+    """One fresh read of a workspace's shared configuration for a target and every routine on it."""
 
-    user_id: int
+    workspace_id: int
     target_id: str
     sources: tuple
     link: RaidPlaylistLink | None
@@ -222,17 +222,20 @@ class SetupState:
     schedules: tuple
 
 
-def read_state(user_id, target_id):
-    """The rows for (user, target), read fresh: no Spotify call and no write.
+def read_state(workspace_id, target_id):
+    """The rows for (workspace, target), read fresh: no Spotify call and no write.
 
     The link, pair and sources (ordered by id) are the rows a Collect run reads
     (live_review_scope.read_inputs). Routines are every job type on the target,
     ordered by id.
     """
-    rows = read_inputs(("raid",), user_id, target_id)
+    rows = read_inputs(("raid",), workspace_id, target_id)
     with fresh_reads():
-        schedules = Schedule.query.filter_by(user_id=user_id, target_playlist_id=target_id).order_by(Schedule.id).all()
-    return SetupState(user_id, target_id, tuple(rows["sources"]), rows["link"], rows["pair"], tuple(schedules))
+        schedules = (
+            Schedule.query.filter_by(workspace_id=workspace_id, target_playlist_id=target_id)
+            .order_by(Schedule.id).all()
+        )
+    return SetupState(workspace_id, target_id, tuple(rows["sources"]), rows["link"], rows["pair"], tuple(schedules))
 
 
 def _config(state):
@@ -305,10 +308,10 @@ def _revision_sections(config):
     }
 
 
-def _revision(user_id, target_id, sections):
+def _revision(workspace_id, target_id, sections):
     return fingerprint({
         "purpose": CONFIGURATION_PURPOSE,
-        "user_id": user_id,
+        "workspace_id": workspace_id,
         "target_id": target_id,
         "sections": sections,
     })
@@ -321,11 +324,11 @@ def _section_digests(sections):
     }
 
 
-def _state_digest(user_id, target_id, config):
+def _state_digest(workspace_id, target_id, config):
     collection, archive = config["collection"], config["archive"]
     return fingerprint({
         "purpose": STATE_PURPOSE,
-        "user_id": user_id,
+        "workspace_id": workspace_id,
         "target_id": target_id,
         "sources": ordered(
             [s["source_type"], s["source_playlist_id"], s["search_query"], s["raid_count"]] for s in config["sources"]
@@ -346,7 +349,7 @@ def _state_digest(user_id, target_id, config):
 
 def configuration_revision(state):
     """Digest of the target's shared configuration and routine definitions (no names, timestamps or run tracking)."""
-    return _revision(state.user_id, state.target_id, _revision_sections(_config(state)))
+    return _revision(state.workspace_id, state.target_id, _revision_sections(_config(state)))
 
 
 def section_digests(state):
@@ -356,7 +359,7 @@ def section_digests(state):
 
 def state_digest(state):
     """ID-free digest of the configuration, comparable with a review's expected_state_digest."""
-    return _state_digest(state.user_id, state.target_id, _config(state))
+    return _state_digest(state.workspace_id, state.target_id, _config(state))
 
 
 # --- Routines and wording ---------------------------------------------------
@@ -479,9 +482,9 @@ def _context(state, target_name):
         },
         "routines": [_routine_entry(r) for r in config["routines"]],
         "limits": copy.deepcopy(LIMITS),
-        "configuration_revision": _revision(state.user_id, state.target_id, sections),
+        "configuration_revision": _revision(state.workspace_id, state.target_id, sections),
         "section_digests": _section_digests(sections),
-        "state_digest": _state_digest(state.user_id, state.target_id, config),
+        "state_digest": _state_digest(state.workspace_id, state.target_id, config),
     }
 
 
@@ -528,7 +531,7 @@ def _target_refusal(error):
     return _read_refusal(error)
 
 
-def _editable_name(playlists, user, playlist_id, *, missing, not_editable):
+def _editable_name(playlists, workspace, playlist_id, *, missing, not_editable):
     """The playlist's fresh name when the user can edit it, from one lean read.
 
     Raises PlaylistNotFoundError(missing) when Spotify does not have it and
@@ -536,7 +539,7 @@ def _editable_name(playlists, user, playlist_id, *, missing, not_editable):
     refuses it. Any other failure propagates.
     """
     try:
-        metadata = playlists.validate_user_can_edit(playlist_id, user.spotify_id, lean=True)
+        metadata = playlists.validate_user_can_edit(playlist_id, workspace.spotify_connection.spotify_id, lean=True)
     except PlaylistAccessError as error:
         if isinstance(error.__cause__, SpotifyNotFoundError):
             raise PlaylistNotFoundError(missing) from error
@@ -544,12 +547,12 @@ def _editable_name(playlists, user, playlist_id, *, missing, not_editable):
     return _name(metadata.get("name") if isinstance(metadata, dict) else None, playlist_id)
 
 
-def _target_name(api, user, target_id):
+def _target_name(api, workspace, target_id):
     """The target's fresh name. Raises PlaylistNotFoundError or PlaylistAccessError unless the user can edit it."""
     if not is_playlist_id(target_id):
         raise PlaylistNotFoundError(TARGET_NOT_FOUND)
     return _editable_name(
-        PlaylistService(api), user, target_id, missing=TARGET_NOT_FOUND, not_editable=TARGET_NOT_EDITABLE
+        PlaylistService(api), workspace, target_id, missing=TARGET_NOT_FOUND, not_editable=TARGET_NOT_EDITABLE
     )
 
 
@@ -570,8 +573,11 @@ def _change_hash(target_id, changes):
     })
 
 
-def _ack_payload(user, target_id, revision, change_hash):
-    return {"user_id": user.id, "target_id": target_id, "configuration_revision": revision, "change_hash": change_hash}
+def _ack_payload(workspace, target_id, revision, change_hash):
+    return {
+        "workspace_id": workspace.id, "target_id": target_id, "configuration_revision": revision,
+        "change_hash": change_hash,
+    }
 
 
 class _Review:
@@ -583,9 +589,9 @@ class _Review:
     ``{index, field, message}`` failure.
     """
 
-    def __init__(self, api, user, target_id, target_name, state):
+    def __init__(self, api, workspace, target_id, target_name, state):
         self.playlists = PlaylistService(api)
-        self.user = user
+        self.workspace = workspace
         self.target_id = target_id
         self.target_name = target_name
         self.before = _config(state)
@@ -648,7 +654,7 @@ class _Review:
         if playlist_id not in self._editable:
             try:
                 name = _editable_name(
-                    self.playlists, self.user, playlist_id, missing=PLAYLIST_NOT_FOUND, not_editable=NOT_EDITABLE
+                    self.playlists, self.workspace, playlist_id, missing=PLAYLIST_NOT_FOUND, not_editable=NOT_EDITABLE
                 )
             except (PlaylistNotFoundError, PlaylistAccessError) as error:
                 self._editable[playlist_id] = (None, str(error))
@@ -676,7 +682,7 @@ class _Review:
         if source is None:
             return self._error(index, "source_id", "Source not found")
         self.work["sources"].remove(source)
-        self._stage(UpstreamSourceService.delete_source, change.source_id, self.user.spotify_id, self.target_id)
+        self._stage(UpstreamSourceService.delete_source, change.source_id, self.workspace.id, self.target_id)
         if source["source_playlist_id"]:
             self._prune(source["source_playlist_id"])
         name = _source_name(source)
@@ -702,7 +708,8 @@ class _Review:
         previous = source["raid_count"]
         source["raid_count"] = change.raid_count
         self._stage(
-            UpstreamSourceService.update_raid_count, self.user.id, self.target_id, change.source_id, change.raid_count
+            UpstreamSourceService.update_raid_count, self.workspace.id, self.target_id,
+            change.source_id, change.raid_count
         )
         name = _source_name(source)
         self._entry(
@@ -721,7 +728,7 @@ class _Review:
         metadata = self._source_metadata(playlist_id)
         if metadata is None:
             return self._error(index, "playlist_id", PLAYLIST_NOT_FOUND)
-        source_type = "own" if metadata.get("owner_id") == self.user.spotify_id else "external"
+        source_type = "own" if metadata.get("owner_id") == self.workspace.spotify_connection.spotify_id else "external"
         name = _name(metadata.get("name"), playlist_id)
         self.work["sources"].append({
             "id": None, "source_type": source_type, "source_playlist_id": playlist_id,
@@ -729,7 +736,7 @@ class _Review:
         })
         self._append(playlist_id)
         self._stage(
-            UpstreamSourceService.add_source, self.user.spotify_id, self.target_id, playlist_id,
+            UpstreamSourceService.add_source, self.workspace.id, self.target_id, playlist_id,
             source_type=source_type, source_name=name,
         )
         self._entry(
@@ -749,7 +756,7 @@ class _Review:
             "search_query": query, "raid_count": NEW_SOURCE_RAID_COUNT, "name": name,
         })
         self._stage(
-            UpstreamSourceService.add_search_source, self.user.spotify_id, self.target_id, query, source_name=name
+            UpstreamSourceService.add_search_source, self.workspace.id, self.target_id, query, source_name=name
         )
         self._entry(index, change, f"Add source: “{query}” (search)", search_query=query, name=name)
 
@@ -764,7 +771,7 @@ class _Review:
         previous = None if current is None else _asset(current)
         if kind == "unlink":
             self.work[role] = None
-            self._stage(row["delete"], self.user.id, self.target_id)
+            self._stage(row["delete"], self.workspace.id, self.target_id)
             return self._entry(index, change, f"{noun}: unlink {previous['name']}", previous=previous)
         playlist_id = change.playlist_id
         if playlist_id == self.target_id:
@@ -777,12 +784,12 @@ class _Review:
         if kind == "replace":
             # In place, keeping the row's settings: a delete and insert of one key in a flush fails.
             current["playlist_id"], current["name"] = playlist_id, name
-            self._stage(row["update"], self.user.id, self.target_id, **{id_key: playlist_id, name_key: name})
+            self._stage(row["update"], self.workspace.id, self.target_id, **{id_key: playlist_id, name_key: name})
             summary = f"{noun}: replace {previous['name']} with {name}"
             return self._entry(index, change, summary, playlist_id=playlist_id, name=name, previous=previous)
         self.work[role] = {"id": None, "playlist_id": playlist_id, "name": name, **NEW_SETTINGS[role]}
         self._stage(
-            row["create"], self.user.id, self.target_id,
+            row["create"], self.workspace.id, self.target_id,
             **{id_key: playlist_id, name_key: name, target_key: self.target_name}, **NEW_SETTINGS[role],
         )
         self._entry(index, change, f"{noun}: use {name}", playlist_id=playlist_id, name=name)
@@ -802,7 +809,7 @@ class _Review:
             link["drip_count"] = change.drip_count
             parts.append(f"add {change.drip_count} per run")
         self._stage(
-            RaidLinkService.update_link, self.user.id, self.target_id,
+            RaidLinkService.update_link, self.workspace.id, self.target_id,
             drip_enabled=change.drip_enabled, drip_count=change.drip_count,
         )
         self._entry(
@@ -815,7 +822,9 @@ class _Review:
         if pair is None:
             return self._error(index, "op", "Pair an archive first")
         pair["auto_archive_on_remove"] = change.value
-        self._stage(PlaylistPairService.update_pair, self.user.id, self.target_id, auto_archive_on_remove=change.value)
+        self._stage(
+            PlaylistPairService.update_pair, self.workspace.id, self.target_id, auto_archive_on_remove=change.value
+        )
         verb = "auto-archive" if change.value else "stop auto-archiving"
         self._entry(index, change, f"Archive: {verb} removed tracks", value=change.value)
 
@@ -967,7 +976,7 @@ def _apply(state, review):
     for schedule in state.schedules:
         wanted = lists[schedule.id]
         if wanted != schedule.source_playlist_ids:
-            check_routine_write(schedule.user_id, schedule.target_playlist_id, schedule.schedule_type,
+            check_routine_write(schedule.workspace_id, schedule.target_playlist_id, schedule.schedule_type,
                                 schedule.schedule_value, existing_id=schedule.id)
             # Assign a new list: the JSON column does not see in-place mutation.
             schedule.source_playlist_ids = copy.deepcopy(wanted)
@@ -986,7 +995,7 @@ class _Reviewed:
     acknowledged: dict
 
 
-def _review_request(api, user, target_id, request, *, verify_acknowledgment=False):
+def _review_request(api, workspace, target_id, request, *, verify_acknowledgment=False):
     """Impact's and Save's opening: a refusal reply, or the reviewed request.
 
     It checks the target, reads fresh state, refuses a stale revision with a
@@ -995,18 +1004,18 @@ def _review_request(api, user, target_id, request, *, verify_acknowledgment=Fals
     becomes its refusal. Save therefore validates exactly as the preview does.
     """
     try:
-        target_name = _target_name(api, user, target_id)
-        state = read_state(user.id, target_id)
+        target_name = _target_name(api, workspace, target_id)
+        state = read_state(workspace.id, target_id)
         revision = configuration_revision(state)
         if revision != request.configuration_revision:
             return _conflict(state, target_name, request)
         changes = _normalized(request.changes)
-        acknowledged = _ack_payload(user, target_id, revision, _change_hash(target_id, changes))
+        acknowledged = _ack_payload(workspace, target_id, revision, _change_hash(target_id, changes))
         if verify_acknowledgment:
             reason = signed_digest.verify(ACK_PURPOSE, acknowledged, request.acknowledgment, max_age_s=ACK_MAX_AGE_S)
             if reason is not None:
                 return refusal("acknowledgment_invalid", 409, ACK_MESSAGES[reason], reason=reason)
-        review = _Review(api, user, target_id, target_name, state).run(changes)
+        review = _Review(api, workspace, target_id, target_name, state).run(changes)
     except (PlaylistError, SpotifyError) as error:
         return _target_refusal(error)
     if review.errors:
@@ -1014,8 +1023,8 @@ def _review_request(api, user, target_id, request, *, verify_acknowledgment=Fals
     return _Reviewed(target_name, state, revision, changes, review, acknowledged)
 
 
-def _save_locked(api, user, target_id, request):
-    reviewed = _review_request(api, user, target_id, request, verify_acknowledgment=True)
+def _save_locked(api, workspace, target_id, request):
+    reviewed = _review_request(api, workspace, target_id, request, verify_acknowledgment=True)
     if not isinstance(reviewed, _Reviewed):
         return reviewed
     review = reviewed.review
@@ -1024,9 +1033,9 @@ def _save_locked(api, user, target_id, request):
     summaries = [entry["summary"] for entry in review.entries]
     try:
         _apply(reviewed.state, review)
-        revision_after = configuration_revision(read_state(user.id, target_id))
+        revision_after = configuration_revision(read_state(workspace.id, target_id))
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.PLAYLIST_SETUP_SAVE,
             description=f"Saved playlist settings: {'; '.join(summaries)}",
             playlist_id=target_id,
@@ -1039,7 +1048,7 @@ def _save_locked(api, user, target_id, request):
             },
             commit=False,
         )
-        safe_commit(f"save playlist setup for {target_id} (user {user.id})", PlaylistSetupError)
+        safe_commit(f"save playlist setup for {target_id} (workspace {workspace.id})", PlaylistSetupError)
     except RoutinePolicyError as error:
         return refusal(error.code, error.status, str(error))
     except Exception:
@@ -1052,9 +1061,9 @@ def _save_locked(api, user, target_id, request):
 # --- Spotify creation ----------------------------------------------------------
 
 
-def _existing_asset(user_id, target_id, purpose):
+def _existing_asset(workspace_id, target_id, purpose):
     """The collection or archive already saved for the target, read fresh as read_state reads it, or None."""
-    saved = _config(read_state(user_id, target_id))[purpose]
+    saved = _config(read_state(workspace_id, target_id))[purpose]
     if saved is None:
         return None
     asset = _asset(saved)
@@ -1088,30 +1097,30 @@ class PlaylistSetupService:
     """
 
     @staticmethod
-    def get_context(user, target_id, api):
+    def get_context(workspace, target_id, api):
         """The setup context. Raises PlaylistNotFoundError or PlaylistAccessError for a target the user cannot edit."""
-        context, _ = PlaylistSetupService.get_context_and_state(user, target_id, api)
+        context, _ = PlaylistSetupService.get_context_and_state(workspace, target_id, api)
         return context
 
     @staticmethod
-    def get_context_and_state(user, target_id, api):
+    def get_context_and_state(workspace, target_id, api):
         """Return setup context and its exact source rows from one validated read."""
-        target_name = _target_name(api, user, target_id)
-        state = read_state(user.id, target_id)
+        target_name = _target_name(api, workspace, target_id)
+        state = read_state(workspace.id, target_id)
         return _context(state, target_name), state
 
     @staticmethod
-    def context_reply(api, user, target_id):
+    def context_reply(api, workspace, target_id):
         try:
-            context = PlaylistSetupService.get_context(user, target_id, api)
+            context = PlaylistSetupService.get_context(workspace, target_id, api)
         except (PlaylistError, SpotifyError) as error:
             return _target_refusal(error)
         return {"success": True, "context": context}, 200
 
     @staticmethod
-    def impact(api, user, target_id, request):
+    def impact(api, workspace, target_id, request):
         """Review changes without writing: normalized changes, affected routines, notes and an acknowledgment."""
-        reviewed = _review_request(api, user, target_id, request)
+        reviewed = _review_request(api, workspace, target_id, request)
         if not isinstance(reviewed, _Reviewed):
             return reviewed
         affected, unaffected, notes = _impact(reviewed.review, reviewed.changes)
@@ -1122,12 +1131,12 @@ class PlaylistSetupService:
             "affected_routines": affected,
             "unaffected_routines": unaffected,
             "notes": notes,
-            "expected_state_digest": _state_digest(user.id, target_id, reviewed.review.work),
+            "expected_state_digest": _state_digest(workspace.id, target_id, reviewed.review.work),
             "acknowledgment": signed_digest.issue(ACK_PURPOSE, reviewed.acknowledged),
         }, 200
 
     @staticmethod
-    def save(api, user, target_id, request):
+    def save(api, workspace, target_id, request):
         """Apply acknowledged changes under the target lock in one transaction; never schedules anything."""
         with playlist_lock(target_id, timeout_s=LOCK_WAIT_S) as execution_acquired:
             if not execution_acquired:
@@ -1135,11 +1144,11 @@ class PlaylistSetupService:
             with playlist_configuration_lock(target_id, timeout_s=LOCK_WAIT_S) as configuration_acquired:
                 if not configuration_acquired:
                     return busy_error(BUSY)
-                outcome = _save_locked(api, user, target_id, request)
+                outcome = _save_locked(api, workspace, target_id, request)
         if not isinstance(outcome, _Saved):
             return outcome
         try:
-            context = _context(read_state(user.id, target_id), outcome.target_name)
+            context = _context(read_state(workspace.id, target_id), outcome.target_name)
         except Exception:
             db.session.rollback()
             logger.warning("Playlist setup for %s saved; its fresh context could not be read", target_id, exc_info=True)
@@ -1153,13 +1162,13 @@ class PlaylistSetupService:
         }, 200
 
     @staticmethod
-    def create_playlist(api, user, target_id, request):
+    def create_playlist(api, workspace, target_id, request):
         """Create one private playlist in Spotify; it is never linked, paired or scheduled here."""
         try:
-            target_name = _target_name(api, user, target_id)
+            target_name = _target_name(api, workspace, target_id)
         except (PlaylistError, SpotifyError) as error:
             return _target_refusal(error)
-        existing = _existing_asset(user.id, target_id, request.purpose)
+        existing = _existing_asset(workspace.id, target_id, request.purpose)
         if existing is not None:
             error_code, message = ALREADY[request.purpose]
             return refusal(error_code, 409, message, playlist=existing)
@@ -1185,7 +1194,7 @@ class PlaylistSetupService:
         name = _name(created.get("name"), request.name)
         privacy_confirmed = ensure_private(api, playlist_id)
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.PLAYLIST_SETUP_CREATE,
             description=f"Created {request.purpose} playlist '{name}' in Spotify",
             playlist_id=target_id,
@@ -1200,14 +1209,14 @@ class PlaylistSetupService:
         }, 201
 
     @staticmethod
-    def owned_playlists(api, user, *, refresh=False):
+    def owned_playlists(api, workspace, *, refresh=False):
         """The user's owned and collaborative playlists, hidden ones included; refresh bypasses the cache."""
         try:
             playlists = api.get_user_playlists(skip_cache=refresh)
         except (PlaylistError, SpotifyError) as error:
             return _read_refusal(error)
         entries = [
-            _owned_entry(playlist, user.spotify_id)
+            _owned_entry(playlist, workspace.spotify_connection.spotify_id)
             for playlist in playlists or []
             if isinstance(playlist, dict) and isinstance(playlist.get("id"), str) and playlist["id"]
         ]

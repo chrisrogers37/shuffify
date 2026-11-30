@@ -13,29 +13,29 @@ from shuffify.services.pending_raid_service import PendingRaidSelectionError
 from .drip import PendingRow
 
 
-def capture_pending_uris(storage, user_id, target_id):
+def capture_pending_uris(storage, workspace_id, target_id):
     with storage.no_autoflush:
         return tuple(storage.scalars(select(PendingRaidTrack.track_uri).where(
-            PendingRaidTrack.user_id == user_id, PendingRaidTrack.target_playlist_id == target_id,
+            PendingRaidTrack.workspace_id == workspace_id, PendingRaidTrack.target_playlist_id == target_id,
         ).order_by(PendingRaidTrack.id)))
 
 
-def capture_pending_rows(storage, user_id, target_id):
+def capture_pending_rows(storage, workspace_id, target_id):
     with storage.no_autoflush:
         rows = storage.scalars(select(PendingRaidTrack).where(
-            PendingRaidTrack.user_id == user_id, PendingRaidTrack.target_playlist_id == target_id,
+            PendingRaidTrack.workspace_id == workspace_id, PendingRaidTrack.target_playlist_id == target_id,
             PendingRaidTrack.status == PendingRaidStatus.PENDING,
         ).order_by(PendingRaidTrack.id).execution_options(populate_existing=True))
         return tuple(PendingRow(row.id, row.track_uri, row.status) for row in rows)
 
 
-def stage_pending(storage, user_id, target_id, tracks):
+def stage_pending(storage, workspace_id, target_id, tracks):
     """Deduplicate across all statuses and return identities from this same transaction."""
     values = {track['uri'] for track in tracks if track.get('uri')}
     if not values:
         return []
     existing = set(storage.scalars(select(PendingRaidTrack.track_uri).where(
-        PendingRaidTrack.user_id == user_id, PendingRaidTrack.target_playlist_id == target_id,
+        PendingRaidTrack.workspace_id == workspace_id, PendingRaidTrack.target_playlist_id == target_id,
         PendingRaidTrack.track_uri.in_(values),
     )))
     created = []
@@ -45,7 +45,7 @@ def stage_pending(storage, user_id, target_id, tracks):
             continue
         artists = track.get('artists', [])
         row = PendingRaidTrack(
-            user_id=user_id, target_playlist_id=target_id, track_uri=value,
+            workspace_id=workspace_id, target_playlist_id=target_id, track_uri=value,
             track_name=track.get('name', 'Unknown'),
             track_artists=', '.join(artists) if isinstance(artists, list) else artists,
             track_album=track.get('album_name', ''), track_image_url=track.get('album_image_url', ''),
@@ -60,7 +60,7 @@ def stage_pending(storage, user_id, target_id, tracks):
     return [row.id for row in created]
 
 
-def promote_pending(storage, user_id, target_id, captured):
+def promote_pending(storage, workspace_id, target_id, captured):
     """Promote only the frozen identities, never new rows with matching URIs."""
     captured = [asdict(row) if is_dataclass(row) else dict(row) for row in captured]
     if not captured:
@@ -69,7 +69,7 @@ def promote_pending(storage, user_id, target_id, captured):
     if len(expected) != len(captured) or any(row.get('status') != PendingRaidStatus.PENDING for row in captured):
         raise PendingRaidSelectionError('Invalid captured pending selection')
     rows = list(storage.scalars(select(PendingRaidTrack).where(
-        PendingRaidTrack.id.in_(expected), PendingRaidTrack.user_id == user_id,
+        PendingRaidTrack.id.in_(expected), PendingRaidTrack.workspace_id == workspace_id,
         PendingRaidTrack.target_playlist_id == target_id,
     ).execution_options(populate_existing=True)))
     if ({row.id for row in rows} != set(expected)
@@ -86,10 +86,10 @@ def promote_pending(storage, user_id, target_id, captured):
     return sorted(changed)
 
 
-def record_source_tracking(storage, user_id, target_id, facts):
+def record_source_tracking(storage, workspace_id, target_id, facts):
     for fact in facts:
         row = storage.scalar(select(UpstreamSource).where(
-            UpstreamSource.id == fact['source_id'], UpstreamSource.user_id == user_id,
+            UpstreamSource.id == fact['source_id'], UpstreamSource.workspace_id == workspace_id,
             UpstreamSource.target_playlist_id == target_id,
         ).execution_options(populate_existing=True))
         if row is None or row.source_playlist_id != fact['source_playlist_id']:
@@ -146,16 +146,16 @@ def _optional(storage, callback, error_code):
         return {'status': 'failed', 'error_code': error_code}
 
 
-def apply_raid_local(storage, user_id, target_id, actions):
+def apply_raid_local(storage, workspace_id, target_id, actions):
     """Return exact receipts; repository.local_step owns the single atomic commit."""
     from shuffify.services.activity_log_service import ActivityLogService
 
     stage = actions['pending_stage']
     if stage['target_playlist_id'] != target_id:
         raise PendingRaidSelectionError('The staging action targets another playlist')
-    ids = stage_pending(storage, user_id, target_id, stage['tracks'])
+    ids = stage_pending(storage, workspace_id, target_id, stage['tracks'])
     tracking = actions.get('source_tracking', [])
-    record_source_tracking(storage, user_id, target_id, tracking)
+    record_source_tracking(storage, workspace_id, target_id, tracking)
     receipt = {'staged_ids': ids,
                'pending_stage': {'status': 'complete' if ids else 'not_required', 'ids': ids,
                                   'affected_count': len(ids)},
@@ -171,7 +171,8 @@ def apply_raid_local(storage, user_id, target_id, actions):
         receipt['scraper_cache'].append(_optional(storage, cache, 'source_cache_failed'))
     for action in actions.get('activities', []):
         def activity(action=action):
-            row = ActivityLogService.log(user_id, action['activity_type'], action['description'], playlist_id=target_id,
+            row = ActivityLogService.log(workspace_id, action['activity_type'], action['description'],
+                                         playlist_id=target_id,
                                          metadata=action.get('metadata'), session=storage, commit=False)
             return {'status': 'complete', 'id': row.id}
 
@@ -179,16 +180,16 @@ def apply_raid_local(storage, user_id, target_id, actions):
     return receipt
 
 
-def apply_drip_local(storage, user_id, target_id, actions):
+def apply_drip_local(storage, workspace_id, target_id, actions):
     from shuffify.services.track_lock_service import TrackLockService
 
     promotion, locks = actions['pending_promotion'], actions.get('lock_reconcile')
     if promotion['target_playlist_id'] != target_id or locks and locks['playlist_id'] != target_id:
         raise PendingRaidSelectionError('The Drip action targets another playlist')
     updated = TrackLockService.update_positions_after_reorder(
-        user_id, target_id, locks['track_uris'], session=storage, commit=False,
+        workspace_id, target_id, locks['track_uris'], session=storage, commit=False,
     ) if locks else None
-    ids = promote_pending(storage, user_id, target_id, promotion['rows'])
+    ids = promote_pending(storage, workspace_id, target_id, promotion['rows'])
     return {'promoted_ids': ids,
             'pending_promotion': {'status': 'complete' if ids else 'not_required', 'ids': ids,
                                   'affected_count': len(ids)},

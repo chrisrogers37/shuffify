@@ -10,7 +10,7 @@ from tests.services.operations.test_crash_recovery import World, uri
 
 
 def row(document, *, owner=1, state="needs_attention", targets=("target",)):
-    return SimpleNamespace(id=7, user_id=owner, state=state, targets=list(targets), journal=deepcopy(document))
+    return SimpleNamespace(id=7, workspace_id=owner, state=state, targets=list(targets), journal=deepcopy(document))
 
 
 def changed(*, metadata=False):

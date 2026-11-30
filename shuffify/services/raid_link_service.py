@@ -39,7 +39,7 @@ class RaidLinkService:
     @staticmethod
     @locked_commit_target("target_playlist_id")
     def create_link(
-        user_id,
+        workspace_id,
         target_playlist_id,
         raid_playlist_id,
         target_playlist_name=None,
@@ -54,7 +54,7 @@ class RaidLinkService:
         Raises RaidLinkExistsError if link already exists.
         """
         existing = RaidPlaylistLink.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
         ).first()
         if existing:
@@ -63,7 +63,7 @@ class RaidLinkService:
             )
 
         link = RaidPlaylistLink(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
             raid_playlist_id=raid_playlist_id,
             target_playlist_name=target_playlist_name,
@@ -76,28 +76,28 @@ class RaidLinkService:
             commit,
             f"create raid link "
             f"{target_playlist_id} <- "
-            f"{raid_playlist_id} for user {user_id}",
+            f"{raid_playlist_id} for workspace {workspace_id}",
             RaidLinkError,
         )
         return link
 
     @staticmethod
-    def get_link_for_playlist(user_id, target_playlist_id):
+    def get_link_for_playlist(workspace_id, target_playlist_id):
         """Get the raid link for a target playlist, or None."""
         return RaidPlaylistLink.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
         ).first()
 
     @staticmethod
     @locked_commit_target("target_playlist_id")
-    def update_link(user_id, target_playlist_id, *, commit=True, **kwargs):
+    def update_link(workspace_id, target_playlist_id, *, commit=True, **kwargs):
         """Update a raid link's settings.
 
         Raises RaidLinkNotFoundError if not found.
         """
         link = RaidPlaylistLink.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
         ).first()
         if not link:
@@ -112,20 +112,20 @@ class RaidLinkService:
         commit_or_stage(
             commit,
             f"update raid link for "
-            f"{target_playlist_id} (user {user_id})",
+            f"{target_playlist_id} (workspace {workspace_id})",
             RaidLinkError,
         )
         return link
 
     @staticmethod
     @locked_commit_target("target_playlist_id")
-    def delete_link(user_id, target_playlist_id, *, commit=True):
+    def delete_link(workspace_id, target_playlist_id, *, commit=True):
         """Delete a raid playlist link.
 
         Raises RaidLinkNotFoundError if not found.
         """
         link = RaidPlaylistLink.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
         ).first()
         if not link:
@@ -136,6 +136,6 @@ class RaidLinkService:
         commit_or_stage(
             commit,
             f"delete raid link for "
-            f"{target_playlist_id} (user {user_id})",
+            f"{target_playlist_id} (workspace {workspace_id})",
             RaidLinkError,
         )

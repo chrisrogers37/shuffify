@@ -8,30 +8,31 @@ and repr.
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from shuffify.models.db import PlaylistPreference, User, db
+from shuffify.models.db import PlaylistPreference, db
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
-def test_user(app_ctx):
+def workspace(app_ctx):
     """Create a test user."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="pref_test_user",
         display_name="Pref Test User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 class TestPlaylistPreferenceModel:
     """Tests for PlaylistPreference model."""
 
     def test_create_with_defaults(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create with correct defaults."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="abc123",
         )
         db.session.add(pref)
@@ -45,18 +46,18 @@ class TestPlaylistPreferenceModel:
         assert pref.updated_at is not None
 
     def test_unique_constraint(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Duplicate user+playlist should raise."""
         pref1 = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="abc123",
         )
         db.session.add(pref1)
         db.session.commit()
 
         pref2 = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="abc123",
         )
         db.session.add(pref2)
@@ -64,10 +65,10 @@ class TestPlaylistPreferenceModel:
             db.session.commit()
         db.session.rollback()
 
-    def test_to_dict(self, app_ctx, test_user):
+    def test_to_dict(self, app_ctx, workspace):
         """to_dict should include all fields."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="xyz789",
             sort_order=3,
             is_hidden=True,
@@ -77,7 +78,7 @@ class TestPlaylistPreferenceModel:
         db.session.commit()
 
         d = pref.to_dict()
-        assert d["user_id"] == test_user.id
+        assert "workspace_id" not in d
         assert d["spotify_playlist_id"] == "xyz789"
         assert d["sort_order"] == 3
         assert d["is_hidden"] is True
@@ -85,10 +86,10 @@ class TestPlaylistPreferenceModel:
         assert d["created_at"] is not None
         assert d["updated_at"] is not None
 
-    def test_repr(self, app_ctx, test_user):
+    def test_repr(self, app_ctx, workspace):
         """repr should include key fields."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="abc123",
             sort_order=2,
             is_hidden=True,
@@ -104,16 +105,16 @@ class TestPlaylistPreferenceModel:
         assert "unpinned" in r
 
     def test_user_relationship(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Backref should be accessible from User."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="abc123",
         )
         db.session.add(pref)
         db.session.commit()
 
-        prefs = test_user.playlist_preferences.all()
+        prefs = workspace.playlist_preferences.all()
         assert len(prefs) == 1
         assert prefs[0].spotify_playlist_id == "abc123"

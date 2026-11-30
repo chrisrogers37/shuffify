@@ -42,7 +42,7 @@ class TrackLockService:
 
     @staticmethod
     def toggle_lock(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         track_uri: str,
         position: int,
@@ -54,14 +54,14 @@ class TrackLockService:
             Dict with new lock state, or None if unlocked.
         """
         existing = TrackLock.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
             track_uri=track_uri,
         ).first()
 
         if existing is None:
             return TrackLockService._create_lock(
-                user_id, playlist_id, track_uri,
+                workspace_id, playlist_id, track_uri,
                 position, LockTier.STANDARD,
             )
 
@@ -69,7 +69,7 @@ class TrackLockService:
             db.session.delete(existing)
             db.session.flush()
             return TrackLockService._create_lock(
-                user_id, playlist_id, track_uri,
+                workspace_id, playlist_id, track_uri,
                 position, LockTier.STANDARD,
             )
 
@@ -94,7 +94,7 @@ class TrackLockService:
 
     @staticmethod
     def _create_lock(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         track_uri: str,
         position: int,
@@ -109,7 +109,7 @@ class TrackLockService:
             )
 
         lock = TrackLock(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
             track_uri=track_uri,
             position=position,
@@ -127,7 +127,7 @@ class TrackLockService:
 
     @staticmethod
     def unlock(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         track_uri: str,
     ) -> bool:
@@ -138,7 +138,7 @@ class TrackLockService:
             True if a lock was removed, False if none existed.
         """
         count = TrackLock.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
             track_uri=track_uri,
         ).delete()
@@ -150,7 +150,7 @@ class TrackLockService:
 
     @staticmethod
     def bulk_unlock(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         track_uris: Optional[List[str]] = None,
     ) -> int:
@@ -165,7 +165,7 @@ class TrackLockService:
             Number of locks removed.
         """
         query = TrackLock.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
         )
         if track_uris is not None:
@@ -183,19 +183,19 @@ class TrackLockService:
 
     @staticmethod
     def get_locks_for_playlist(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
     ) -> List[TrackLock]:
         """Return all active (non-expired) locks for a playlist."""
         return TrackLock.query.filter(
-            TrackLock.user_id == user_id,
+            TrackLock.workspace_id == workspace_id,
             TrackLock.spotify_playlist_id == playlist_id,
             TrackLockService._active_filter(),
         ).all()
 
     @staticmethod
     def get_locked_positions(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
     ) -> Dict[int, str]:
         """
@@ -205,13 +205,13 @@ class TrackLockService:
         are immovable.
         """
         locks = TrackLockService.get_locks_for_playlist(
-            user_id, playlist_id,
+            workspace_id, playlist_id,
         )
         return {lock.position: lock.track_uri for lock in locks}
 
     @staticmethod
     def get_locked_uris(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
     ) -> Set[str]:
         """
@@ -221,13 +221,13 @@ class TrackLockService:
         the eligible swap-out pool.
         """
         locks = TrackLockService.get_locks_for_playlist(
-            user_id, playlist_id,
+            workspace_id, playlist_id,
         )
         return {lock.track_uri for lock in locks}
 
     @staticmethod
     def update_positions_after_reorder(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         new_uri_order: List[str],
         *,
@@ -251,7 +251,7 @@ class TrackLockService:
             raise ValueError("An explicit track-lock session requires commit=False.")
         storage = session if session is not None else db.session
         locks = storage.query(TrackLock).filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
         ).all()
 
@@ -294,14 +294,14 @@ class TrackLockService:
 
     @staticmethod
     def safe_reconcile_positions(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         new_uris: List[str],
     ) -> None:
         """update_positions_after_reorder with graceful fallback."""
         try:
             TrackLockService.update_positions_after_reorder(
-                user_id, playlist_id, new_uris
+                workspace_id, playlist_id, new_uris
             )
         except Exception as e:
             db.session.rollback()

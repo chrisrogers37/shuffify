@@ -55,13 +55,13 @@ def _snapshot_failure(error, message):
     "/playlist/<playlist_id>/snapshots", methods=["GET"]
 )
 @require_auth_and_db
-def list_snapshots(playlist_id, api=None, user=None):
+def list_snapshots(playlist_id, api=None, workspace=None):
     """List all snapshots for a playlist."""
     limit = request.args.get("limit", 20, type=int)
     limit = max(1, min(limit, 100))
 
     snapshots = PlaylistSnapshotService.get_snapshots(
-        user.id, playlist_id, limit=limit
+        workspace.id, playlist_id, limit=limit
     )
     return jsonify({
         "success": True,
@@ -73,11 +73,11 @@ def list_snapshots(playlist_id, api=None, user=None):
     "/playlist/<playlist_id>/snapshots", methods=["POST"]
 )
 @require_auth_and_db(parse_body=lambda: validate_json(ManualSnapshotRequest))
-def create_manual_snapshot(playlist_id, api=None, user=None, body=None):
+def create_manual_snapshot(playlist_id, api=None, workspace=None, body=None):
     """Create a manual snapshot of a playlist."""
     try:
         snapshot = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id=playlist_id,
             playlist_name=body.playlist_name,
             track_uris=body.track_uris,
@@ -87,7 +87,7 @@ def create_manual_snapshot(playlist_id, api=None, user=None, body=None):
             ),
         )
         logger.info(
-            f"User {user.id} created manual "
+            f"Workspace {workspace.id} created manual "
             f"snapshot for playlist {playlist_id}"
         )
         return json_success(
@@ -104,11 +104,11 @@ def create_manual_snapshot(playlist_id, api=None, user=None, body=None):
     "/snapshots/<int:snapshot_id>", methods=["GET"]
 )
 @require_auth_and_db
-def view_snapshot(snapshot_id, api=None, user=None):
+def view_snapshot(snapshot_id, api=None, workspace=None):
     """View a snapshot's details."""
     try:
         snapshot = PlaylistSnapshotService.get_snapshot(
-            snapshot_id, user.id
+            snapshot_id, workspace.id
         )
         return jsonify({
             "success": True,
@@ -132,7 +132,7 @@ def _snapshot_restore_preflight(message, status_code):
 
 @api_bp.route("/snapshots/<int:snapshot_id>/restore", methods=["POST"])
 @require_session_and_db(on_preflight_error=_snapshot_restore_preflight)
-def restore_snapshot(snapshot_id, user=None):
+def restore_snapshot(snapshot_id, workspace=None):
     """Freeze an owned snapshot's order and queue its verified restoration."""
     # An optional reviewed bundle; other body keys stay ignored, and a
     # malformed bundle is refused before any database or Spotify read.
@@ -143,7 +143,7 @@ def restore_snapshot(snapshot_id, user=None):
 
     def build(storage):
         try:
-            snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, user.id, session=storage)
+            snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, workspace.id, session=storage)
         except PlaylistSnapshotNotFoundError as error:
             raise AdmissionRejected(_snapshot_restore_response(direct_rejected_result(
                 "snapshot_restore", error_code="snapshot_not_found", http_status=404, message="Snapshot not found.",
@@ -161,26 +161,28 @@ def restore_snapshot(snapshot_id, user=None):
             )))
         try:
             command = SnapshotRestoreCommand(
-                playlist_id=snapshot.playlist_id, snapshot=snapshot.to_dict(), reviewed=reviewed,
+                playlist_id=snapshot.playlist_id,
+                snapshot={**snapshot.to_dict(), "workspace_id": snapshot.workspace_id},
+                reviewed=reviewed,
             )
         except ValidationError as error:
             raise AdmissionRejected(_snapshot_restore_response(direct_rejected_result(
                 "snapshot_restore", error_code="invalid_track_order", http_status=400,
                 message="The saved track order cannot be safely restored.",
             ))) from error
-        binding, _mapping = capture_direct_history(user, snapshot.playlist_id, "snapshot_restore", storage=storage)
+        binding, _mapping = capture_direct_history(workspace, snapshot.playlist_id, "snapshot_restore", storage=storage)
         return command, binding
 
-    return enqueue_command(user, "snapshot_restore", {"snapshot_id": snapshot_id, "reviewed": reviewed}, build)
+    return enqueue_command(workspace, "snapshot_restore", {"snapshot_id": snapshot_id, "reviewed": reviewed}, build)
 
 
 @api_bp.route("/snapshots/<int:snapshot_id>/restore-context", methods=["GET"])
 @no_store
 @require_auth_and_db(on_preflight_error=context_preflight("snapshot_restore"))
-def snapshot_restore_context(snapshot_id, api=None, user=None):
+def snapshot_restore_context(snapshot_id, api=None, workspace=None):
     """Read-only review of restoring one owned snapshot now; changes nothing."""
     try:
-        reply = LiveActionContextService(api).snapshot_restore(snapshot_id, user)
+        reply = LiveActionContextService(api).snapshot_restore(snapshot_id, workspace)
     except Exception:
         logger.exception("Snapshot restore review unavailable for %s", snapshot_id)
         reply = context_unavailable("snapshot_restore")
@@ -192,12 +194,12 @@ def snapshot_restore_context(snapshot_id, api=None, user=None):
 )
 @require_auth_and_db
 def delete_snapshot(
-    snapshot_id, api=None, user=None
+    snapshot_id, api=None, workspace=None
 ):
     """Delete a snapshot."""
     try:
         PlaylistSnapshotService.delete_snapshot(
-            snapshot_id, user.id
+            snapshot_id, workspace.id
         )
         return json_success("Snapshot deleted.")
     except PlaylistSnapshotNotFoundError:

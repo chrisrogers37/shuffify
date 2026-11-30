@@ -208,8 +208,7 @@ class TestCallbackRoute:
         mock_upsert_result = MagicMock()
         mock_upsert_result.is_new = False
         mock_upsert_result.previous_login_at = None
-        mock_user_svc.upsert_from_spotify.return_value = mock_upsert_result
-        mock_user_svc.get_by_spotify_id.return_value = None
+        mock_user_svc.sign_in_from_spotify.return_value = mock_upsert_result
 
         with db_app.test_client() as client:
             with client.session_transaction() as sess:
@@ -240,7 +239,7 @@ class TestCallbackRoute:
             {"id": "user123", "display_name": "Test User", "images": []},
         )
         upserted = MagicMock(is_new=False, previous_login_at=None)
-        mock_user_svc.upsert_from_spotify.return_value = upserted
+        mock_user_svc.sign_in_from_spotify.return_value = upserted
 
         with db_app.test_client() as client:
             with client.session_transaction() as sess:
@@ -250,7 +249,9 @@ class TestCallbackRoute:
                 stored = sess["spotify_token"]
 
         assert stored == {"access_token": "new_token", "token_type": "Bearer", "expires_at": expires_at}
-        mock_user_svc.store_refresh_token.assert_called_once_with(upserted.user, "new_refresh")
+        mock_user_svc.sign_in_from_spotify.assert_called_once_with(
+            {"id": "user123", "display_name": "Test User", "images": []}, "new_refresh",
+        )
 
     @patch("shuffify.routes.core.LoginHistoryService")
     @patch("shuffify.routes.core.UserService")
@@ -281,8 +282,7 @@ class TestCallbackRoute:
         mock_upsert_result = MagicMock()
         mock_upsert_result.is_new = False
         mock_upsert_result.previous_login_at = None
-        mock_user_svc.upsert_from_spotify.return_value = mock_upsert_result
-        mock_user_svc.get_by_spotify_id.return_value = None
+        mock_user_svc.sign_in_from_spotify.return_value = mock_upsert_result
 
         with db_app.test_client() as client:
             with client.session_transaction() as sess:
@@ -316,8 +316,7 @@ class TestCallbackRoute:
         mock_upsert_result = MagicMock()
         mock_upsert_result.is_new = False
         mock_upsert_result.previous_login_at = None
-        mock_user_svc.upsert_from_spotify.return_value = mock_upsert_result
-        mock_user_svc.get_by_spotify_id.return_value = None
+        mock_user_svc.sign_in_from_spotify.return_value = mock_upsert_result
 
         with db_app.test_client() as client:
             # Plant a pre-auth marker and capture session ID
@@ -498,7 +497,7 @@ class TestPreviousLogin:
 
     @patch("shuffify.routes.core.AuthService", autospec=True)
     def test_callback_keeps_the_login_before_this_one(self, mock_auth_svc, db_app):
-        from shuffify.services.user_service import UserService
+        from tests.workspaces import workspace_of
 
         mock_auth_svc.exchange_code_for_token.return_value = {
             "access_token": "new_token",
@@ -521,7 +520,7 @@ class TestPreviousLogin:
         with db_app.test_client() as client:
             assert log_in(client) is None
             with db_app.app_context():
-                first_login = UserService.get_by_spotify_id("first_timer").last_login_at
+                first_login = workspace_of("first_timer").user.last_login_at
             assert log_in(client) == first_login.isoformat()
 
 
@@ -533,11 +532,11 @@ class TestPreviousLogin:
 def test_library_counts_from_the_login_before_this_one(auth_client, stored):
     from datetime import datetime
 
-    from shuffify.models.db import User
     from shuffify.services.dashboard_service import DashboardService
+    from tests.workspaces import workspace_of
 
-    user = User.query.filter_by(spotify_id="user123").one()
-    dashboard = DashboardService.get_dashboard_data(user.id)
+    workspace = workspace_of("user123")
+    dashboard = DashboardService.get_dashboard_data(workspace.id)
     with auth_client.session_transaction() as session:
         session["previous_login_at"] = stored
     with patch("shuffify.routes.require_auth", autospec=True, return_value=object()), patch(

@@ -32,14 +32,14 @@ def keyed_digest(session_id):
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify(
+        result = UserService.sign_in_from_spotify(
             {
                 "id": "user123",
                 "display_name": "Test User",
                 "images": [],
             }
         )
-        yield result.user
+        yield result.workspace.user
 
 
 @pytest.fixture

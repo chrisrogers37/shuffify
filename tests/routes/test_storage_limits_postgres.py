@@ -11,12 +11,13 @@ from sqlalchemy import event, text
 
 from config import TestConfig
 from shuffify import create_app
-from shuffify.models.db import PlaylistSnapshot, User, WorkshopSession, db
+from shuffify.models.db import PlaylistSnapshot, WorkshopSession, db
 from tests.mutable_spotify import MutableSpotify, uri
 from tests.queued_operations import run_operation
 from tests.routes.test_routine_policy import sign_in
 from tests.routes.test_storage_limits import PLAYLISTS, SESSIONS, SNAPSHOTS, save, seed
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
@@ -36,8 +37,8 @@ def test_two_different_playlists_compete_for_last_slot(
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: spotify)
     app = create_app("testing")
     with app.app_context():
-        user = User(spotify_id="alice")
-        db.session.add(user)
+        workspace = new_workspace(spotify_id="alice")
+        db.session.add(workspace)
         db.session.commit()
         first_store = WorkshopSession if inventory == "sessions" else PlaylistSnapshot
         other_store = PlaylistSnapshot if inventory == "snapshots" else WorkshopSession
@@ -46,7 +47,7 @@ def test_two_different_playlists_compete_for_last_slot(
         else:
             limit = SESSIONS if inventory == "sessions" else SNAPSHOTS
             playlists = [f"p{i // 10}" for i in range(limit - 1)]
-        seed(user.id, first_store, playlists)
+        seed(workspace.id, first_store, playlists)
         worker_client, web_client = (sign_in(app, "alice", sample_token) for _ in range(2))
 
         def first_save():

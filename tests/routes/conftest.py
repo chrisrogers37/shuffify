@@ -7,8 +7,9 @@ from unittest.mock import patch
 import pytest
 from itsdangerous import URLSafeTimedSerializer
 
-from shuffify.models.db import RaidPlaylistLink, User, db
+from shuffify.models.db import RaidPlaylistLink, db
 from shuffify.services.upstream_source_service import UpstreamSourceService
+from tests.workspaces import workspace_of
 
 CSRF_SESSION_TOKEN = "test-session-csrf"
 
@@ -33,7 +34,7 @@ def signed_in_limiter_client(limiter_app, sample_token):
     def sign_in(user_id):
         profile = {"id": user_id, "display_name": "Workshop user"}
         with limiter_app.app_context():
-            UserService.upsert_from_spotify(profile)
+            UserService.sign_in_from_spotify(profile)
         client = limiter_app.test_client()
         with client.session_transaction() as session:
             session.update(user_data=profile, spotify_token=sample_token)
@@ -77,15 +78,15 @@ def csrf_headers(db_app):
 @pytest.fixture
 def raid_target(auth_client):
     """user123's 'target', linked to its 'collection' (Drip paused, one track per run), watching 'persisted'."""
-    user = User.query.filter_by(spotify_id="user123").one()
+    workspace = workspace_of("user123")
     link = RaidPlaylistLink(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Saved target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Saved target",
         raid_playlist_id="collection", raid_playlist_name="Saved collection",
         drip_count=1, drip_enabled=False,
     )
     db.session.add(link)
     db.session.commit()
     source = UpstreamSourceService.add_source(
-        "user123", "target", "persisted", source_type="own", source_name="Persisted source",
+        workspace.id, "target", "persisted", source_type="own", source_name="Persisted source",
     )
-    return SimpleNamespace(client=auth_client, user=user, link=link, source=source)
+    return SimpleNamespace(client=auth_client, workspace=workspace, link=link, source=source)

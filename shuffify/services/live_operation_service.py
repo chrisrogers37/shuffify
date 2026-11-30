@@ -170,8 +170,8 @@ def not_started_facts(steps, target_id, *, bookkeeping=(), resources=(), name=No
 class LiveOperation:
     """Small in-memory journal of observed resources for one locked invocation."""
 
-    def __init__(self, kind, api, user):
-        self.kind, self.user = str(kind), user
+    def __init__(self, kind, api, workspace):
+        self.kind, self.workspace = str(kind), workspace
         self.reader = WorkshopCommitService(api)
         self.resources = []
         self.bookkeeping = []
@@ -185,7 +185,7 @@ class LiveOperation:
         self.locked_target = None
 
     def read(self, playlist_id):
-        observed = self.reader.read_complete(playlist_id, self.user.spotify_id)
+        observed = self.reader.read_complete(playlist_id, self.workspace.spotify_connection.spotify_id)
         self.observed[playlist_id] = observed
         return observed
 

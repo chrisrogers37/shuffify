@@ -142,9 +142,9 @@ class TestAuthFlowIntegration:
             mock_http.get.return_value = sample_user
 
             api = SpotifyAPI(token_info, auth_manager)
-            user = api.get_current_user()
+            workspace = api.get_current_user()
 
-            assert user['id'] == 'user123'
+            assert workspace['id'] == 'user123'
 
 
 # =============================================================================
@@ -422,5 +422,5 @@ class TestSpotifyModuleIntegration:
 
             api = SpotifyAPI(token_info, auth_manager)
 
-            user = api.get_current_user()
-            assert user['display_name'] == 'Test User'
+            workspace = api.get_current_user()
+            assert workspace['display_name'] == 'Test User'

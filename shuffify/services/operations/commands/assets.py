@@ -121,19 +121,20 @@ class AssetHandler:
 
             def binding():
                 with Session(runtime.repository.engine) as storage:
-                    recapture_asset(storage, runtime.user.id, command)
+                    recapture_asset(storage, runtime.workspace.id, command)
                 return {"command": command.model_dump(mode="json")}
 
             command = AssetCommand.model_validate(runtime.prepare(BINDING_KEY, binding)["command"])
 
             def apply():
                 with Session(runtime.repository.engine) as storage:
-                    recapture_asset(storage, runtime.user.id, command)
+                    recapture_asset(storage, runtime.workspace.id, command)
                 if command.create_new:
                     return execute_creation(
                         runtime,
                         CreationConfig(
-                            runtime.user.id, command.playlist_id, command.name, command.description, command.purpose
+                            runtime.workspace.id, command.playlist_id, command.name, command.description,
+                            command.purpose
                         ),
                         prepare_key=PLAN_KEY,
                     )
@@ -172,7 +173,7 @@ class AssetHandler:
 
             def commit(storage, applied):
                 try:
-                    return commit_asset(storage, runtime.user.id, runtime.operation.id, command, applied)
+                    return commit_asset(storage, runtime.workspace.id, runtime.operation.id, command, applied)
                 except Exception as error:
                     _control(error)
                     raise AssetCommitError("The verified asset association could not be committed") from error

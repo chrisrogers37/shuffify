@@ -26,7 +26,8 @@ def _record_skip(storage, schedule, due, result, now):
     ).limit(1))
     if already_recorded is None:
         storage.add(JobExecution(
-            user_id=schedule.user_id, schedule_id=schedule.id, started_at=due, completed_at=now, status="skipped",
+            workspace_id=schedule.workspace_id, schedule_id=schedule.id,
+            started_at=due, completed_at=now, status="skipped",
             error_message=SCHEDULE_SKIP_REASONS[result.code], result_json={
                 "schedule_skip_code": result.code, "blocking_operation_id": result.blocking_operation_id,
                 "metadata": {"triggered_by": "scheduler"},

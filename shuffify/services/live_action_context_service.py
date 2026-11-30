@@ -161,22 +161,24 @@ class LiveActionContextService:
     def __init__(self, api):
         self.api = api
 
-    def resolve(self, playlist_id, user, session, body):
+    def resolve(self, playlist_id, workspace, session, body):
         """(payload, status) for one review request."""
         try:
             kind, data = parse_context_request(body)
         except ContextRequestError as error:
             return error.reply()
-        return self.resolve_parsed(playlist_id, user, session, kind, data)
+        return self.resolve_parsed(playlist_id, workspace, session, kind, data)
 
-    def resolve_parsed(self, playlist_id, user, session, kind, data):
+    def resolve_parsed(self, playlist_id, workspace, session, kind, data):
         """Resolve an already validated review request."""
         if kind in DIRECT_STEPS:
-            return LiveExecutorContextService(self.api).direct(kind, playlist_id, user, data)
+            return LiveExecutorContextService(self.api).direct(kind, playlist_id, workspace, data)
         if kind == "privacy":
-            return self._privacy(playlist_id, user, data)
+            return self._privacy(playlist_id, workspace, data)
         try:
-            observed = WorkshopCommitService(self.api).read_complete(playlist_id, user.spotify_id)
+            observed = WorkshopCommitService(self.api).read_complete(
+                playlist_id, workspace.spotify_connection.spotify_id
+            )
             if kind == "shuffle":
                 context = self._shuffle(playlist_id, observed, *data)
             else:
@@ -223,11 +225,11 @@ class LiveActionContextService:
             },
         )
 
-    def snapshot_restore(self, snapshot_id, user):
+    def snapshot_restore(self, snapshot_id, workspace):
         """(payload, status) reviewing a restore of one owned snapshot against a fresh complete read."""
         kind = "snapshot_restore"
         try:
-            snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, user.id)
+            snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, workspace.id)
         except PlaylistSnapshotNotFoundError:
             return context_rejected("snapshot_not_found", 404, "Snapshot not found.", kind=kind)
         except Exception:
@@ -242,7 +244,9 @@ class LiveActionContextService:
         try:
             LivePlaylistService.validate_order(desired)
             # The review compares against fresh Spotify contents, never a local working draft.
-            observed = WorkshopCommitService(self.api).read_complete(playlist_id, user.spotify_id)
+            observed = WorkshopCommitService(self.api).read_complete(
+                playlist_id, workspace.spotify_connection.spotify_id
+            )
         except Exception as error:
             return failure_rejected(kind, read_failure(error))
         current, name = list(observed.track_uris), playlist_name(observed.name)
@@ -258,10 +262,10 @@ class LiveActionContextService:
         )
         return {"success": True, "context": context}, 200
 
-    def _privacy(self, playlist_id, user, public):
+    def _privacy(self, playlist_id, workspace, public):
         try:
             metadata = PlaylistService(self.api).validate_user_can_edit(
-                playlist_id, user.spotify_id, skip_cache=True
+                playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
             )
         except Exception as error:
             return direct_response_payload(LiveMetadataService.read_failure(error), "privacy")

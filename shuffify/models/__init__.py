@@ -24,8 +24,8 @@ from shuffify.models.db import (
     ScrapedPlaylistCache,
     UpstreamSource,
     User,
-    UserSettings,
     WorkshopSession,
+    WorkspaceSettings,
     db,
 )
 from shuffify.models.playlist import Playlist
@@ -33,7 +33,7 @@ from shuffify.models.playlist import Playlist
 __all__ = [
     "db",
     "User",
-    "UserSettings",
+    "WorkspaceSettings",
     "WorkshopSession",
     "UpstreamSource",
     "Schedule",

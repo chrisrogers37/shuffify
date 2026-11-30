@@ -54,7 +54,7 @@ class TestLoadExternalPlaylistByUrl:
     """Tests for POST /workshop/load-external-playlist with URL."""
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch("shuffify.routes.workshop.parse_spotify_playlist_url")
@@ -63,17 +63,17 @@ class TestLoadExternalPlaylistByUrl:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Loading by full Spotify URL should return tracks."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "ext_playlist_abc"
 
@@ -100,23 +100,23 @@ class TestLoadExternalPlaylistByUrl:
         assert len(data["tracks"]) == 5
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.parse_spotify_playlist_url")
     def test_load_by_invalid_url_returns_400(
         self,
         mock_parse_url,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Invalid URL that cannot be parsed should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = None
 
@@ -132,7 +132,7 @@ class TestLoadExternalPlaylistByUrl:
         assert "Could not parse" in data["message"]
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch("shuffify.routes.workshop.parse_spotify_playlist_url")
@@ -141,7 +141,7 @@ class TestLoadExternalPlaylistByUrl:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -150,9 +150,9 @@ class TestLoadExternalPlaylistByUrl:
 
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "private_playlist_id"
 
@@ -178,21 +178,21 @@ class TestLoadExternalPlaylistByUrl:
         assert response.status_code == 401
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_load_external_requires_json(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Non-JSON request should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/load-external-playlist"),
@@ -202,21 +202,21 @@ class TestLoadExternalPlaylistByUrl:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_load_external_requires_url_or_query(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Request without url or query should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/load-external-playlist"),
@@ -235,12 +235,12 @@ class TestLoadExternalPlaylistBySearch:
     """Tests for POST /workshop/load-external-playlist with query."""
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_returns_playlist_list(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -257,9 +257,9 @@ class TestLoadExternalPlaylistBySearch:
         ]
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/load-external-playlist"),
@@ -357,7 +357,7 @@ class TestRestrictedPlaylistDetection:
     """Tests for restricted playlist detection."""
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch(
@@ -368,7 +368,7 @@ class TestRestrictedPlaylistDetection:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -376,10 +376,10 @@ class TestRestrictedPlaylistDetection:
         0 returned should return mode: restricted."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "restricted_pl_123"
 
@@ -411,14 +411,14 @@ class TestRestrictedPlaylistDetection:
         assert data["suggested_search"] == "Top Hits 2026"
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService", autospec=True)
     def test_withheld_tracks_return_restricted_mode(
         self,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -428,10 +428,10 @@ class TestRestrictedPlaylistDetection:
         saying it may be private or deleted."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_ps = mock_playlist_svc.return_value
         mock_ps.get_playlist.side_effect = PlaylistAccessError("withheld")
@@ -457,7 +457,7 @@ class TestRestrictedPlaylistDetection:
             assert sess["external_playlist_history"][0]["track_count"] is None
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch(
@@ -468,7 +468,7 @@ class TestRestrictedPlaylistDetection:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -476,10 +476,10 @@ class TestRestrictedPlaylistDetection:
         0 returned should return mode: tracks (not restricted)."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "empty_pl_456"
 
@@ -503,7 +503,7 @@ class TestRestrictedPlaylistDetection:
         assert data["mode"] == "tracks"
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch(
@@ -514,7 +514,7 @@ class TestRestrictedPlaylistDetection:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -522,10 +522,10 @@ class TestRestrictedPlaylistDetection:
         mode: tracks."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "owned_pl_789"
 
@@ -550,7 +550,7 @@ class TestRestrictedPlaylistDetection:
         assert len(data["tracks"]) == 5
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     @patch("shuffify.routes.workshop.PlaylistService")
     @patch(
@@ -561,7 +561,7 @@ class TestRestrictedPlaylistDetection:
         mock_parse_url,
         mock_playlist_svc,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -569,10 +569,10 @@ class TestRestrictedPlaylistDetection:
         mode: tracks (not restricted)."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_user.spotify_id = "user123"
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = MagicMock()
+        mock_workspace.id = 1
+        mock_workspace.spotify_connection.spotify_id = "user123"
+        mock_get_db_workspace.return_value = mock_workspace
 
         mock_parse_url.return_value = "owned_empty_pl"
 

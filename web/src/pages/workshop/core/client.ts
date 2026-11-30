@@ -132,7 +132,6 @@ function draft(v: unknown, target: string): NamedDraft {
     !record(v) ||
     !Number.isSafeInteger(v.id) ||
     Number(v.id) < 1 ||
-    !Number.isSafeInteger(v.user_id) ||
     v.playlist_id !== target ||
     typeof v.session_name !== "string" ||
     !strings(v.track_uris) ||

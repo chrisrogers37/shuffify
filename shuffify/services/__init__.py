@@ -138,7 +138,7 @@ from shuffify.services.upstream_source_service import (
 
 # User Service
 from shuffify.services.user_service import (
-    UpsertResult,
+    SignInResult,
     UserNotFoundError,
     UserService,
     UserServiceError,
@@ -188,7 +188,7 @@ __all__ = [
     "UserService",
     "UserServiceError",
     "UserNotFoundError",
-    "UpsertResult",
+    "SignInResult",
     # Workshop Session Service
     "WorkshopSessionService",
     "WorkshopSessionError",

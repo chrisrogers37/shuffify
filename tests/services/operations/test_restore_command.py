@@ -24,7 +24,7 @@ def restoration(routine):
     journal.resume()
     journal._attention("external_edit")
     parent = JobExecution(
-        user_id=routine.user.id,
+        workspace_id=routine.workspace.id,
         kind="shuffle",
         targets=["target"],
         state="needs_attention",
@@ -38,24 +38,26 @@ def restoration(routine):
     routine.scope = "restoration_scope_" + "a" * 32
 
     def review():
-        captured = capture_restore(routine.repository.get(parent.id), routine.user.id)
-        api = routine.factory(routine.user)
+        captured = capture_restore(routine.repository.get(parent.id), routine.workspace.id)
+        api = routine.factory(routine.workspace)
         try:
             return build_context(
                 captured,
-                lambda resource: read_tracks(api, routine.user, resource),
-                lambda resource: read_metadata(api, routine.user, resource),
+                lambda resource: read_tracks(api, routine.workspace, resource),
+                lambda resource: read_metadata(api, routine.workspace, resource),
             )["reviewed"]
         finally:
             api.close()
 
     def enqueue(reviewed=None):
         with Session(db.engine) as storage:
-            command = capture_command(storage, routine.user.id, parent.id, review() if reviewed is None else reviewed)
-        binding = HistoryStore().capture(routine.user.id, routine.scope, command.reserved_targets)
+            command = capture_command(
+                storage, routine.workspace.id, parent.id, review() if reviewed is None else reviewed,
+            )
+        binding = HistoryStore().capture(routine.workspace.id, routine.scope, command.reserved_targets)
         return routine.repository.enqueue(
             kind=command.kind,
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             targets=command.reserved_targets,
             payload={"version": 1, "command": command.model_dump(mode="json"), "history": binding},
         )
@@ -87,7 +89,7 @@ def test_restoration_accepts_one_child_history_activity_and_owned_parent_resolut
     assert parent.state == "needs_attention" and parent.journal["plans"] == original_journal["plans"]
     assert parent.journal["runtime"]["restoration"]["operation_id"] == row.id
     assert parent.journal["recovery"]["available"] is False
-    entry, receipt = HistoryStore().load(restoration.user.id, restoration.scope, "target")
+    entry, receipt = HistoryStore().load(restoration.workspace.id, restoration.scope, "target")
     assert receipt == row.id and entry["states"][-1] == [uri(1), uri(2), uri(3)]
     assert completed.journal["result"]["parent_operation_id"] == parent.id
     assert completed.journal["result"]["parent_resolution"] == "complete"
@@ -258,8 +260,8 @@ def test_metadata_only_restore_ignores_unsupported_tracks_and_preserves_unrelate
     restoration.world.playlists["target"]["track_uris"] = ["unsupported item"]
     row = restoration.enqueue_restore()
 
-    def factory(user):
-        api = restoration.factory(user)
+    def factory(workspace):
+        api = restoration.factory(workspace)
         api.get_playlist_items_raw = lambda *args, **kwargs: pytest.fail("Metadata restoration must not read items")
         return api
 
@@ -373,8 +375,8 @@ def test_second_resource_refusal_rolls_back_only_this_child_before_any_parent_re
     replace_parent(restoration, setup, targets=("archive", "target"))
     reviewed_current = deepcopy(restoration.world.playlists)
 
-    def factory(user):
-        api = restoration.factory(user)
+    def factory(workspace):
+        api = restoration.factory(workspace)
         request = api._http._session.request
         calls = []
 

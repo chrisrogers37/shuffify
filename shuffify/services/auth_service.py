@@ -38,7 +38,7 @@ class TokenValidationError(AuthenticationError):
 def session_token(token_info: TokenInfo) -> Dict[str, Any]:
     """A token as the session keeps it: the access token, its type and its expiry.
 
-    The refresh token is stored in the users row only.
+    The refresh token is stored on the Spotify connection only.
     """
     return {
         "access_token": token_info.access_token,
@@ -161,7 +161,7 @@ class AuthService:
         credentials: SpotifyCredentials,
         token: Optional[Dict[str, Any]],
         *,
-        user_id: Union[Optional[int], Callable[[], Optional[int]]],
+        connection_id: Union[Optional[int], Callable[[], Optional[int]]],
         authenticated_user_id: Optional[str] = None,
     ) -> SpotifyAPI:
         """
@@ -171,9 +171,9 @@ class AuthService:
             credentials: The app's credentials, from ``credentials_for``.
             token: The session's access token, a cache. When it is missing or
                 malformed the client refreshes before its first call.
-            user_id: The users row whose stored refresh token every refresh
-                uses, or a callable that finds it (``CredentialRefresher``);
-                None when the person has no row yet.
+            connection_id: The Spotify connection whose stored refresh token
+                every refresh uses, or a callable that finds it
+                (``CredentialRefresher``); None when there is none yet.
             authenticated_user_id: The account verified for this signed-in session.
                 Leave unset when authenticating a new token.
 
@@ -192,11 +192,11 @@ class AuthService:
 
             # Expiry is deliberately not pre-validated here. SpotifyAPI with
             # auto_refresh=True refreshes an expired token on construction and
-            # on 401 retries, from the refresh token stored in the users row.
+            # on 401 retries, from the refresh token stored on the connection.
             token_info = TokenInfo.from_dict(token) if AuthService.validate_session_token(token) else expired_token()
             return SpotifyAPI(
                 token_info,
-                CredentialRefresher(AuthService._auth_manager(credentials), user_id),
+                CredentialRefresher(AuthService._auth_manager(credentials), connection_id),
                 auto_refresh=True,
                 cache=get_spotify_cache(),
                 authenticated_user_id=authenticated_user_id,
@@ -299,8 +299,8 @@ class AuthService:
         """
         Authenticate with a token and retrieve user data in one operation.
 
-        The profile names the users row, which may not exist yet, so this
-        client has no stored refresh token to refresh with: a token just
+        The profile names the Spotify connection, which may not exist yet, so
+        this client has no stored refresh token to refresh with: a token just
         exchanged needs none.
 
         Args:
@@ -313,6 +313,6 @@ class AuthService:
         Raises:
             AuthenticationError: If authentication or user fetch fails.
         """
-        api = AuthService.get_authenticated_api(credentials, token, user_id=None)
+        api = AuthService.get_authenticated_api(credentials, token, connection_id=None)
         user_data = AuthService.get_user_data(api)
         return api, user_data

@@ -37,14 +37,14 @@ class DashboardService:
 
     @staticmethod
     def get_dashboard_data(
-        user_id: int,
+        workspace_id: int,
         last_login_at: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
-        Aggregate all dashboard data for a user.
+        Aggregate all dashboard data for a workspace.
 
         Args:
-            user_id: The database user ID.
+            workspace_id: The database workspace ID.
             last_login_at: The user's previous login timestamp.
                 If None, the user is treated as a first-time
                 visitor.
@@ -71,14 +71,14 @@ class DashboardService:
 
         data["recent_activity"] = (
             DashboardService._get_recent_activity(
-                user_id, limit=10
+                workspace_id, limit=10
             )
         )
 
         if last_login_at:
             data["activity_since_last_login"] = (
                 DashboardService._get_activity_since(
-                    user_id, last_login_at, limit=20
+                    workspace_id, last_login_at, limit=20
                 )
             )
             data["activity_since_last_login_count"] = len(
@@ -86,16 +86,16 @@ class DashboardService:
             )
 
         data["quick_stats"] = (
-            DashboardService.get_quick_stats(user_id)
+            DashboardService.get_quick_stats(workspace_id)
         )
 
         data["active_schedules"] = (
-            DashboardService._get_active_schedules(user_id)
+            DashboardService._get_active_schedules(workspace_id)
         )
 
         data["recent_job_executions"] = (
             DashboardService.get_recent_executions(
-                user_id, limit=5
+                workspace_id, limit=5
             )
         )
 
@@ -103,7 +103,7 @@ class DashboardService:
 
     @staticmethod
     def _get_recent_activity(
-        user_id: int, limit: int = 10
+        workspace_id: int, limit: int = 10
     ) -> List[Dict[str, Any]]:
         """Get the most recent activity log entries."""
         try:
@@ -111,7 +111,7 @@ class DashboardService:
 
             logs = (
                 ActivityLog.query.filter_by(
-                    user_id=user_id
+                    workspace_id=workspace_id
                 )
                 .order_by(ActivityLog.created_at.desc())
                 .limit(limit)
@@ -121,15 +121,15 @@ class DashboardService:
         except Exception as e:
             logger.warning(
                 "Failed to fetch recent activity for "
-                "user %s: %s",
-                user_id,
+                "workspace %s: %s",
+                workspace_id,
                 e,
             )
             return []
 
     @staticmethod
     def _get_activity_since(
-        user_id: int,
+        workspace_id: int,
         since: datetime,
         limit: int = 20,
     ) -> List[Dict[str, Any]]:
@@ -140,7 +140,7 @@ class DashboardService:
 
             logs = (
                 ActivityLog.query.filter(
-                    ActivityLog.user_id == user_id,
+                    ActivityLog.workspace_id == workspace_id,
                     ActivityLog.created_at > since,
                     ActivityLog.activity_type.notin_(
                         (ActivityType.LOGIN, ActivityType.LOGOUT)
@@ -154,19 +154,19 @@ class DashboardService:
         except Exception as e:
             logger.warning(
                 "Failed to fetch activity since "
-                "%s for user %s: %s",
+                "%s for workspace %s: %s",
                 since,
-                user_id,
+                workspace_id,
                 e,
             )
             return []
 
     @staticmethod
     def get_quick_stats(
-        user_id: int,
+        workspace_id: int,
     ) -> Dict[str, int]:
         """
-        Calculate quick stats for the user.
+        Calculate quick stats for the workspace.
 
         Returns dict with:
             - total_shuffles
@@ -187,7 +187,7 @@ class DashboardService:
                         == "shuffle"
                     ).label("shuffles"),
                 )
-                .filter(ActivityLog.user_id == user_id)
+                .filter(ActivityLog.workspace_id == workspace_id)
                 .first()
             )
             total_shuffles = (
@@ -198,7 +198,7 @@ class DashboardService:
 
             total_snapshots = (
                 PlaylistSnapshot.query.filter_by(
-                    user_id=user_id
+                    workspace_id=workspace_id
                 ).count()
             )
 
@@ -211,7 +211,7 @@ class DashboardService:
                         Schedule.is_enabled.is_(True)
                     ).label("active"),
                 )
-                .filter(Schedule.user_id == user_id)
+                .filter(Schedule.workspace_id == workspace_id)
                 .first()
             )
 
@@ -220,7 +220,7 @@ class DashboardService:
                     func.count(JobExecution.id)
                 )
                 .join(Schedule)
-                .filter(Schedule.user_id == user_id)
+                .filter(Schedule.workspace_id == workspace_id)
                 .scalar()
             )
 
@@ -239,21 +239,21 @@ class DashboardService:
         except Exception as e:
             logger.warning(
                 "Failed to calculate stats for "
-                "user %s: %s",
-                user_id,
+                "workspace %s: %s",
+                workspace_id,
                 e,
             )
             return DashboardService._empty_stats()
 
     @staticmethod
     def _get_active_schedules(
-        user_id: int,
+        workspace_id: int,
     ) -> List[Dict[str, Any]]:
         """Get all active (enabled) schedules."""
         try:
             schedules = (
                 Schedule.query.filter_by(
-                    user_id=user_id, is_enabled=True
+                    workspace_id=workspace_id, is_enabled=True
                 )
                 .order_by(Schedule.created_at.desc())
                 .all()
@@ -262,15 +262,15 @@ class DashboardService:
         except Exception as e:
             logger.warning(
                 "Failed to fetch active schedules for "
-                "user %s: %s",
-                user_id,
+                "workspace %s: %s",
+                workspace_id,
                 e,
             )
             return []
 
     @staticmethod
     def get_recent_executions(
-        user_id: int, limit: int = 5
+        workspace_id: int, limit: int = 5
     ) -> List[Dict[str, Any]]:
         """Get recent job executions across all schedules."""
         try:
@@ -280,7 +280,7 @@ class DashboardService:
                 .options(
                     joinedload(JobExecution.schedule)
                 )
-                .filter(Schedule.user_id == user_id)
+                .filter(Schedule.workspace_id == workspace_id)
                 .order_by(JobExecution.started_at.desc())
                 .limit(limit)
                 .all()
@@ -305,8 +305,8 @@ class DashboardService:
         except Exception as e:
             logger.warning(
                 "Failed to fetch recent executions for "
-                "user %s: %s",
-                user_id,
+                "workspace %s: %s",
+                workspace_id,
                 e,
             )
             return []

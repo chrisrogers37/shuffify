@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, JobExecution, User
+from shuffify.models.db import ActivityLog, JobExecution
 from shuffify.services.operations.commands.restore import capture_command, operation_restore
 from shuffify.services.operations.history import HistoryStore
 from shuffify.services.operations.restoration import RestoreUnavailable, capture_restore
@@ -17,6 +17,7 @@ from shuffify.worker import OperationWorker
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.workspaces import new_workspace
 
 SCOPE = "restore_postgres_" + "a" * 32
 
@@ -24,10 +25,10 @@ SCOPE = "restore_postgres_" + "a" * 32
 def seed(case, repository):
     source = case.repository.get(case.parent_id)
     with Session(repository.engine) as storage, storage.begin():
-        storage.add(User(id=case.user.id, spotify_id=case.user.spotify_id))
+        storage.add(new_workspace(id=case.workspace.id, spotify_id=case.workspace.spotify_connection.spotify_id))
         storage.flush()
         parent = JobExecution(
-            user_id=case.user.id,
+            workspace_id=case.workspace.id,
             kind=source.kind,
             state="needs_attention",
             status="failed",
@@ -37,11 +38,12 @@ def seed(case, repository):
         storage.add(parent)
         storage.flush()
         parent_id = parent.id
-    captured = capture_restore(repository.get(parent_id), case.user.id)
-    api = case.factory(case.user)
+    captured = capture_restore(repository.get(parent_id), case.workspace.id)
+    api = case.factory(case.workspace)
     try:
         reviewed = build_context(
-            captured, lambda key: read_tracks(api, case.user, key), lambda key: read_metadata(api, case.user, key)
+            captured, lambda key: read_tracks(api, case.workspace, key),
+            lambda key: read_metadata(api, case.workspace, key)
         )["reviewed"]
     finally:
         api.close()
@@ -50,11 +52,11 @@ def seed(case, repository):
 
 def factory(case, parent_id, reviewed, *, pause=None):
     def build(storage):
-        command = capture_command(storage, case.user.id, parent_id, reviewed)
+        command = capture_command(storage, case.workspace.id, parent_id, reviewed)
         if pause is not None:
             pause()
         history = HistoryStore(storage.get_bind(), session=storage).capture(
-            case.user.id, SCOPE, command.reserved_targets
+            case.workspace.id, SCOPE, command.reserved_targets
         )
         return command.reserved_targets, {"version": 1, "command": command.model_dump(mode="json"), "history": history}
 
@@ -76,7 +78,7 @@ def test_distinct_fresh_keys_serialize_on_parent_until_enqueue_transaction_commi
         try:
             return repository.enqueue(
                 kind="operation_restore",
-                user_id=restoration.user.id,
+                workspace_id=restoration.workspace.id,
                 request_key=key,
                 intent={"parent": parent_id, "reviewed": reviewed},
                 command_factory=factory(restoration, parent_id, reviewed, pause=pause),
@@ -112,7 +114,7 @@ def test_parent_resolution_activity_acceptance_and_working_history_publish_in_on
     parent_id, reviewed = seed(restoration, repository)
     row = repository.enqueue(
         kind="operation_restore",
-        user_id=restoration.user.id,
+        workspace_id=restoration.workspace.id,
         intent={"parent": parent_id, "reviewed": reviewed},
         request_key="accepted-restore",
         command_factory=factory(restoration, parent_id, reviewed),
@@ -129,7 +131,7 @@ def test_parent_resolution_activity_acceptance_and_working_history_publish_in_on
                 assert not observer.get(JobExecution, parent_id).journal.get("runtime", {}).get("restoration")
                 assert not observer.get(JobExecution, row.id).journal.get("boundaries", {}).get("accepted")
                 assert observer.scalar(select(func.count()).select_from(ActivityLog)) == 0
-            assert HistoryStore(repository.engine).load(restoration.user.id, SCOPE, "target")[0] is None
+            assert HistoryStore(repository.engine).load(restoration.workspace.id, SCOPE, "target")[0] is None
             proofs.append(True)
             return value
 
@@ -155,5 +157,5 @@ def test_parent_resolution_activity_acceptance_and_working_history_publish_in_on
     assert len(restoration.world.writes) == 1
     with Session(repository.engine) as observer:
         assert observer.scalar(select(func.count()).select_from(ActivityLog)) == 1
-    entry, receipt = HistoryStore(repository.engine).load(restoration.user.id, SCOPE, "target")
+    entry, receipt = HistoryStore(repository.engine).load(restoration.workspace.id, SCOPE, "target")
     assert receipt == row.id and entry["states"][-1] == restoration.world.playlists["target"]["track_uris"]

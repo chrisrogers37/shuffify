@@ -6,17 +6,18 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import PlaylistPair, RaidPlaylistLink, db
 from shuffify.services.operations.commands.asset_capture import AssetCaptureRejected, capture_asset, recapture_asset
 from shuffify.services.operations.commands.asset_schemas import AssetCommand
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def assets(db_app):
-    user, other = User(spotify_id="example-owner"), User(spotify_id="other-owner")
-    db.session.add_all([user, other])
+    workspace, other = new_workspace(spotify_id="example-owner"), new_workspace(spotify_id="other-owner")
+    db.session.add_all([workspace, other])
     db.session.commit()
-    return SimpleNamespace(user=user, other=other, storage=Session(db.engine))
+    return SimpleNamespace(workspace=workspace, other=other, storage=Session(db.engine))
 
 
 @pytest.mark.parametrize(
@@ -31,7 +32,7 @@ def assets(db_app):
 def test_new_asset_captures_exact_authored_strings(assets, kind, purpose, name, description):
     command = capture_asset(
         assets.storage,
-        assets.user.id,
+        assets.workspace.id,
         "target",
         kind=kind,
         purpose=purpose,
@@ -41,36 +42,36 @@ def test_new_asset_captures_exact_authored_strings(assets, kind, purpose, name, 
     assert command.name == name
     assert command.description == description
     assert command.reserved_targets == ["target"]
-    assert recapture_asset(assets.storage, assets.user.id, command) == command
+    assert recapture_asset(assets.storage, assets.workspace.id, command) == command
 
 
 def test_existing_pair_refuses_only_owned_target(assets):
     assets.storage.add(
-        PlaylistPair(user_id=assets.other.id, production_playlist_id="target", archive_playlist_id="other")
+        PlaylistPair(workspace_id=assets.other.id, production_playlist_id="target", archive_playlist_id="other")
     )
     assets.storage.commit()
-    assert capture_asset(assets.storage, assets.user.id, "target", kind="pair_create").create_new
+    assert capture_asset(assets.storage, assets.workspace.id, "target", kind="pair_create").create_new
     assets.storage.add(
-        PlaylistPair(user_id=assets.user.id, production_playlist_id="target", archive_playlist_id="archive")
+        PlaylistPair(workspace_id=assets.workspace.id, production_playlist_id="target", archive_playlist_id="archive")
     )
     assets.storage.commit()
     with pytest.raises(AssetCaptureRejected) as caught:
-        capture_asset(assets.storage, assets.user.id, "target", kind="pair_create")
+        capture_asset(assets.storage, assets.workspace.id, "target", kind="pair_create")
     assert caught.value.code == "already_paired"
 
 
 def test_existing_raid_link_is_captured_as_an_exact_idempotent_association(assets):
-    row = RaidPlaylistLink(user_id=assets.user.id, target_playlist_id="target", raid_playlist_id="collection")
+    row = RaidPlaylistLink(workspace_id=assets.workspace.id, target_playlist_id="target", raid_playlist_id="collection")
     assets.storage.add(row)
     assets.storage.commit()
-    command = capture_asset(assets.storage, assets.user.id, "target", kind="raid_link_create")
+    command = capture_asset(assets.storage, assets.workspace.id, "target", kind="raid_link_create")
     assert command.already_linked
     assert command.existing_binding.id == row.id
     assert command.reserved_targets == ["collection", "target"]
     row.raid_playlist_id = "replacement"
     assets.storage.commit()
     with pytest.raises(AssetCaptureRejected) as caught:
-        recapture_asset(assets.storage, assets.user.id, command)
+        recapture_asset(assets.storage, assets.workspace.id, command)
     assert caught.value.code == "association_changed"
 
 
@@ -82,11 +83,11 @@ def test_existing_raid_link_is_captured_as_an_exact_idempotent_association(asset
     ],
 )
 def test_setup_refuses_an_existing_asset_before_creation(assets, purpose, model, fields):
-    assets.storage.add(model(user_id=assets.user.id, **fields))
+    assets.storage.add(model(workspace_id=assets.workspace.id, **fields))
     assets.storage.commit()
     with pytest.raises(AssetCaptureRejected) as caught:
         capture_asset(
-            assets.storage, assets.user.id, "target", kind="setup_playlist_create", purpose=purpose, name="New"
+            assets.storage, assets.workspace.id, "target", kind="setup_playlist_create", purpose=purpose, name="New"
         )
     assert caught.value.code == ("already_paired" if purpose == "archive" else "already_linked")
 
@@ -94,7 +95,7 @@ def test_setup_refuses_an_existing_asset_before_creation(assets, purpose, model,
 def test_existing_asset_reservation_and_distinct_target(assets):
     command = capture_asset(
         assets.storage,
-        assets.user.id,
+        assets.workspace.id,
         "target",
         kind="pair_create",
         create_new=False,
@@ -105,7 +106,7 @@ def test_existing_asset_reservation_and_distinct_target(assets):
     with pytest.raises(AssetCaptureRejected):
         capture_asset(
             assets.storage,
-            assets.user.id,
+            assets.workspace.id,
             "target",
             kind="pair_create",
             create_new=False,
@@ -115,25 +116,25 @@ def test_existing_asset_reservation_and_distinct_target(assets):
 
 
 def test_new_association_after_admission_is_not_overwritten(assets):
-    command = capture_asset(assets.storage, assets.user.id, "target", kind="pair_create")
+    command = capture_asset(assets.storage, assets.workspace.id, "target", kind="pair_create")
     assets.storage.add(
-        PlaylistPair(user_id=assets.user.id, production_playlist_id="target", archive_playlist_id="archive")
+        PlaylistPair(workspace_id=assets.workspace.id, production_playlist_id="target", archive_playlist_id="archive")
     )
     assets.storage.commit()
     with pytest.raises(AssetCaptureRejected) as caught:
-        recapture_asset(assets.storage, assets.user.id, command)
+        recapture_asset(assets.storage, assets.workspace.id, command)
     assert caught.value.code == "association_changed"
 
 
 def test_capture_never_autoflushes_unrelated_changes(assets):
-    pending = User(spotify_id="uncommitted-owner")
+    pending = new_workspace(spotify_id="uncommitted-owner")
     assets.storage.add(pending)
-    capture_asset(assets.storage, assets.user.id, "target", kind="pair_create")
+    capture_asset(assets.storage, assets.workspace.id, "target", kind="pair_create")
     assert pending.id is None
 
 
 def test_private_command_rejects_coercion_extra_and_unsafe_modes(assets):
-    command = capture_asset(assets.storage, assets.user.id, "target", kind="pair_create")
+    command = capture_asset(assets.storage, assets.workspace.id, "target", kind="pair_create")
     for changes in ({"drip_count": True}, {"extra": "ignored"}, {"purpose": "collection"}, {"create_new": False}):
         with pytest.raises(ValidationError):
             AssetCommand.model_validate({**command.model_dump(mode="json"), **changes})

@@ -48,7 +48,7 @@ def test_invalid_routine_identity_cannot_reach_authenticated_resources(tamper):
     elif tamper == "payload_targets":
         runtime.operation.payload["command"]["reserved_targets"] = ["other"]
     else:
-        runtime.operation.payload["command"]["user_id"] = 999
+        runtime.operation.payload["command"]["workspace_id"] = 999
     with pytest.raises((ValueError, ValidationError)):
         validate_command(runtime, ScheduleRunCommand)
 

@@ -1,4 +1,4 @@
-"""CredentialRefresher: every refresh uses the refresh token stored in the users row and stores a rotated one.
+"""CredentialRefresher: every refresh uses the refresh token stored on the Spotify connection and stores a rotated one.
 
 The tests marked integration run on PostgreSQL, for the row lock, the
 transaction-local lock timeout and two processes refreshing one row; they
@@ -28,7 +28,7 @@ from harness.fake_spotify import tokens as fake_tokens
 from harness.fake_spotify.app import CLIENT_ID as FAKE_CLIENT_ID
 from harness.fake_spotify.app import CLIENT_SECRET as FAKE_CLIENT_SECRET
 from shuffify import create_app
-from shuffify.models.db import ActivityLog, PlaylistSnapshot, User, db
+from shuffify.models.db import ActivityLog, PlaylistSnapshot, SpotifyConnection, Workspace, db
 from shuffify.routes import require_auth
 from shuffify.services import credential_refresher
 from shuffify.services.credential_refresher import LOCK_TIMEOUT_SECONDS, CredentialRefresher, expired_token
@@ -54,6 +54,7 @@ from tests.queued_operations import post_and_run
 from tests.routes.test_playlist_setup_routes import put_settings, reviewed_body
 from tests.routes.test_routine_policy import SOURCE, create, raid_watch, sign_in
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import make_workspace
 
 
 class RotatingSpotify:
@@ -99,17 +100,16 @@ def no_kept_tokens():
 
 
 @pytest.fixture
-def user(app_ctx):
-    row = User(spotify_id="refreshing_user", encrypted_refresh_token=TokenService.encrypt_token("refresh-1"))
-    db.session.add(row)
+def connection(app_ctx):
+    workspace = make_workspace("refreshing_user", encrypted_refresh_token=TokenService.encrypt_token("refresh-1"))
     db.session.commit()
-    return row
+    return workspace.spotify_connection
 
 
-def stored(user_id):
-    """The users row's refresh token, as stored now."""
+def stored(connection_id):
+    """The connection row's refresh token, as stored now."""
     with Session(db.engine) as session:
-        return session.get(User, user_id).encrypted_refresh_token
+        return session.get(SpotifyConnection, connection_id).encrypted_refresh_token
 
 
 def failing_commits(count):
@@ -125,58 +125,58 @@ def failing_commits(count):
 
 
 class TestRefresh:
-    def test_a_refresh_uses_the_stored_token_and_stores_the_rotated_one(self, user):
+    def test_a_refresh_uses_the_stored_token_and_stores_the_rotated_one(self, connection):
         spotify = RotatingSpotify()
 
-        token = CredentialRefresher(auth_manager(spotify), user.id).refresh_token(expired_token())
+        token = CredentialRefresher(auth_manager(spotify), connection.id).refresh_token(expired_token())
 
         assert spotify.presented == ["refresh-1"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-2"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-2"
         assert token.access_token == "access-1"
         assert token.refresh_token is None
 
-    def test_the_refresh_token_the_client_holds_is_never_presented(self, user):
+    def test_the_refresh_token_the_client_holds_is_never_presented(self, connection):
         spotify = RotatingSpotify()
         held = TokenInfo(access_token="old", token_type="Bearer", expires_at=0, refresh_token="refresh-1-copy")
 
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token(held)
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token(held)
 
         assert spotify.presented == ["refresh-1"]
 
-    def test_each_refresh_reads_the_token_stored_since(self, user):
+    def test_each_refresh_reads_the_token_stored_since(self, connection):
         spotify = RotatingSpotify()
-        first, second = (CredentialRefresher(auth_manager(spotify), user.id) for _ in range(2))
+        first, second = (CredentialRefresher(auth_manager(spotify), connection.id) for _ in range(2))
 
         first.refresh_token()
         second.refresh_token()
         first.refresh_token()
 
         assert spotify.presented == ["refresh-1", "refresh-2", "refresh-3"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-4"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-4"
 
-    def test_a_refresh_that_keeps_the_token_writes_nothing(self, user):
+    def test_a_refresh_that_keeps_the_token_writes_nothing(self, connection):
         """Fernet ciphertext differs on every encryption, so a rewrite of the same token would show."""
-        before = stored(user.id)
+        before = stored(connection.id)
 
-        CredentialRefresher(auth_manager(RotatingSpotify(rotate=False)), user.id).refresh_token()
+        CredentialRefresher(auth_manager(RotatingSpotify(rotate=False)), connection.id).refresh_token()
 
-        assert stored(user.id) == before
+        assert stored(connection.id) == before
 
-    def test_an_unexpired_token_is_used_as_it_is(self, user):
+    def test_an_unexpired_token_is_used_as_it_is(self, connection):
         spotify = RotatingSpotify()
-        refresher = CredentialRefresher(auth_manager(spotify), user.id)
+        refresher = CredentialRefresher(auth_manager(spotify), connection.id)
         fresh = TokenInfo(access_token="fresh", token_type="Bearer", expires_at=time.time() + 600)
 
         assert refresher.ensure_valid_token(fresh) is fresh
         assert refresher.ensure_valid_token(expired_token()).access_token == "access-1"
         assert spotify.presented == ["refresh-1"]
 
-    def test_the_row_is_found_only_when_a_refresh_needs_it(self, user):
+    def test_the_row_is_found_only_when_a_refresh_needs_it(self, connection):
         calls = []
 
         def find():
             calls.append(1)
-            return user.id
+            return connection.id
 
         refresher = CredentialRefresher(auth_manager(RotatingSpotify()), find)
         refresher.ensure_valid_token(TokenInfo(access_token="fresh", token_type="Bearer", expires_at=time.time() + 60))
@@ -187,32 +187,32 @@ class TestRefresh:
 
 class TestNoStoredToken:
     @pytest.mark.parametrize("row", ["no row", "no token", "unknown id"])
-    def test_there_is_nothing_to_refresh_with(self, user, row):
+    def test_there_is_nothing_to_refresh_with(self, connection, row):
         spotify = RotatingSpotify()
         if row == "no token":
-            user.encrypted_refresh_token = None
+            connection.encrypted_refresh_token = None
             db.session.commit()
-        user_id = {"no row": None, "no token": user.id, "unknown id": user.id + 1}[row]
+        connection_id = {"no row": None, "no token": connection.id, "unknown id": connection.id + 1}[row]
 
         with pytest.raises(SpotifyTokenError) as raised:
-            CredentialRefresher(auth_manager(spotify), user_id).refresh_token()
+            CredentialRefresher(auth_manager(spotify), connection_id).refresh_token()
 
         assert not isinstance(raised.value, SpotifyReadTransientError)
         assert spotify.presented == []
 
-    def test_a_stored_token_that_cannot_be_decrypted_is_named_without_its_text(self, user):
-        user.encrypted_refresh_token = "not-a-fernet-token"
+    def test_a_stored_token_that_cannot_be_decrypted_is_named_without_its_text(self, connection):
+        connection.encrypted_refresh_token = "not-a-fernet-token"
         db.session.commit()
 
         with pytest.raises(SpotifyTokenError) as raised:
-            CredentialRefresher(auth_manager(RotatingSpotify()), user.id).refresh_token()
+            CredentialRefresher(auth_manager(RotatingSpotify()), connection.id).refresh_token()
 
         assert "not-a-fernet-token" not in str(raised.value)
         assert isinstance(raised.value.__cause__, TokenEncryptionError)
 
 
 class TestDatabaseErrorsAreTransient:
-    def test_a_database_error_finding_the_row(self, user):
+    def test_a_database_error_finding_the_row(self, connection):
         def find():
             raise OperationalError("SELECT", {}, Exception("connection lost"))
 
@@ -221,15 +221,15 @@ class TestDatabaseErrorsAreTransient:
 
         assert raised.value.retry_after == LOCK_TIMEOUT_SECONDS
 
-    def test_a_database_error_before_spotify_answers(self, user, monkeypatch):
+    def test_a_database_error_before_spotify_answers(self, connection, monkeypatch):
         spotify = RotatingSpotify()
 
-        def unavailable(storage, user_id):
+        def unavailable(storage, connection_id):
             raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
         monkeypatch.setattr(credential_refresher, "_locked_stored_token", unavailable)
         with pytest.raises(SpotifyRefreshUnavailable):
-            CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+            CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == []
 
@@ -254,120 +254,122 @@ class TestFailedSave:
         for listener in listeners:
             event.remove(Session, "before_commit", listener)
 
-    def test_a_store_that_fails_once_is_stored_by_the_retry(self, user, commits_fail):
+    def test_a_store_that_fails_once_is_stored_by_the_retry(self, connection, commits_fail):
         commits_fail(1)
 
-        CredentialRefresher(auth_manager(RotatingSpotify()), user.id).refresh_token()
+        CredentialRefresher(auth_manager(RotatingSpotify()), connection.id).refresh_token()
 
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-2"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-2"
         assert credential_refresher._kept == {}
 
-    def test_the_next_refresh_uses_the_kept_token_and_the_store_catches_up(self, user, commits_fail):
+    def test_the_next_refresh_uses_the_kept_token_and_the_store_catches_up(self, connection, commits_fail):
         spotify = RotatingSpotify()
-        before = stored(user.id)
+        before = stored(connection.id)
         commits_fail(2)
 
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
-        assert stored(user.id) == before
-        assert user.id in credential_refresher._kept
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
+        assert stored(connection.id) == before
+        assert connection.id in credential_refresher._kept
 
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == ["refresh-1", "refresh-2"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-3"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-3"
         assert credential_refresher._kept == {}
 
-    def test_a_refresh_waiting_for_the_row_lock_uses_the_kept_token(self, user, commits_fail, monkeypatch):
+    def test_a_refresh_waiting_for_the_row_lock_uses_the_kept_token(self, connection, commits_fail, monkeypatch):
         """The failed commit releases the lock, and the waiting refresh runs before the retry."""
         spotify = RotatingSpotify()
         store_again = CredentialRefresher._store_again
 
-        def waiting_refresh_first(user_id, rotated, error):
-            CredentialRefresher(auth_manager(spotify), user_id).refresh_token()
-            store_again(user_id, rotated, error)
+        def waiting_refresh_first(connection_id, rotated, error):
+            CredentialRefresher(auth_manager(spotify), connection_id).refresh_token()
+            store_again(connection_id, rotated, error)
 
         monkeypatch.setattr(CredentialRefresher, "_store_again", staticmethod(waiting_refresh_first))
         commits_fail(1)
 
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == ["refresh-1", "refresh-2"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-3"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-3"
         assert credential_refresher._kept == {}
 
-    def test_retries_in_lock_order_store_the_newest_token(self, user, commits_fail, monkeypatch):
+    def test_retries_in_lock_order_store_the_newest_token(self, connection, commits_fail, monkeypatch):
         """Both commits fail, the second refresh having used the first's token; the first retries first."""
         spotify = RotatingSpotify()
         store_again, failed = CredentialRefresher._store_again, []
 
-        def in_lock_order(user_id, rotated, error):
+        def in_lock_order(connection_id, rotated, error):
             failed.append((rotated, error))
             if len(failed) == 1:
-                CredentialRefresher(auth_manager(spotify), user_id).refresh_token()
+                CredentialRefresher(auth_manager(spotify), connection_id).refresh_token()
             else:
                 for queued in failed:
-                    store_again(user_id, *queued)
+                    store_again(connection_id, *queued)
 
         monkeypatch.setattr(CredentialRefresher, "_store_again", staticmethod(in_lock_order))
         commits_fail(2)
 
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == ["refresh-1", "refresh-2"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-3"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-3"
         assert credential_refresher._kept == {}
 
-    def test_the_kept_token_stands_in_even_without_a_rotation(self, user, commits_fail):
+    def test_the_kept_token_stands_in_even_without_a_rotation(self, connection, commits_fail):
         spotify = RotatingSpotify()
         commits_fail(2)
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         spotify.rotate = False
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == ["refresh-1", "refresh-2"]
-        assert TokenService.decrypt_token(stored(user.id)) == "refresh-2"
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-2"
         assert credential_refresher._kept == {}
 
-    def test_the_kept_token_is_dropped_when_the_stored_token_changes(self, user, commits_fail):
+    def test_the_kept_token_is_dropped_when_the_stored_token_changes(self, connection, commits_fail):
         spotify = RotatingSpotify()
         commits_fail(2)
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
-        user.encrypted_refresh_token = TokenService.encrypt_token("signed-in-again")
+        connection.encrypted_refresh_token = TokenService.encrypt_token("signed-in-again")
         db.session.commit()
         spotify.live.add("signed-in-again")
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
         assert spotify.presented == ["refresh-1", "signed-in-again"]
         assert credential_refresher._kept == {}
 
-    def test_no_log_line_or_exception_text_holds_a_refresh_token(self, user, commits_fail, shuffify_logs, monkeypatch):
+    def test_no_log_line_or_exception_text_holds_a_refresh_token(
+        self, connection, commits_fail, shuffify_logs, monkeypatch,
+    ):
         spotify = RotatingSpotify()
         commits_fail(2)
-        CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+        CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
-        def unavailable(storage, user_id):
+        def unavailable(storage, connection_id):
             raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
         monkeypatch.setattr(credential_refresher, "_locked_stored_token", unavailable)
         with pytest.raises(SpotifyRefreshUnavailable) as raised:
-            CredentialRefresher(auth_manager(spotify), user.id).refresh_token()
+            CredentialRefresher(auth_manager(spotify), connection.id).refresh_token()
 
-        kept = credential_refresher._kept[user.id]
+        kept = credential_refresher._kept[connection.id]
         assert kept.token == "refresh-2"
         assert "Storing the rotated refresh token" in shuffify_logs.text
         for logged in (shuffify_logs.text, str(raised.value), repr(credential_refresher._kept)):
             assert "refresh-2" not in logged
             assert "refresh-1" not in logged
 
-    def test_its_log_lines_name_the_user_by_internal_id(self, user, commits_fail, shuffify_logs):
+    def test_its_log_lines_name_the_user_by_internal_id(self, connection, commits_fail, shuffify_logs):
         commits_fail(2)
 
-        CredentialRefresher(auth_manager(RotatingSpotify()), user.id).refresh_token()
+        CredentialRefresher(auth_manager(RotatingSpotify()), connection.id).refresh_token()
 
-        assert f"refresh token for user {user.id} failed again" in shuffify_logs.text
-        assert user.spotify_id not in shuffify_logs.text
+        assert f"refresh token for connection {connection.id} failed again" in shuffify_logs.text
+        assert connection.spotify_id not in shuffify_logs.text
 
 
 class TestTypedFailureHook:
@@ -375,28 +377,30 @@ class TestTypedFailureHook:
         SpotifyAppRejected("Token refresh failed: Invalid client", error="invalid_client"),
         SpotifyGrantRevoked("Token refresh failed: Refresh token revoked", error="invalid_grant"),
     ])
-    def test_a_refusal_calls_the_hook_once_and_still_raises(self, user, failure):
+    def test_a_refusal_calls_the_hook_once_and_still_raises(self, connection, failure):
         manager = create_autospec(SpotifyAuthManager, instance=True)
         manager.refresh_token.side_effect = failure
         seen = []
 
         with pytest.raises(type(failure)) as raised:
-            CredentialRefresher(manager, user.id, on_typed_failure=seen.append).refresh_token()
+            CredentialRefresher(manager, connection.id, on_typed_failure=seen.append).refresh_token()
 
         assert raised.value is failure
         assert seen == [failure]
 
-    def test_no_hook_for_a_success_or_another_refusal(self, user):
+    def test_no_hook_for_a_success_or_another_refusal(self, connection):
         seen = []
-        CredentialRefresher(auth_manager(RotatingSpotify()), user.id, on_typed_failure=seen.append).refresh_token()
+        CredentialRefresher(
+            auth_manager(RotatingSpotify()), connection.id, on_typed_failure=seen.append,
+        ).refresh_token()
         manager = create_autospec(SpotifyAuthManager, instance=True)
         manager.refresh_token.side_effect = SpotifyTokenError("Token refresh failed: server error")
         with pytest.raises(SpotifyTokenError):
-            CredentialRefresher(manager, user.id, on_typed_failure=seen.append).refresh_token()
+            CredentialRefresher(manager, connection.id, on_typed_failure=seen.append).refresh_token()
 
         assert seen == []
 
-    def test_a_hook_that_raises_does_not_change_the_failure(self, user):
+    def test_a_hook_that_raises_does_not_change_the_failure(self, connection):
         failure = SpotifyGrantRevoked("Token refresh failed: Refresh token revoked", error="invalid_grant")
         manager = create_autospec(SpotifyAuthManager, instance=True)
         manager.refresh_token.side_effect = failure
@@ -405,7 +409,7 @@ class TestTypedFailureHook:
             raise RuntimeError("hook failed")
 
         with pytest.raises(SpotifyGrantRevoked) as raised:
-            CredentialRefresher(manager, user.id, on_typed_failure=broken).refresh_token()
+            CredentialRefresher(manager, connection.id, on_typed_failure=broken).refresh_token()
 
         assert raised.value is failure
 
@@ -486,24 +490,26 @@ def postgres_app(make_postgres_app):
         yield app
 
 
-def add_user(spotify_id="alice", refresh_token=None):
-    row = User(spotify_id=spotify_id, display_name=spotify_id,
-               encrypted_refresh_token=TokenService.encrypt_token(refresh_token or fake_refresh_token(spotify_id)))
-    db.session.add(row)
+def add_workspace(spotify_id="alice", refresh_token=None):
+    """A workspace connected to ``spotify_id``, holding a refresh token: its id and its connection's."""
+    workspace = make_workspace(
+        spotify_id, spotify_id,
+        encrypted_refresh_token=TokenService.encrypt_token(refresh_token or fake_refresh_token(spotify_id)),
+    )
     db.session.commit()
-    user_id = row.id
+    ids = SimpleNamespace(workspace=workspace.id, connection=workspace.spotify_connection.id)
     db.session.remove()
-    return user_id
+    return ids
 
 
-def stored_token(engine, user_id):
-    """The users row's refresh token, decrypted, as stored now."""
+def stored_token(engine, connection_id):
+    """The connection row's refresh token, decrypted, as stored now."""
     with Session(engine) as storage:
-        return TokenService.decrypt_token(storage.get(User, user_id).encrypted_refresh_token)
+        return TokenService.decrypt_token(storage.get(SpotifyConnection, connection_id).encrypted_refresh_token)
 
 
-def refresher(user_id, **options):
-    return CredentialRefresher(SpotifyAuthManager(credentials_for(None)), user_id, **options)
+def refresher(connection_id, **options):
+    return CredentialRefresher(SpotifyAuthManager(credentials_for(None)), connection_id, **options)
 
 
 def in_app(app, function):
@@ -524,7 +530,7 @@ def wait_for(condition, timeout=5):
 
 
 class HeldRefresh:
-    """An auth manager whose first refresh waits at Spotify, the users row locked, until released."""
+    """An auth manager whose first refresh waits at Spotify, the connection row locked, until released."""
 
     def __init__(self, manager):
         self.manager, self.presented = manager, []
@@ -541,12 +547,12 @@ class HeldRefresh:
         return self.manager.refresh_token(token_info)
 
 
-def row_locked(engine, user_id):
-    """Whether another transaction holds a lock on the users row that a refresh would wait for."""
+def row_locked(engine, row_id, model=SpotifyConnection):
+    """Whether another transaction holds a lock on the row that a refresh (or an inventory write) would wait for."""
     try:
         with engine.begin() as connection:
             connection.execute(
-                select(User.id).where(User.id == user_id).with_for_update(key_share=True, nowait=True)
+                select(model.id).where(model.id == row_id).with_for_update(key_share=True, nowait=True)
             ).all()
     except OperationalError as error:
         if getattr(error.orig, "pgcode", None) == "55P03":
@@ -556,10 +562,12 @@ def row_locked(engine, user_id):
 
 
 @contextmanager
-def row_lock_held(engine, user_id):
-    """Hold the users row's lock in another transaction, as a refresh in the other process does."""
+def row_lock_held(engine, connection_id):
+    """Hold the connection row's lock in another transaction, as a refresh in the other process does."""
     with engine.connect() as holder, holder.begin():
-        holder.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).all()
+        holder.execute(
+            select(SpotifyConnection.id).where(SpotifyConnection.id == connection_id).with_for_update(key_share=True)
+        ).all()
         yield
 
 
@@ -573,7 +581,7 @@ def waiting_backends(engine):
 
 @pytest.fixture(params=["lock timeout", "dropped connection"])
 def refusal(request, postgres_repository, monkeypatch):
-    """The database refusing the next refresh of a users row.
+    """The database refusing the next refresh of a connection row.
 
     Another transaction holds the row's lock, and the refresh either waits
     past its lock timeout or has its connection dropped while it waits.
@@ -594,10 +602,10 @@ def refusal(request, postgres_repository, monkeypatch):
             time.sleep(0.02)
 
     @contextmanager
-    def refuse(user_id):
+    def refuse(connection_id):
         stop = threading.Event()
         dropper = threading.Thread(target=drop_the_waiting_refresh, args=(stop,))
-        with row_lock_held(engine, user_id):
+        with row_lock_held(engine, connection_id):
             if dropping:
                 dropper.start()
             started = time.monotonic()
@@ -621,19 +629,19 @@ class TestOneStoredToken:
     ):
         fake_spotify.config["FAULTS"].arm(ROTATE)
         first = fake_refresh_token()
-        user_id = add_user(refresh_token=first)
+        ids = add_workspace(refresh_token=first)
         engine = postgres_repository.engine
 
-        JobExecutorService._get_spotify_api(db.session.get(User, user_id))  # a run's client refreshes first
-        after_worker = stored_token(engine, user_id)
+        JobExecutorService._get_spotify_api(db.session.get(Workspace, ids.workspace))  # a run's client refreshes first
+        after_worker = stored_token(engine, ids.connection)
         with postgres_app.test_request_context():
-            flask_session.update(user_data={"id": "alice"}, _db_user_id=user_id)
+            flask_session.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace)
             assert require_auth() is not None  # no access token in the session: one is minted
-        after_web = stored_token(engine, user_id)
-        JobExecutorService._get_spotify_api(db.session.get(User, user_id))
+        after_web = stored_token(engine, ids.connection)
+        JobExecutorService._get_spotify_api(db.session.get(Workspace, ids.workspace))
 
         # The fake refuses a replaced token, so each refresh presented the newest one.
-        assert len({first, after_worker, after_web, stored_token(engine, user_id)}) == 4
+        assert len({first, after_worker, after_web, stored_token(engine, ids.connection)}) == 4
         assert fake_spotify.config["STORE"].replaced_refresh_tokens == {first, after_worker, after_web}
 
     def test_two_refreshes_at_once_both_succeed_one_after_the_other(
@@ -641,14 +649,14 @@ class TestOneStoredToken:
     ):
         fake_spotify.config["FAULTS"].arm(ROTATE)
         first = fake_refresh_token()
-        user_id = add_user(refresh_token=first)
+        ids = add_workspace(refresh_token=first)
         held = HeldRefresh(SpotifyAuthManager(credentials_for(None)))
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            web = pool.submit(in_app(postgres_app, CredentialRefresher(held, user_id).refresh_token))
+            web = pool.submit(in_app(postgres_app, CredentialRefresher(held, ids.connection).refresh_token))
             try:
                 assert held.held.wait(10)
-                worker = pool.submit(in_app(postgres_app, CredentialRefresher(held, user_id).refresh_token))
+                worker = pool.submit(in_app(postgres_app, CredentialRefresher(held, ids.connection).refresh_token))
                 assert wait_for(lambda: waiting_backends(postgres_repository.engine)), "the second refresh never waited"
             finally:
                 held.release.set()
@@ -656,17 +664,17 @@ class TestOneStoredToken:
 
         assert all(token.access_token for token in refreshed)
         assert held.presented[0] == first and held.presented[1] not in (None, first)
-        assert stored_token(postgres_repository.engine, user_id) not in held.presented
+        assert stored_token(postgres_repository.engine, ids.connection) not in held.presented
 
     def test_a_web_refresh_does_not_wait_for_a_run_holding_its_credential_lock(
         self, postgres_app, fake_spotify,
     ):
-        user_id = add_user()
+        ids = add_workspace()
         repository = OperationRepository(db.engine)
         holding, done = threading.Event(), threading.Event()
 
         def long_run():
-            with repository.target_locks([f"credential:{user_id}"], timeout_s=5) as acquired:
+            with repository.target_locks([f"credential:{ids.connection}"], timeout_s=5) as acquired:
                 assert acquired
                 holding.set()
                 assert done.wait(20)
@@ -677,7 +685,7 @@ class TestOneStoredToken:
                 assert holding.wait(10)
                 started = time.monotonic()
                 with postgres_app.test_request_context():
-                    flask_session.update(user_data={"id": "alice"}, _db_user_id=user_id,
+                    flask_session.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace,
                                          spotify_token=EXPIRED_SESSION_TOKEN)
                     api = require_auth()
                 elapsed = time.monotonic() - started
@@ -696,8 +704,8 @@ class TestTheLockIsTransactionLocal:
     ):
         app = make_postgres_app(pool_size=1, max_overflow=0)
         with app.app_context():
-            user_id = add_user()
-            refreshing = refresher(user_id)
+            ids = add_workspace()
+            refreshing = refresher(ids.connection)
 
             def pooled_lock_timeout():
                 # The pool holds one connection, so this is the one each refresh used.
@@ -708,7 +716,7 @@ class TestTheLockIsTransactionLocal:
             assert pooled_lock_timeout() == "0"
             monkeypatch.setattr(credential_refresher, "LOCK_TIMEOUT_SECONDS", 1)
             started = time.monotonic()
-            with row_lock_held(postgres_repository.engine, user_id), pytest.raises(SpotifyRefreshUnavailable):
+            with row_lock_held(postgres_repository.engine, ids.connection), pytest.raises(SpotifyRefreshUnavailable):
                 refreshing.refresh_token()
             assert time.monotonic() - started < 5
             assert pooled_lock_timeout() == "0"
@@ -716,19 +724,19 @@ class TestTheLockIsTransactionLocal:
     def test_a_refresh_holding_the_row_lock_does_not_block_inserts_that_reference_the_user(
         self, postgres_app, fake_spotify, postgres_repository,
     ):
-        user_id = add_user()
+        ids = add_workspace()
         engine = postgres_repository.engine
         held = HeldRefresh(SpotifyAuthManager(credentials_for(None)))
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            refreshing = pool.submit(in_app(postgres_app, CredentialRefresher(held, user_id).refresh_token))
+            refreshing = pool.submit(in_app(postgres_app, CredentialRefresher(held, ids.connection).refresh_token))
             try:
                 assert held.held.wait(10)
-                assert row_locked(engine, user_id)
+                assert row_locked(engine, ids.connection)
                 with engine.begin() as connection:
                     connection.execute(text("SET LOCAL lock_timeout = '2s'"))
                     connection.execute(insert(ActivityLog).values(
-                        user_id=user_id, activity_type="login", description="During a refresh",
+                        workspace_id=ids.workspace, activity_type="login", description="During a refresh",
                     ))
             finally:
                 held.release.set()
@@ -740,7 +748,7 @@ class TestTheLockIsTransactionLocal:
     def test_the_hook_for_a_refused_refresh_runs_after_the_row_lock_is_released(
         self, postgres_app, fake_spotify, postgres_repository,
     ):
-        user_id = add_user()
+        ids = add_workspace()
         fake_spotify.config["FAULTS"].arm({"operation": "POST /api/token", "kind": "grant_revoked"})
         marked = []
 
@@ -748,12 +756,15 @@ class TestTheLockIsTransactionLocal:
             # A hook that updates the same row, in a transaction of its own.
             with postgres_repository.engine.begin() as connection:
                 connection.execute(text("SET LOCAL lock_timeout = '2s'"))
-                connection.execute(update(User).where(User.id == user_id).values(display_name="marked"))
+                connection.execute(
+                    update(SpotifyConnection).where(SpotifyConnection.id == ids.connection)
+                    .values(spotify_display_name="marked")
+                )
             marked.append(failure.error)
 
         started = time.monotonic()
         with pytest.raises(SpotifyGrantRevoked):
-            refresher(user_id, on_typed_failure=mark).refresh_token()
+            refresher(ids.connection, on_typed_failure=mark).refresh_token()
 
         assert marked == ["invalid_grant"]
         assert time.monotonic() - started < 2
@@ -763,18 +774,18 @@ class TestTheLockIsTransactionLocal:
 class TestADatabaseRefusalIsTransient:
     @pytest.mark.parametrize("where", ["client construction", "401 retry"])
     def test_the_request_answers_503_and_keeps_the_session(self, postgres_app, fake_spotify, refusal, where):
-        user_id = add_user()
+        ids = add_workspace()
         client = postgres_app.test_client()
         token = (EXPIRED_SESSION_TOKEN if where == "client construction" else
                  {"access_token": "not-a-fake-token", "token_type": "Bearer", "expires_at": time.time() + 3600})
         with client.session_transaction() as sess:
-            sess.update(user_data={"id": "alice"}, _db_user_id=user_id, spotify_token=token)
+            sess.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace, spotify_token=token)
             before = dict(sess)
         # Activity reads only the database once signed in; the review reads the playlist from Spotify, which
         # rejects the access token, so the client refreshes inside its 401 retry.
         path = "/api/activity" if where == "client construction" else "/api/playlist/alicemix/operation-review"
 
-        with refusal(user_id):
+        with refusal(ids.connection):
             response = client.get(path)
 
         assert response.status_code == 503, response.get_json()
@@ -783,9 +794,9 @@ class TestADatabaseRefusalIsTransient:
             assert dict(sess) == before
 
     def test_a_run_whose_refresh_is_refused_is_deferred_not_failed(self, postgres_app, fake_spotify, refusal):
-        user_id = add_user()
+        ids = add_workspace()
         repository = OperationRepository(db.engine)
-        row = repository.enqueue(kind="example", user_id=user_id, targets=["alicemix"], payload={})
+        row = repository.enqueue(kind="example", workspace_id=ids.workspace, targets=["alicemix"], payload={})
         clients = []
 
         def handler(runtime):
@@ -794,7 +805,7 @@ class TestADatabaseRefusalIsTransient:
 
         worker = OperationWorker(postgres_app, repository=repository, handlers={"example": handler},
                                  heartbeat_interval=0)
-        with refusal(user_id):
+        with refusal(ids.connection):
             assert worker.run_once(row.id) is False
 
         pending = repository.get(row.id)
@@ -809,29 +820,29 @@ def test_a_failed_save_keeps_the_rotated_token_for_the_next_refresh(
 ):
     fake_spotify.config["FAULTS"].arm(ROTATE)
     first = fake_refresh_token()
-    user_id = add_user(refresh_token=first)
+    ids = add_workspace(refresh_token=first)
     engine = postgres_repository.engine
     failing = failing_commits(2)  # the store and its retry
     try:
-        refresher(user_id).refresh_token()
+        refresher(ids.connection).refresh_token()
     finally:
         event.remove(Session, "before_commit", failing)
-    kept = credential_refresher._kept[user_id].token
-    assert stored_token(engine, user_id) == first
+    kept = credential_refresher._kept[ids.connection].token
+    assert stored_token(engine, ids.connection) == first
     assert first in fake_spotify.config["STORE"].replaced_refresh_tokens  # Spotify takes only the kept one now
 
-    refresher(user_id).refresh_token()
+    refresher(ids.connection).refresh_token()
 
-    assert stored_token(engine, user_id) not in (first, kept)
+    assert stored_token(engine, ids.connection) not in (first, kept)
     assert credential_refresher._kept == {}
     assert first not in shuffify_logs.text and kept not in shuffify_logs.text
 
 
 class LockProbe:
-    """A Spotify stand-in's calls, each checking first whether a transaction holds a users row's lock."""
+    """A Spotify stand-in's calls, each checking first whether a transaction holds a workspace row's lock."""
 
-    def __init__(self, spotify, engine, user_id):
-        self._spotify, self._engine, self._user_id = spotify, engine, user_id
+    def __init__(self, spotify, engine, workspace_id):
+        self._spotify, self._engine, self._workspace_id = spotify, engine, workspace_id
         self.probed, self.locked_calls = 0, []
 
     def __getattr__(self, name):
@@ -841,7 +852,7 @@ class LockProbe:
 
         def call(*args, **kwargs):
             self.probed += 1
-            if row_locked(self._engine, self._user_id):
+            if row_locked(self._engine, self._workspace_id, Workspace):
                 self.locked_calls.append(name)
             return value(*args, **kwargs)
 
@@ -857,9 +868,9 @@ LOCKING_PATHS = ["raid watch", "playlist setup save", "routine activation", "wor
 def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spotify(
     path, postgres_app, postgres_repository, sample_token, monkeypatch, no_scraping,
 ):
-    """A Spotify call while the row is locked would wait for the lock in any token refresh it makes.
+    """A Spotify call while the workspace row is locked would hold up every other write to its inventory.
 
-    These are the paths that take the lock (lock_user_inventory) and call
+    These are the paths that take the lock (lock_workspace_inventory) and call
     Spotify in the same request or run. The routes that save or delete a
     snapshot or a saved session take it and call Spotify not at all.
     """
@@ -871,8 +882,8 @@ def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spo
         playlists={**PLAYLISTS, "mix0": {"name": "Mix 0", "collaborative": True},
                    "mix1": {"name": "Mix 1", "collaborative": True}, SOURCE: {"name": "External", "owner": "external"}},
     ))
-    user_id = add_user(owner)
-    spotify = LockProbe(stand_in, postgres_repository.engine, user_id)
+    ids = add_workspace(owner)
+    spotify = LockProbe(stand_in, postgres_repository.engine, ids.workspace)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: spotify)
     client = sign_in(postgres_app, owner, sample_token)
 
@@ -894,7 +905,7 @@ def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spo
             "shuffify.services.playlist_snapshot_service.check_storage_growth", side_effect=RuntimeError("unexpected"),
         ):
             WorkshopCommitService(spotify).commit(
-                "target", db.session.get(User, user_id), SecureCookieSession(), [uri(1)], [uri(2)],
+                "target", db.session.get(Workspace, ids.workspace), SecureCookieSession(), [uri(1)], [uri(2)],
             )
         assert stand_in.writes == [("update", "target", [uri(2)])]
         assert db.session.query(PlaylistSnapshot).count() == 0

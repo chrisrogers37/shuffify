@@ -16,38 +16,43 @@ from shuffify.services.scheduler_service import (
     ScheduleNotFoundError,
     SchedulerService,
 )
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
-def db_user(app_context):
+def workspace(app_context):
     """Create a test user in the database."""
-    from shuffify.models.db import JobExecution, Schedule, User, db
+    from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, User, Workspace, db
 
     # Clean up any leftover data from previous tests
     JobExecution.query.delete()
     Schedule.query.delete()
+    SpotifyConnection.query.delete()
+    Workspace.query.delete()
     User.query.delete()
     db.session.commit()
 
-    user = User(
+    workspace = new_workspace(
         spotify_id="test_user_123",
         display_name="Test User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    yield user
+    yield workspace
     # Cleanup
     JobExecution.query.delete()
     Schedule.query.delete()
+    SpotifyConnection.query.delete()
+    Workspace.query.delete()
     User.query.delete()
     db.session.commit()
 
 
 @pytest.fixture
-def sample_schedule(db_user, app_context):
+def sample_schedule(workspace, app_context):
     """Create a sample schedule in the database."""
     schedule = SchedulerService.create_schedule(
-        user_id=db_user.id,
+        workspace_id=workspace.id,
         job_type="shuffle",
         target_playlist_id="playlist_abc",
         target_playlist_name="My Playlist",
@@ -63,11 +68,11 @@ class TestSchedulerServiceCreate:
     """Tests for creating schedules."""
 
     def test_create_schedule_success(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """Should create a schedule and return it."""
         schedule = SchedulerService.create_schedule(
-            user_id=db_user.id,
+            workspace_id=workspace.id,
             job_type="raid",
             target_playlist_id="pl_123",
             target_playlist_name="Test Playlist",
@@ -84,12 +89,12 @@ class TestSchedulerServiceCreate:
         assert len(schedule.source_playlist_ids) == 2
 
     def test_create_many_schedules_succeeds(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """Should allow creating many schedules with no limit."""
         for i in range(10):
             schedule = SchedulerService.create_schedule(
-                user_id=db_user.id,
+                workspace_id=workspace.id,
                 job_type="shuffle",
                 target_playlist_id=f"pl_{i}",
                 target_playlist_name=f"Playlist {i}",
@@ -99,8 +104,8 @@ class TestSchedulerServiceCreate:
             )
             assert schedule.id is not None
 
-        schedules = SchedulerService.get_user_schedules(
-            db_user.id
+        schedules = SchedulerService.get_workspace_schedules(
+            workspace.id
         )
         assert len(schedules) == 10
 
@@ -109,49 +114,49 @@ class TestSchedulerServiceRead:
     """Tests for reading schedules."""
 
     def test_get_user_schedules_empty(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """Should return empty list for no schedules."""
-        schedules = SchedulerService.get_user_schedules(
-            db_user.id
+        schedules = SchedulerService.get_workspace_schedules(
+            workspace.id
         )
         assert schedules == []
 
     def test_get_user_schedules_returns_all(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should return all schedules for the user."""
-        schedules = SchedulerService.get_user_schedules(
-            db_user.id
+        schedules = SchedulerService.get_workspace_schedules(
+            workspace.id
         )
         assert len(schedules) == 1
         assert schedules[0].id == sample_schedule.id
 
     def test_get_schedule_by_id(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should return specific schedule by ID."""
         schedule = SchedulerService.get_schedule(
-            sample_schedule.id, db_user.id
+            sample_schedule.id, workspace.id
         )
         assert schedule.id == sample_schedule.id
 
     def test_get_schedule_wrong_user_raises(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should raise for wrong user."""
         with pytest.raises(ScheduleNotFoundError):
             SchedulerService.get_schedule(
-                sample_schedule.id, user_id=99999
+                sample_schedule.id, workspace_id=99999
             )
 
     def test_get_schedule_nonexistent_raises(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """Should raise for nonexistent ID."""
         with pytest.raises(ScheduleNotFoundError):
             SchedulerService.get_schedule(
-                99999, db_user.id
+                99999, workspace.id
             )
 
 
@@ -159,12 +164,12 @@ class TestSchedulerServiceUpdate:
     """Tests for updating schedules."""
 
     def test_update_schedule_fields(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should update specified fields."""
         updated = SchedulerService.update_schedule(
             schedule_id=sample_schedule.id,
-            user_id=db_user.id,
+            workspace_id=workspace.id,
             schedule_value="weekly",
             is_enabled=False,
         )
@@ -172,13 +177,13 @@ class TestSchedulerServiceUpdate:
         assert updated.is_enabled is False
 
     def test_update_ignores_non_allowed_fields(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should ignore fields not in allowed set."""
         original_id = sample_schedule.id
         updated = SchedulerService.update_schedule(
             schedule_id=sample_schedule.id,
-            user_id=db_user.id,
+            workspace_id=workspace.id,
             id=99999,  # Should be ignored
         )
         assert updated.id == original_id
@@ -188,26 +193,26 @@ class TestSchedulerServiceDelete:
     """Tests for deleting schedules."""
 
     def test_delete_schedule_removes_from_db(
-        self, db_user, sample_schedule, app_context
+        self, workspace, sample_schedule, app_context
     ):
         """Should delete the schedule."""
         schedule_id = sample_schedule.id
         SchedulerService.delete_schedule(
-            schedule_id, db_user.id
+            schedule_id, workspace.id
         )
 
         with pytest.raises(ScheduleNotFoundError):
             SchedulerService.get_schedule(
-                schedule_id, db_user.id
+                schedule_id, workspace.id
             )
 
     def test_delete_nonexistent_raises(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """Should raise ScheduleNotFoundError."""
         with pytest.raises(ScheduleNotFoundError):
             SchedulerService.delete_schedule(
-                99999, db_user.id
+                99999, workspace.id
             )
 
 
@@ -250,35 +255,34 @@ def schedule_deletion_records(foreign_key_database):
         JobExecution,
         PlaylistSnapshot,
         Schedule,
-        User,
         db,
     )
 
-    users = [User(spotify_id=f"delete-user-{i}") for i in range(2)]
+    users = [new_workspace(spotify_id=f"delete-user-{i}") for i in range(2)]
     db.session.add_all(users)
     db.session.flush()
     schedules = [
         Schedule(
-            user_id=user.id,
+            workspace_id=workspace.id,
             job_type="shuffle",
             target_playlist_id=f"delete-playlist-{i}",
             schedule_type="interval",
             schedule_value="daily",
         )
-        for i, user in enumerate(users)
+        for i, workspace in enumerate(users)
     ]
     db.session.add_all(schedules)
     db.session.flush()
     executions = [
-        JobExecution(schedule_id=schedules[0].id, status="success"),
-        JobExecution(schedule_id=schedules[0].id, status="success"),
-        JobExecution(schedule_id=schedules[1].id, status="success"),
+        JobExecution(workspace_id=schedules[0].workspace_id, schedule_id=schedules[0].id, status="success"),
+        JobExecution(workspace_id=schedules[0].workspace_id, schedule_id=schedules[0].id, status="success"),
+        JobExecution(workspace_id=schedules[1].workspace_id, schedule_id=schedules[1].id, status="success"),
     ]
     db.session.add_all(executions)
     db.session.flush()
     snapshots = [
         PlaylistSnapshot(
-            user_id=users[0 if i < 4 else 1].id,
+            workspace_id=users[0 if i < 4 else 1].id,
             playlist_id=f"snapshot-playlist-{i}",
             playlist_name=f"Saved playlist {i}",
             track_uris_json=f'["spotify:track:original-{i}"]',
@@ -295,7 +299,7 @@ def schedule_deletion_records(foreign_key_database):
     db.session.commit()
     return {
         "schedule_id": schedules[0].id,
-        "user_id": users[0].id,
+        "workspace_id": users[0].id,
         "other_user_id": users[1].id,
         "other_schedule_id": schedules[1].id,
         "execution_ids": [execution.id for execution in executions[:2]],
@@ -334,7 +338,7 @@ class TestSchedulerServiceDeleteIntegrity:
                 SchedulerService, "_remove_apscheduler_job", side_effect=removed
             ) as remove_job:
                 SchedulerService.delete_schedule(
-                    records["schedule_id"], records["user_id"]
+                    records["schedule_id"], records["workspace_id"]
                 )
         finally:
             event.remove(session, "after_commit", committed)
@@ -376,7 +380,7 @@ class TestSchedulerServiceDeleteIntegrity:
         with patch.object(SchedulerService, "_remove_apscheduler_job") as remove_job:
             with pytest.raises(ScheduleError, match="Failed to delete schedule") as error:
                 SchedulerService.delete_schedule(
-                    records["schedule_id"], records["user_id"]
+                    records["schedule_id"], records["workspace_id"]
                 )
 
         remove_job.assert_not_called()
@@ -410,12 +414,12 @@ class TestSchedulerServiceRegistration:
     """CRUD keeps the APScheduler job in sync so an enabled schedule always
     has a running job and a disabled/deleted one never does."""
 
-    def test_create_registers_job(self, db_user, app_context):
+    def test_create_registers_job(self, workspace, app_context):
         with patch(
             "shuffify.scheduler.add_job_for_schedule"
         ) as mock_add:
             schedule = SchedulerService.create_schedule(
-                user_id=db_user.id,
+                workspace_id=workspace.id,
                 job_type="shuffle",
                 target_playlist_id="pl_reg",
                 target_playlist_name="P",
@@ -435,7 +439,7 @@ class TestSchedulerServiceRegistration:
             "shuffify.scheduler.remove_job_for_schedule"
         ) as mock_remove:
             SchedulerService.delete_schedule(
-                sid, sample_schedule.user_id
+                sid, sample_schedule.workspace_id
             )
         mock_remove.assert_called_once_with(sid)
         assert Schedule.query.get(sid) is None
@@ -450,7 +454,7 @@ class TestSchedulerServiceRegistration:
         ) as mock_add:
             result = SchedulerService.update_schedule(
                 sample_schedule.id,
-                sample_schedule.user_id,
+                sample_schedule.workspace_id,
                 is_enabled=False,
             )
         assert result.is_enabled is False
@@ -463,7 +467,7 @@ class TestSchedulerServiceRegistration:
         # Disable first (real call; no worker is configured, so the hint is a no-op)
         SchedulerService.update_schedule(
             sample_schedule.id,
-            sample_schedule.user_id,
+            sample_schedule.workspace_id,
             is_enabled=False,
         )
         with patch(
@@ -473,7 +477,7 @@ class TestSchedulerServiceRegistration:
         ) as mock_add:
             result = SchedulerService.update_schedule(
                 sample_schedule.id,
-                sample_schedule.user_id,
+                sample_schedule.workspace_id,
                 is_enabled=True,
             )
         assert result.is_enabled is True
@@ -481,7 +485,7 @@ class TestSchedulerServiceRegistration:
         mock_remove.assert_not_called()
 
     def test_create_survives_registration_failure(
-        self, db_user, app_context
+        self, workspace, app_context
     ):
         """A scheduler-registration failure is swallowed and logged, so the
         create still succeeds -- the DB is the source of truth."""
@@ -490,7 +494,7 @@ class TestSchedulerServiceRegistration:
             side_effect=KeyError("ConflictingId"),
         ):
             schedule = SchedulerService.create_schedule(
-                user_id=db_user.id,
+                workspace_id=workspace.id,
                 job_type="shuffle",
                 target_playlist_id="pl_fail",
                 target_playlist_name="P",

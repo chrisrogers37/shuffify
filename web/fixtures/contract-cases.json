@@ -144,7 +144,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -197,7 +196,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -249,7 +247,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -328,7 +325,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -344,7 +340,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -465,7 +460,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -481,7 +475,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -601,7 +594,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -617,7 +609,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -738,7 +729,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -754,7 +744,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -875,7 +864,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -891,7 +879,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1012,7 +999,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1028,7 +1014,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1188,7 +1173,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1206,7 +1190,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1242,7 +1225,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1397,7 +1379,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1415,7 +1396,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1451,7 +1431,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1606,7 +1585,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1624,7 +1602,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1660,7 +1637,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1770,7 +1746,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1826,7 +1801,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1882,7 +1856,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1939,7 +1912,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2016,7 +1988,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2071,7 +2042,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2127,7 +2097,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2184,7 +2153,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2261,7 +2229,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2317,7 +2284,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2373,7 +2339,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2430,7 +2395,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2540,7 +2504,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2627,7 +2590,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2713,7 +2675,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2791,7 +2752,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,

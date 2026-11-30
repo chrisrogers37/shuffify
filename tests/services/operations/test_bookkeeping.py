@@ -3,28 +3,29 @@
 import pytest
 
 from shuffify.enums import SnapshotType
-from shuffify.models.db import ActivityLog, PlaylistSnapshot, TrackLock, User, UserSettings, db
+from shuffify.models.db import ActivityLog, PlaylistSnapshot, TrackLock, WorkspaceSettings, db
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def local_operation(db_app):
-    user = User(spotify_id="bookkeeping-user")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="bookkeeping-user")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
-    operation = repository.enqueue(kind="example", user_id=user.id, targets=["playlist"], payload={})
-    return repository, repository.claim(operation_id=operation.id), user.id
+    operation = repository.enqueue(kind="example", workspace_id=workspace.id, targets=["playlist"], payload={})
+    return repository, repository.claim(operation_id=operation.id), workspace.id
 
 
 def test_local_step_receipt_and_effect_commit_together_and_replay_without_callback(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
     calls = []
 
     def apply(session):
         calls.append(True)
-        return OperationBookkeeping(session, user_id, lease.operation_id).activity("shuffle", "Shuffled playlist")
+        return OperationBookkeeping(session, workspace_id, lease.operation_id).activity("shuffle", "Shuffled playlist")
 
     first = repository.local_step(lease, "activity", apply)
     assert repository.local_step(lease, "activity", apply) == first
@@ -34,10 +35,10 @@ def test_local_step_receipt_and_effect_commit_together_and_replay_without_callba
 
 
 def test_failed_or_non_json_callback_rolls_back_effect_and_receipt(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def invalid(session):
-        OperationBookkeeping(session, user_id, lease.operation_id).activity("shuffle", "Never committed")
+        OperationBookkeeping(session, workspace_id, lease.operation_id).activity("shuffle", "Never committed")
         return object()
 
     with pytest.raises(ValueError):
@@ -54,12 +55,12 @@ def test_lost_lease_never_runs_local_callback(local_operation):
 
 
 def test_snapshot_creation_retention_and_job_tag_are_one_replayable_transaction(local_operation):
-    repository, lease, user_id = local_operation
-    db.session.add(UserSettings(user_id=user_id, max_snapshots_per_playlist=1))
+    repository, lease, workspace_id = local_operation
+    db.session.add(WorkspaceSettings(workspace_id=workspace_id, max_snapshots_per_playlist=1))
     db.session.commit()
 
     def snapshot(session):
-        return OperationBookkeeping(session, user_id, lease.operation_id).snapshot(
+        return OperationBookkeeping(session, workspace_id, lease.operation_id).snapshot(
             "playlist", "Playlist", ["before"], SnapshotType.AUTO_PRE_SHUFFLE, auto=True,
         )
 
@@ -75,8 +76,10 @@ def test_snapshot_creation_retention_and_job_tag_are_one_replayable_transaction(
 def test_legacy_snapshot_with_zero_retention_deletions_finishes_its_transaction(local_operation):
     from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 
-    repository, lease, user_id = local_operation
-    snapshot = PlaylistSnapshotService.create_snapshot(user_id, "playlist", "Playlist", ["before"], SnapshotType.MANUAL)
+    repository, lease, workspace_id = local_operation
+    snapshot = PlaylistSnapshotService.create_snapshot(
+        workspace_id, "playlist", "Playlist", ["before"], SnapshotType.MANUAL,
+    )
     assert snapshot.id is not None
     assert repository.local_step(lease, "after-legacy-snapshot", lambda session: {"completed": True}) == {
         "completed": True,
@@ -86,29 +89,35 @@ def test_legacy_snapshot_with_zero_retention_deletions_finishes_its_transaction(
 def test_snapshot_lookup_can_use_the_callers_explicit_owned_transaction(local_operation):
     from shuffify.services.playlist_snapshot_service import PlaylistSnapshotNotFoundError, PlaylistSnapshotService
 
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def lookup(session):
-        result = OperationBookkeeping(session, user_id, lease.operation_id).snapshot(
+        result = OperationBookkeeping(session, workspace_id, lease.operation_id).snapshot(
             "playlist", "Playlist", ["before"], SnapshotType.MANUAL,
         )
-        selected = PlaylistSnapshotService.get_snapshot(result["id"], user_id, session=session)
+        selected = PlaylistSnapshotService.get_snapshot(result["id"], workspace_id, session=session)
         with pytest.raises(PlaylistSnapshotNotFoundError):
-            PlaylistSnapshotService.get_snapshot(result["id"], user_id + 1, session=session)
+            PlaylistSnapshotService.get_snapshot(result["id"], workspace_id + 1, session=session)
         return {"id": selected.id, "track_uris": selected.track_uris}
 
     assert repository.local_step(lease, "lookup", lookup)["track_uris"] == ["before"]
 
 
 def test_lock_reconciliation_is_receipted_and_uses_the_explicit_session(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
     db.session.add_all([
-        TrackLock(user_id=user_id, spotify_playlist_id="playlist", track_uri="kept", position=0, lock_tier="super"),
-        TrackLock(user_id=user_id, spotify_playlist_id="playlist", track_uri="removed", position=1, lock_tier="super"),
+        TrackLock(
+            workspace_id=workspace_id, spotify_playlist_id="playlist", track_uri="kept", position=0,
+            lock_tier="super",
+        ),
+        TrackLock(
+            workspace_id=workspace_id, spotify_playlist_id="playlist", track_uri="removed", position=1,
+            lock_tier="super",
+        ),
     ])
     db.session.commit()
     result = repository.local_step(lease, "locks", lambda session: OperationBookkeeping(
-        session, user_id, lease.operation_id,
+        session, workspace_id, lease.operation_id,
     ).reconcile_locks("playlist", ["other", "kept"]))
     assert result == 1
     db.session.expire_all()
@@ -116,10 +125,10 @@ def test_lock_reconciliation_is_receipted_and_uses_the_explicit_session(local_op
 
 
 def test_optional_failure_uses_savepoint_and_durably_records_fallback(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def execute(session):
-        bookkeeping = OperationBookkeeping(session, user_id, lease.operation_id)
+        bookkeeping = OperationBookkeeping(session, workspace_id, lease.operation_id)
 
         def broken():
             bookkeeping.activity("shuffle", "Must roll back")
@@ -135,10 +144,10 @@ def test_optional_failure_uses_savepoint_and_durably_records_fallback(local_oper
 
 
 def test_optional_must_propagate_lease_loss(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def execute(session):
-        bookkeeping = OperationBookkeeping(session, user_id, lease.operation_id)
+        bookkeeping = OperationBookkeeping(session, workspace_id, lease.operation_id)
 
         def lost():
             raise LeaseLost("Example loss")
@@ -153,10 +162,10 @@ def test_optional_must_propagate_lease_loss(local_operation):
 def test_optional_must_propagate_direct_or_wrapped_durable_abort(local_operation, wrapped):
     from shuffify.services.operations.journal import OperationAborted
 
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def execute(session):
-        bookkeeping = OperationBookkeeping(session, user_id, lease.operation_id)
+        bookkeeping = OperationBookkeeping(session, workspace_id, lease.operation_id)
 
         def aborted():
             try:
@@ -173,10 +182,10 @@ def test_optional_must_propagate_direct_or_wrapped_durable_abort(local_operation
 
 
 def test_callback_cannot_commit_before_its_receipt(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
 
     def premature(session):
-        OperationBookkeeping(session, user_id, lease.operation_id).activity("shuffle", "Must roll back")
+        OperationBookkeeping(session, workspace_id, lease.operation_id).activity("shuffle", "Must roll back")
         session.commit()
 
     with pytest.raises(RuntimeError, match="commit"):
@@ -185,7 +194,7 @@ def test_callback_cannot_commit_before_its_receipt(local_operation):
 
 
 def test_lease_is_rechecked_after_callback_before_local_effects_commit(local_operation):
-    repository, lease, user_id = local_operation
+    repository, lease, workspace_id = local_operation
     original_now = repository._now
     count = 0
 
@@ -199,6 +208,6 @@ def test_lease_is_rechecked_after_callback_before_local_effects_commit(local_ope
     repository._now = clock
     with pytest.raises(LeaseLost):
         repository.local_step(lease, "late", lambda session: OperationBookkeeping(
-            session, user_id, lease.operation_id,
+            session, workspace_id, lease.operation_id,
         ).activity("shuffle", "Must roll back"))
     assert ActivityLog.query.count() == 0

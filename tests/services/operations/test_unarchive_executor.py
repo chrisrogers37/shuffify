@@ -83,8 +83,8 @@ def test_empty_helper_input_is_a_verified_zero_effect_noop(world):
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("user_id", 2),
-        ("user_id", True),
+        ("workspace_id", 2),
+        ("workspace_id", True),
         ("archive_playlist_id", "target"),
         ("archive_playlist_id", "unreserved"),
         ("track_uris", ("not:track:uri",)),
@@ -261,8 +261,8 @@ def test_real_runtime_freshly_authorizes_both_move_resources_before_dispatch(rou
 
     factory = routine.factory
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
         metadata = value.get_playlist
 
         def read(resource, **kwargs):
@@ -277,7 +277,7 @@ def test_real_runtime_freshly_authorizes_both_move_resources_before_dispatch(rou
 
     row, _ = routine.enqueue("rotate", params={"target_size": 3})
     runtime = OperationRuntime(routine.repository, routine.repository.claim(operation_id=row.id), api_factory=api)
-    captured = module().UnarchiveConfig(routine.user.id, "target", "archive", (uri(6),))
+    captured = module().UnarchiveConfig(routine.workspace.id, "target", "archive", (uri(6),))
     with pytest.raises(PlaylistAccessError):
         run(runtime, captured)
     assert routine.world.writes == []
@@ -292,8 +292,8 @@ def test_real_runtime_verifies_all_pages_and_returns_only_local_action_data(rout
     routine.world.playlists["archive"]["track_uris"] = requested * 2
     factory, offsets = routine.factory, []
 
-    def api(user):
-        value = factory(user)
+    def api(workspace):
+        value = factory(workspace)
 
         def page(resource, limit=100, offset=0):
             values = routine.world.read(resource)["track_uris"]
@@ -311,7 +311,7 @@ def test_real_runtime_verifies_all_pages_and_returns_only_local_action_data(rout
 
     row, _ = routine.enqueue("rotate", params={"target_size": 3})
     runtime = OperationRuntime(routine.repository, routine.repository.claim(operation_id=row.id), api_factory=api)
-    captured = module().UnarchiveConfig(routine.user.id, "target", "archive", tuple(requested))
+    captured = module().UnarchiveConfig(routine.workspace.id, "target", "archive", tuple(requested))
     result = run(runtime, captured)
     assert routine.world.playlists["target"]["track_uris"] == [uri(1), uri(2), uri(3)] + requested
     assert routine.world.playlists["archive"]["track_uris"] == []

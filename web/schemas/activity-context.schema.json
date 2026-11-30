@@ -76,9 +76,6 @@
         "id": {
           "$ref": "#/definitions/DatabaseId"
         },
-        "user_id": {
-          "$ref": "#/definitions/DatabaseId"
-        },
         "activity_type": {
           "type": "string"
         },
@@ -123,7 +120,6 @@
       },
       "required": [
         "id",
-        "user_id",
         "activity_type",
         "description",
         "playlist_id",

@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from shuffify.models.db import User, db
+from shuffify.models.db import db
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
@@ -11,17 +11,18 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_worker_journal_integration import PLAYLIST, SpotifyWorld
+from tests.workspaces import new_workspace
 
 
 def test_verified_write_with_failed_history_keeps_rich_result_without_compensation(db_app, sample_token, monkeypatch):
-    user = User(spotify_id="alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice")
+    db.session.add(workspace)
     db.session.commit()
     repository, store, scope = OperationRepository(), HistoryStore(), get_history_scope({})
     before, desired = ["spotify:track:before"], ["spotify:track:after"]
     world = SpotifyWorld(before)
-    operation = repository.enqueue(kind="example", user_id=user.id, targets=[PLAYLIST], payload={
-        "history": store.capture(user.id, scope, [PLAYLIST]),
+    operation = repository.enqueue(kind="example", workspace_id=workspace.id, targets=[PLAYLIST], payload={
+        "history": store.capture(workspace.id, scope, [PLAYLIST]),
     })
 
     def api_factory(_user):
@@ -56,5 +57,5 @@ def test_verified_write_with_failed_history_keeps_rich_result_without_compensati
     assert row.journal["result"]["operation"]["resources"][0]["verified"] is True
     assert world.calls == 1
     assert world.uris == desired
-    assert store.load(user.id, scope, PLAYLIST) == (None, None)
+    assert store.load(workspace.id, scope, PLAYLIST) == (None, None)
     assert "Private history failure" not in str(row.journal["result"])
