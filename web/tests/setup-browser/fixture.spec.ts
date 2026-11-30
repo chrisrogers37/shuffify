@@ -199,9 +199,10 @@ test("step 2 shows the whole redirect URL, the allow-list, and gates Continue on
 
 test("step 3 checks the client ID on paste, blur and submit, announcing the error once", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  // Document loads only: frame navigations also fire for same-document history updates.
   const navigations: string[] = [];
-  page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame()) navigations.push(frame.url());
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) navigations.push(request.url());
   });
   await page.goto("/setup/3?scenario=setup-none");
   const field = page.getByRole("textbox", { name: "Client ID" });

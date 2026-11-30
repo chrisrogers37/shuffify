@@ -30,6 +30,8 @@ export async function expectSound(page: Page) {
 
 /** Keeps a full-page picture of each screen for review, per viewport. */
 export async function keepScreen(page: Page, name: string) {
+  // From the top, so the skip link's spot above the viewport isn't drawn mid-page.
+  await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({
     path: `test-results/setup-screens/${test.info().project.name}/${name}.png`,
     fullPage: true,

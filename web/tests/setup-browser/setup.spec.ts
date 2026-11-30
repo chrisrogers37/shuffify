@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import library from "../../fixtures/valid/library-context.json" with { type: "json" };
 import settings from "../../fixtures/valid/settings-custom-params.json" with { type: "json" };
 import { clientId, expectRouted, keepScreen } from "./support";
 
@@ -60,6 +61,7 @@ test("a break seen mid-session lands on the problem page, with no sign-in panel 
 test("a session without setup fields signed in through Spotify and routes as connected", async ({ page }) => {
   await serveSession(page, null);
   await page.route("**/api/settings", (route) => route.fulfill({ json: settings }));
+  await page.route("**/api/library", (route) => route.fulfill({ json: library }));
   await page.goto("/settings");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
   for (const from of ["/setup", "/setup/3", "/setup/problem"]) {
