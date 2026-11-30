@@ -1,0 +1,15 @@
+{
+  "_about": "Seeded people for the fake Google, each with a stable subject. The first seven share their ids and display names with the fake Spotify's users, so one name signs in with Google and connects Spotify. One has an address Google has not verified, and two share a display name. All names are invented, and every address is on the reserved .invalid domain.",
+  "people": [
+    {"id": "alice", "sub": "100000000000000000001", "name": "Alice Harness", "email": "alice@harness.invalid", "email_verified": true},
+    {"id": "bob", "sub": "100000000000000000002", "name": "Bob Harness", "email": "bob@harness.invalid", "email_verified": true},
+    {"id": "carol", "sub": "100000000000000000003", "name": "Carol Harness", "email": "carol@harness.invalid", "email_verified": true},
+    {"id": "dave", "sub": "100000000000000000004", "name": "Dave Harness", "email": "dave@harness.invalid", "email_verified": true},
+    {"id": "erin", "sub": "100000000000000000005", "name": "Erin Harness", "email": "erin@harness.invalid", "email_verified": true},
+    {"id": "frank", "sub": "100000000000000000006", "name": "Frank Harness", "email": "frank@harness.invalid", "email_verified": true},
+    {"id": "grace", "sub": "100000000000000000007", "name": "Grace Harness", "email": "grace@harness.invalid", "email_verified": true},
+    {"id": "hana", "sub": "100000000000000000008", "name": "Hana Harness", "email": "hana@harness.invalid", "email_verified": false},
+    {"id": "kim", "sub": "100000000000000000009", "name": "Kim Harness", "email": "kim@harness.invalid", "email_verified": true},
+    {"id": "kim-too", "sub": "100000000000000000010", "name": "Kim Harness", "email": "kim.too@harness.invalid", "email_verified": true}
+  ]
+}

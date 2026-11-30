@@ -389,8 +389,8 @@ jobs:
     # schema gate, Redis sessions and the scheduler live, and the network
     # guard on. Lint and tests are the backend job's, so --quick skips them.
     # The behaviour tests (tests/e2e) then drive that app against the fake
-    # Spotify, a browser pass included, whose screenshots are kept as an
-    # artifact.
+    # Spotify and the fake Google, a browser pass included, whose screenshots
+    # are kept as an artifact.
     services:
       postgres:
         image: postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
@@ -457,4 +457,5 @@ jobs:
           cat .harness/migrate.log || true
           cat .harness/app.log || true
           cat .harness/fake-spotify.log || true
+          cat .harness/fake-google.log || true
           cat .harness/netguard-violations.log || true

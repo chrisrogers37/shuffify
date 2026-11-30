@@ -50,7 +50,8 @@ code that is running now.
    and Flask dotenv auto-loading cannot add settings to the suite. A test whose
    precondition is missing here (`node` on `PATH`, say) skips and the run still
    passes; CI fails on such a skip (see [Skips fail CI](#skips-fail-ci)).
-6. Starts the fake Spotify on `http://127.0.0.1:8900`, a fresh Gunicorn
+6. Starts the fake Spotify on `http://127.0.0.1:8900`, the fake Google on
+   `http://127.0.0.1:8901`, a fresh Gunicorn
    gthread API on `http://127.0.0.1:8000`, and a separate operation worker,
    stopping this checkout's earlier processes. Worker health/control binds only
    to `127.0.0.1:8001`; `HARNESS_WORKER_CONTROL_PORT` selects another local port.
@@ -59,9 +60,13 @@ code that is running now.
    then checks:
    - `/health` reports the database healthy;
    - the logged-out pages return 200;
-   - a whole login works through the fake: `/login`, the fake's consent page
-     as the seeded user `alice`, `/callback` exchanging the code, then a
-     dashboard that greets her;
+   - a whole sign-in works through the fakes: `/login`, the fake Google's
+     account chooser as the seeded person `alice`, `/auth/google/callback`
+     checking her ID token, then a JSON session that names her; then a
+     Spotify connect: `/spotify/connect`, the fake Spotify's consent page as
+     `alice`, `/spotify/callback` exchanging the code, and a session that
+     shows the connection;
+   - the fake Google refused nothing the app sent;
    - the fake Spotify recorded no call that departs from Spotify's
      documentation;
    - the app logged its schema as verified at Alembic head;
@@ -159,6 +164,23 @@ Spotify) cannot reach Spotify or production at all.
   - `setup` logs in through the local `/authorize`.
   - With it unset, every URL is byte-for-byte the production one
     (`tests/test_spotify_endpoints.py`).
+- **Google is pointed at this machine** (`shuffify/services/google_oidc.py`).
+  The harness sets `GOOGLE_BASE_URL=http://127.0.0.1:8901`, which moves both
+  Google hosts the app uses, sign-in (`/o/oauth2/v2/auth`) and the token
+  endpoint (`/token`), to that origin with their paths unchanged. The fake
+  Google listens there, and the harness's React origin adds it to the CSP
+  `form-action`, as it does the fake Spotify, so the sign-in form can follow
+  the redirect. The setting has the same safeguards as `SPOTIFY_BASE_URL`:
+  - It is resolved once, at import, and accepts only a loopback origin.
+  - Production refuses to start with it set.
+  - `HarnessConfig` refuses to start unless both Google URLs resolved to a
+    local origin and the Google client ID and secret are the harness fakes.
+  - With it unset, both URLs are Google's own
+    (`tests/services/test_google_oidc.py`).
+
+  The harness also sets `PUBLIC_ORIGIN` to its own `http://127.0.0.1` origin,
+  which `HarnessConfig` requires, so the session's Spotify redirect URL names
+  the harness.
 - **The scheduler runs only inside harness processes.** Those processes can
   reach nothing but local services. It is disabled for the migration step.
 
@@ -326,6 +348,49 @@ because a fake built that way agrees with the app's mistakes.
   form-encoded client credentials Spotify also accepts (shuffify sends HTTP
   Basic), and how Spotify's real login page looks.
 
+## The fake Google
+
+`harness/fake_google/` stands in for the two Google hosts the app uses for
+sign-in, at one origin:
+
+| Google host | Paths |
+|---|---|
+| `accounts.google.com` | `/o/oauth2/v2/auth` (a page to pick a seeded person) |
+| `oauth2.googleapis.com` | `/token` |
+
+It follows Google's OpenID Connect documentation for the authorization-code
+flow:
+- **Sign-in.** It refuses a request with another client ID, a redirect URI
+  that is not registered, a `response_type` other than `code` or a scope
+  without `openid`, as Google does, on its own error page. It also refuses
+  one without a `state` or a `nonce`: Google accepts one, but the app sends
+  both every time. `fake_user=<id>` signs a seeded person in and redirects
+  back with a code, the state, the granted scope and `authuser`; without
+  it, the page lists the seeded people, and its Cancel link redirects back
+  with `error=access_denied` and the state.
+- **The token endpoint.** It takes the client ID and secret in the form or
+  as HTTP Basic, and a code works once, for the redirect URI it was issued
+  to, for ten minutes. The answer carries an access token, `expires_in`,
+  `token_type`, the scope and an ID token.
+- **The ID token** is an unsigned JWT (`"alg": "none"`, an empty signature
+  segment), since the app checks its claims: `iss`
+  (`https://accounts.google.com`), `aud` and `azp` (the fake client ID),
+  `sub`, `iat`, `exp` and the nonce, plus `email` and `email_verified` for
+  the `email` scope and `name` for `profile`.
+- **Recorded.** Every request it refuses, and any call to a path it does not
+  serve, is logged and listed at `GET /_fake/violations`.
+  `scripts/harness.sh` fails unless that list is empty after `setup` and
+  after `e2e`. `POST /_fake/reset` forgets the codes not yet exchanged, and
+  `GET /_fake/people` lists the seeded people.
+- **Seeded people** (`seed.json`). `alice` to `grace` share their ids and
+  display names with the fake Spotify's users, so one name signs in with
+  Google and connects Spotify. `hana`'s address is not verified, and `kim`
+  and `kim-too` share a display name.
+- **The app's client is held to it.** `tests/test_fake_google.py` runs the
+  app's own authorization URL, code exchange and ID token checks against it.
+- **Isolation.** Like the fake Spotify, it runs under the network guard,
+  allowed only its own port, with none of the app's settings or secrets.
+
 ## Scenarios and behaviour labels
 
 The fake follows Spotify's documentation; it has not been checked against
@@ -375,10 +440,12 @@ reachable. A plain `pytest tests/` collects none of them, since only `e2e`
 sets the URLs they need. Extra arguments go to pytest
 (`scripts/harness.sh e2e -k raid -x`).
 
-Each test logs in through the fake as a seeded user, as the browser would:
-`/login`, the fake's consent page, `/callback` (which must land on a dashboard
-greeting that user), then the CSRF token from the page in the header the app's
-JavaScript sends. It then calls the app's own routes and checks Spotify's side
+Each test signs in through the fakes as a seeded person, as the browser would:
+`/login`, the fake Google's account chooser, `/auth/google/callback` (which
+must send the browser home, to a session that names that person), then, when
+the workspace has no Spotify connection yet, `/spotify/connect`, the fake
+Spotify's consent page and `/spotify/callback`, then the CSRF token from the
+session in the header the app's JavaScript sends. It then calls the app's own routes and checks Spotify's side
 of the outcome in the fake's state (`/_fake/playlists/{id}`), not in what the
 app says about itself. The Workshop page edits in the browser and commits the
 result, so its tests stage the edit themselves, as the page's JavaScript does,
@@ -419,8 +486,9 @@ otherwise exits with pytest's status.
 `tests/e2e/test_pages.py` opens every page in headless Chromium (Playwright),
 at phone (360x800, the most common Android width), folding-phone cover
 screen (280x653, the narrowest in common use) and desktop (1440x900) sizes. It visits the logged-out pages (landing, terms, privacy, a missing
-page), then logs in as alice the way a person does: the landing page's
-consent box and button, then the fake's consent page. As alice it visits the
+page), then signs in as alice the way a person does: the landing page's
+consent box and button, the fake Google's account chooser, then the Connect
+Spotify button and the fake Spotify's consent page. As alice it visits the
 dashboard, schedules and activity before anything is made (the activity
 already lists her log-ins), then makes a shuffle and a schedule and visits the dashboard, the Workshop hub, a
 playlist's Workshop, schedules, settings, activity and a missing page. Each
@@ -571,8 +639,9 @@ every pull request. It proves:
   and `flask db upgrade` runs on it;
 - the app boots on it with the schema gate, Redis sessions and the scheduler
   live;
-- a login through the fake Spotify reaches the dashboard, and every call the
-  app made on the way matched Spotify's documentation;
+- a sign-in through the fake Google and a Spotify connect through the fake
+  Spotify reach the dashboard, the fake Google refused nothing, and every
+  call the app made to the fake Spotify matched Spotify's documentation;
 - every behaviour test runs and passes (`scripts/harness.sh e2e --fail-on-skip`,
   so a skip fails the job), the browser pass included, whose screenshots it
   keeps as the `page-screenshots` artifact.
@@ -588,6 +657,7 @@ suites, so this job skips them.
 | `HARNESS_PYTHON` | `.venv/bin/python` | An interpreter that already has the dependencies |
 | `HARNESS_APP_PORT` | `8000` | Port the app listens on |
 | `HARNESS_FAKE_SPOTIFY_PORT` | `8900` | Origin `SPOTIFY_BASE_URL` points at, where the fake Spotify listens |
+| `HARNESS_FAKE_GOOGLE_PORT` | `8901` | Origin `GOOGLE_BASE_URL` points at, where the fake Google listens |
 
 ## Requirements
 

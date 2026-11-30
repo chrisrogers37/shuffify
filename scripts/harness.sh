@@ -10,7 +10,7 @@
 #                                       lint + tests, then (re)start the app and
 #                                       check it. --quick skips lint and tests.
 #   scripts/harness.sh e2e [pytest args] the behaviour tests (tests/e2e) against
-#                                       the running app and fake Spotify
+#                                       the running app and the fakes
 #   scripts/harness.sh down             stop the app and services (data kept)
 #   scripts/harness.sh status           show what is running
 #   scripts/harness.sh reset-db         drop and re-create the database, then
@@ -24,8 +24,8 @@
 #     prevents Flask's CLI and app.run() from loading .env or .flaskenv files
 #     in this checkout or its parent directories.
 #   * They run under APP_CONFIG=harness, whose config refuses to start unless
-#     Postgres and Redis are on localhost and the Spotify credentials are the
-#     harness fakes (config.py, HarnessConfig.assert_safe).
+#     Postgres and Redis are on localhost and the Spotify and Google
+#     credentials are the harness fakes (config.py, HarnessConfig.assert_safe).
 #   * They load harness/netguard/, which refuses any socket to anything but
 #     this machine's harness ports. Every refusal is logged, and this script
 #     fails if the log is not empty.
@@ -33,6 +33,9 @@
 #     guard too: SPOTIFY_BASE_URL points every Spotify URL in the app at it.
 #     It checks every call against Spotify's documentation, and this script
 #     fails if it recorded anything undocumented.
+#   * Google is the local fake (harness/fake_google/), under the network guard
+#     too: GOOGLE_BASE_URL points both Google URLs in the app at it. This
+#     script fails if it refused anything the app sent.
 #
 # Variables:
 #   HARNESS_SERVICES=local|external  external: use DATABASE_URL and REDIS_URL
@@ -45,6 +48,7 @@
 #   HARNESS_APP_PORT                 default 8000.
 #   HARNESS_API_PORT                 default 8002; proxied by the React test origin.
 #   HARNESS_FAKE_SPOTIFY_PORT        default 8900.
+#   HARNESS_FAKE_GOOGLE_PORT         default 8901.
 #   HARNESS_WORKER_CONTROL_PORT      default 8001; loopback-only worker health/control.
 set -euo pipefail
 
@@ -63,14 +67,19 @@ API_PORT="${HARNESS_API_PORT:-8002}"
 # fake does too.
 APP_URL="http://127.0.0.1:${APP_PORT}"
 API_URL="http://127.0.0.1:${API_PORT}"
-REDIRECT_URI="${APP_URL}/callback"
+GOOGLE_REDIRECT_URI="${APP_URL}/auth/google/callback"
+SPOTIFY_REDIRECT_URI="${APP_URL}/spotify/callback"
 # Where the local fake Spotify listens. Every Spotify host the app talks to
 # (API, OAuth, public pages) is pointed here via SPOTIFY_BASE_URL.
 FAKE_SPOTIFY_PORT="${HARNESS_FAKE_SPOTIFY_PORT:-8900}"
 FAKE_SPOTIFY_URL="http://127.0.0.1:${FAKE_SPOTIFY_PORT}"
+# Where the local fake Google listens: both Google hosts the app talks to
+# (sign-in and the token endpoint), via GOOGLE_BASE_URL.
+FAKE_GOOGLE_PORT="${HARNESS_FAKE_GOOGLE_PORT:-8901}"
+FAKE_GOOGLE_URL="http://127.0.0.1:${FAKE_GOOGLE_PORT}"
 WORKER_CONTROL_PORT="${HARNESS_WORKER_CONTROL_PORT:-8001}"
 WORKER_CONTROL_URL="http://127.0.0.1:${WORKER_CONTROL_PORT}"
-for _port in "${APP_PORT}" "${API_PORT}" "${FAKE_SPOTIFY_PORT}" "${WORKER_CONTROL_PORT}"; do
+for _port in "${APP_PORT}" "${API_PORT}" "${FAKE_SPOTIFY_PORT}" "${FAKE_GOOGLE_PORT}" "${WORKER_CONTROL_PORT}"; do
   [[ "${_port}" =~ ^[0-9]+$ ]] || { echo "harness: port must be a number, got '${_port}'" >&2; exit 1; }
 done
 PG_PORT=54329
@@ -171,7 +180,7 @@ from urllib.parse import urlsplit
 print(",".join(str(urlsplit(u).port or d) for u, d in zip(sys.argv[1:], (6379, 5432))))
 ' "$(redis_url)" "$(database_url)")"
   fi
-  ALLOW_PORTS="${URL_PORTS},${APP_PORT},${API_PORT},${FAKE_SPOTIFY_PORT},${WORKER_CONTROL_PORT}"
+  ALLOW_PORTS="${URL_PORTS},${APP_PORT},${API_PORT},${FAKE_SPOTIFY_PORT},${FAKE_GOOGLE_PORT},${WORKER_CONTROL_PORT}"
 }
 
 # ---------------------------------------------------------------------------
@@ -211,8 +220,13 @@ harness_cmd() {
     REDIS_URL="${redis}"
     SPOTIFY_CLIENT_ID=harness-fake-client-id
     SPOTIFY_CLIENT_SECRET=harness-fake-client-secret
-    SPOTIFY_REDIRECT_URI="${REDIRECT_URI}"
+    SPOTIFY_REDIRECT_URI="${SPOTIFY_REDIRECT_URI}"
     SPOTIFY_BASE_URL="${FAKE_SPOTIFY_URL}"
+    GOOGLE_CLIENT_ID=harness-fake-google-client-id
+    GOOGLE_CLIENT_SECRET=harness-fake-google-client-secret
+    GOOGLE_REDIRECT_URI="${GOOGLE_REDIRECT_URI}"
+    GOOGLE_BASE_URL="${FAKE_GOOGLE_URL}"
+    PUBLIC_ORIGIN="${APP_URL}"
     SCHEDULER_ENABLED=true
     SCHEDULER_TIMEZONE=UTC
     WORKER_CONTROL_URL="${WORKER_CONTROL_URL}"
@@ -431,8 +445,25 @@ start_fake_spotify() {
     SHUFFIFY_NETGUARD=1
     SHUFFIFY_NETGUARD_ALLOW_PORTS="${FAKE_SPOTIFY_PORT}"
     SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
-    "${py}" -m harness.fake_spotify --port "${FAKE_SPOTIFY_PORT}" --redirect-uri "${REDIRECT_URI}")
+    "${py}" -m harness.fake_spotify --port "${FAKE_SPOTIFY_PORT}" --redirect-uri "${SPOTIFY_REDIRECT_URI}")
   launch_proc fake-spotify "${FAKE_SPOTIFY_URL}/_fake/health"
+}
+
+# The fake Google both Google URLs in the app point at, for sign-in. Like the
+# fake Spotify it accepts the one redirect URI the app sends and gets none of
+# the app's settings or secrets: only the network guard, allowing its own port.
+start_fake_google() {
+  local py="$1"
+  stop_proc fake-google
+  log "starting the fake Google on ${FAKE_GOOGLE_URL}"
+  clean_env "${py}"
+  HARNESS_CMD=("${CLEAN_ENV[@]}"
+    PYTHONPATH="${REPO_ROOT}/harness/netguard"
+    SHUFFIFY_NETGUARD=1
+    SHUFFIFY_NETGUARD_ALLOW_PORTS="${FAKE_GOOGLE_PORT}"
+    SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
+    "${py}" -m harness.fake_google --port "${FAKE_GOOGLE_PORT}" --redirect-uri "${GOOGLE_REDIRECT_URI}")
+  launch_proc fake-google "${FAKE_GOOGLE_URL}/_fake/health"
 }
 
 # The fake records every request or response that departs from Spotify's
@@ -445,6 +476,17 @@ check_fake_spotify() {
   [[ "${recorded}" == "[]" ]] \
     || die "the fake Spotify recorded calls Spotify does not document: ${recorded}"
   log "fake Spotify: every call matched Spotify's documentation"
+}
+
+# The fake Google records every request it refused, as Google would, and any
+# call to a path it does not serve. Either is a failure of the run.
+check_fake_google() {
+  local recorded
+  recorded="$(curl --noproxy '*' -fsS "${FAKE_GOOGLE_URL}/_fake/violations")" \
+    || die "could not read the fake Google's violations"
+  [[ "${recorded}" == "[]" ]] \
+    || die "the fake Google refused calls from the app: ${recorded}"
+  log "fake Google: it refused nothing the app sent"
 }
 
 # Always a fresh process: one left from an earlier run would be checked
@@ -480,7 +522,7 @@ start_frontend() {
   stop_proc frontend
   log "starting the React test origin on ${APP_URL}"
   harness_cmd "${py}" -- "${py}" -m tests.frontend_preview --port "${APP_PORT}" --api-url "${API_URL}" \
-    --fake-origin "${FAKE_SPOTIFY_URL}"
+    --fake-origin "${FAKE_SPOTIFY_URL}" --fake-origin "${FAKE_GOOGLE_URL}"
   launch_proc frontend "${APP_URL}/"
 }
 
@@ -492,34 +534,49 @@ start_worker() {
   launch_proc worker "${WORKER_CONTROL_URL}/health"
 }
 
-# A whole login through the fake: the app's /login, the fake's consent page
-# (as a seeded user), the app's /callback exchanging the code with the fake,
-# then the JSON session, which confirms identity and CSRF. Run against
-# the redirect URI's own host, so the cookie set at /login comes back at
-# /callback.
-check_login() {
-  local py="$1" jar="${STATE}/login-check.cookies" consent callback answer session
-  rm -f "${jar}"
-  consent="$(curl --noproxy '*' -sS -c "${jar}" -b "${jar}" -o /dev/null -w '%{redirect_url}' \
-    "${APP_URL}/login?legal_consent=true")" || die "GET /login failed"
-  # The OAuth hop must go to the local fake, never accounts.spotify.com.
-  [[ "${consent}" == "${FAKE_SPOTIFY_URL}/authorize?"* ]] \
-    || die "/login redirected to ${consent:-nothing}, not ${FAKE_SPOTIFY_URL}/authorize"
+# oauth_round_trip <start path> <fake's authorize URL> <redirect URI>
+# One OAuth hop through a fake as the seeded alice: the app's start path, the
+# fake's page, then the app's callback, which must send the browser home.
+# Cookies go in the caller's ${JAR}, so the state set at the start comes back
+# at the callback (the redirect URI's own host).
+oauth_round_trip() {
+  local start="$1" authorize="$2" redirect_uri="$3" consent callback answer
+  consent="$(curl --noproxy '*' -sS -c "${JAR}" -b "${JAR}" -o /dev/null -w '%{redirect_url}' \
+    "${APP_URL}${start}")" || die "GET ${start} failed"
+  # The hop must go to the local fake, never to Google or Spotify.
+  [[ "${consent}" == "${authorize}?"* ]] || die "${start} redirected to ${consent:-nothing}, not ${authorize}"
   callback="$(curl --noproxy '*' -sS -o /dev/null -w '%{redirect_url}' "${consent}&fake_user=alice")" \
-    || die "the fake Spotify's consent page failed"
-  [[ "${callback}" == "${REDIRECT_URI}?"* ]] \
-    || die "the fake Spotify's consent step went to ${callback:-nothing}, not ${REDIRECT_URI}"
-  answer="$(curl --noproxy '*' -sS -c "${jar}" -b "${jar}" -o /dev/null -w '%{http_code} %{redirect_url}' \
-    "${callback}")" || die "GET /callback failed"
-  [[ "${answer}" == "302 ${APP_URL}/" ]] || die "/callback answered '${answer}', not a redirect home"
-  session="$(curl --noproxy '*' -fsS -b "${jar}" "${APP_URL}/api/session")" || die "GET /api/session failed"
+    || die "the page at ${authorize} failed"
+  [[ "${callback}" == "${redirect_uri}?"* ]] \
+    || die "${authorize} sent the browser to ${callback:-nothing}, not ${redirect_uri}"
+  answer="$(curl --noproxy '*' -sS -c "${JAR}" -b "${JAR}" -o /dev/null -w '%{http_code} %{redirect_url}' \
+    "${callback}")" || die "GET ${redirect_uri} failed"
+  [[ "${answer}" == "302 ${APP_URL}/" ]] || die "${redirect_uri} answered '${answer}', not a redirect home"
+}
+
+# A whole sign-in: Google through the fake Google, then the JSON session,
+# which confirms the person and CSRF; then a Spotify connect through the fake
+# Spotify, and the session again, which confirms the connection.
+check_login() {
+  # oauth_round_trip reads the jar from here.
+  local py="$1" session JAR="${STATE}/login-check.cookies"
+  rm -f "${JAR}"
+  oauth_round_trip "/login?legal_consent=true" "${FAKE_GOOGLE_URL}/o/oauth2/v2/auth" "${GOOGLE_REDIRECT_URI}"
+  session="$(curl --noproxy '*' -fsS -b "${JAR}" "${APP_URL}/api/session")" || die "GET /api/session failed"
   printf '%s' "${session}" | "${py}" -c '
 import json,sys
 value=json.load(sys.stdin)
-assert value["signed_in"] is True and value["user"]["id"] == "alice" and value["csrf_token"]
-' || die "the JSON session did not confirm the seeded user and CSRF token"
-  rm -f "${jar}"
-  log "login: OAuth through the fake Spotify as alice, JSON session and CSRF confirmed"
+assert value["signed_in"] is True and value["user"]["display_name"] == "Alice Harness" and value["csrf_token"]
+' || die "the JSON session did not confirm the seeded person and CSRF token"
+  oauth_round_trip "/spotify/connect" "${FAKE_SPOTIFY_URL}/authorize" "${SPOTIFY_REDIRECT_URI}"
+  session="$(curl --noproxy '*' -fsS -b "${JAR}" "${APP_URL}/api/session")" || die "GET /api/session failed"
+  printf '%s' "${session}" | "${py}" -c '
+import json,sys
+setup=json.load(sys.stdin)["setup"]
+assert setup["spotify_connected"] is True and setup["spotify_app"] == "ok"
+' || die "the JSON session did not confirm the Spotify connection"
+  rm -f "${JAR}"
+  log "login: Google sign-in and Spotify connect through the fakes as alice, JSON session and CSRF confirmed"
 }
 
 check_app() {
@@ -533,6 +590,7 @@ check_app() {
   done
   log "logged-out pages: / /terms /privacy all 200"
   check_login "${py}"
+  check_fake_google
   check_fake_spotify
   # /health stays healthy if the schema check errors out rather than
   # refusing, so require the app's own confirmation.
@@ -587,11 +645,13 @@ cmd_setup() {
     run_checks "${py}"
   fi
   start_fake_spotify "${py}"
+  start_fake_google "${py}"
   start_app "${py}"
   start_worker "${py}"
   start_frontend "${py}"
   check_app "${py}"
-  log "logs: .harness/app.log, .harness/worker.log, .harness/fake-spotify.log; stop: scripts/harness.sh down"
+  log "logs: .harness/app.log, .harness/worker.log, .harness/fake-spotify.log, .harness/fake-google.log;" \
+    "stop: scripts/harness.sh down"
   # The one line on stdout.
   echo "harness: ready at ${APP_URL} (schema ${SCHEMA_REVISION} at head, network guard active)"
 }
@@ -601,6 +661,7 @@ cmd_down() {
   stop_proc app
   stop_proc worker
   stop_proc fake-spotify
+  stop_proc fake-google
   if [[ "${SERVICES}" == local ]]; then
     stop_redis
     stop_postgres
@@ -613,6 +674,7 @@ cmd_status() {
   if pid="$(proc_pid app)"; then echo "api:        running (pid ${pid}) ${API_URL}"; else echo "api:        stopped"; fi
   if pid="$(proc_pid worker)"; then echo "worker:     running (pid ${pid})"; else echo "worker:     stopped"; fi
   if pid="$(proc_pid fake-spotify)"; then echo "spotify:    fake, running (pid ${pid}) ${FAKE_SPOTIFY_URL}"; else echo "spotify:    fake, stopped"; fi
+  if pid="$(proc_pid fake-google)"; then echo "google:     fake, running (pid ${pid}) ${FAKE_GOOGLE_URL}"; else echo "google:     fake, stopped"; fi
   if [[ "${SERVICES}" == local ]]; then
     bin="$(pg_bin)"
     if [[ -f "${STATE}/pg/data/PG_VERSION" ]] && as_pg "${bin}/pg_ctl" -D "${STATE}/pg/data" status >/dev/null 2>&1; then
@@ -652,12 +714,15 @@ cmd_e2e() {
     || die "the app is not answering ${APP_URL}; run scripts/harness.sh setup first"
   [[ "$(url_code "${FAKE_SPOTIFY_URL}/_fake/health")" == 200 ]] \
     || die "the fake Spotify is not answering ${FAKE_SPOTIFY_URL}; run scripts/harness.sh setup first"
+  [[ "$(url_code "${FAKE_GOOGLE_URL}/_fake/health")" == 200 ]] \
+    || die "the fake Google is not answering ${FAKE_GOOGLE_URL}; run scripts/harness.sh setup first"
   local py rc=0
   py="$(python_bin)"
-  log "behaviour tests: tests/e2e against ${APP_URL} and the fake Spotify"
+  log "behaviour tests: tests/e2e against ${APP_URL} and the fakes"
   # The two settings that say where Playwright's browser is, when either is set,
   # and GITHUB_ACTIONS, which the browser launches read (tests/e2e/test_pages.py).
   harness_cmd "${py}" SHUFFIFY_E2E_APP_URL="${APP_URL}" SHUFFIFY_E2E_FAKE_URL="${FAKE_SPOTIFY_URL}" \
+    SHUFFIFY_E2E_FAKE_GOOGLE_URL="${FAKE_GOOGLE_URL}" \
     ${PLAYWRIGHT_BROWSERS_PATH:+"PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH}"} \
     ${XDG_CACHE_HOME:+"XDG_CACHE_HOME=${XDG_CACHE_HOME}"} \
     ${GITHUB_ACTIONS:+"GITHUB_ACTIONS=${GITHUB_ACTIONS}"} -- \
@@ -666,6 +731,7 @@ cmd_e2e() {
   # fake recorded: either may be why they failed.
   "${HARNESS_CMD[@]}" || rc=$?
   check_violations
+  check_fake_google
   check_fake_spotify
   return "${rc}"
 }

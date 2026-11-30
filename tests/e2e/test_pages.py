@@ -1,8 +1,9 @@
 """Every page, in a real browser, at phone and desktop widths.
 
 Headless Chromium (Playwright) visits each page logged out, then as alice,
-logged in the way a person does: the landing page's consent box and button,
-then the fake's consent page. Library, Routines and Activity are
+signed in the way a person does: the landing page's consent box and button,
+the fake Google's account chooser, then the Connect Spotify button and the
+fake Spotify's consent page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -20,7 +21,7 @@ keeps as an artifact.
 The browser reaches nothing off this machine. Its resolver refuses every
 hostname and every IP address but 127.0.0.1; it has no proxy, and pages
 have no WebRTC. Within 127.0.0.1, every request is routed through a handler
-that lets only the app and the fake through and reports anything else; a
+that lets only the app and the fakes through and reports anything else; a
 page's WebSockets are reported without being opened, and any that open
 anyway (a worker's) are reported too; service workers are blocked. Scripts,
 styles and fonts come from the production React build on the app origin.
@@ -32,7 +33,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
-from tests.e2e.conftest import APP, FAKE, greets, pid
+from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, greets, pid
 from tests.routine_flow import create_routine
 
 SCREENSHOTS = Path(__file__).resolve().parents[2] / ".harness" / "screenshots"
@@ -104,7 +105,7 @@ class Visit:
 
     def _only_the_harness(self, route) -> None:
         url = route.request.url
-        if url.startswith((f"{APP}/", f"{FAKE}/")):
+        if url.startswith((f"{APP}/", f"{FAKE}/", f"{FAKE_GOOGLE}/")):
             route.continue_()
         else:
             self._problem(f"tried to reach {url}")
@@ -131,6 +132,11 @@ class Visit:
         self.page.goto(f"{APP}/")
         self.page.check("#legal-consent")
         self.page.click("#login-button")
+        self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
+        self.page.click(f"a.user[data-user={user}]")
+        # Signed in with Google; the workspace has no Spotify account yet.
+        self.page.wait_for_url(f"{APP}/library")
+        self.page.get_by_role("button", name="Connect Spotify", exact=True).click()
         self.page.wait_for_url(f"{FAKE}/authorize*")
         self.page.click(f"a.user[data-user={user}]")
         self.page.wait_for_url(f"{APP}/library")
