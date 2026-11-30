@@ -314,10 +314,9 @@ def _register_accounts(app: Flask) -> None:
                 if not claims or presented in store.replaced_refresh_tokens:
                     raise OAuthError("invalid_grant", "Invalid refresh token")
                 if current_app.config["FAULTS"].take(TOKEN_OPERATION, None, kinds=("rotate_refresh",)) is None:
-                    # Spotify "might" return a new refresh token; unless rotate_refresh is armed this
-                    # fake does not, so the client's keep-the-old-one path is the one exercised.
+                    # Spotify answers a refresh with no refresh_token, and the token presented keeps working.
                     return jsonify(**_access_token(claims))
-                # Rotated, as a PKCE refresh may be: the token presented stops working.
+                # Rotated, as Spotify's documentation says a refresh may be: the token presented stops working.
                 store.replaced_refresh_tokens.add(presented)
             return jsonify(**_access_token(claims), refresh_token=tokens.mint("refresh", user=claims["user"],
                                                                                scope=claims["scope"]))

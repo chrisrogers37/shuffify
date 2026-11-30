@@ -279,14 +279,23 @@ because a fake built that way agrees with the app's mistakes.
   | `slow` | served normally, `delay` seconds late (at most 60), or as soon as it is released. A write is still applied after a client that gave up on it |
   | `user_not_allowed` | 403, "User not registered in the Developer Dashboard", Spotify's answer for an account that isn't on a development-mode app's user list |
 
-  Three more arm the token endpoint, with `"operation": "POST /api/token"`,
-  and answer a token request of either grant:
+  Three more arm the token endpoint, with `"operation": "POST /api/token"`.
+  `app_rejected` and `grant_revoked` answer a token request of either grant;
+  `rotate_refresh` changes how a refresh is answered and leaves a code
+  exchange alone:
 
   | `kind` | Answer |
   |---|---|
   | `app_rejected` | 400 `{"error": "invalid_client", ...}`: Spotify refusing the app |
   | `grant_revoked` | 400 `{"error": "invalid_grant", ...}`: Spotify refusing the refresh token or the code |
-  | `rotate_refresh` | a refresh answered with a new refresh token; the one presented is refused from then on (until a reset), as a PKCE refresh may do |
+  | `rotate_refresh` | a refresh answered with a new refresh token; the one presented is refused from then on (until a reset), as Spotify's documentation says a refresh may be |
+
+  Unarmed, the token endpoint answers as Spotify does: a refresh returns no
+  new refresh token and the one presented keeps working; a refresh token the
+  fake did not issue gets 400 `{"error": "invalid_grant", "error_description":
+  "Invalid refresh token"}`, and a request that does not carry the fake's
+  client ID and secret 400 `{"error": "invalid_client", "error_description":
+  "Invalid client"}`.
 
   `operation` is one of the operations in `shapes.json`, or the token
   endpoint for those three, and `playlist_id`
