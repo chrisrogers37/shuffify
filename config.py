@@ -158,7 +158,7 @@ _LIBPQ_REDIRECT_ENV = ("PGHOSTADDR", "PGSERVICE")
 # Used only when SPOTIFY_REDIRECT_URI is unset: the development address, as
 # Spotify accepts it. Spotify refuses a ``localhost`` redirect URI; HTTP is
 # allowed only on a loopback IP literal.
-DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8000/callback"
+DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8000/spotify/callback"
 
 
 class Config:

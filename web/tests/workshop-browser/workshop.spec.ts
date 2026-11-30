@@ -570,7 +570,7 @@ test("empty playlist and signed-in missing playlist have explicit states", async
     page.getByRole("heading", { name: "Playlist unavailable", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toHaveCount(0);
 });
 test("authentication loss hides retained task contents and disables original request reuse", async ({
@@ -580,7 +580,7 @@ test("authentication loss hides retained task contents and disables original req
   await edit(page);
   await reviewSave(page);
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText("Confirm the original account", { exact: true }),

@@ -1,5 +1,10 @@
 import { useRef } from "react";
-import { AuthGuard, useServices, useSession } from "../auth/SessionProvider";
+import {
+  AuthGuard,
+  isConnected,
+  useServices,
+  useSession,
+} from "../auth/SessionProvider";
 import { AppShell } from "../shell/Shell";
 import { Button } from "../components/ui/controls";
 import { SettingsPage } from "../pages/settings/SettingsPage";
@@ -7,8 +12,7 @@ function SettingsRoute() {
   const snapshot = useSession(),
     { session } = useServices(),
     connected = useRef(false);
-  if (snapshot.status === "ready" && snapshot.session.signed_in)
-    connected.current = true;
+  if (isConnected(snapshot)) connected.current = true;
   return (
     <AppShell>
       <AuthGuard>
@@ -16,7 +20,7 @@ function SettingsRoute() {
       </AuthGuard>
       {connected.current &&
         snapshot.status === "ready" &&
-        !snapshot.session.signed_in && (
+        !isConnected(snapshot) && (
           <div className="sh-container sh-settings-reconnect">
             <p>
               Your unsaved settings stay on this page while it remains open.

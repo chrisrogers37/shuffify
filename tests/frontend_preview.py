@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-PROXIED = {"/login", "/callback", "/logout", "/health", "/api"}
+PROXIED = {"/login", "/auth/google/callback", "/spotify/connect", "/spotify/callback", "/logout", "/health", "/api"}
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                "transfer-encoding", "upgrade", "content-length"}
 
@@ -141,18 +141,18 @@ def local_origin(value):
     return backend
 
 
-def make_server(root, port, api_url, *, fake_origin=None):
+def make_server(root, port, api_url, *, fake_origins=()):
     root = Path(root).resolve()
     backend = local_origin(api_url)
-    if fake_origin is not None:
+    for fake_origin in fake_origins:
         local_origin(fake_origin)
     headers = security_headers(root)
-    if fake_origin is not None:
+    if fake_origins:
         policy = headers["Content-Security-Policy"].split("; ")
         form = next((i for i, directive in enumerate(policy) if directive.startswith("form-action ")), None)
         if form is None:
             raise ValueError("The canonical frontend form policy is missing")
-        policy[form] += " " + fake_origin
+        policy[form] += "".join(" " + fake_origin for fake_origin in fake_origins)
         headers["Content-Security-Policy"] = "; ".join(policy)
     handler = functools.partial(PreviewHandler, root=root, backend=backend, headers=headers)
     return ThreadingHTTPServer(("127.0.0.1", port), handler)
@@ -162,10 +162,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--api-url", required=True)
-    parser.add_argument("--fake-origin", help="Explicit local OAuth fake origin for this isolated test harness")
+    parser.add_argument(
+        "--fake-origin", action="append", default=[], dest="fake_origins",
+        help="Explicit local OAuth fake origin for this isolated test harness; repeat for each fake",
+    )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    server = make_server(args.root, args.port, args.api_url, fake_origin=args.fake_origin)
+    server = make_server(args.root, args.port, args.api_url, fake_origins=args.fake_origins)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

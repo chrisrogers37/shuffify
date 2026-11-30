@@ -64,7 +64,7 @@ test("fixture expired session retains draft across explicit connection check", a
     .getByRole("button", { name: "Save settings", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Check connection", exact: true })

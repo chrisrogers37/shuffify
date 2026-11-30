@@ -59,7 +59,7 @@ const pages = [
   { id: "workshop", path: "/workshop", heading: "Workshop", signed: true },
   { id: "workspace", path: "/workshop/target", heading: "Evening Collection", signed: true },
   { id: "not-found", path: "/missing-page", heading: "That page could not be found.", signed: false },
-  { id: "signed-out", path: "/settings", heading: "Connect to Spotify", signed: false },
+  { id: "signed-out", path: "/settings", heading: "Sign in to continue", signed: false },
 ] as const;
 
 for (const item of pages) test(`${item.id} has keyboard, accessibility-tree and preview-header parity`, async ({ page }, info) => {
