@@ -26,6 +26,7 @@ from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
 from harness.fake_spotify.store import spotify_id
+from shuffify.services.worker_control import WorkerControlClient
 
 APP = os.environ.get("SHUFFIFY_E2E_APP_URL", "")
 FAKE = os.environ.get("SHUFFIFY_E2E_FAKE_URL", "")
@@ -92,8 +93,9 @@ RESET_ATTEMPTS = 5
 
 
 def reset_harness() -> None:
-    """Back to the seed: the app's tables emptied (Alembic's row aside), its
-    Spotify cache and rate-limit counters in Redis cleared, then the fake.
+    """Back to the seed: the app's tables emptied (Alembic's row aside), the
+    worker's routines refreshed from them, the app's Spotify cache and
+    rate-limit counters in Redis cleared, then the fake.
 
     Only in a process the harness network guard is loaded into (as
     scripts/harness.sh e2e starts it), and only through the URLs
@@ -124,6 +126,11 @@ def reset_harness() -> None:
                 time.sleep(0.2 * attempt)
     finally:
         engine.dispose()
+
+    # The worker keeps the jobs it installed for the last test's routines until it refreshes from the emptied
+    # tables, and RESTART IDENTITY gives the next test's routines the same ids.
+    worker = WorkerControlClient(url=os.environ["WORKER_CONTROL_URL"], token=os.environ["WORKER_CONTROL_TOKEN"])
+    assert worker.refresh(), "the worker did not refresh its routines from the emptied tables"
 
     # Every test request comes from 127.0.0.1, so a fast suite would trip
     # per-minute limits meant for one person; the limiter itself stays on.

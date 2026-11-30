@@ -401,8 +401,10 @@ commit. Covered:
 
 **Every test starts from the seed.** Before and after each one, failed or
 not, the fixture empties the app's tables (all but `alembic_version`, so a raid
-does not remember the last test's dismissed tracks), clears the app's Spotify
-cache and rate-limit counters in Redis, then resets the fake. It does so only
+does not remember the last test's dismissed tracks), waits for the worker to
+refresh its routines from the emptied tables (the next test's routines reuse
+the last test's ids), clears the app's Spotify cache and rate-limit counters in
+Redis, then resets the fake. It does so only
 in a process the network guard is loaded into (which `e2e` starts), and only
 after `HarnessConfig.assert_safe()`, the check the harness app passes before it
 starts. It connects through the very URLs that check read; the database's

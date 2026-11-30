@@ -35,6 +35,7 @@ PLAYLISTS = {
 SCHEDULER_PATHS = [
     ("shuffify.scheduler", "add_job_for_schedule"),
     ("shuffify.scheduler", "remove_job_for_schedule"),
+    ("shuffify.scheduler", "sync_schedule_registration"),
     (SchedulerService, "create_schedule"),
     (SchedulerService, "update_schedule"),
     (SchedulerService, "delete_schedule"),
