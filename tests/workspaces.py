@@ -1,7 +1,11 @@
 """A person, their workspace and its Spotify connection, as the tests build them."""
 
+import time
+from uuid import uuid4
+
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
+from shuffify.services.auth_service import token_binding
 
 # The client ID a connection made at sign-in carries, as the test app is configured.
 CLIENT_ID = "test_id"
@@ -21,9 +25,12 @@ def new_workspace(
     """A person, their workspace and a connected Spotify account, not yet in any session.
 
     ``id`` is the workspace's. ``person`` holds the person's own columns
-    (email, profile_image_url, login_count, last_login_at, is_active, ...).
-    Adding the workspace to a session adds the person and the connection with it.
+    (google_sub, email, profile_image_url, login_count, last_login_at,
+    is_active, ...); the Google subject is derived from the Spotify account
+    unless given. Adding the workspace to a session adds the person and the
+    connection with it.
     """
+    person.setdefault("google_sub", f"google-{spotify_id}" if spotify_id else f"google-{uuid4().hex}")
     workspace = Workspace(id=id, user=User(display_name=display_name, **person))
     workspace.spotify_connection = SpotifyConnection(
         client_id=CLIENT_ID,
@@ -47,6 +54,37 @@ def make_workspace(spotify_id="user123", display_name="Test User", *, session=No
     return workspace
 
 
+def make_connected_workspace(spotify_id="user123", display_name="Test User", **fields):
+    """``make_workspace`` with a refresh token stored on the connection, so it can act."""
+    from shuffify.services.token_service import TokenService
+
+    fields.setdefault("encrypted_refresh_token", TokenService.encrypt_token(f"refresh-{spotify_id}"))
+    return make_workspace(spotify_id, display_name, **fields)
+
+
+def session_values(workspace, *, access_token="test_token"):
+    """What a Google sign-in, then a Spotify connect, leave in a session for this workspace.
+
+    The person, their Google subject and the workspace, and an access token
+    bound to the workspace's connection; ``access_token=None`` leaves the
+    token out. Read while the rows are attached to a session.
+    """
+    values = {
+        "user_id": workspace.user.id,
+        "google_sub": workspace.user.google_sub,
+        "workspace_id": workspace.id,
+    }
+    connection = workspace.spotify_connection
+    if access_token is not None and connection is not None:
+        values["spotify_token"] = {
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_at": time.time() + 3600,
+            **token_binding(connection),
+        }
+    return values
+
+
 def _query(spotify_id, session):
     query = (session.query(Workspace) if session is not None else Workspace.query).join(
         Workspace.spotify_connection
@@ -68,5 +106,5 @@ def add_owners(engine, ids):
     """A person and a workspace under each of these ids, for tests that write rows by owner id alone."""
     ids = sorted(set(ids))
     with engine.begin() as connection:
-        connection.execute(User.__table__.insert(), [{"id": workspace_id} for workspace_id in ids])
+        connection.execute(User.__table__.insert(), [{"id": i, "google_sub": f"google-owner-{i}"} for i in ids])
         connection.execute(Workspace.__table__.insert(), [{"id": i, "user_id": i} for i in ids])

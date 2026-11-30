@@ -4,8 +4,9 @@ Authentication service for Spotify OAuth flow.
 Handles OAuth URL generation, token exchange, validation, and session management.
 """
 
+import functools
 import logging
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple
 
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.spotify.api import SpotifyAPI
@@ -35,8 +36,26 @@ class TokenValidationError(AuthenticationError):
     pass
 
 
-def session_token(token_info: TokenInfo) -> Dict[str, Any]:
-    """A token as the session keeps it: the access token, its type and its expiry.
+class SpotifyNotConnected(Exception):
+    """The signed-in workspace has no Spotify connection that can act."""
+
+
+def token_binding(connection) -> Dict[str, Any]:
+    """What a session token records about the Spotify connection it was issued for.
+
+    The connection's credential generation rises whenever its credentials are
+    replaced, so a token issued before then no longer matches.
+    """
+    return {
+        "connection_id": connection.id,
+        "credential_generation": connection.credential_generation,
+        "spotify_id": connection.spotify_id,
+    }
+
+
+def session_token(token_info: TokenInfo, binding: Dict[str, Any]) -> Dict[str, Any]:
+    """A token as the session keeps it: the access token, its type and its
+    expiry, and the connection it was issued for (``token_binding``).
 
     The refresh token is stored on the Spotify connection only.
     """
@@ -44,7 +63,18 @@ def session_token(token_info: TokenInfo) -> Dict[str, Any]:
         "access_token": token_info.access_token,
         "token_type": token_info.token_type,
         "expires_at": token_info.expires_at,
+        **binding,
     }
+
+
+def bound_session_token(token: Any, connection) -> Optional[Dict[str, Any]]:
+    """The session's token while it was issued for ``connection``'s account and
+    current credentials, else None, so a reconnect never serves the old
+    account's token."""
+    if not AuthService.validate_session_token(token):
+        return None
+    binding = token_binding(connection)
+    return token if all(token.get(key) == value for key, value in binding.items()) else None
 
 
 class AuthService:
@@ -161,21 +191,22 @@ class AuthService:
         credentials: SpotifyCredentials,
         token: Optional[Dict[str, Any]],
         *,
-        connection_id: Union[Optional[int], Callable[[], Optional[int]]],
-        authenticated_user_id: Optional[str] = None,
+        connection,
     ) -> SpotifyAPI:
         """
         Build an authenticated SpotifyAPI that refreshes from the stored refresh token.
 
         Args:
             credentials: The app's credentials, from ``credentials_for``.
-            token: The session's access token, a cache. When it is missing or
-                malformed the client refreshes before its first call.
-            connection_id: The Spotify connection whose stored refresh token
-                every refresh uses, or a callable that finds it
-                (``CredentialRefresher``); None when there is none yet.
-            authenticated_user_id: The account verified for this signed-in session.
-                Leave unset when authenticating a new token.
+            token: The session's access token, a cache. It is used only while
+                it was issued for ``connection``'s account and current
+                credentials (``bound_session_token``); otherwise the client
+                refreshes before its first call.
+            connection: The Spotify connection whose stored refresh token
+                every refresh uses, and whose account the client acts as. A
+                refreshed token is kept in the session, bound to it. None for
+                a token just exchanged, which is used as given: it needs no
+                refresh and has no stored refresh token to refresh with.
 
         Returns:
             An authenticated SpotifyAPI instance.
@@ -190,17 +221,21 @@ class AuthService:
             # production (returns None when Redis is unavailable).
             from shuffify import get_spotify_cache
 
+            if connection is None:
+                usable, binding = (token if AuthService.validate_session_token(token) else None), None
+            else:
+                usable, binding = bound_session_token(token, connection), token_binding(connection)
             # Expiry is deliberately not pre-validated here. SpotifyAPI with
             # auto_refresh=True refreshes an expired token on construction and
             # on 401 retries, from the refresh token stored on the connection.
-            token_info = TokenInfo.from_dict(token) if AuthService.validate_session_token(token) else expired_token()
+            token_info = TokenInfo.from_dict(usable) if usable else expired_token()
             return SpotifyAPI(
                 token_info,
-                CredentialRefresher(AuthService._auth_manager(credentials), connection_id),
+                CredentialRefresher(AuthService._auth_manager(credentials), binding and binding["connection_id"]),
                 auto_refresh=True,
                 cache=get_spotify_cache(),
-                authenticated_user_id=authenticated_user_id,
-                on_token_refresh=AuthService._persist_token_to_session,
+                authenticated_user_id=binding and binding["spotify_id"],
+                on_token_refresh=binding and functools.partial(AuthService._persist_token_to_session, binding=binding),
             )
         except (SpotifyDeadlineError, SpotifyRefreshUnavailable):
             raise
@@ -216,13 +251,14 @@ class AuthService:
             raise AuthenticationError(f"Failed to create Spotify client: {e}", cause=e) from e
 
     @staticmethod
-    def _persist_token_to_session(token_info: "TokenInfo") -> None:
+    def _persist_token_to_session(token_info: "TokenInfo", *, binding: Dict[str, Any]) -> None:
         """
         Write a refreshed access token and its expiry back to the Flask session.
 
         Wired as SpotifyAPI's ``on_token_refresh`` callback so a token refreshed
         mid-request is reused by subsequent requests instead of being
-        discarded. The refresh token is not written: the refresher has
+        discarded. The token is bound to the connection it was refreshed for.
+        The refresh token is not written: the refresher has
         already stored a rotated one. No-ops outside a request context -- background
         scheduled jobs have no session to update, so they simply skip this.
 
@@ -231,6 +267,7 @@ class AuthService:
 
         Args:
             token_info: The freshly refreshed TokenInfo.
+            binding: The connection it was refreshed for (``token_binding``).
         """
         from flask import has_request_context, session
 
@@ -238,7 +275,7 @@ class AuthService:
             return
 
         try:
-            session["spotify_token"] = session_token(token_info)
+            session["spotify_token"] = session_token(token_info, binding)
             session.modified = True
             logger.debug("Persisted refreshed Spotify token to session")
         except Exception as e:
@@ -313,6 +350,6 @@ class AuthService:
         Raises:
             AuthenticationError: If authentication or user fetch fails.
         """
-        api = AuthService.get_authenticated_api(credentials, token, connection_id=None)
+        api = AuthService.get_authenticated_api(credentials, token, connection=None)
         user_data = AuthService.get_user_data(api)
         return api, user_data

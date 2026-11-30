@@ -1,5 +1,5 @@
 """
-OAuth authentication and process health routes.
+Sign-in, Spotify connect, logout and process health routes.
 """
 
 import hmac
@@ -27,9 +27,12 @@ from shuffify.services import (
     AuthService,
     LoginHistoryService,
     UserService,
+    UserServiceError,
+    google_oidc,
 )
-from shuffify.services.auth_notice import auth_notice
-from shuffify.services.auth_service import session_token
+from shuffify.services.auth_notice import GOOGLE_SIGN_IN, SPOTIFY_CONNECT, stored_notice
+from shuffify.services.auth_service import session_token, token_binding
+from shuffify.services.user_service import SpotifyAccountRefused
 from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.credentials import credentials_for
 from shuffify.spotify.exceptions import SpotifyAppUnavailable
@@ -37,10 +40,36 @@ from shuffify.spotify.exceptions import SpotifyAppUnavailable
 logger = logging.getLogger(__name__)
 
 
-def _auth_notice(code):
-    """Store one authored OAuth notice for the session API."""
-    if auth_notice(code) is not None:
-        session["auth_notice"] = code
+def _auth_notice(code, flow):
+    """Store one authored notice of a flow for the session API."""
+    notice = stored_notice(code, flow)
+    if notice is not None:
+        session["auth_notice"] = notice
+
+
+def _state_matches(stored, returned):
+    """Whether the state a provider returned is the one stored, compared as UTF-8 bytes.
+
+    compare_digest raises TypeError on a str that is not ASCII, so any value,
+    however odd, is a refusal and never a 500.
+    """
+    return (
+        isinstance(stored, str)
+        and bool(stored)
+        and hmac.compare_digest(stored.encode(), (returned or "").encode())
+    )
+
+
+def _callback_refusal(flow):
+    """The refusal for an error or a missing code that a provider returned, or None."""
+    error = request.args.get("error")
+    if error:
+        logger.warning("%s returned an OAuth error: %r", flow, error[:100])
+        return "access_denied" if error == "access_denied" else "oauth_failed"
+    if not request.args.get("code"):
+        logger.error("No authorization code in the %s callback", flow)
+        return "missing_code"
+    return None
 
 
 # =============================================================================
@@ -70,160 +99,227 @@ def health():
 
 
 # =============================================================================
-# Authentication Routes
+# Sign-in with Google
 # =============================================================================
 
 
 @auth_bp.route("/login")
 def login():
-    """Initiate Spotify OAuth flow.
+    """Start Google sign-in.
 
     Signing in replaces the session, so, as with logout, another site must not
     start it: a request marked Sec-Fetch-Site: cross-site goes back to the home
-    page and leaves the session unchanged.
+    page and leaves the session unchanged. The state is kept under its own
+    session key, ``google_state``, and the nonce is derived from it, so the
+    Spotify connect flow can neither consume nor overwrite it.
     """
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         return redirect("/")
-    try:
-        # Check for legal consent
-        if not request.args.get("legal_consent"):
-            _auth_notice("consent_required")
-            return redirect("/")
-
-        state = secrets.token_urlsafe(32)
-        session["oauth_state"] = state
-        session.modified = True
-
-        auth_url = AuthService.get_auth_url(credentials_for(None), state=state)
-        logger.debug(f"Redirecting to Spotify auth: {auth_url}")
-        return redirect(auth_url)
-
-    except (AuthenticationError, SpotifyAppUnavailable) as e:
-        logger.error(f"Login error: {e}")
-        _auth_notice("login_failed")
+    if not request.args.get("legal_consent"):
+        _auth_notice("consent_required", GOOGLE_SIGN_IN)
+        return redirect("/")
+    client_id = current_app.config.get("GOOGLE_CLIENT_ID")
+    redirect_uri = current_app.config.get("GOOGLE_REDIRECT_URI")
+    if not client_id or not redirect_uri:
+        logger.error("Login error: Google sign-in is not configured")
+        _auth_notice("login_failed", GOOGLE_SIGN_IN)
         return redirect("/")
 
-
-@auth_bp.route("/callback")
-def callback():
-    """Handle OAuth callback from Spotify."""
-    logger.debug(
-        "Callback received (code=%s, state=%s, error=%s)",
-        "present" if request.args.get("code") else "absent",
-        "present" if request.args.get("state") else "absent",
-        request.args.get("error", "none"),
+    state = secrets.token_urlsafe(32)
+    session["google_state"] = state
+    logger.debug("Redirecting to Google")
+    return redirect(
+        google_oidc.authorization_url(
+            client_id=client_id, redirect_uri=redirect_uri, state=state
+        )
     )
 
-    # Check for OAuth errors
-    error = request.args.get("error")
-    if error:
-        logger.error("OAuth error: %r", error[:100])
-        _auth_notice("access_denied" if error == "access_denied" else "oauth_failed")
+
+@auth_bp.route("/auth/google/callback")
+def google_callback():
+    """Finish Google sign-in.
+
+    ``google_state`` is taken out of the session first, whatever the outcome:
+    a state is used once. The person is found by their Google subject, or
+    created with a first workspace, in a transaction that commits before the
+    session changes, so a failed sign-in leaves the session as it was. Then
+    the session id is regenerated, the session cleared, and the person, their
+    Google subject and their first workspace written to it. Login history and
+    activity are best effort, and name the person by internal id only.
+    """
+    stored_state = session.pop("google_state", None)
+    session.modified = True
+    refusal = _callback_refusal("Google")
+    if refusal is not None:
+        _auth_notice(refusal, GOOGLE_SIGN_IN)
+        return redirect("/")
+    if not _state_matches(stored_state, request.args.get("state")):
+        logger.error("Google sign-in state mismatch: possible CSRF attack")
+        _auth_notice("invalid_state", GOOGLE_SIGN_IN)
         return redirect("/")
 
-    # Get authorization code
-    code = request.args.get("code")
-    if not code:
-        logger.error("No authorization code in callback")
-        _auth_notice("missing_code")
+    config = current_app.config
+    try:
+        id_token = google_oidc.exchange_code(
+            code=request.args["code"],
+            redirect_uri=config.get("GOOGLE_REDIRECT_URI"),
+            client_id=config.get("GOOGLE_CLIENT_ID"),
+            client_secret=config.get("GOOGLE_CLIENT_SECRET"),
+        )
+        identity = google_oidc.verify_id_token(
+            google_oidc.decode_id_token(id_token),
+            client_id=config.get("GOOGLE_CLIENT_ID"),
+            nonce=google_oidc.nonce_for(stored_state),
+        )
+    except google_oidc.GoogleSignInRefused as refused:
+        logger.warning("Google sign-in refused: %s", refused.reason)
+        _auth_notice("oauth_failed", GOOGLE_SIGN_IN)
         return redirect("/")
 
-    # Validate CSRF state parameter
-    callback_state = request.args.get("state")
-    stored_state = session.pop("oauth_state", None)
-    if not stored_state or not hmac.compare_digest(
-        stored_state.encode(), (callback_state or "").encode()
+    try:
+        result = UserService.sign_in_with_google(identity)
+    except UserServiceError as error:
+        logger.error("Failed to save the sign-in: %s", type(error).__name__)
+        _auth_notice("authentication_failed", GOOGLE_SIGN_IN)
+        return redirect("/")
+    workspace = result.workspace
+    person = workspace.user
+
+    # Regenerate the session ID to prevent session fixation attacks.
+    # Flask-Session's regenerate() deletes the old server-side record,
+    # issues a new SID, and marks the session modified. Pre-sign-in data is
+    # cleared before the identity is written.
+    current_app.session_interface.regenerate(session)
+    session.clear()
+    session["user_id"] = person.id
+    session["google_sub"] = person.google_sub
+    session["workspace_id"] = workspace.id
+    previous = result.previous_login_at
+    session["previous_login_at"] = previous.isoformat() if previous else None
+    session["is_new_user"] = result.is_new
+
+    try:
+        LoginHistoryService.record_login(
+            user_id=person.id,
+            request=request,
+            session_id=getattr(session, "sid", None),
+            login_type="oauth_initial",
+        )
+    except Exception as e:
+        # Login history failure should NOT block login
+        logger.warning(
+            "Failed to record login history: %s. Login continues without history tracking.",
+            e,
+        )
+
+    log_activity(
+        workspace_id=workspace.id,
+        activity_type=ActivityType.LOGIN,
+        description="Signed in with Google",
+    )
+    logger.info("User %s authenticated successfully", person.id)
+    return redirect("/")
+
+
+# =============================================================================
+# Connecting Spotify, through the site's Spotify app
+# =============================================================================
+
+
+@auth_bp.route("/spotify/connect")
+def spotify_connect():
+    """Start connecting the signed-in workspace's Spotify account.
+
+    Another site must not start it: a request marked Sec-Fetch-Site:
+    cross-site goes back to the home page with the session unchanged. The
+    state is kept with the workspace it is for, under its own session key,
+    ``spotify_connect``, so Google sign-in can neither consume nor overwrite it.
+    """
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return redirect("/")
+    workspace = get_db_workspace()
+    if workspace is None:
+        return redirect("/")
+    state = secrets.token_urlsafe(32)
+    try:
+        auth_url = AuthService.get_auth_url(credentials_for(None), state=state)
+    except (AuthenticationError, SpotifyAppUnavailable) as e:
+        logger.error("Spotify connect could not start: %s", e)
+        _auth_notice("login_failed", SPOTIFY_CONNECT)
+        return redirect("/")
+    session["spotify_connect"] = {"state": state, "workspace_id": workspace.id}
+    logger.debug("Redirecting to Spotify")
+    return redirect(auth_url)
+
+
+@auth_bp.route("/spotify/callback")
+def spotify_callback():
+    """Finish connecting Spotify to the signed-in workspace.
+
+    ``spotify_connect`` is taken out of the session first, whatever the
+    outcome: it is used once. It must name the session's workspace, so a
+    sign-in as someone else in between gets invalid_state. The workspace's one
+    connection is created or updated (``UserService.connect_spotify``), and the
+    session's access token is bound to it. The session is never cleared: a
+    signed-in person stays signed in, and only ``spotify_connect`` and the
+    Spotify token change.
+    """
+    pending = session.pop("spotify_connect", None)
+    session.modified = True
+    workspace = get_db_workspace()
+    if workspace is None:
+        return redirect("/")
+    refusal = _callback_refusal("Spotify")
+    if refusal is not None:
+        _auth_notice(refusal, SPOTIFY_CONNECT)
+        return redirect("/")
+    if not (
+        isinstance(pending, dict)
+        and pending.get("workspace_id") == workspace.id
+        and _state_matches(pending.get("state"), request.args.get("state"))
     ):
-        logger.error("OAuth state mismatch: possible CSRF attack")
-        _auth_notice("invalid_state")
+        logger.error("Spotify connect state mismatch: possible CSRF attack")
+        _auth_notice("invalid_state", SPOTIFY_CONNECT)
         return redirect("/")
 
     try:
         credentials = credentials_for(None)
-
-        # Exchange code for token
-        token_data = AuthService.exchange_code_for_token(credentials, code)
-
-        # Validate by fetching user data
-        _, user_data = AuthService.authenticate_and_get_user(credentials, token_data)
-
-        # Regenerate session ID to prevent session fixation attacks.
-        # Flask-Session's regenerate() deletes the old server-side
-        # record, issues a new SID, and marks the session modified.
-        # We then clear stale pre-auth data before writing auth state.
-        current_app.session_interface.regenerate(session)
-        session.clear()
-        session["spotify_token"] = session_token(TokenInfo.from_dict(token_data))
-        session["user_data"] = user_data
-
-        # Save the person, their workspace and its Spotify connection, with
-        # the refresh token: its only home, which the web's and the worker's
-        # refreshes both use (non-blocking).
-        is_new_user = False
-        workspace = None
-        try:
-            result = UserService.sign_in_from_spotify(
-                user_data, token_data.get("refresh_token")
-            )
-            is_new_user = result.is_new
-            workspace = result.workspace
-            previous = result.previous_login_at
-            session["previous_login_at"] = previous.isoformat() if previous else None
-            if token_data.get("refresh_token"):
-                logger.debug(
-                    "Stored encrypted refresh token for user %s", workspace.user_id
-                )
-        except Exception as e:
-            # Database failure should NOT block login
-            logger.warning(
-                f"Failed to save the sign-in to the database: {e}. "
-                f"Login continues without persistence, and the session "
-                f"signs out when its access token expires."
-            )
-
-        session["is_new_user"] = is_new_user
-
-        # Record login event (non-blocking)
-        if workspace:
-            try:
-                flask_session_id = getattr(session, "sid", None)
-                LoginHistoryService.record_login(
-                    user_id=workspace.user_id,
-                    request=request,
-                    session_id=flask_session_id,
-                    login_type="oauth_initial",
-                )
-            except Exception as e:
-                # Login history failure should NOT block login
-                logger.warning(
-                    f"Failed to record login history: {e}. "
-                    f"Login continues without history tracking."
-                )
-
-        session.modified = True
-
-        # Log login activity (non-blocking)
-        if workspace:
-            log_activity(
-                workspace_id=workspace.id,
-                activity_type=ActivityType.LOGIN,
-                description=("Logged in via Spotify OAuth"),
-            )
-
-        logger.info(
-            "User %s authenticated successfully",
-            workspace.user_id if workspace else "without a stored record",
+        token_data = AuthService.exchange_code_for_token(
+            credentials, request.args["code"]
         )
+        _, profile = AuthService.authenticate_and_get_user(credentials, token_data)
+    except (AuthenticationError, SpotifyAppUnavailable) as e:
+        logger.warning("Spotify connect failed: %s", e)
+        _auth_notice("authentication_failed", SPOTIFY_CONNECT)
         return redirect("/")
 
-    except (AuthenticationError, SpotifyAppUnavailable) as e:
-        if "not registered" in str(e):
-            logger.warning(f"Authentication failed: {e}")
-        else:
-            logger.error(f"Authentication failed: {e}")
-        # A sign-in writes the session only once it succeeds, so the session stays as it was.
-        _auth_notice("authentication_failed")
+    try:
+        connection = UserService.connect_spotify(
+            workspace, profile, token_data.get("refresh_token")
+        )
+    except SpotifyAccountRefused as refused:
+        logger.warning(
+            "Spotify connect refused for workspace %s: %s", workspace.id, refused
+        )
+        _auth_notice("oauth_failed", SPOTIFY_CONNECT)
         return redirect("/")
+    except UserServiceError as error:
+        logger.error("Failed to save the Spotify connection: %s", type(error).__name__)
+        _auth_notice("authentication_failed", SPOTIFY_CONNECT)
+        return redirect("/")
+
+    session["spotify_token"] = session_token(
+        TokenInfo.from_dict(token_data), token_binding(connection)
+    )
+    if connection.encrypted_refresh_token and token_data.get("refresh_token"):
+        logger.debug("Stored encrypted refresh token for connection %s", connection.id)
+    logger.info("Connected Spotify to workspace %s", workspace.id)
+    return redirect("/")
+
+
+# =============================================================================
+# Logout
+# =============================================================================
 
 
 @auth_bp.route("/logout", methods=["POST"])
@@ -232,7 +328,8 @@ def logout():
 
     POST-only and CSRF-protected (via the app-wide CSRFProtect): logout is a
     state-changing operation, so a GET link or cross-site `<img src>` must not
-    be able to force-logout users.
+    be able to force-logout users. A Spotify access token in the session is
+    revoked best effort; Google sign-in keeps no Google token to revoke.
     """
     # Best-effort token revocation (fire-and-forget)
     try:

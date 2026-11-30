@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import redis
-from flask import Flask, Request, current_app, request, session
+from flask import Flask, Request, current_app, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_migrate import Migrate
@@ -151,19 +151,22 @@ def _init_redis(app):
 
 
 def _user_or_address_key():
-    """Rate-limit key: "user:" and the signed-in user's id, else "ip:" and the client address.
+    """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the client address.
 
-    A signed-in user keeps one bucket whatever address a request comes
-    from, and users who share an address keep separate buckets.
+    A person keeps one bucket whatever address a request comes from, and
+    people who share an address keep separate buckets.
     """
-    user_id = (session.get("user_data") or {}).get("id")
-    return f"user:{user_id}" if user_id else f"ip:{get_remote_address()}"
+    from shuffify.routes import get_db_workspace
+
+    workspace = get_db_workspace()
+    return f"user:{workspace.user_id}" if workspace is not None else f"ip:{get_remote_address()}"
 
 
 def _signed_in_queue_request():
-    from shuffify.routes import is_authenticated
+    """What the queue routes admit: a signed-in person whose Spotify connection can act."""
+    from shuffify.routes import signed_in_and_connected
 
-    return bool((session.get("user_data") or {}).get("id")) and is_authenticated()
+    return signed_in_and_connected()
 
 
 # Per-address guards on public endpoints. The four queue routes historically
@@ -171,7 +174,9 @@ def _signed_in_queue_request():
 # command capture so a route guard cannot intercept a replay or key conflict.
 RATE_LIMITS = {
     "auth.login": ("10/minute", None),
-    "auth.callback": ("10/minute", None),
+    "auth.google_callback": ("10/minute", None),
+    "auth.spotify_connect": ("10/minute", None),
+    "auth.spotify_callback": ("10/minute", None),
     "api.shuffle": ("5/minute", _signed_in_queue_request),
     "api.workshop_commit": ("10/minute", _signed_in_queue_request),
     "api.run_schedule_now": ("5/minute", _signed_in_queue_request),
