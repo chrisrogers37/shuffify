@@ -368,10 +368,25 @@ class TestToken:
 
     def test_refresh_returns_a_new_access_token_and_no_refresh_token(self, client):
         refresh = tokens_for(client)["refresh_token"]
-        resp = client.post("/api/token", headers={"Authorization": BASIC},
+        # Twice with the same token, as Spotify answers: a refresh that returns none leaves it working.
+        for _ in range(2):
+            resp = refresh_with(client, refresh)
+            assert resp.status_code == 200
+            assert "access_token" in resp.get_json() and "refresh_token" not in resp.get_json()
+
+    def test_a_refresh_token_the_fake_did_not_issue_gets_spotifys_invalid_grant(self, client):
+        resp = refresh_with(client, "AQ" + "x" * 129)
+        assert resp.status_code == 400
+        assert resp.get_json() == {"error": "invalid_grant", "error_description": "Invalid refresh token"}
+
+    def test_a_client_id_the_fake_does_not_know_gets_spotifys_invalid_client(self, client):
+        refresh = tokens_for(client)["refresh_token"]
+        unknown = "Basic " + base64.b64encode(b"0123456789abcdef0123456789abcdef:harness-fake-client-secret").decode()
+        resp = client.post("/api/token", headers={"Authorization": unknown},
                            data={"grant_type": "refresh_token", "refresh_token": refresh})
-        assert resp.status_code == 200
-        assert "access_token" in resp.get_json() and "refresh_token" not in resp.get_json()
+        assert resp.status_code == 400
+        assert resp.get_json() == {"error": "invalid_client", "error_description": "Invalid client"}
+        assert refresh_with(client, refresh).status_code == 200
 
     def test_tokens_survive_a_restart_of_the_fake(self, client):
         refresh = tokens_for(client)["refresh_token"]

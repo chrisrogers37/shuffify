@@ -11,6 +11,7 @@ SDK actually POSTed.
 import gzip
 import json
 import logging
+import string
 import threading
 import time
 import zlib
@@ -313,6 +314,26 @@ class TestPersonalDataEgress:
         assert self.DISPLAY_NAME in shuffify_logs.text
         assert "sign-in follow-up failed" in payload
         assert self.DISPLAY_NAME not in payload
+
+
+class TestIssuedTokenShapes:
+    """Unit-level coverage of the shape locator: a code or token of a shape Spotify issues is redacted whole."""
+
+    # Prefix and length of each, as Spotify issues them: a code, an access token from a code exchange and
+    # one from a refresh, and a refresh token.
+    SHAPES = {"code": ("AQ", 295), "access-token": ("BQ", 254), "refreshed-access-token": ("BQ", 386),
+              "refresh-token": ("AQ", 131)}
+
+    @pytest.mark.parametrize("prefix, length", list(SHAPES.values()), ids=list(SHAPES))
+    def test_a_token_of_an_issued_shape_is_redacted_whole(self, prefix, length):
+        # Spelled with every character a URL-safe token may hold.
+        url_safe = string.ascii_letters + string.digits + "-_"
+        token = prefix + (url_safe * 7)[: length - len(prefix)]
+        assert len(token) == length
+
+        event = _strip_pii({"message": f"Spotify sent {token} back"}, None)
+
+        assert event["message"] == "Spotify sent [Filtered] back"
 
 
 class TestStripPiiExceptionFrames:
