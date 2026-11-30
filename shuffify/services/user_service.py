@@ -207,32 +207,24 @@ class UserService:
         person.updated_at = now
 
     @staticmethod
-    def get_workspace(
-        spotify_id: str,
-        *,
-        workspace_id: Optional[int] = None,
-    ) -> Optional[Workspace]:
+    def get_workspace(spotify_id: str) -> Optional[Workspace]:
         """
         Look up the workspace a Spotify account is connected to.
 
         Args:
             spotify_id: The Spotify user ID.
-            workspace_id: When given, the workspace with this ID, only
-                while it is the one connected to ``spotify_id``.
 
         Returns:
             Workspace instance, its connection loaded, if found; None otherwise.
         """
         if not spotify_id:
             return None
-        query = (
+        return (
             Workspace.query.join(Workspace.spotify_connection)
             .options(contains_eager(Workspace.spotify_connection))
             .filter(SpotifyConnection.spotify_id == spotify_id)
+            .first()
         )
-        if workspace_id is not None:
-            query = query.filter(Workspace.id == workspace_id)
-        return query.first()
 
 
 def _profile_image_url(user_data: Dict[str, Any]) -> Optional[str]:

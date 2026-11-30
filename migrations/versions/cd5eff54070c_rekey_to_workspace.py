@@ -83,12 +83,18 @@ OWNER_UNIQUES = {
     "pending_raid_tracks": [("uq_pending_raid_track", "uq_pending_raid_track", ["target_playlist_id", "track_uri"])],
 }
 
-# The settings table's checks, named after the table.
-SETTINGS_CHECKS = [
-    ("ck_user_settings_theme", "ck_workspace_settings_theme", "theme IN ('light', 'dark', 'system')"),
-    ("ck_user_settings_max_snapshots", "ck_workspace_settings_max_snapshots",
-     "max_snapshots_per_playlist >= 1 AND max_snapshots_per_playlist <= 50"),
-]
+# The checks named after their table, renamed with it, per table:
+# (name before, name after, the condition).
+RENAMED_CHECKS = {
+    "user_settings": [
+        ("ck_user_settings_theme", "ck_workspace_settings_theme", "theme IN ('light', 'dark', 'system')"),
+        ("ck_user_settings_max_snapshots", "ck_workspace_settings_max_snapshots",
+         "max_snapshots_per_playlist >= 1 AND max_snapshots_per_playlist <= 50"),
+    ],
+}
+
+# The tables renamed by this revision.
+RENAMED_TABLES = {"user_settings": "workspace_settings"}
 
 # The Spotify account's columns, which leave the person.
 SPOTIFY_COLUMNS = ("spotify_id", "country", "spotify_product", "spotify_uri", "encrypted_refresh_token")
@@ -110,12 +116,13 @@ def refuse_rows():
             )
 
 
-def rekey(table, new_table):
+def rekey(table):
     """Rename the owner column to workspace_id and point it at workspaces, with every name that carries it.
 
     Two batches: SQLite's batch mode can't index a column renamed in the same
     batch.
     """
+    new_table = RENAMED_TABLES.get(table, table)
     keyed = table != "job_executions"
     with op.batch_alter_table(table, naming_convention=OWNER_KEY_NAMES if keyed else None) as batch_op:
         if keyed:
@@ -126,9 +133,8 @@ def rekey(table, new_table):
             batch_op.drop_index(before)
         for before, _after, _columns in OWNER_UNIQUES.get(table, []):
             batch_op.drop_constraint(before, type_="unique")
-        if table == "user_settings":
-            for before, _after, _condition in SETTINGS_CHECKS:
-                batch_op.drop_constraint(before, type_="check")
+        for before, _after, _condition in RENAMED_CHECKS.get(table, []):
+            batch_op.drop_constraint(before, type_="check")
         # Every owner column but the queue's was already NOT NULL.
         batch_op.alter_column(
             "user_id", new_column_name="workspace_id", existing_type=sa.Integer(),
@@ -145,23 +151,24 @@ def rekey(table, new_table):
             batch_op.create_index(after, ["workspace_id", *columns], **options)
         for _before, after, columns in OWNER_UNIQUES.get(table, []):
             batch_op.create_unique_constraint(after, ["workspace_id", *columns])
-        if table == "user_settings":
-            for _before, after, condition in SETTINGS_CHECKS:
-                batch_op.create_check_constraint(after, condition)
+        for _before, after, condition in RENAMED_CHECKS.get(table, []):
+            batch_op.create_check_constraint(after, condition)
 
 
 def upgrade():
     refuse_rows()
 
     for table in REKEYED:
-        rekey(table, "workspace_settings" if table == "user_settings" else table)
+        rekey(table)
 
-    op.rename_table("user_settings", "workspace_settings")
-    if op.get_bind().dialect.name == "postgresql":
-        # A table's own objects keep its old name through a rename. The id
-        # column's default names its sequence by OID, so it follows.
-        op.execute("ALTER TABLE workspace_settings RENAME CONSTRAINT user_settings_pkey TO workspace_settings_pkey")
-        op.execute("ALTER SEQUENCE user_settings_id_seq RENAME TO workspace_settings_id_seq")
+    postgresql = op.get_bind().dialect.name == "postgresql"
+    for before, after in RENAMED_TABLES.items():
+        op.rename_table(before, after)
+        if postgresql:
+            # A table's own objects keep its old name through a rename. The id
+            # column's default names its sequence by OID, so it follows.
+            op.execute(f"ALTER TABLE {after} RENAME CONSTRAINT {before}_pkey TO {after}_pkey")
+            op.execute(f"ALTER SEQUENCE {before}_id_seq RENAME TO {after}_id_seq")
 
     with op.batch_alter_table("users") as batch_op:
         batch_op.drop_index("ix_users_spotify_id")

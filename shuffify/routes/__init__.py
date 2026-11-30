@@ -294,16 +294,24 @@ def get_db_workspace():
     Returns:
         Workspace model instance or None if not found.
     """
+    from sqlalchemy.orm import joinedload
+
+    from shuffify.models.db import Workspace, db
+
     user_data = session.get("user_data")
     if not user_data or "id" not in user_data:
         return None
     spotify_id = user_data["id"]
 
-    # Fast path: the cached workspace, while it belongs to the session's account
+    # Fast path: the cached workspace, while it belongs to the session's account.
+    # A second call in the same request finds it in the identity map.
     cached_id = session.get("_db_workspace_id")
     if cached_id:
-        workspace = UserService.get_workspace(spotify_id, workspace_id=cached_id)
-        if workspace is not None:
+        workspace = db.session.get(
+            Workspace, cached_id, options=[joinedload(Workspace.spotify_connection)]
+        )
+        connection = workspace.spotify_connection if workspace is not None else None
+        if connection is not None and connection.spotify_id == spotify_id:
             return workspace
         session.pop("_db_workspace_id", None)
         session.modified = True
