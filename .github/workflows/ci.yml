@@ -50,6 +50,26 @@ jobs:
       - name: Web static output tests
         run: npm --prefix web run test:static
 
+      # The setup pages' browser suite, against the production build with
+      # mocked responses and against the fixture build. Its screens are kept.
+      - name: Install headless Chromium for the setup suite
+        working-directory: web
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Setup pages browser suite
+        working-directory: web
+        run: |
+          npm run test:setup-browser
+          npm run test:setup-fixtures
+
+      - name: Setup pages screens
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, v7.0.2
+        with:
+          name: setup-screens
+          path: web/test-results/
+          if-no-files-found: ignore
+
       # The service definition `railway config plan` evaluates.
       - name: Install Railway config dependencies
         run: npm ci --prefix .railway
