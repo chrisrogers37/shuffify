@@ -156,6 +156,7 @@ class WorkerScheduler:
         self._retry_initial, self._retry_max = max(0.001, retry_initial), max(0.001, retry_initial, retry_max)
         self._leader_interval = max(0.001, leader_check_interval)
         self._state_lock, self._connection_lock = threading.RLock(), threading.RLock()
+        self._applied_changed = threading.Condition(self._state_lock)
         self._stop, self._event, self.ready = threading.Event(), threading.Event(), threading.Event()
         self._thread, self._scheduler, self._connection = None, None, None
         self._closed, self._leader = False, False
@@ -196,9 +197,21 @@ class WorkerScheduler:
             return dict(self._metrics)
 
     def request_refresh(self):
+        """Ask for a refresh, returning its request number for wait_applied."""
         with self._state_lock:
             self._requested += 1
+            request = self._requested
         self._event.set()
+        return request
+
+    def wait_applied(self, request, timeout):
+        """Whether a refresh begun at or after request number ``request`` is applied within ``timeout`` seconds.
+
+        A refresh reads the schedule tables only after it takes its request number, so one begun at or after
+        ``request`` saw every commit made before that request.
+        """
+        with self._applied_changed:
+            return self._applied_changed.wait_for(lambda: self._applied >= request, timeout)
 
     @staticmethod
     def _driver(connection):
@@ -366,6 +379,7 @@ class WorkerScheduler:
             for schedule_id, cadence_hash, due, blocker_id in pending:
                 self._schedule_retry(schedule_id, cadence_hash, generation, due, now, blocker_id)
             self._installed, self._applied = installed, request
+            self._applied_changed.notify_all()
             self._scheduler.resume()
             self.ready.set()
         self._emit("refreshes")
