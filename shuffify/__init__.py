@@ -515,6 +515,10 @@ _SENTRY_PII_DENYLIST = (
     "session",
     "token_data",
     "token_info",
+    # An OpenID Connect ID token names the person who signed in.
+    "id_token",
+    # A PKCE code verifier: no shape tells it from a state value.
+    "verifier",
 )
 
 # Keys redacted on an exact match rather than a substring match. An OAuth
@@ -549,6 +553,7 @@ _SENTRY_REDACTED = "[Filtered]"
 # knowable here and is matched by shape instead.
 _SENTRY_SECRET_CONFIG_ATTRS = (
     "SPOTIFY_CLIENT_SECRET",
+    "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
@@ -630,6 +635,11 @@ _SENTRY_LABELLED_SUB = r"\g<key>\g<pre>\g<quote>" + _SENTRY_REDACTED
 # diagnostic content Sentry exists to show.
 _SENTRY_OAUTH_TOKEN_RE = re.compile(r"\b(?:BQ|AQ)[A-Za-z0-9_-]{38,}")
 _SENTRY_FERNET_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_=-]{20,}")
+# A JSON Web Token, such as a Google ID token: a header and claims that each
+# open with '{"' (eyJ in base64url), then a signature, which an unsigned
+# token leaves empty. Google access tokens open with ya29.
+_SENTRY_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+_SENTRY_GOOGLE_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}")
 
 
 def _register_sentry_secret_values(config_class):
@@ -672,8 +682,9 @@ def _scrub_text(text):
 
     Only the matched span is replaced, never the whole string, so the
     surrounding diagnostic survives. Four locators run: exact known secrets,
-    Bearer values, values under a sensitive label, and Spotify OAuth material
-    matched by prefix and length.
+    Bearer values, values under a sensitive label, and OAuth material matched
+    by shape (Spotify's tokens and codes, Fernet ciphertext, JSON Web Tokens
+    and Google access tokens).
 
     One adjacency is load-bearing: Bearer must precede the label locator. On
     "Authorization: Bearer <token>" the label locator's value stops at
@@ -691,8 +702,9 @@ def _scrub_text(text):
     # Only the value is dropped. The closing quote sits outside the match --
     # the value class excludes it -- so the opening one is all that is re-emitted.
     text = _SENTRY_LABELLED_RE.sub(_SENTRY_LABELLED_SUB, text)
-    text = _SENTRY_OAUTH_TOKEN_RE.sub(_SENTRY_REDACTED, text)
-    return _SENTRY_FERNET_RE.sub(_SENTRY_REDACTED, text)
+    for shape in (_SENTRY_OAUTH_TOKEN_RE, _SENTRY_FERNET_RE, _SENTRY_JWT_RE, _SENTRY_GOOGLE_TOKEN_RE):
+        text = shape.sub(_SENTRY_REDACTED, text)
+    return text
 
 
 def _strip_pii(event, hint):
@@ -720,7 +732,7 @@ def _strip_pii(event, hint):
     sensitive key escapes. Value matching is best-effort -- it recognises the
     secrets this process holds (including the password inside a configured
     connection string), Bearer values, values under a sensitive label, and
-    Spotify OAuth material by shape. It is a backstop for the credential
+    OAuth material by shape. It is a backstop for the credential
     someone interpolates into a message, not a licence to do so; prefer
     ``extra={"token": token}``, which the exact pass covers.
 

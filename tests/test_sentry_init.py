@@ -543,6 +543,26 @@ class TestKnownSecretScrubbing:
         event = {"logentry": {"message": "leak registered-via-init-secret here"}}
         assert "registered-via-init-secret" not in _strip_pii(event, hint=None)["logentry"]["message"]
 
+    def test_the_google_client_secret_is_redacted_from_a_message_a_breadcrumb_and_a_request_body(self):
+        class Cfg(_FakeConfig):
+            SENTRY_DSN = "https://x@y/1"
+            GOOGLE_CLIENT_SECRET = "google-client-secret-marker-9a1158"
+
+        with patch("sentry_sdk.init"):
+            _init_sentry(Cfg)
+
+        secret = Cfg.GOOGLE_CLIENT_SECRET
+        event = {
+            "exception": {"values": [{"value": f"the token request failed with {secret}"}]},
+            "breadcrumbs": {"values": [{"message": f"posting the code grant with {secret}"}]},
+            "request": {"data": f"grant_type=authorization_code&secret_value={secret}"},
+        }
+        cleaned = json.dumps(_strip_pii(event, hint=None))
+
+        assert secret not in cleaned
+        for diagnostic in ("the token request failed", "posting the code grant", "grant_type=authorization_code"):
+            assert diagnostic in cleaned
+
 
 class TestSecretPolicyDoesNotRot:
     """Guards on the places where redaction coverage can silently stop."""
@@ -557,6 +577,7 @@ class TestSecretPolicyDoesNotRot:
         "CACHE_KEY_PREFIX",  # a namespace string, e.g. "shuffify:cache:"
         "SESSION_KEY_PREFIX",  # ditto
         "SPOTIFY_REDIRECT_URI",  # public; registered in the Spotify dashboard
+        "GOOGLE_REDIRECT_URI",  # public; registered with the Google OAuth client
         "SENTRY_DSN",  # write-only ingest key, public by Sentry's own design
     }
 

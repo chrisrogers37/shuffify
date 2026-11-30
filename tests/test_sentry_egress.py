@@ -24,6 +24,7 @@ from shuffify import _init_sentry, _strip_pii
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import SpotifyTokenError
+from tests.google_sign_in import unsigned_id_token
 
 # Distinctive values so a substring search over the payload cannot produce a
 # false negative through coincidental encoding.
@@ -416,3 +417,49 @@ class TestCredentialsRepr:
         assert CLIENT_SECRET not in rendered
         assert "public-id" in rendered
         assert credentials.client_secret == CLIENT_SECRET
+
+
+# Google sign-in material: an ID token as the sign-in receives one (unsigned,
+# an empty third segment), the same token signed, a Google access token, and a
+# PKCE code verifier, which has no shape a scrubber could know.
+ID_TOKEN = unsigned_id_token("marker-state", sub="SECRETMARKER-google-sub-1679091c")
+SIGNED_ID_TOKEN = ID_TOKEN + "c2lnbmF0dXJlLW1hcmtlci04ZjE0ZTQ1Zg"
+GOOGLE_ACCESS_TOKEN = "ya29." + "SECRETMARKERgoogleaccesstoken" + "A" * 30
+CODE_VERIFIER = "SECRETMARKER-code-verifier-c81e728d9d4c2f636f067f89cc14862c"
+
+
+class TestGoogleSignInEgress:
+    """What leaves the process when Google sign-in material reaches an event."""
+
+    def test_an_id_token_and_a_code_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        _emit_error("google sign-in failed", extra={"id_token": ID_TOKEN, "code_verifier": CODE_VERIFIER})
+        payload = _flush_and_read(sentry_sink)
+
+        assert "google sign-in failed" in payload
+        assert '"id_token"' in payload and '"code_verifier"' in payload
+        assert ID_TOKEN not in payload
+        assert CODE_VERIFIER not in payload
+
+    @pytest.mark.parametrize(
+        "token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN], ids=["unsigned-jwt", "jwt", "google-access-token"]
+    )
+    def test_a_token_in_a_message_or_an_exception_does_not_egress(self, sentry_sink, sentry_client_teardown, token):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        try:
+            raise ValueError(f"Google answered with {token}")
+        except ValueError:
+            _emit_error(f"the sign-in kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Google answered with" in payload and "the sign-in kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
+
+    @pytest.mark.parametrize("token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN])
+    def test_a_token_is_redacted_whole(self, token):
+        event = _strip_pii({"message": f"Google sent {token} back"}, None)
+
+        assert event["message"] == "Google sent [Filtered] back"
