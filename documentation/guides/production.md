@@ -28,7 +28,12 @@ The `production` environment's shared variables hold every value that
   which only the API reads
 - `WORKER_CONTROL_TOKEN`
 
-The services reference these shared variables, so `railway config plan` proposes no
+The services reference these shared variables, and the file sets none of them,
+so a plan never changes a shared value. Where the services were applied from an
+earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
+`SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
+proposes removing those three references from `api` and `worker`; the shared
+values themselves stay. Once the services match the file, a plan proposes no
 variable changes. Change a value in the shared variable, not on a service.
 
 Vercel preview deployments also forward to the production API. They can render
