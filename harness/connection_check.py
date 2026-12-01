@@ -4,16 +4,17 @@ The app calls Spotify as whichever app a workspace saved, so a connection
 whose app the fake doesn't know is one the harness should never hold. The e2e
 reset (``tests/e2e/conftest.py``) runs it before each test's tables are
 emptied, and ``scripts/harness.sh``'s login check runs it as a harness
-process: ``python -m harness.connection_check <fake Spotify URL>``, with
-DATABASE_URL set.
+process: ``python -m harness.connection_check <fake Spotify URL>``, on the
+database the harness config names, as the app reads it.
 """
 
-import os
 import sys
 
 import requests
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
+
+from config import HarnessConfig
 
 
 def unregistered_apps(connection, fake_url: str) -> int:
@@ -27,7 +28,7 @@ def unregistered_apps(connection, fake_url: str) -> int:
 
 def main(argv) -> int:
     (fake_url,) = argv
-    engine = create_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+    engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
         with engine.connect() as connection:
             count = unregistered_apps(connection, fake_url)

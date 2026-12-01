@@ -5,11 +5,12 @@ Covers URL loading, playlist search, session history, and error handling.
 """
 
 import json
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 # =============================================================================
 # Helpers
@@ -70,7 +71,7 @@ class TestLoadExternalPlaylistByUrl:
         """Loading by full Spotify URL should return tracks."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -114,7 +115,7 @@ class TestLoadExternalPlaylistByUrl:
         """Invalid URL that cannot be parsed should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -150,7 +151,7 @@ class TestLoadExternalPlaylistByUrl:
 
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -190,7 +191,7 @@ class TestLoadExternalPlaylistByUrl:
         """Non-JSON request should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -214,7 +215,7 @@ class TestLoadExternalPlaylistByUrl:
         """Request without url or query should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -257,7 +258,7 @@ class TestLoadExternalPlaylistBySearch:
         ]
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -376,7 +377,7 @@ class TestRestrictedPlaylistDetection:
         0 returned should return mode: restricted."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -428,7 +429,7 @@ class TestRestrictedPlaylistDetection:
         saying it may be private or deleted."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -476,7 +477,7 @@ class TestRestrictedPlaylistDetection:
         0 returned should return mode: tracks (not restricted)."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -522,7 +523,7 @@ class TestRestrictedPlaylistDetection:
         mode: tracks."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -569,7 +570,7 @@ class TestRestrictedPlaylistDetection:
         mode: tracks (not restricted)."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace

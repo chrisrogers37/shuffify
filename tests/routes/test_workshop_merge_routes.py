@@ -4,10 +4,11 @@ Tests for the Workshop source playlist merging feature.
 Covers the user-playlists listing and authenticated external playlist loading.
 """
 
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from shuffify.models.playlist import Playlist
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 # =============================================================================
 # Helpers
@@ -74,7 +75,7 @@ class TestApiUserPlaylists:
         """Should return JSON list with id, name, track_count, image_url."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -116,7 +117,7 @@ class TestApiUserPlaylists:
         """Track count should be extracted from tracks.total."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -147,7 +148,7 @@ class TestApiUserPlaylists:
         """Should return empty list when user has no playlists."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -177,7 +178,7 @@ class TestApiUserPlaylists:
 
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -218,7 +219,7 @@ class TestSourcePlaylistLoading:
         """The read boundary retains track metadata, order and duplicate occurrences."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace

@@ -538,5 +538,12 @@
       "PUT"
     ],
     "endpoint": "api.update_workshop_session"
+  },
+  {
+    "path": "/api/workspace/spotify-app",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "api.save_spotify_app"
   }
 ]

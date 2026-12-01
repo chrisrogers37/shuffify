@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
 
-from shuffify.enums import JobType, SnapshotType
+from shuffify.enums import ConnectionStatus, JobType, SnapshotType
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -407,7 +407,9 @@ def test_invalid_configuration_blocks_without_reading_spotify(workshop, change):
 @pytest.mark.parametrize("kind", ["raid", "drip", "raid_and_drip", "schedule"])
 def test_missing_stored_authorization_blocks_executor_reviews(workshop, kind):
     row = routine(workshop.workspace, JobType.SHUFFLE)
-    workshop.workspace.spotify_connection.encrypted_refresh_token = None
+    # As replacing the app leaves the connection: unchecked, with no stored token.
+    connection = workshop.workspace.spotify_connection
+    connection.status, connection.encrypted_refresh_token = ConnectionStatus.UNCHECKED, None
     db.session.commit()
     response = routine_review(workshop.client, row.id) if kind == "schedule" else post_context(
         workshop.client, "target", {"kind": kind}

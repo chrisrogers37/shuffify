@@ -594,7 +594,7 @@ assert setup["spotify_connected"] is True and setup["spotify_app"] == "ok"
 ' || die "the JSON session did not confirm the Spotify connection"
   rm -f "${JAR}"
   run_harness "${py}" -- "${py}" -m harness.connection_check "${FAKE_SPOTIFY_URL}" \
-    || die "the database holds a Spotify app the fake Spotify has not registered"
+    || die "the Spotify connection check failed (above): every app the database holds must be registered with the fake"
   log "login: Google sign-in, the harness's Spotify app saved and connected through the fakes as alice," \
     "JSON session and CSRF confirmed"
 }

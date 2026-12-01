@@ -1,6 +1,7 @@
 """A person, their workspace and its Spotify connection, as the tests build them."""
 
 import time
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
@@ -67,6 +68,13 @@ def saved_workspace(spotify_id="user123", display_name="Test User", **fields):
     """``make_workspace``, committed."""
     workspace = make_workspace(spotify_id, display_name, **fields)
     db.session.commit()
+    return workspace
+
+
+def connected_workspace_stub(**attributes):
+    """A stand-in workspace, for a test that patches the workspace lookup, whose Spotify connection can act."""
+    workspace = MagicMock(**attributes)
+    workspace.spotify_connection.status = ConnectionStatus.OK
     return workspace
 
 

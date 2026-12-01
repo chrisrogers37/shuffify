@@ -35,7 +35,7 @@ def add_workspace(user, **values):
 
 
 def add_connection(workspace, **values):
-    values.setdefault("client_id", "test-client-id")
+    values.setdefault("client_id", uuid4().hex)
     connection = SpotifyConnection(workspace_id=workspace.id, **values)
     db.session.add(connection)
     db.session.commit()
@@ -92,12 +92,13 @@ class TestUniqueness:
 
         assert Workspace.query.filter_by(user_id=user.id).count() == 2
 
-    def test_connections_in_different_workspaces_may_share_a_client_id(self, user):
+    def test_a_client_id_is_unique_across_connections(self, user):
         first, second = add_workspace(user), add_workspace(user)
         add_connection(first, client_id="test-client-id")
-        add_connection(second, client_id="test-client-id")
 
-        assert SpotifyConnection.query.filter_by(client_id="test-client-id").count() == 2
+        message = refused(lambda: add_connection(second, client_id="test-client-id"))
+
+        assert "client_id" in message
 
 
 class TestChecks:
@@ -174,7 +175,7 @@ def exercise_cascade(connection):
         ))
         connection.execute(workspaces.insert().values(id=user_id, user_id=user_id, name="My workspace", **stamps))
         connection.execute(connections.insert().values(
-            id=user_id, workspace_id=user_id, client_id="test-client-id", status="unchecked",
+            id=user_id, workspace_id=user_id, client_id=f"test-client-id-{user_id}", status="unchecked",
             status_changed_at=now, credential_generation=0, **stamps,
         ))
 
