@@ -30,7 +30,6 @@ def spotify_app(db_app):
     """The app with Spotify credentials configured, so a client can be built."""
     db_app.config.update(
         SPOTIFY_CLIENT_ID="client-5d41",
-        SPOTIFY_CLIENT_SECRET="secret-5d41",
         SPOTIFY_REDIRECT_URI="http://localhost:5000/spotify/callback",
     )
     credential_refresher._kept.clear()
@@ -103,7 +102,9 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     db.session.commit()
     client = signed_in(spotify_app, workspace)
     with client.session_transaction() as sess:
-        sess["spotify_connect"] = {"state": "state-5d41", "workspace_id": sess["workspace_id"]}
+        sess["spotify_connect"] = {
+            "state": "state-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
+        }
 
     response = client.get("/spotify/callback?code=code-5d41&state=state-5d41")
 

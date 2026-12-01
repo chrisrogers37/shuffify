@@ -557,7 +557,6 @@ _SENTRY_REDACTED = "[Filtered]"
 # only covers what the process knows at startup. Per-user OAuth material is not
 # knowable here and is matched by shape instead.
 _SENTRY_SECRET_CONFIG_ATTRS = (
-    "SPOTIFY_CLIENT_SECRET",
     "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
     "TOKEN_ENCRYPTION_KEY",

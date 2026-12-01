@@ -14,6 +14,7 @@ from shuffify.services import google_oidc
 from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES, GOOGLE_SIGN_IN, SPOTIFY_CONNECT
 from shuffify.services.auth_service import bound_session_token
 from shuffify.services.token_service import TokenService
+from shuffify.spotify.auth import code_challenge
 from shuffify.spotify.credentials import SpotifyCredentials
 from tests.google_sign_in import CLIENT_ID, unsigned_id_token
 from tests.paths import api_path
@@ -21,6 +22,7 @@ from tests.workspaces import make_workspace, workspace_of
 
 GOOGLE_CALLBACK = "/auth/google/callback"
 SPOTIFY_CALLBACK = "/spotify/callback"
+VERIFIER = "connect-verifier"
 PROFILE = {
     "id": "spotify-account-1",
     "display_name": "Spotify Name",
@@ -43,10 +45,15 @@ def google_callback(client, *, state="valid_state", **claims):
         return client.get(GOOGLE_CALLBACK, query_string={"code": "google-code", "state": state})
 
 
+def pending_connect(state, workspace_id):
+    """What Connect keeps in the session for its callback."""
+    return {"state": state, "workspace_id": workspace_id, "verifier": VERIFIER}
+
+
 def spotify_callback(client, *, profile=PROFILE, state="connect_state", workspace_id=None):
     """Store a Spotify connect state for the session's workspace, then come back as Spotify would."""
     with client.session_transaction() as sess:
-        sess["spotify_connect"] = {"state": state, "workspace_id": workspace_id or sess["workspace_id"]}
+        sess["spotify_connect"] = pending_connect(state, workspace_id or sess["workspace_id"])
     token = {"access_token": "spotify-access", "token_type": "Bearer", "expires_at": time.time() + 3600,
              "refresh_token": "spotify-refresh"}
     with patch("shuffify.routes.core.AuthService.exchange_code_for_token", return_value=token), patch(
@@ -204,7 +211,7 @@ class TestGoogleCallback:
     def test_non_ascii_state_gets_the_invalid_state_notice(self, auth_client, path):
         with auth_client.session_transaction() as sess:
             sess["google_state"] = "stored_state"
-            sess["spotify_connect"] = {"state": "stored_state", "workspace_id": sess["workspace_id"]}
+            sess["spotify_connect"] = pending_connect("stored_state", sess["workspace_id"])
         resp = auth_client.get(path, query_string={"code": "test_auth_code", "state": "stored_stäte"})
         notice = auth_client.get(api_path("/session")).get_json()["notice"]
         assert resp.status_code == 302
@@ -302,7 +309,7 @@ class TestGoogleCallback:
         with db_app.test_client() as client:
             with client.session_transaction() as sess:
                 sess["pre_auth_marker"] = "should_be_gone"
-                sess["spotify_connect"] = {"state": "connect_state", "workspace_id": 1}
+                sess["spotify_connect"] = pending_connect("connect_state", 1)
                 pre_auth_sid = getattr(sess, "sid", None)
 
             resp = google_callback(client)
@@ -346,7 +353,7 @@ class TestGoogleCallback:
 
     def test_a_failed_google_callback_leaves_a_pending_spotify_connect_alone(self, auth_client):
         with auth_client.session_transaction() as sess:
-            pending = sess["spotify_connect"] = {"state": "connect_state", "workspace_id": sess["workspace_id"]}
+            pending = sess["spotify_connect"] = pending_connect("connect_state", sess["workspace_id"])
 
         auth_client.get(GOOGLE_CALLBACK, query_string={"code": "google-code", "state": "unknown"})
 
@@ -370,15 +377,54 @@ class TestSpotifyConnect:
             assert (resp.status_code, resp.headers["Location"]) == (302, "/")
             assert "spotify_connect" not in session_of(client)
 
-    def test_connect_keeps_its_state_with_the_workspace_and_goes_to_spotify(self, new_person):
+    def test_connect_keeps_its_state_and_verifier_with_the_workspace_and_goes_to_spotify(self, new_person):
         resp = new_person.get("/spotify/connect")
 
         location = urlsplit(resp.headers["Location"])
         assert (location.netloc, location.path) == ("accounts.spotify.com", "/authorize")
+        query = parse_qs(location.query)
         sess = session_of(new_person)
+        verifier = sess["spotify_connect"]["verifier"]
         assert sess["spotify_connect"] == {
-            "state": parse_qs(location.query)["state"][0], "workspace_id": sess["workspace_id"],
+            "state": query["state"][0], "verifier": verifier, "workspace_id": sess["workspace_id"],
         }
+        # Only the verifier's S256 challenge leaves the server, with the account dialog asked for.
+        assert (query["code_challenge_method"], query["code_challenge"]) == (["S256"], [code_challenge(verifier)])
+        assert query["show_dialog"] == ["true"]
+        assert verifier not in resp.headers["Location"]
+
+    def test_each_connect_makes_a_new_verifier(self, new_person):
+        verifiers = set()
+        for _ in range(2):
+            new_person.get("/spotify/connect")
+            verifiers.add(session_of(new_person)["spotify_connect"]["verifier"])
+        assert len(verifiers) == 2
+
+    def test_the_callback_sends_the_kept_verifier_with_the_code(self, new_person):
+        with new_person.session_transaction() as sess:
+            sess["spotify_connect"] = pending_connect("connect_state", sess["workspace_id"])
+        token = {"access_token": "spotify-access", "token_type": "Bearer", "expires_at": time.time() + 3600}
+        signed_in_user = (MagicMock(), dict(PROFILE))
+        with patch(
+            "shuffify.routes.core.AuthService.exchange_code_for_token", autospec=True, return_value=token
+        ) as exchange, patch(
+            "shuffify.routes.core.AuthService.authenticate_and_get_user", autospec=True, return_value=signed_in_user
+        ):
+            new_person.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": "connect_state"})
+        exchange.assert_called_once()
+        assert exchange.call_args.args[1:] == ("spotify-code",)
+        assert exchange.call_args.kwargs == {"code_verifier": VERIFIER}
+
+    def test_a_kept_state_without_a_verifier_is_refused_before_any_exchange(self, new_person):
+        with new_person.session_transaction() as sess:
+            sess["spotify_connect"] = {"state": "connect_state", "workspace_id": sess["workspace_id"]}
+        with patch("shuffify.routes.core.AuthService.exchange_code_for_token", autospec=True) as exchange:
+            resp = new_person.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": "connect_state"})
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/")
+        exchange.assert_not_called()
+        sess = session_of(new_person)
+        assert sess["auth_notice"] == {"code": "invalid_state", "flow": SPOTIFY_CONNECT}
+        assert "spotify_connect" not in sess
 
     def test_callback_stores_the_refresh_token_in_the_connection_row_only(self, db_app, new_person):
         resp = spotify_callback(new_person)
@@ -418,7 +464,7 @@ class TestSpotifyConnect:
     def test_a_spotify_callback_for_another_workspace_gets_the_invalid_state_notice(self, new_person):
         with patch("shuffify.routes.core.AuthService.exchange_code_for_token") as exchange:
             with new_person.session_transaction() as sess:
-                sess["spotify_connect"] = {"state": "connect_state", "workspace_id": sess["workspace_id"] + 1}
+                sess["spotify_connect"] = pending_connect("connect_state", sess["workspace_id"] + 1)
             new_person.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": "connect_state"})
 
         exchange.assert_not_called()
@@ -436,7 +482,7 @@ class TestSpotifyConnect:
     )
     def test_the_connect_state_is_used_once_whatever_the_outcome(self, new_person, query):
         with new_person.session_transaction() as sess:
-            sess["spotify_connect"] = {"state": "one_time_state", "workspace_id": sess["workspace_id"]}
+            sess["spotify_connect"] = pending_connect("one_time_state", sess["workspace_id"])
         token = {"access_token": "spotify-access", "token_type": "Bearer", "expires_at": time.time() + 3600}
         with patch("shuffify.routes.core.AuthService.exchange_code_for_token", return_value=token), patch(
             "shuffify.routes.core.AuthService.authenticate_and_get_user", return_value=(MagicMock(), dict(PROFILE))
@@ -507,7 +553,7 @@ class TestSpotifyConnect:
         )
         before = session_of(new_person)
         with new_person.session_transaction() as sess:
-            sess["spotify_connect"] = {"state": "connect_state", "workspace_id": sess["workspace_id"]}
+            sess["spotify_connect"] = pending_connect("connect_state", sess["workspace_id"])
 
         resp = new_person.get(SPOTIFY_CALLBACK, query_string={"code": "new_code", "state": "connect_state"})
 
@@ -520,11 +566,11 @@ class TestSpotifyConnect:
 
 
 class TestSpotifyAppNotConfigured:
-    """With no Spotify client secret set, connecting and signed-in requests end as they always have."""
+    """With no Spotify client ID set, connecting and signed-in requests end as they always have."""
 
     @pytest.fixture
     def unconfigured(self, db_app):
-        db_app.config["SPOTIFY_CLIENT_SECRET"] = ""
+        db_app.config["SPOTIFY_CLIENT_ID"] = ""
         return db_app
 
     def test_connect_goes_home_with_the_login_notice(self, unconfigured, new_person):
@@ -537,7 +583,7 @@ class TestSpotifyAppNotConfigured:
     @patch("shuffify.routes.core.AuthService", autospec=True)
     def test_the_callback_goes_home_with_the_sign_in_notice(self, mock_auth_svc, unconfigured, new_person):
         with new_person.session_transaction() as sess:
-            sess["spotify_connect"] = {"state": "valid_state", "workspace_id": sess["workspace_id"]}
+            sess["spotify_connect"] = pending_connect("valid_state", sess["workspace_id"])
         resp = new_person.get(SPOTIFY_CALLBACK, query_string={"code": "code", "state": "valid_state"})
         assert (resp.status_code, resp.headers["Location"]) == (302, "/")
         sess = session_of(new_person)

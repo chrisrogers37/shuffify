@@ -22,11 +22,10 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from werkzeug.serving import make_server
 
+from config import HARNESS_FAKE_CLIENT_ID as FAKE_CLIENT_ID
 from config import TestConfig
 from harness.fake_spotify import create_app as create_fake_spotify
 from harness.fake_spotify import tokens as fake_tokens
-from harness.fake_spotify.app import CLIENT_ID as FAKE_CLIENT_ID
-from harness.fake_spotify.app import CLIENT_SECRET as FAKE_CLIENT_SECRET
 from shuffify import create_app
 from shuffify.models.db import ActivityLog, PlaylistSnapshot, SpotifyConnection, Workspace, db
 from shuffify.routes import require_auth
@@ -428,12 +427,14 @@ EXPIRED_SESSION_TOKEN = {"access_token": "expired-access", "token_type": "Bearer
 
 
 def fake_refresh_token(user="alice"):
-    return fake_tokens.mint("refresh", user=user, scope=" ".join(DEFAULT_SCOPES))
+    return fake_tokens.mint("refresh", user=user, scope=" ".join(DEFAULT_SCOPES), client_id=FAKE_CLIENT_ID)
 
 
 @pytest.fixture(scope="module")
 def fake_spotify_server():
-    app = create_fake_spotify(redirect_uris=[REDIRECT])
+    app = create_fake_spotify()
+    registered = app.test_client().post("/_fake/apps", json={"client_id": FAKE_CLIENT_ID, "redirect_uris": [REDIRECT]})
+    assert registered.status_code == 201, registered.get_json()
     server = make_server("127.0.0.1", 0, app, threaded=True)
     app.config["ORIGIN"] = f"http://127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -472,7 +473,7 @@ def make_postgres_app(postgres_repository, monkeypatch, tmp_path):
         })
         app = create_app("testing")
         app.config.update(
-            SPOTIFY_CLIENT_ID=FAKE_CLIENT_ID, SPOTIFY_CLIENT_SECRET=FAKE_CLIENT_SECRET, SPOTIFY_REDIRECT_URI=REDIRECT,
+            SPOTIFY_CLIENT_ID=FAKE_CLIENT_ID, SPOTIFY_REDIRECT_URI=REDIRECT,
         )
         apps.append(app)
         return app

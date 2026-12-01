@@ -32,7 +32,6 @@ def credentials():
     """Test credentials."""
     return SpotifyCredentials(
         client_id='test_client_id',
-        client_secret='test_client_secret',
         redirect_uri='http://localhost:5000/callback'
     )
 
@@ -117,7 +116,7 @@ class TestAuthFlowIntegration:
         """Should generate a valid Spotify auth URL."""
         auth_manager = SpotifyAuthManager(credentials)
 
-        url = auth_manager.get_auth_url()
+        url = auth_manager.get_auth_url(state='state', code_challenge='challenge')
 
         assert url.startswith('https://accounts.spotify.com/authorize')
 
@@ -131,7 +130,7 @@ class TestAuthFlowIntegration:
             mock_response.json.return_value = valid_token_data
             mock_post.return_value = mock_response
 
-            token_info = auth_manager.exchange_code('test_code')
+            token_info = auth_manager.exchange_code('test_code', code_verifier='verifier')
 
             assert isinstance(token_info, TokenInfo)
             assert token_info.access_token == valid_token_data['access_token']
@@ -166,7 +165,6 @@ class TestPlaylistServiceIntegration:
             # Build the API client the way AuthService does
             credentials = SpotifyCredentials(
                 client_id='test_id',
-                client_secret='test_secret',
                 redirect_uri='http://localhost/callback',
             )
             api = SpotifyAPI(
@@ -350,7 +348,6 @@ class TestFullFlowIntegration:
             # 1. Create authenticated client
             credentials_dict = {
                 'client_id': 'test_id',
-                'client_secret': 'test_secret',
                 'redirect_uri': 'http://localhost/callback'
             }
             api = SpotifyAPI(
@@ -414,7 +411,7 @@ class TestSpotifyModuleIntegration:
             mock_response.json.return_value = valid_token_data
             mock_post.return_value = mock_response
 
-            token_info = auth_manager.exchange_code('test_code')
+            token_info = auth_manager.exchange_code('test_code', code_verifier='verifier')
 
         with patch('shuffify.spotify.api.SpotifyHTTPClient') as MockHTTP:
             mock_http = MockHTTP.return_value

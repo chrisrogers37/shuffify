@@ -23,6 +23,7 @@ Usage:
         SpotifyCache,
         TokenInfo,
     )
+    from shuffify.spotify.auth import code_challenge, new_code_verifier
 
     # Get the app's credentials for whoever the calls act for
     credentials = credentials_for(user)
@@ -30,11 +31,12 @@ Usage:
     # Create auth manager
     auth_manager = SpotifyAuthManager(credentials)
 
-    # Get auth URL for OAuth flow
-    auth_url = auth_manager.get_auth_url()
+    # Get auth URL for the OAuth flow with PKCE
+    verifier = new_code_verifier()
+    auth_url = auth_manager.get_auth_url(state=state, code_challenge=code_challenge(verifier))
 
     # After callback, exchange code for token
-    token_info = auth_manager.exchange_code(code)
+    token_info = auth_manager.exchange_code(code, code_verifier=verifier)
 
     # Create API client for data operations (with optional caching)
     import redis

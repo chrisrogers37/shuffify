@@ -16,7 +16,7 @@ Example:
 
     # Authenticate
     credentials = credentials_for(None)
-    token = AuthService.exchange_code_for_token(credentials, code)
+    token = AuthService.exchange_code_for_token(credentials, code, code_verifier=verifier)
     client, user = AuthService.authenticate_and_get_user(credentials, token)
 
     # Get playlists

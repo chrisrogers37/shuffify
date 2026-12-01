@@ -9,9 +9,15 @@ what SPOTIFY_BASE_URL does on the app side:
   api.spotify.com       /v1/...
   open.spotify.com      /embed/playlist/<id>, /playlist/<id>
 
-and /_fake/... lets tests and the harness read and reset its state, and
-arm faults: a 429, a spent quota, a 5xx, a slow answer, or a refused app,
-grant or user, on demand (faults.py).
+and /_fake/... lets tests and the harness register Spotify apps (apps.py),
+read and reset its state, and arm faults: a 429, a spent quota, a 5xx, a slow
+answer, or a refused app, grant or user, on demand (faults.py).
+
+OAuth is the authorization code flow with PKCE, for public apps: /authorize
+takes a registered app's client ID and redirect URI and an S256 challenge,
+and the token endpoint takes the client ID in the form, never an
+Authorization header, with the verifier for a code. Codes and tokens carry
+the app they were issued to.
 
 Every /v1 request is checked against Spotify's documented parameters and
 body (shapes.json) before it is served, and every /v1 response against the
@@ -22,41 +28,41 @@ Spotify has removed -- is recorded in ``violations`` (GET /_fake/violations):
 the tests and ``scripts/harness.sh`` fail on a non-empty list.
 """
 
-import ipaddress
+import base64
+import hashlib
+import hmac
 import json
 import re
 from dataclasses import asdict
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Flask, Response, current_app, g, jsonify, redirect, render_template_string, request
 from markupsafe import escape
 
+from . import apps as spotify_apps
 from . import fields as fields_filter
 from . import shapes, tokens
-from .faults import SERVER_ERRORS, TOKEN_OPERATION, TOKEN_REFUSALS, Faults
+from .faults import SERVER_ERRORS, TOKEN_ANSWERS, TOKEN_OPERATION, TOKEN_REFUSALS, Faults
 from .render import Renderer
 from .store import Store
 
-# The app's harness credentials (config.py). Real Spotify never issued these,
-# so no token minted here can open anything real.
-CLIENT_ID = "harness-fake-client-id"
-CLIENT_SECRET = "harness-fake-client-secret"
 TOKEN_LIFETIME = 3600
 CODE_LIFETIME = 600
+# An S256 challenge: the unpadded base64url form of a SHA-256 digest (RFC 7636, 4.2).
+_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 # Documented in the endpoints' reference text rather than the schema.
 MAX_WRITE_ITEMS = 100  # POST/PUT/DELETE /playlists/{id}/items
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
-def create_app(redirect_uris: Iterable[str] = (), origin: Optional[str] = None) -> Flask:
+def create_app(origin: Optional[str] = None) -> Flask:
     """``origin`` is where links point (python -m harness.fake_spotify sets it).
     Left unset -- the tests' clients -- links use the request's host, which
-    must then be a loopback one."""
+    must then be a loopback one. No app is registered: POST /_fake/apps."""
     app = Flask(__name__)
-    app.config.update(STORE=Store(), REDIRECT_URIS=frozenset(redirect_uris), ORIGIN=origin, VIOLATIONS=[],
-                      FAULTS=Faults())
+    app.config.update(STORE=Store(), APPS=spotify_apps.Registry(), ORIGIN=origin, VIOLATIONS=[], FAULTS=Faults())
     app.register_error_handler(APIError, _api_error)
     app.register_error_handler(OAuthError, lambda e: (jsonify(error=e.code, error_description=e.description), 400))
     app.before_request(_check_request)
@@ -90,6 +96,10 @@ class OAuthError(Exception):
 
 def _store() -> Store:
     return current_app.config["STORE"]
+
+
+def _apps() -> spotify_apps.Registry:
+    return current_app.config["APPS"]
 
 
 def _origin() -> str:
@@ -201,7 +211,8 @@ def _check_response(response: Response) -> Response:
 
 
 def _authenticated_user():
-    """The token's user and the scopes it was granted."""
+    """The token's user and the scopes it was granted. A user the token's app
+    does not let in gets the 403 a development-mode app answers with."""
     auth = request.authorization
     if auth is None or auth.type != "bearer":
         raise APIError(401, "No token provided")
@@ -210,6 +221,11 @@ def _authenticated_user():
         raise APIError(401, "Invalid access token")
     if tokens.expired(claims):
         raise APIError(401, "The access token expired")
+    issued_to = _apps().live(claims.get("client_id"))
+    if issued_to is None:
+        raise APIError(401, "Invalid access token")
+    if not issued_to.admits(claims["user"]):
+        raise APIError(403, "User not registered in the Developer Dashboard")
     return _store().users[claims["user"]], set(claims["scope"].split())
 
 
@@ -257,13 +273,17 @@ def _register_accounts(app: Flask) -> None:
     @app.get("/authorize")
     def authorize():
         args = request.args
-        if args.get("client_id") != CLIENT_ID:
+        registered = _apps().live(args.get("client_id"))
+        if registered is None:
             return "INVALID_CLIENT: Invalid client", 400
         redirect_uri = args.get("redirect_uri", "")
-        if redirect_uri not in app.config["REDIRECT_URIS"] or not _allowed_redirect_uri(redirect_uri):
+        if redirect_uri not in registered.redirect_uris:
             return "INVALID_CLIENT: Invalid redirect URI", 400
         if args.get("response_type") != "code":
             return "unsupported_response_type: response_type must be code", 400
+        challenge = args.get("code_challenge", "")
+        if args.get("code_challenge_method") != "S256" or not _CHALLENGE.fullmatch(challenge):
+            return "invalid_request: code_challenge_method must be S256, with its code_challenge", 400
         state = {"state": args["state"]} if "state" in args else {}
 
         if args.get("deny"):
@@ -279,47 +299,58 @@ def _register_accounts(app: Flask) -> None:
             )
         if user_id not in _store().users:
             return f"Unknown fake user {escape(user_id)}", 400
-        code = tokens.mint("code", CODE_LIFETIME, user=user_id, scope=args.get("scope", ""), redirect_uri=redirect_uri)
+        code = tokens.mint("code", CODE_LIFETIME, user=user_id, scope=args.get("scope", ""), redirect_uri=redirect_uri,
+                           client_id=registered.client_id, challenge=challenge)
         return redirect(_with_query(redirect_uri, code=code, **state))
 
     @app.post("/api/token")
     def token():
-        refusal = current_app.config["FAULTS"].take(TOKEN_OPERATION, None, kinds=TOKEN_REFUSALS)
-        if refusal is not None:
-            raise OAuthError(*TOKEN_REFUSALS[refusal.kind])
-        # Spotify also takes the credentials in the form; shuffify sends Basic.
-        auth = request.authorization
-        if auth is None or auth.type != "basic" or (auth.username, auth.password) != (CLIENT_ID, CLIENT_SECRET):
+        faults = current_app.config["FAULTS"]
+        answer = faults.take(TOKEN_OPERATION, None, kinds=TOKEN_ANSWERS)
+        if answer is not None and answer.kind == "redirect":
+            return redirect(_origin() + "/_fake/redirect-target", code=307)
+        if answer is not None:
+            raise OAuthError(*TOKEN_REFUSALS[answer.kind])
+        if "Authorization" in request.headers:
+            # A public app sends its client_id in the form; credentials in a
+            # header are a client departing from that, so the run fails too.
+            _record("POST /api/token request: an Authorization header, where a public client sends client_id")
+            raise OAuthError("invalid_client", "Invalid client")
+        client_id = request.form.get("client_id", "")
+        if _apps().live(client_id) is None:
             raise OAuthError("invalid_client", "Invalid client")
         grant = request.form.get("grant_type")
 
         if grant == "authorization_code":
             code = request.form.get("code", "")
             claims = tokens.read(code, "code")
+            verified = bool(claims) and _verifier_matches(request.form.get("code_verifier", ""),
+                                                           claims.get("challenge", ""))
             store = _store()
             with store.lock:
-                if not claims or tokens.expired(claims) or code in store.used_codes:
+                if (not claims or tokens.expired(claims) or code in store.used_codes
+                        or claims.get("client_id") != client_id):
                     raise OAuthError("invalid_grant", "Invalid authorization code")
                 if claims["redirect_uri"] != request.form.get("redirect_uri"):
                     raise OAuthError("invalid_grant", "Invalid redirect URI")
+                if not verified:
+                    raise OAuthError("invalid_grant", "code_verifier was incorrect")
                 store.used_codes.add(code)
-            return jsonify(**_access_token(claims), refresh_token=tokens.mint("refresh", user=claims["user"],
-                                                                               scope=claims["scope"]))
+            return jsonify(**_access_token(claims), refresh_token=_refresh_token(claims))
 
         if grant == "refresh_token":
             presented = request.form.get("refresh_token", "")
             claims = tokens.read(presented, "refresh")
             store = _store()
             with store.lock:
-                if not claims or presented in store.replaced_refresh_tokens:
+                if not claims or presented in store.replaced_refresh_tokens or claims.get("client_id") != client_id:
                     raise OAuthError("invalid_grant", "Invalid refresh token")
-                if current_app.config["FAULTS"].take(TOKEN_OPERATION, None, kinds=("rotate_refresh",)) is None:
+                if faults.take(TOKEN_OPERATION, None, kinds=("rotate_refresh",)) is None:
                     # Spotify answers a refresh with no refresh_token, and the token presented keeps working.
                     return jsonify(**_access_token(claims))
                 # Rotated, as Spotify's documentation says a refresh may be: the token presented stops working.
                 store.replaced_refresh_tokens.add(presented)
-            return jsonify(**_access_token(claims), refresh_token=tokens.mint("refresh", user=claims["user"],
-                                                                               scope=claims["scope"]))
+            return jsonify(**_access_token(claims), refresh_token=_refresh_token(claims))
 
         raise OAuthError("unsupported_grant_type", f"grant_type {grant!r} is not supported")
 
@@ -327,28 +358,24 @@ def _register_accounts(app: Flask) -> None:
     # app's best-effort call gets a 404 here as it does there.
 
 
-def _allowed_redirect_uri(uri: str) -> bool:
-    """Spotify's rule: HTTPS, or HTTP on a loopback IP literal. ``localhost``
-    is refused either way."""
-    parts = urlsplit(uri)
-    host = parts.hostname or ""
-    if host == "localhost":
-        return False
-    if parts.scheme == "https":
-        return True
-    try:
-        return parts.scheme == "http" and ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+def _verifier_matches(verifier: str, challenge: str) -> bool:
+    """Whether ``verifier`` is the one ``challenge`` was made from: S256 (RFC 7636, 4.6)."""
+    digest = hashlib.sha256(verifier.encode("utf-8")).digest()
+    return hmac.compare_digest(base64.urlsafe_b64encode(digest).rstrip(b"="), challenge.encode("ascii"))
 
 
 def _access_token(claims: dict) -> dict:
     return {
-        "access_token": tokens.mint("access", TOKEN_LIFETIME, user=claims["user"], scope=claims["scope"]),
+        "access_token": tokens.mint("access", TOKEN_LIFETIME, user=claims["user"], scope=claims["scope"],
+                                    client_id=claims["client_id"]),
         "token_type": "Bearer",
         "scope": claims["scope"],
         "expires_in": TOKEN_LIFETIME,
     }
+
+
+def _refresh_token(claims: dict) -> str:
+    return tokens.mint("refresh", user=claims["user"], scope=claims["scope"], client_id=claims["client_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -601,6 +628,36 @@ def _register_control(app: Flask) -> None:
     @app.get("/_fake/health")
     def health():
         return jsonify(status="ok")
+
+    @app.get("/_fake/apps")
+    def registered_apps():
+        return jsonify(_apps().state())
+
+    @app.post("/_fake/apps")
+    def register_app():
+        try:
+            registered = spotify_apps.parse(request.get_json(silent=True), _store().users)
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(_apps().register(registered).state()), 201
+
+    @app.delete("/_fake/apps/<client_id>")
+    def delete_app(client_id):
+        deleted = _apps().delete(client_id)
+        if deleted is None:
+            return jsonify(error="no such app"), 404
+        return jsonify(deleted.state())
+
+    # Where the token endpoint's redirect fault points: it records each
+    # request it gets, by method and form field names, never values.
+    @app.route("/_fake/redirect-target", methods=["GET", "POST"])
+    def redirect_target():
+        _store().redirected.append({"method": request.method, "fields": sorted(request.form)})
+        return jsonify(status="recorded")
+
+    @app.get("/_fake/redirected")
+    def redirected():
+        return jsonify(_store().redirected)
 
     @app.post("/_fake/reset")
     def reset():

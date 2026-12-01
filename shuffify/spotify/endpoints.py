@@ -3,7 +3,7 @@
 ``SPOTIFY_BASE_URL`` points the Web API, OAuth and the public pages the
 playlist scraper reads at one local origin -- the test harness's fake Spotify
 -- with their paths unchanged. Only a loopback origin is accepted, because the
-OAuth token endpoint receives the client secret; anything else fails at
+OAuth token endpoint receives codes and refresh tokens; anything else fails at
 import (``shuffify.loopback``). Unset, every URL is the production one.
 Resolved once, at import, into the constants below. See
 documentation/guides/testing-harness.md.

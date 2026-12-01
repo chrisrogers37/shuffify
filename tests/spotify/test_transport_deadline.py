@@ -69,7 +69,7 @@ def test_trickling_response_stops_within_whole_deadline_and_closes_socket(trickl
     url = base_url + '/' + part
     client = SpotifyHTTPClient('fixture-token')
     manager = SpotifyAuthManager(SpotifyCredentials(
-        client_id='fixture-client', client_secret='fixture-secret',
+        client_id='fixture-client',
         redirect_uri='https://example.invalid/callback',
     ))
     manager._TOKEN_URL = url
@@ -80,7 +80,7 @@ def test_trickling_response_stops_within_whole_deadline_and_closes_socket(trickl
                 if provider == 'api':
                     client._request_url('GET', url)
                 elif provider == 'oauth':
-                    manager.exchange_code('fixture-code')
+                    manager.exchange_code('fixture-code', code_verifier='fixture-verifier')
                 else:
                     PublicScraperPathway()._do_scrape(url, 'alice', 'Fixture')
         assert time.monotonic() - started < 0.5

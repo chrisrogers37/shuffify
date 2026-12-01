@@ -85,7 +85,6 @@ def test_override_moves_every_url_to_the_local_origin():
         import json, os
         import pytest  # noqa: F401 -- config.py skips load_dotenv() under pytest
         os.environ.setdefault("SPOTIFY_CLIENT_ID", "probe")
-        os.environ.setdefault("SPOTIFY_CLIENT_SECRET", "probe")
         from shuffify import create_app
         from tests.test_spotify_endpoints import _spotify_urls
         csp = create_app("testing").test_client().get("/health").headers["Content-Security-Policy"]
@@ -170,7 +169,6 @@ def test_production_config_refuses_the_override(monkeypatch):
     from config import validate_required_env_vars
 
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "id")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "secret")
     monkeypatch.setenv("SECRET_KEY", "key")
     validate_required_env_vars("production")  # baseline: passes without it
 

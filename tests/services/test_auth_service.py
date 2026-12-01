@@ -20,7 +20,6 @@ from shuffify.spotify.exceptions import SpotifyGrantRevoked, spotify_failure_of
 
 CREDENTIALS = SpotifyCredentials(
     client_id="test_client_id",
-    client_secret="test_client_secret",
     redirect_uri="http://localhost:5000/callback",
 )
 # What the client reads from a connection, for tests that build no row.
@@ -94,11 +93,11 @@ class TestAuthServiceGetAuthUrl:
         )
         mock_manager.return_value = mock_instance
 
-        url = AuthService.get_auth_url(CREDENTIALS)
+        url = AuthService.get_auth_url(CREDENTIALS, state="abc123", code_challenge="challenge")
 
         assert url == "https://accounts.spotify.com/authorize?test=1"
         mock_manager.assert_called_once_with(CREDENTIALS)
-        mock_instance.get_auth_url.assert_called_once_with(state=None)
+        mock_instance.get_auth_url.assert_called_once_with(state="abc123", code_challenge="challenge")
 
     @patch.object(AuthService, "_auth_manager")
     def test_get_auth_url_with_state(self, mock_manager, app_context):
@@ -109,9 +108,9 @@ class TestAuthServiceGetAuthUrl:
         )
         mock_manager.return_value = mock_instance
 
-        url = AuthService.get_auth_url(CREDENTIALS, state="abc123")
+        url = AuthService.get_auth_url(CREDENTIALS, state="abc123", code_challenge="challenge")
 
-        mock_instance.get_auth_url.assert_called_once_with(state="abc123")
+        mock_instance.get_auth_url.assert_called_once_with(state="abc123", code_challenge="challenge")
         assert "state=abc123" in url
 
     @patch.object(AuthService, "_auth_manager")
@@ -122,7 +121,7 @@ class TestAuthServiceGetAuthUrl:
         mock_manager.return_value = mock_instance
 
         with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.get_auth_url(CREDENTIALS)
+            AuthService.get_auth_url(CREDENTIALS, state="abc123", code_challenge="challenge")
         assert "Failed to generate authorization URL" in str(exc_info.value)
 
 
@@ -136,22 +135,22 @@ class TestAuthServiceExchangeCode:
         mock_instance.exchange_code.return_value.to_dict.return_value = sample_token
         mock_manager.return_value = mock_instance
 
-        result = AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123")
+        result = AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", code_verifier="verifier")
 
         assert result == sample_token
         mock_manager.assert_called_once_with(CREDENTIALS)
-        mock_instance.exchange_code.assert_called_once_with("auth_code_123")
+        mock_instance.exchange_code.assert_called_once_with("auth_code_123", code_verifier="verifier")
 
     def test_exchange_code_with_empty_code(self, app_context):
         """Should raise AuthenticationError for empty code."""
         with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, "")
+            AuthService.exchange_code_for_token(CREDENTIALS, "", code_verifier="verifier")
         assert "No authorization code provided" in str(exc_info.value)
 
     def test_exchange_code_with_none_code(self, app_context):
         """Should raise AuthenticationError for None code."""
         with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, None)
+            AuthService.exchange_code_for_token(CREDENTIALS, None, code_verifier="verifier")
         assert "No authorization code provided" in str(exc_info.value)
 
     @patch.object(AuthService, "_auth_manager")
@@ -164,7 +163,7 @@ class TestAuthServiceExchangeCode:
         mock_manager.return_value = mock_instance
 
         with pytest.raises(TokenValidationError):
-            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123")
+            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", code_verifier="verifier")
 
     @patch.object(AuthService, "_auth_manager")
     def test_exchange_code_api_failure(self, mock_manager, app_context):
@@ -174,7 +173,7 @@ class TestAuthServiceExchangeCode:
         mock_manager.return_value = mock_instance
 
         with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123")
+            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", code_verifier="verifier")
         assert "Failed to exchange code for token" in str(exc_info.value)
 
 

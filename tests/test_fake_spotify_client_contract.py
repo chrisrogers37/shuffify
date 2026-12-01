@@ -23,6 +23,7 @@ import pytest
 import requests
 from werkzeug.serving import make_server
 
+from config import HARNESS_FAKE_CLIENT_ID
 from harness.fake_spotify import create_app, spotify_id, tokens
 from shuffify.routes.playlist_pairs import PLAYLIST_ITEM_FIELDS
 from shuffify.services.base import ensure_private
@@ -31,7 +32,7 @@ from shuffify.services.source_resolver import public_scraper_pathway
 from shuffify.services.source_resolver.public_scraper_pathway import PublicScraperPathway
 from shuffify.spotify import http_client
 from shuffify.spotify.api import SpotifyAPI
-from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo
+from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo, code_challenge, new_code_verifier
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
@@ -40,6 +41,7 @@ from shuffify.spotify.exceptions import (
     SpotifyPartialBatchError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyTokenError,
     SpotifyWriteUnverifiedError,
 )
 from tests import spotify_urls
@@ -54,7 +56,10 @@ def pid(key):
 
 @pytest.fixture(scope="module")
 def server():
-    app = create_app(redirect_uris=[REDIRECT])
+    app = create_app()
+    registered = app.test_client().post(
+        "/_fake/apps", json={"client_id": HARNESS_FAKE_CLIENT_ID, "redirect_uris": [REDIRECT]})
+    assert registered.status_code == 201, registered.get_json()
     srv = make_server("127.0.0.1", 0, app, threaded=True)
     app.config["ORIGIN"] = f"http://127.0.0.1:{srv.server_port}"
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -118,19 +123,23 @@ def store(server, monkeypatch, backoffs):
 
 @pytest.fixture
 def auth(store):
-    return SpotifyAuthManager(SpotifyCredentials(
-        client_id="harness-fake-client-id",
-        client_secret="harness-fake-client-secret",
-        redirect_uri=REDIRECT,
-    ))
+    return SpotifyAuthManager(SpotifyCredentials(client_id=HARNESS_FAKE_CLIENT_ID, redirect_uri=REDIRECT))
+
+
+def authorize(auth, user="alice"):
+    """The browser's part of the OAuth dance: the code, and the verifier its challenge was made from."""
+    verifier = new_code_verifier()
+    url = auth.get_auth_url(state="st", code_challenge=code_challenge(verifier))
+    consent = requests.get(url + f"&fake_user={user}", allow_redirects=False)
+    query = parse_qs(urlsplit(consent.headers["Location"]).query)
+    assert query["state"] == ["st"]
+    return query["code"][0], verifier
 
 
 def log_in(auth, user="alice") -> TokenInfo:
     """The browser's part of the OAuth dance, then the client's own exchange."""
-    consent = requests.get(auth.get_auth_url(state="st") + f"&fake_user={user}", allow_redirects=False)
-    query = parse_qs(urlsplit(consent.headers["Location"]).query)
-    assert query["state"] == ["st"]
-    return auth.exchange_code(query["code"][0])
+    code, verifier = authorize(auth, user)
+    return auth.exchange_code(code, code_verifier=verifier)
 
 
 @pytest.fixture
@@ -155,6 +164,20 @@ def test_login_exchange_and_refresh(auth):
 
 def test_revoke_is_unsupported_and_tolerated(auth):
     assert auth.revoke_token(log_in(auth).access_token) is False
+
+
+def test_a_redirect_from_the_token_endpoint_ends_the_exchange_and_the_refresh_unfollowed(server, auth):
+    token = log_in(auth)
+    code, verifier = authorize(auth)
+    armed = server.test_client().post("/_fake/faults",
+                                      json={"operation": "POST /api/token", "kind": "redirect", "times": 2})
+    assert armed.status_code == 201
+    with pytest.raises(SpotifyTokenError) as exchanged:
+        auth.exchange_code(code, code_verifier=verifier)
+    with pytest.raises(SpotifyTokenError) as refreshed:
+        auth.refresh_token(token)
+    assert (type(exchanged.value), type(refreshed.value)) == (SpotifyTokenError, SpotifyTokenError)
+    assert server.config["STORE"].redirected == []
 
 
 def test_401_mid_session_refreshes_and_retries(auth):
@@ -448,8 +471,7 @@ def playlist_client(monkeypatch, request):
     # A loopback contract test permits only the fake Spotify server. Use the
     # testing app's filesystem session fallback without probing a Redis server.
     monkeypatch.setattr("config.TestConfig.REDIS_URL", None)
-    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_ID", "harness-fake-client-id")
-    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_SECRET", "harness-fake-client-secret")
+    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_ID", HARNESS_FAKE_CLIENT_ID)
     return request.getfixturevalue("auth_client")
 
 

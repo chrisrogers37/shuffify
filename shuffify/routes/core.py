@@ -33,7 +33,7 @@ from shuffify.services import (
 from shuffify.services.auth_notice import GOOGLE_SIGN_IN, SPOTIFY_CONNECT, stored_notice
 from shuffify.services.auth_service import session_token, token_binding
 from shuffify.services.user_service import SpotifyAccountRefused
-from shuffify.spotify.auth import TokenInfo
+from shuffify.spotify.auth import TokenInfo, code_challenge, new_code_verifier
 from shuffify.spotify.credentials import credentials_for
 from shuffify.spotify.exceptions import SpotifyAppUnavailable
 
@@ -232,8 +232,10 @@ def spotify_connect():
 
     Another site must not start it: a request marked Sec-Fetch-Site:
     cross-site goes back to the home page with the session unchanged. The
-    state is kept with the workspace it is for, under its own session key,
-    ``spotify_connect``, so Google sign-in can neither consume nor overwrite it.
+    state and the PKCE verifier are kept with the workspace they are for,
+    under their own session key, ``spotify_connect``, so Google sign-in can
+    neither consume nor overwrite them. Only the verifier's challenge leaves
+    the server.
     """
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         return redirect("/")
@@ -241,13 +243,20 @@ def spotify_connect():
     if workspace is None:
         return redirect("/")
     state = secrets.token_urlsafe(32)
+    verifier = new_code_verifier()
     try:
-        auth_url = AuthService.get_auth_url(credentials_for(None), state=state)
+        auth_url = AuthService.get_auth_url(
+            credentials_for(None), state=state, code_challenge=code_challenge(verifier)
+        )
     except (AuthenticationError, SpotifyAppUnavailable) as e:
         logger.error("Spotify connect could not start: %s", e)
         _auth_notice("login_failed", SPOTIFY_CONNECT)
         return redirect("/")
-    session["spotify_connect"] = {"state": state, "workspace_id": workspace.id}
+    session["spotify_connect"] = {
+        "state": state,
+        "verifier": verifier,
+        "workspace_id": workspace.id,
+    }
     logger.debug("Redirecting to Spotify")
     return redirect(auth_url)
 
@@ -257,8 +266,9 @@ def spotify_callback():
     """Finish connecting Spotify to the signed-in workspace.
 
     ``spotify_connect`` is taken out of the session first, whatever the
-    outcome: it is used once. It must name the session's workspace, so a
-    sign-in as someone else in between gets invalid_state. The workspace's one
+    outcome: its state and verifier are used once. It must name the session's
+    workspace, so a sign-in as someone else in between gets invalid_state. The
+    verifier goes to Spotify once, in the code exchange. The workspace's one
     connection is created or updated (``UserService.connect_spotify``), and the
     session's access token is bound to it. The session is never cleared: a
     signed-in person stays signed in, and only ``spotify_connect`` and the
@@ -276,6 +286,7 @@ def spotify_callback():
     if not (
         isinstance(pending, dict)
         and pending.get("workspace_id") == workspace.id
+        and isinstance(pending.get("verifier"), str)
         and _state_matches(pending.get("state"), request.args.get("state"))
     ):
         logger.error("Spotify connect state mismatch: possible CSRF attack")
@@ -285,7 +296,7 @@ def spotify_callback():
     try:
         credentials = credentials_for(None)
         token_data = AuthService.exchange_code_for_token(
-            credentials, request.args["code"]
+            credentials, request.args["code"], code_verifier=pending["verifier"]
         )
         _, profile = AuthService.authenticate_and_get_user(credentials, token_data)
     except (AuthenticationError, SpotifyAppUnavailable) as e:
