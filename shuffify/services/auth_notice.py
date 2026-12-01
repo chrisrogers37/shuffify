@@ -48,14 +48,10 @@ def auth_notice(stored):
     if not isinstance(stored, dict):
         return None
     code, flow = stored.get("code"), stored.get("flow")
-    if (
-        not isinstance(code, str)
-        or not isinstance(flow, str)
-        or stored_notice(code, flow) is None
-    ):
+    # Strings only: anything else in the session is not a notice, and could not be a key.
+    if not (isinstance(code, str) and isinstance(flow, str)):
         return None
-    return {
-        "code": code,
-        "message": AUTH_NOTICE_MESSAGES[flow][code],
-        "category": "error",
-    }
+    message = AUTH_NOTICE_MESSAGES.get(flow, {}).get(code)
+    if message is None:
+        return None
+    return {"code": code, "message": message, "category": "error"}

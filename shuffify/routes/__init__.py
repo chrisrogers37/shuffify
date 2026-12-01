@@ -114,11 +114,6 @@ def _forget_session_workspace(error):
     g.pop("session_workspace", None)
 
 
-def signed_in() -> bool:
-    """Whether a person is signed in (``get_db_workspace``)."""
-    return get_db_workspace() is not None
-
-
 def usable_connection(workspace):
     """The workspace's Spotify connection when it can act, else None.
 
