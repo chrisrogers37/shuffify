@@ -299,7 +299,9 @@ def test_setup_return_preserves_local_choices_and_cancel_keeps_explicit_shared_s
     page.get_by_role("button", name="Open playlist setup", exact=True).click()
     page.wait_for_url(f"{APP}/playlist/{TARGET}/setup?return_target=routine")
     continuation = page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", CONTINUATION)
-    assert continuation["ownerId"] == "alice" and continuation["targetId"] == TARGET
+    # The draft belongs to the signed-in person, by the id the session names.
+    assert continuation["ownerId"] == alice.ok("get", "/session")["user"]["id"]
+    assert continuation["targetId"] == TARGET
     assert continuation["draft"]["job_type"] == "raid_and_shuffle"
     assert continuation["draft"]["algorithm_params"] == {"keep_first": 4}
     assert not {"intent", "request_key", "definition", "sources", "activationRequest"} & continuation.keys()
