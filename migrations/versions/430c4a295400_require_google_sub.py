@@ -4,7 +4,8 @@ A person without one can't sign in, since sign-in is Google. Such people are
 deleted: their login history first (its foreign key has no ON DELETE), then the
 person, whose workspaces, Spotify connections and product rows go by cascade.
 On SQLite, where the app doesn't enforce foreign keys, the cascade deletes
-nothing, so a development database is rebuilt with ``flask create-schema``.
+nothing, so a development database is rebuilt: delete the SQLite file, then run
+``flask create-schema``, which builds only a database with no tables.
 """
 
 import sqlalchemy as sa
