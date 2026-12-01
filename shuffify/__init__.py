@@ -643,7 +643,10 @@ _SENTRY_FERNET_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_=-]{20,}")
 # A JSON Web Token, such as a Google ID token: a header and claims that each
 # open with '{"' (eyJ in base64url), then a signature, which an unsigned
 # token leaves empty. Google access tokens open with ya29.
-_SENTRY_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+# A token starts only where the character before it can't belong to one, the
+# key pattern's guard. With \b, every eyJ after a hyphen in one long run would
+# open a scan to the end of that run, which is quadratic in the run's length.
+_SENTRY_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 _SENTRY_GOOGLE_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}")
 
 
