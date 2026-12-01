@@ -458,6 +458,15 @@ class TestGoogleSignInEgress:
         assert token not in payload
         assert "SECRETMARKER" not in payload
 
+    def test_the_id_token_key_redacts_a_value_of_any_shape(self):
+        # The key carries it: a value cut short or wrapped has no token shape to match.
+        opaque = "SECRETMARKER-opaque-sign-in-value"
+
+        event = _strip_pii({"extra": {"id_token": opaque}, "message": f"kept id_token={opaque}"}, None)
+
+        assert event["extra"]["id_token"] == "[Filtered]"
+        assert event["message"] == "kept id_token=[Filtered]"
+
     @pytest.mark.parametrize("token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN])
     def test_a_token_is_redacted_whole(self, token):
         event = _strip_pii({"message": f"Google sent {token} back"}, None)

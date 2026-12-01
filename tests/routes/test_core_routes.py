@@ -227,6 +227,21 @@ class TestGoogleCallback:
             )
         assert (sess["is_new_user"], sess["previous_login_at"]) == (True, None)
 
+    def test_an_id_token_in_the_callback_address_is_never_read(self, db_app):
+        """The person comes from the token endpoint's answer alone."""
+        state = "valid_state"
+        from_the_address = unsigned_id_token(state, sub="google-sub-from-the-address")
+        with db_app.test_client() as client:
+            with client.session_transaction() as sess:
+                sess["google_state"] = state
+            with patch("shuffify.services.google_oidc.exchange_code", return_value=unsigned_id_token(state)):
+                client.get(GOOGLE_CALLBACK, query_string={"code": "google-code", "state": state,
+                                                          "id_token": from_the_address})
+            sess = session_of(client)
+        assert sess["google_sub"] == "google-sub-1"
+        with db_app.app_context():
+            assert [person.google_sub for person in User.query.all()] == ["google-sub-1"]
+
     def test_a_second_sign_in_reuses_the_person_and_their_workspace(self, db_app):
         with db_app.test_client() as client:
             google_callback(client)
