@@ -6,14 +6,11 @@ Tests cover token validation, OAuth flow, and token refresh.
 
 import json
 import re
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-import requests
 
 from shuffify.spotify.auth import (
     DEFAULT_SCOPES,
@@ -29,6 +26,7 @@ from shuffify.spotify.exceptions import (
     SpotifyTokenError,
     SpotifyTokenExpiredError,
 )
+from tests.netrc_server import netrc_named_server
 
 # RFC 7636, appendix B: a verifier and its S256 challenge.
 RFC_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -638,50 +636,16 @@ class TestSpotifyAuthManagerRevokeToken:
 def test_no_token_request_carries_the_credentials_a_netrc_file_holds_for_the_host(
     auth_manager, valid_token_data, monkeypatch, tmp_path
 ):
-    netrc = tmp_path / "netrc"
-    netrc.write_text(
-        "machine 127.0.0.1 login invented-login password invented-password\n"
-    )
-    monkeypatch.setenv("NETRC", str(netrc))
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     body = json.dumps(valid_token_data).encode()
-    received = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
-            received.append((self.path, self.headers.get("Authorization")))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    origin = f"http://127.0.0.1:{server.server_port}"
-    auth_manager._TOKEN_URL = f"{origin}/api/token"
-    auth_manager._REVOKE_URL = f"{origin}/api/revoke"
-    try:
-        # The file names this host: a request sent with no auth would carry it.
-        assert requests.utils.get_netrc_auth(auth_manager._TOKEN_URL) == (
-            "invented-login",
-            "invented-password",
-        )
+    with netrc_named_server(monkeypatch, tmp_path, body) as (origin, received):
+        auth_manager._TOKEN_URL = f"{origin}/api/token"
+        auth_manager._REVOKE_URL = f"{origin}/api/revoke"
 
         token = auth_manager.exchange_code(
             "test_code", code_verifier=RFC_VERIFIER, redirect_uri=REDIRECT
         )
         auth_manager.refresh_token(token)
         assert auth_manager.revoke_token(token.access_token) is True
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=1)
 
     assert received == [
         ("/api/token", None),

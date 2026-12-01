@@ -29,7 +29,7 @@ from .exceptions import (
     SpotifyTokenError,
     SpotifyTokenExpiredError,
 )
-from .transport import request_with_deadline
+from .transport import UnchangedAuth, request_with_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -46,15 +46,6 @@ def _token_failure(body: Dict[str, Any], message: str) -> SpotifyTokenError:
     if failure is None:
         return SpotifyTokenError(message)
     return failure(message, error=error, error_description=body.get("error_description"))
-
-
-class _Unchanged(requests.auth.AuthBase):
-    """An auth that leaves the request as it is. A request sent with no auth
-    gets any credentials a .netrc file holds for its host, as an
-    Authorization header."""
-
-    def __call__(self, request):
-        return request
 
 
 # Minimal scopes — every scope maps to a core feature.
@@ -253,7 +244,7 @@ class SpotifyAuthManager:
         response = request_with_deadline(
             requests.post, "POST", url,
             data={**data, "client_id": self._credentials.client_id},
-            auth=_Unchanged(),
+            auth=UnchangedAuth(),
             timeout=timeout,
             allow_redirects=False,
         )
