@@ -1,7 +1,7 @@
 """Google sign-in's three legs, with no network.
 
-The claim checks carry the weight: ``iss``, ``aud``, ``exp``, ``iat``, the
-nonce and ``sub`` are each refused by name, and identity keys on ``sub`` while
+The claim checks carry the weight: ``iss``, ``aud``, ``azp``, ``exp``, ``iat``,
+the nonce and ``sub`` are each refused by name, and identity keys on ``sub`` while
 the email address is kept with whether Google verified it. The exchange is
 driven through a stand-in for ``requests.post``, so the request's shape is
 pinned without a provider call.
@@ -77,8 +77,11 @@ class TestVerifyIdToken:
         who = _verify(email=None, email_verified=True)
         assert (who.email, who.email_verified) == (None, False)
 
-    def test_the_audience_may_be_a_list(self):
-        assert _verify(aud=["another-client", CLIENT_ID]).sub
+    def test_an_audience_list_holding_only_this_client_is_accepted(self):
+        assert _verify(aud=[CLIENT_ID]).sub
+
+    def test_an_authorized_party_that_is_this_client_is_accepted(self):
+        assert _verify(azp=CLIENT_ID).sub
 
     @pytest.mark.parametrize(
         "over, reason",
@@ -88,6 +91,10 @@ class TestVerifyIdToken:
             ({"iss": "http://127.0.0.1:8901"}, "issuer"),
             ({"aud": "someone-else"}, "audience"),
             ({"aud": None}, "audience"),
+            # Every audience must be this client, not merely one of them.
+            ({"aud": ["another-client", CLIENT_ID]}, "audience"),
+            ({"aud": []}, "audience"),
+            ({"azp": "another-client"}, "authorized_party"),
             ({"exp": lambda now: now - 3600}, "expired"),
             ({"exp": None}, "expired"),
             ({"iat": lambda now: now + 3600}, "future"),
@@ -181,6 +188,14 @@ class TestExchangeCode:
         }
         assert kwargs["allow_redirects"] is False
         assert kwargs["timeout"] > 0
+
+    def test_the_token_request_verifies_the_endpoints_certificate(self, monkeypatch):
+        # The claims are trusted because the token arrives over verified TLS.
+        endpoint = _TokenEndpoint(body={"id_token": "tok"})
+        monkeypatch.setattr(requests, "post", endpoint)
+        _exchange()
+        [(_, kwargs)] = endpoint.calls
+        assert kwargs.get("verify", True) is True
 
     @pytest.mark.parametrize("status", [400, 401, 307, 308, 500])
     def test_any_answer_but_200_is_refused_by_name(self, monkeypatch, status):

@@ -11,10 +11,10 @@ The token arrives in the response to the app's own request to Google's token
 endpoint, over TLS. OpenID Connect Core 3.1.3.7, step 6, covers exactly this
 case: a token received directly from the token endpoint may rely on the TLS
 server validation in place of checking the token signature. What must still be
-checked is checked here, each refused by name: ``iss``, ``aud``, ``exp`` (and an
-``iat`` in the future), the nonce, and the presence of ``sub``. Identity keys
-on ``sub``, never on the email address, which is kept with whether Google
-verified it.
+checked is checked here, each refused by name: ``iss``, ``aud`` (this client
+alone), ``azp`` when present, ``exp`` (and an ``iat`` in the future), the nonce,
+and the presence of ``sub``. Identity keys on ``sub``, never on the email
+address, which is kept with whether Google verified it.
 
 The nonce binds the token to the browser that started the flow: it is the
 SHA-256 of the state, recomputed from the state the callback takes out of the
@@ -67,8 +67,8 @@ class GoogleSignInRefused(Exception):
 
     ``reason`` is one of a closed set, so a route maps it without parsing the
     text: exchange_failed, no_id_token, malformed_id_token, issuer, audience,
-    expired, future, nonce or subject. Neither the reason nor the message ever
-    carries a token or a code.
+    authorized_party, expired, future, nonce or subject. Neither the reason nor
+    the message ever carries a token or a code.
     """
 
     def __init__(self, reason: str, detail: str = ""):
@@ -187,10 +187,14 @@ def verify_id_token(
     if payload.get("iss") not in ISSUERS:
         raise GoogleSignInRefused("issuer", repr(payload.get("iss")))
 
+    # Every audience must be this client: a token that also names another one
+    # is refused, and so is one authorized for another party.
     aud = payload.get("aud")
     audiences = aud if isinstance(aud, list) else [aud]
-    if client_id not in audiences:
+    if not audiences or any(audience != client_id for audience in audiences):
         raise GoogleSignInRefused("audience")
+    if "azp" in payload and payload["azp"] != client_id:
+        raise GoogleSignInRefused("authorized_party")
 
     exp = payload.get("exp")
     if not isinstance(exp, (int, float)) or now > exp + CLOCK_SKEW_SECONDS:
