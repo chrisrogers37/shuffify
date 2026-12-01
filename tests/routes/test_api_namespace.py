@@ -96,7 +96,9 @@ def test_api_normalization_preserves_operation_details(app):
 
 @pytest.mark.parametrize("endpoint,path,method,limit", [
     ("auth.login", "/login", "GET", 10),
-    ("auth.callback", "/callback", "GET", 10),
+    ("auth.google_callback", "/auth/google/callback", "GET", 10),
+    ("auth.spotify_connect", "/spotify/connect", "GET", 10),
+    ("auth.spotify_callback", "/spotify/callback", "GET", 10),
     ("api.shuffle", "/api/shuffle/example-playlist", "POST", 5),
     ("api.workshop_commit", "/api/workshop/example-playlist/commit", "POST", 10),
     ("api.run_schedule_now", "/api/schedules/1/run", "POST", 5),
@@ -136,7 +138,8 @@ def test_api_normalization_keeps_list_data_and_rejects_non_json_success(app, pay
 
 def test_only_oauth_assets_and_health_remain_outside_the_api(app):
     assert {rule.endpoint for rule in app.url_map.iter_rules() if not rule.rule.startswith("/api/")} == {
-        "static", "auth.login", "auth.callback", "auth.logout", "site.health",
+        "static", "auth.login", "auth.google_callback", "auth.spotify_connect", "auth.spotify_callback", "auth.logout",
+        "site.health",
     }
 
 

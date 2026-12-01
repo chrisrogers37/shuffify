@@ -6,7 +6,6 @@ Tests cover save, list, get, update, delete, and limit enforcement.
 
 import pytest
 
-from shuffify.services.user_service import UserService
 from shuffify.services.workshop_session_service import (
     MAX_SESSIONS_PER_PLAYLIST,
     WorkshopSessionError,
@@ -14,7 +13,7 @@ from shuffify.services.workshop_session_service import (
     WorkshopSessionNotFoundError,
     WorkshopSessionService,
 )
-from tests.workspaces import workspace_of
+from tests.workspaces import saved_workspace, workspace_of
 
 # An id no workspace in these tests has.
 MISSING_WORKSPACE_ID = 987654
@@ -29,11 +28,7 @@ def owner_id(spotify_id="user123"):
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        UserService.sign_in_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
+        saved_workspace("user123", "Test User")
         yield
 
 
@@ -210,11 +205,7 @@ class TestWorkshopSessionServiceGet:
         )
 
         # Create another user
-        UserService.sign_in_from_spotify({
-            "id": "other_user",
-            "display_name": "Other",
-            "images": [],
-        })
+        saved_workspace("other_user", "Other")
 
         with pytest.raises(WorkshopSessionNotFoundError):
             WorkshopSessionService.get_session(
@@ -291,11 +282,7 @@ class TestWorkshopSessionServiceDelete:
             owner_id(), "p1", "Test", ["uri"]
         )
 
-        UserService.sign_in_from_spotify({
-            "id": "other_user",
-            "display_name": "Other",
-            "images": [],
-        })
+        saved_workspace("other_user", "Other")
 
         with pytest.raises(WorkshopSessionNotFoundError):
             WorkshopSessionService.delete_session(

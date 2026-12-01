@@ -20,7 +20,7 @@ NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
 def test_new_revision_extends_the_deployed_head_without_a_fork():
-    assert SCRIPT.get_heads() == ["cd5eff54070c"]
+    assert SCRIPT.get_heads() == ["430c4a295400"]
     assert SCRIPT.get_revision(REVISION).down_revision == "41b97c86ad20"
 
 

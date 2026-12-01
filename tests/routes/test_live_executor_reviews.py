@@ -412,10 +412,10 @@ def test_missing_stored_authorization_blocks_executor_reviews(workshop, kind):
     response = routine_review(workshop.client, row.id) if kind == "schedule" else post_context(
         workshop.client, "target", {"kind": kind}
     )
-    assert response.status_code == 409
+    # A connection without a stored token cannot act: the workspace is not connected.
+    assert response.status_code == 401
     body = response.get_json()
-    assert (body["operation"]["error_code"], body["operation"]["retryable"]) == ("authorization_unavailable", False)
-    assert "Sign in again" in body["message"]
+    assert (body["error_code"], body["retryable"]) == ("spotify_not_connected", False)
     assert workshop.api.metadata_reads == []
 
 

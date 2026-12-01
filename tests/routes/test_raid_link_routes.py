@@ -233,16 +233,10 @@ class TestRaidLinkCreationUnknown:
 def _seed_source(db_app, spotify_id, target_playlist_id, raid_count=5):
     """Create an upstream source owned by `spotify_id` on `target_playlist_id`."""
     from shuffify.models.db import UpstreamSource, db
-    from shuffify.services.user_service import UserService
+    from tests.workspaces import saved_workspace, workspace_or_none
 
     with db_app.app_context():
-        workspace = UserService.sign_in_from_spotify(
-            {
-                "id": spotify_id,
-                "display_name": spotify_id,
-                "images": [],
-            }
-        ).workspace
+        workspace = workspace_or_none(spotify_id) or saved_workspace(spotify_id, spotify_id)
         source = UpstreamSource(
             workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,

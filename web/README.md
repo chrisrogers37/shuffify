@@ -63,7 +63,7 @@ Session notices are consumed once. A signed-out session omits `csrf_token`. Sett
 
 ## Static hosting boundary
 
-The Vite development proxy forwards `/api`, `/login`, `/callback`, `/logout` and `/health` to the local Flask API. The preview server enforces CSP with same-origin scripts, styles, fetches and fonts, Spotify image hosts, denied frames, nosniff, referrer policy and HSTS. There is no inline bootstrap, style attribute, CSS-in-JS runtime or CDN dependency. `security-headers.ts` is shared by preview and the Vercel output builder, so both emit the same policy. Dynamic API/authentication/health responses also carry browser and CDN `no-store` headers.
+The Vite development proxy forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the local Flask API. The preview server enforces CSP with same-origin scripts, styles, fetches and fonts, Spotify image hosts, denied frames, nosniff, referrer policy and HSTS. There is no inline bootstrap, style attribute, CSS-in-JS runtime or CDN dependency. `security-headers.ts` is shared by preview and the Vercel output builder, so both emit the same policy. Dynamic API/authentication/health responses also carry browser and CDN `no-store` headers.
 
 ## Public pages and prerendering
 

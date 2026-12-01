@@ -458,7 +458,7 @@ def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, 
                                                                         monkeypatch, actor):
     from shuffify.models.db import db
     from shuffify.services.operations.repository import OperationRepository
-    from tests.workspaces import new_workspace
+    from tests.workspaces import new_workspace, session_values
 
     auth_client = playlist_client
     playlist = store.playlists[pid("bob-road-trip")]
@@ -469,8 +469,7 @@ def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, 
     db.session.add_all([editor, author])
     db.session.commit()
     with auth_client.session_transaction() as session:
-        session["user_data"] = {"id": actor}
-        session.pop("_db_workspace_id", None)
+        session.update(session_values(editor))
     client = SpotifyAPI(log_in(auth, actor), auth)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: client)
     repo = OperationRepository()
@@ -509,15 +508,16 @@ def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, 
 
 def sign_in_to_raid(client, auth, actor):
     from shuffify.models.db import db
-    from tests.workspaces import new_workspace
+    from shuffify.services.auth_service import session_token, token_binding
+    from tests.workspaces import new_workspace, session_values
 
     workspace = new_workspace(actor)
     db.session.add(workspace)
     db.session.commit()
+    signed_in = session_values(workspace)
+    signed_in["spotify_token"] = session_token(log_in(auth, actor), token_binding(workspace.spotify_connection))
     with client.session_transaction() as session:
-        session["spotify_token"] = log_in(auth, actor).to_dict()
-        session["user_data"] = {"id": actor}
-        session.pop("_db_workspace_id", None)
+        session.update(signed_in)
     return workspace
 
 
@@ -603,12 +603,13 @@ def test_raid_add_url_rejects_a_stale_cached_account(store, auth, playlist_clien
     target = store.playlists[pid("bob-road-trip")]
     target.public = True
     target.followers.add("carol")
-    # The signed-in token and profile belong to Carol. A workspace id cached for
-    # the owner's account must never let the owner shortcut authorize her write.
+    # The session signed in as Carol, with her token. A session that names the
+    # owner's workspace is not hers: it is signed out, and never authorizes her
+    # write on the owner's workspace.
     with playlist_client.session_transaction() as session:
-        session["_db_workspace_id"] = owner.id
+        session["workspace_id"] = owner.id
     response = add_raid_source(playlist_client, target.id, pid("erin-workout"), True)
-    assert response.status_code == 403
+    assert response.status_code == 401
     assert raid_rows() == ([], [])
 
 

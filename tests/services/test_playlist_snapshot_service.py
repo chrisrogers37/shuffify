@@ -14,19 +14,15 @@ from shuffify.services.playlist_snapshot_service import (
     PlaylistSnapshotNotFoundError,
     PlaylistSnapshotService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("user123", "Test User")
+        yield result
 
 
 class TestPlaylistSnapshotServiceCreate:
@@ -317,17 +313,13 @@ class TestPlaylistSnapshotServiceGet:
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.sign_in_from_spotify({
-            "id": "other_user",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other_user", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.get_snapshot(
-                snap.id, other_result.workspace.id
+                snap.id, other_result.id
             )
 
     def test_get_snapshot_nonexistent_raises(
@@ -375,17 +367,13 @@ class TestPlaylistSnapshotServiceRestore:
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.sign_in_from_spotify({
-            "id": "other",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.restore_snapshot(
-                snap.id, other_result.workspace.id
+                snap.id, other_result.id
             )
 
     def test_restore_nonexistent_raises(self, app_ctx):
@@ -456,17 +444,13 @@ class TestPlaylistSnapshotServiceDelete:
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.sign_in_from_spotify({
-            "id": "other",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.delete_snapshot(
-                snap.id, other_result.workspace.id
+                snap.id, other_result.id
             )
 
     def test_delete_nonexistent_raises(self, app_ctx):

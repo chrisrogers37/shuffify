@@ -271,7 +271,7 @@ def test_auth_service_does_not_turn_budget_exhaustion_into_invalid_login(clock, 
               side_effect=SpotifyDeadlineError("fixture deadline")),
     ):
         with pytest.raises(SpotifyDeadlineError):
-            AuthService.get_authenticated_api(CREDENTIALS, token().to_dict(), connection_id=1)
+            AuthService.get_authenticated_api(CREDENTIALS, token().to_dict(), connection=None)
 
 
 def test_oauth_exchange_and_revocation_cap_http_timeout(clock, manager):
@@ -548,14 +548,21 @@ def test_unscoped_oauth_rate_limit_keeps_authentication_error_contract(manager):
 
 
 def test_oauth_callback_rate_limit_redirects_and_keeps_one_time_notice(db_app, manager):
+    from shuffify.models.db import db
+    from tests.workspaces import make_workspace, session_values
+
+    workspace = make_workspace(None, encrypted_refresh_token=None)
+    db.session.commit()
+    signed_in = session_values(workspace)
     with db_app.test_client() as web_client:
         with web_client.session_transaction() as saved_session:
-            saved_session['oauth_state'] = 'fixture-state'
+            saved_session.update(signed_in)
+            saved_session['spotify_connect'] = {'state': 'fixture-state', 'workspace_id': workspace.id}
         with patch.object(AuthService, '_auth_manager', return_value=manager):
             with patch.object(manager, 'exchange_code',
                               side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)):
-                reply = web_client.get('/callback?code=fixture-code&state=fixture-state')
+                reply = web_client.get('/spotify/callback?code=fixture-code&state=fixture-state')
         assert reply.status_code == 302
         assert reply.headers['Location'] == '/'
         with web_client.session_transaction() as saved_session:
-            assert saved_session['auth_notice'] == 'authentication_failed'
+            assert saved_session['auth_notice'] == {'code': 'authentication_failed', 'flow': 'spotify'}

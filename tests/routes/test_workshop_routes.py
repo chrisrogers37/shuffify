@@ -14,11 +14,11 @@ from werkzeug.exceptions import ServiceUnavailable
 from shuffify.models.db import WorkshopSession
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError
-from shuffify.services.user_service import UserService
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyTokenExpiredError
 from tests.mutable_spotify import uri
 from tests.paths import api_path
+from tests.workspaces import workspace_of
 
 # =============================================================================
 # Fixtures
@@ -211,7 +211,7 @@ class TestWorkshopCommit:
         "db_available,status,message",
         [
             (False, 503, "Database is unavailable."),
-            (True, 401, "User not found."),
+            (True, 401, "Please log in first."),
         ],
     )
     def test_preflight_gate_is_retryable_without_calling_commit(
@@ -644,7 +644,7 @@ class TestSaveWorkshopSession:
             json={"session_name": "Evening", "track_uris": ["spotify:track:a"]},
         )
         assert resp.status_code == 200
-        workspace_id = UserService.get_workspace("user123").id
+        workspace_id = workspace_of("user123").id
         assert f"Workspace {workspace_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
         assert f"save workshop session 'Evening' for workspace {workspace_id}, playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text

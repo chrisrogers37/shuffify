@@ -32,6 +32,7 @@ from shuffify.services.activity_log_service import (
 from shuffify.services.auth_service import (
     AuthenticationError,
     AuthService,
+    SpotifyNotConnected,
     TokenValidationError,
 )
 
@@ -166,6 +167,7 @@ __all__ = [
     "StateService",
     # Auth Exceptions
     "AuthenticationError",
+    "SpotifyNotConnected",
     "TokenValidationError",
     # Playlist Exceptions
     "PlaylistError",

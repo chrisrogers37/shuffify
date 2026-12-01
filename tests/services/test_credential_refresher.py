@@ -31,6 +31,7 @@ from shuffify import create_app
 from shuffify.models.db import ActivityLog, PlaylistSnapshot, SpotifyConnection, Workspace, db
 from shuffify.routes import require_auth
 from shuffify.services import credential_refresher
+from shuffify.services.auth_service import token_binding
 from shuffify.services.credential_refresher import LOCK_TIMEOUT_SECONDS, CredentialRefresher, expired_token
 from shuffify.services.executors import JobExecutorService
 from shuffify.services.operations.control import read_retry_delay
@@ -54,7 +55,7 @@ from tests.queued_operations import post_and_run
 from tests.routes.test_playlist_setup_routes import put_settings, reviewed_body
 from tests.routes.test_routine_policy import SOURCE, create, raid_watch, sign_in
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
-from tests.workspaces import make_workspace
+from tests.workspaces import make_workspace, session_values
 
 
 class RotatingSpotify:
@@ -497,7 +498,10 @@ def add_workspace(spotify_id="alice", refresh_token=None):
         encrypted_refresh_token=TokenService.encrypt_token(refresh_token or fake_refresh_token(spotify_id)),
     )
     db.session.commit()
-    ids = SimpleNamespace(workspace=workspace.id, connection=workspace.spotify_connection.id)
+    ids = SimpleNamespace(
+        workspace=workspace.id, connection=workspace.spotify_connection.id,
+        session=session_values(workspace, access_token=None), binding=token_binding(workspace.spotify_connection),
+    )
     db.session.remove()
     return ids
 
@@ -635,7 +639,7 @@ class TestOneStoredToken:
         JobExecutorService._get_spotify_api(db.session.get(Workspace, ids.workspace))  # a run's client refreshes first
         after_worker = stored_token(engine, ids.connection)
         with postgres_app.test_request_context():
-            flask_session.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace)
+            flask_session.update(ids.session)
             assert require_auth() is not None  # no access token in the session: one is minted
         after_web = stored_token(engine, ids.connection)
         JobExecutorService._get_spotify_api(db.session.get(Workspace, ids.workspace))
@@ -685,8 +689,7 @@ class TestOneStoredToken:
                 assert holding.wait(10)
                 started = time.monotonic()
                 with postgres_app.test_request_context():
-                    flask_session.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace,
-                                         spotify_token=EXPIRED_SESSION_TOKEN)
+                    flask_session.update(ids.session, spotify_token={**EXPIRED_SESSION_TOKEN, **ids.binding})
                     api = require_auth()
                 elapsed = time.monotonic() - started
             finally:
@@ -779,7 +782,7 @@ class TestADatabaseRefusalIsTransient:
         token = (EXPIRED_SESSION_TOKEN if where == "client construction" else
                  {"access_token": "not-a-fake-token", "token_type": "Bearer", "expires_at": time.time() + 3600})
         with client.session_transaction() as sess:
-            sess.update(user_data={"id": "alice"}, _db_workspace_id=ids.workspace, spotify_token=token)
+            sess.update(ids.session, spotify_token={**token, **ids.binding})
             before = dict(sess)
         # Activity reads only the database once signed in; the review reads the playlist from Spotify, which
         # rejects the access token, so the client refreshes inside its 401 retry.
@@ -885,7 +888,7 @@ def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spo
     ids = add_workspace(owner)
     spotify = LockProbe(stand_in, postgres_repository.engine, ids.workspace)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: spotify)
-    client = sign_in(postgres_app, owner, sample_token)
+    client = sign_in(postgres_app, owner)
 
     if path == "raid watch":
         assert raid_watch(client, "mix0").status_code == 200

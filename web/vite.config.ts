@@ -18,7 +18,9 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       "/api": "http://127.0.0.1:5000",
       "/login": "http://127.0.0.1:5000",
-      "/callback": "http://127.0.0.1:5000",
+      "/auth/google/callback": "http://127.0.0.1:5000",
+      "/spotify/connect": "http://127.0.0.1:5000",
+      "/spotify/callback": "http://127.0.0.1:5000",
       "/logout": "http://127.0.0.1:5000",
       "/health": "http://127.0.0.1:5000",
     },

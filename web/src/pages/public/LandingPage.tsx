@@ -33,16 +33,19 @@ function ConnectForm() {
         type="submit"
         id="login-button"
         className="sh-landing-connect-button"
-        aria-label="Connect with Spotify to start shuffling playlists"
+        aria-label="Continue with Google to start shuffling playlists"
         disabled={enhanced && !consent}
       >
-        Connect with Spotify{" "}
+        Continue with Google{" "}
         <svg className="sh-landing-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 12h16m-6-6 6 6-6 6" />
         </svg>
       </Button>
       <p className="sh-landing-caption" id="cta-subtext">
-        {consent ? "Free · Ready to Start" : "Free · Approve & Connect"}
+        {consent ? "Free · Ready to Start" : "Free · Approve & Continue"}
+      </p>
+      <p className="sh-landing-caption" id="cta-needs">
+        You need a Google account, Spotify Premium and about ten minutes.
       </p>
     </form>
   );
@@ -76,7 +79,7 @@ export function LandingPage() {
           </p>
           <ConnectForm />
           <p className="sh-landing-data-note">
-            Sign in securely through Spotify. Raccoon stores settings and
+            Sign in securely with Google. Raccoon stores settings and
             playlist information to power snapshots, scheduling, and undo.
           </p>
         </div>

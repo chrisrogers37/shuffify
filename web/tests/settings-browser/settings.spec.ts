@@ -438,7 +438,7 @@ test("authentication loss retains draft, reconnect check refreshes CSRF, and nev
   await limit(page).fill("19");
   await save(page).click();
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   expect(state.posts).toHaveLength(1);
   state.setSigned(true);

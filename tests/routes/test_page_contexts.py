@@ -30,32 +30,86 @@ def raw_playlist(playlist_id, *, name=None, count=3):
 
 def test_session_is_public_and_consumes_only_authored_notices(client):
     with client.session_transaction() as session:
-        session["auth_notice"] = "access_denied"
+        session["auth_notice"] = {"code": "access_denied", "flow": "google"}
     response = client.get("/api/session")
     assert response.status_code == 200
     assert response.json["signed_in"] is False
+    assert (response.json["user"], response.json["workspace"], response.json["setup"]) == (None, None, None)
     assert "csrf_token" not in response.json
     assert response.json["notice"]["code"] == "access_denied"
     assert client.get("/api/session").json["notice"] is None
-    with client.session_transaction() as session:
-        session["auth_notice"] = "<script>untrusted</script>"
-    assert client.get("/api/session").json["notice"] is None
+    for stored in (
+        "<script>untrusted</script>",
+        {"code": "<script>untrusted</script>", "flow": "google"},
+        {"code": "access_denied", "flow": "<script>untrusted</script>"},
+        {"code": "consent_required", "flow": "spotify"},
+        ["access_denied", "google"],
+    ):
+        with client.session_transaction() as session:
+            session["auth_notice"] = stored
+        assert client.get("/api/session").json["notice"] is None
 
 
 def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
-    with auth_client.session_transaction() as session:
-        session["user_data"].update(email="private@example.invalid", images=[{"url": "https://example.com/user.png"}])
+    workspace = workspace_of("user123")
+    workspace.user.email = "private@example.invalid"
+    workspace.user.profile_image_url = "https://example.com/user.png"
+    db.session.commit()
     response = auth_client.get("/api/session")
     assert response.status_code == 200
     assert response.json["signed_in"] is True
-    assert response.json["user"] == {"id": "user123", "display_name": "Test User",
+    assert response.json["user"] == {"id": str(workspace.user_id), "display_name": "Test User",
                                      "image_url": "https://example.com/user.png"}
+    assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
+    assert response.json["setup"] == {"spotify_app": "ok", "spotify_connected": True, "redirect_url": None}
     assert response.json["csrf_token"]
     assert "private@example.invalid" not in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize(
+    "connection, spotify_app",
+    [
+        ({"encrypted_refresh_token": None}, "ok"),
+        ({"spotify_id": None}, "ok"),
+        ({"status": "broken", "broken_reason": "access_revoked"}, "broken"),
+        (None, "none"),
+    ],
+    ids=["no-stored-token", "no-account", "broken", "no-app"],
+)
+def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_connected(
+    auth_client, connection, spotify_app
+):
+    workspace = workspace_of("user123")
+    if connection is None:
+        db.session.delete(workspace.spotify_connection)
+    else:
+        for field, value in connection.items():
+            setattr(workspace.spotify_connection, field, value)
+    db.session.commit()
+
+    response = auth_client.get("/api/session")
+
+    assert response.json["signed_in"] is True
+    assert response.json["setup"]["spotify_app"] == spotify_app
+    assert response.json["setup"]["spotify_connected"] is False
+    assert response.json["csrf_token"]
+
+
+@pytest.mark.parametrize(
+    "origin, redirect_url",
+    [
+        ("https://raccoon.example", "https://raccoon.example/spotify/callback"),
+        ("https://raccoon.example/", "https://raccoon.example/spotify/callback"),
+        ("http://127.0.0.1:8000", "http://127.0.0.1:8000/spotify/callback"),
+    ],
+)
+def test_the_redirect_url_is_the_public_origin_plus_the_spotify_callback(auth_client, origin, redirect_url):
+    auth_client.application.config["PUBLIC_ORIGIN"] = origin
+    assert auth_client.get("/api/session").json["setup"]["redirect_url"] == redirect_url
+
+
 def test_oauth_callback_exposes_safe_notice_to_signed_out_session(client):
-    client.get("/callback?error=access_denied&error_description=untrusted-description")
+    client.get("/auth/google/callback?error=access_denied&error_description=untrusted-description")
     response = client.get("/api/session")
     assert response.json["notice"]["code"] == "access_denied"
     assert "untrusted-description" not in response.get_data(as_text=True)

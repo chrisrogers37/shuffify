@@ -4,6 +4,19 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
+from shuffify.loopback import LocalOriginError, local_origin
+
+
+def is_local_http_origin(origin):
+    """True for a bare http origin on this machine, such as the test harness's site."""
+    if urlsplit(origin).scheme != "http":
+        return False
+    try:
+        local_origin(origin, "PUBLIC_ORIGIN")
+    except LocalOriginError:
+        return False
+    return True
+
 
 class CanonicalCsrfOrigin:
     """Keep Flask-WTF's token and strict HTTPS referrer checks authoritative.

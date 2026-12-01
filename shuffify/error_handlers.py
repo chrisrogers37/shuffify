@@ -30,6 +30,7 @@ from shuffify.services import (
     ScheduleNotFoundError,
     ShuffleError,
     ShuffleExecutionError,
+    SpotifyNotConnected,
     StateError,
     TokenValidationError,
     UpstreamSourceError,
@@ -143,6 +144,17 @@ def handle_authentication_error(error: AuthenticationError):
     """Handle authentication failures."""
     logger.warning(f"Authentication error: {error}")
     return json_error_response("Authentication failed. Please log in again.", 401)
+
+
+def handle_spotify_not_connected(error: SpotifyNotConnected):
+    """A signed-in workspace with no Spotify connection that can act.
+
+    Not retryable: the page reads the session again, which says what the
+    workspace still needs.
+    """
+    return json_error_response(
+        "Connect Spotify to continue.", 401, error_code="spotify_not_connected", retryable=False
+    )
 
 
 def handle_token_validation_error(error: TokenValidationError):
@@ -636,6 +648,7 @@ def register_error_handlers(app):
         (CSRFError, handle_csrf_error),
         (ValidationError, handle_validation_error),
         (AuthenticationError, handle_authentication_error),
+        (SpotifyNotConnected, handle_spotify_not_connected),
         (TokenValidationError, handle_token_validation_error),
         (PlaylistNotFoundError, handle_playlist_not_found),
         (NoHistoryError, handle_no_history_error),

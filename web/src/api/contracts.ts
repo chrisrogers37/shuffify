@@ -52,14 +52,30 @@ export interface AuthNotice {
   message: string;
 }
 export interface SessionUser { id: string; display_name: string | null; image_url: string | null }
+export interface SessionWorkspace { id: DatabaseId; name: string }
+// The workspace's Spotify app: none until one is saved, then its connection's status.
+export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
+export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+export interface WorkspaceSetup {
+  spotify_app: SpotifyAppStatus;
+  // Whether the workspace's Spotify connection can act: an account connected,
+  // its refresh token stored, and not broken.
+  spotify_connected: boolean;
+  // The site's public origin plus /spotify/callback; null when none is configured.
+  redirect_url: string | null;
+}
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;
   user: null;
+  workspace: null;
+  setup: null;
   notice: AuthNotice | null;
 }
 export interface SignedInSession extends SuccessEnvelope {
   signed_in: true;
   user: SessionUser;
+  workspace: SessionWorkspace;
+  setup: WorkspaceSetup;
   /** Present only when signed in; never persisted in fixtures or logs from real sessions. */
   csrf_token: string;
   notice: AuthNotice | null;

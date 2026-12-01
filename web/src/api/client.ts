@@ -1,4 +1,8 @@
-import { authNoticeCodes, operationStates } from "./contracts.ts";
+import {
+  authNoticeCodes,
+  operationStates,
+  spotifyAppStatuses,
+} from "./contracts.ts";
 import type {
   ApiError,
   Operation,
@@ -40,6 +44,7 @@ export type ApiResult<T> =
 type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
+const appStatuses = new Set<string>(spotifyAppStatuses);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
 
@@ -171,6 +176,13 @@ function assertSession(value: unknown): asserts value is SessionContext {
       value.user.id.length === 0 ||
       !isNullableString(value.user.display_name) ||
       !isNullableString(value.user.image_url) ||
+      !isRecord(value.workspace) ||
+      !isId(value.workspace.id) ||
+      typeof value.workspace.name !== "string" ||
+      !isRecord(value.setup) ||
+      !appStatuses.has(String(value.setup.spotify_app)) ||
+      typeof value.setup.spotify_connected !== "boolean" ||
+      !isNullableString(value.setup.redirect_url) ||
       typeof value.csrf_token !== "string" ||
       value.csrf_token.length === 0
     ) {
@@ -179,7 +191,12 @@ function assertSession(value: unknown): asserts value is SessionContext {
         200,
       );
     }
-  } else if (value.user !== null || value.csrf_token !== undefined) {
+  } else if (
+    value.user !== null ||
+    value.workspace !== null ||
+    value.setup !== null ||
+    value.csrf_token !== undefined
+  ) {
     throw new ProtocolError(
       "The signed-out session response is inconsistent.",
       200,

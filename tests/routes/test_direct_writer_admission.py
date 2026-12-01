@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
+from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.state_service import StateService
-from shuffify.services.user_service import UserService
-from tests.workspaces import workspace_of
+from tests.workspaces import saved_workspace, workspace_of
 
 
 def uri(index):
@@ -95,7 +95,7 @@ def test_a_playlist_id_outside_the_strict_pattern_is_refused_before_queue(auth_c
                                                    ("needs_attention", "playlist_needs_review")])
 def test_a_refusal_never_names_another_users_operation(auth_client, local_sources, forbid_spotify, state,
                                                        error_code):
-    other = UserService.sign_in_from_spotify({"id": "other", "display_name": "Other", "images": []}).workspace
+    other = saved_workspace("other", "Other")
     repository = OperationRepository()
     blocking = repository.enqueue(kind="shuffle", workspace_id=other.id, targets=["target"], payload={})
     lease = repository.claim(operation_id=blocking.id)
@@ -123,6 +123,18 @@ def test_snapshot_replay_uses_accepted_order_after_source_is_deleted(auth_client
     assert replayed.status_code == 202
     assert replayed.json["operation_id"] == accepted.json["operation_id"]
     assert repository.get(replayed.json["operation_id"]).payload["command"]["snapshot"]["track_uris"] == [uri(1)]
+
+
+def test_a_connection_that_broke_is_refused_as_not_connected_before_queue(auth_client, local_sources,
+                                                                          forbid_spotify):
+    # Admitted, the command could only fail later in the worker; refused, the page offers Connect Spotify.
+    connection = workspace_of("user123").spotify_connection
+    connection.status, connection.broken_reason = ConnectionStatus.BROKEN, BrokenReason.ACCESS_REVOKED
+    db.session.commit()
+    path, options = writer_case("shuffle", None)
+    response = auth_client.post(path, **options)
+    assert (response.status_code, response.json.get("error_code")) == (401, "spotify_not_connected")
+    assert JobExecution.query.count() == 0
 
 
 def test_undo_without_history_is_rejected_before_queue(auth_client, forbid_spotify):

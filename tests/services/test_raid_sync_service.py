@@ -23,8 +23,7 @@ from shuffify.services.upstream_source_service import (
     UpstreamSourceNotFoundError,
     UpstreamSourceService,
 )
-from shuffify.services.user_service import UserService
-from tests.workspaces import workspace_of
+from tests.workspaces import saved_workspace, workspace_of
 
 # An id no workspace in these tests has.
 MISSING_WORKSPACE_ID = 987654
@@ -39,12 +38,8 @@ def owner_id(spotify_id="user123"):
 def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.sign_in_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
-        yield result.workspace
+        result = saved_workspace("user123", "Test User")
+        yield result
 
 
 # =============================================================================

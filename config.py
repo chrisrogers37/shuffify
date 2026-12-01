@@ -67,25 +67,34 @@ def validate_required_env_vars(config_name=None):
         # The split Railway API sits behind Vercel, whose browser-facing HTTPS
         # origin differs from the API host. Requiring it only for the API keeps
         # private workers unchanged.
-        if process_role == "api" and not os.getenv("PUBLIC_ORIGIN"):
+        public_origin = os.getenv("PUBLIC_ORIGIN")
+        if process_role == "api" and not public_origin:
             raise ValueError(
                 "PUBLIC_ORIGIN is required for the production API behind the split frontend"
             )
-        # The override exists for the local fake Spotify. In production it
-        # would redirect OAuth -- and the client secret sent to the token
-        # endpoint -- away from Spotify, so its presence is a boot failure.
-        if os.getenv("SPOTIFY_BASE_URL"):
-            raise ValueError("SPOTIFY_BASE_URL must not be set in production")
+        if public_origin and urlsplit(public_origin).scheme != "https":
+            raise ValueError("PUBLIC_ORIGIN must be an HTTPS origin in production")
+        # Only the API signs people in with Google.
+        if process_role == "api":
+            required_vars.extend(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"])
+        # The overrides exist for the local fakes. In production either would
+        # redirect OAuth -- and the client secret sent to the token endpoint --
+        # away from the provider, so its presence is a boot failure.
+        for override in ("SPOTIFY_BASE_URL", "GOOGLE_BASE_URL"):
+            if os.getenv(override):
+                raise ValueError(f"{override} must not be set in production")
     missing = [var for var in required_vars if not os.getenv(var)]
     if missing:
         raise ValueError(f"Missing required environment variables: {missing}")
 
 
 # OAuth client credentials the local test harness runs with. They are not
-# registered with Spotify, so no real token can ever be minted from them, and
-# HarnessConfig refuses to start with any other credentials.
+# registered with Spotify or Google, so no real token can ever be minted from
+# them, and HarnessConfig refuses to start with any other credentials.
 HARNESS_FAKE_CLIENT_ID = "harness-fake-client-id"
 HARNESS_FAKE_CLIENT_SECRET = "harness-fake-client-secret"
+HARNESS_FAKE_GOOGLE_CLIENT_ID = "harness-fake-google-client-id"
+HARNESS_FAKE_GOOGLE_CLIENT_SECRET = "harness-fake-google-client-secret"
 
 
 class HarnessSafetyError(RuntimeError):
@@ -101,7 +110,7 @@ def _is_loopback_url(url: str) -> bool:
     """True when the URL's host is ``localhost`` or a loopback IP literal."""
     # Imported here: shuffify imports this module, so a top-level import of
     # the package would be circular.
-    from shuffify.spotify.endpoints import is_loopback_host
+    from shuffify.loopback import is_loopback_host
 
     return bool(url) and is_loopback_host(urlsplit(url).hostname or "")
 
@@ -131,7 +140,7 @@ def _libpq_conninfo(url: str):
 
 def _is_local_database_url(url: str) -> bool:
     """True when every host libpq could connect to for this URL is local."""
-    from shuffify.spotify.endpoints import is_loopback_host
+    from shuffify.loopback import is_loopback_host
 
     conninfo = _libpq_conninfo(url)
     # A service definition can supply a host of its own.
@@ -149,7 +158,7 @@ _LIBPQ_REDIRECT_ENV = ("PGHOSTADDR", "PGSERVICE")
 # Used only when SPOTIFY_REDIRECT_URI is unset: the development address, as
 # Spotify accepts it. Spotify refuses a ``localhost`` redirect URI; HTTP is
 # allowed only on a loopback IP literal.
-DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8000/callback"
+DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8000/spotify/callback"
 
 
 class Config:
@@ -168,6 +177,12 @@ class Config:
     SPOTIFY_REDIRECT_URI = os.getenv(
         "SPOTIFY_REDIRECT_URI", DEFAULT_SPOTIFY_REDIRECT_URI
     )
+
+    # Google sign-in: an OAuth client of a Google Cloud project. The redirect
+    # URI must equal one registered with that client, byte for byte.
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
+    GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
+    GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI")
 
     # Redis configuration
     REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -327,6 +342,9 @@ class TestConfig(Config):
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
     PUBLIC_ORIGIN = ""
+    GOOGLE_CLIENT_ID = "test-google-client-id"
+    GOOGLE_CLIENT_SECRET = "test-google-client-secret"
+    GOOGLE_REDIRECT_URI = "http://127.0.0.1:8000/auth/google/callback"
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SCHEDULER_ENABLED = False
 
@@ -350,9 +368,8 @@ class HarnessConfig(Config):
     DEBUG = False
     TESTING = False
     MIGRATE_ON_STARTUP = False
-    # Served over plain http://localhost.
+    # Served over plain http://localhost, which is also its PUBLIC_ORIGIN.
     SESSION_COOKIE_SECURE = False
-    PUBLIC_ORIGIN = ""
     # No defaults: harness.sh always sets both, and a missing value must fail
     # assert_safe rather than fall back to something nobody chose.
     REDIS_URL = os.getenv("REDIS_URL", "")
@@ -379,6 +396,18 @@ class HarnessConfig(Config):
 
         if not _is_loopback_url(endpoints.API_BASE_URL):
             problems.append("SPOTIFY_BASE_URL must point at the local fake Spotify")
+        if (
+            cls.GOOGLE_CLIENT_ID != HARNESS_FAKE_GOOGLE_CLIENT_ID
+            or cls.GOOGLE_CLIENT_SECRET != HARNESS_FAKE_GOOGLE_CLIENT_SECRET
+        ):
+            problems.append("Google client credentials must be the harness fakes, never real ones")
+        # Both Google hosts, resolved from GOOGLE_BASE_URL at import.
+        from shuffify.services import google_oidc
+
+        if not (_is_loopback_url(google_oidc.AUTHORIZE_URL) and _is_loopback_url(google_oidc.TOKEN_URL)):
+            problems.append("GOOGLE_BASE_URL must point at the local fake Google")
+        if not _is_loopback_url(cls.PUBLIC_ORIGIN):
+            problems.append("PUBLIC_ORIGIN must be the harness's own origin on localhost")
         if not cls.SECRET_KEY:
             problems.append("SECRET_KEY must be set")
         # A harness run exists to catch schema drift, so the break-glass

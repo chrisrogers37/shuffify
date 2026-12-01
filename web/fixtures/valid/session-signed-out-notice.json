@@ -3,6 +3,8 @@
   "category": "success",
   "signed_in": false,
   "user": null,
+  "workspace": null,
+  "setup": null,
   "notice": {
     "code": "access_denied",
     "category": "error",

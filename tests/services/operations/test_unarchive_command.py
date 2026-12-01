@@ -15,6 +15,7 @@ from shuffify.services.operations.history import HistoryStore
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import Crash, uri
 from tests.services.operations.test_routine_commands import routine  # noqa: F401
+from tests.workspaces import session_values
 
 
 @pytest.fixture
@@ -230,8 +231,7 @@ def test_http_admission_worker_and_owned_status_publish_both_histories(move, sam
 
     client = move.app.test_client()
     with client.session_transaction() as session:
-        session["spotify_token"] = sample_token
-        session["user_data"] = {"id": "owner"}
+        session.update(session_values(move.workspace))
 
     def forbidden(*args, **kwargs):
         pytest.fail("Admission cannot construct Spotify authentication")

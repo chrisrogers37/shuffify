@@ -8,7 +8,7 @@ from shuffify.services.operations.commands.dismissal import pending_dismiss
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_dismiss_commands import inbox as inbox
 from tests.services.operations.test_routine_commands import routine as routine
-from tests.workspaces import workspace_of
+from tests.workspaces import session_values, workspace_of
 
 
 @pytest.mark.parametrize("suffix", ["dismiss", "dismiss-all"])
@@ -63,9 +63,7 @@ def test_accepted_dismissal_runs_real_observed_worker_then_status_get_reads_with
 ):
     with inbox.app.test_client() as client:
         with client.session_transaction() as session:
-            session["spotify_token"] = sample_token
-            session["user_data"] = {"id": inbox.workspace.spotify_connection.spotify_id}
-            session["_db_workspace_id"] = inbox.workspace.id
+            session.update(session_values(inbox.workspace))
         before = list(inbox.world.writes)
         response = client.post(
             f"/api/playlist/target/pending-raids/{suffix}",

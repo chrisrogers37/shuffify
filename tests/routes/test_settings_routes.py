@@ -8,7 +8,7 @@ import pytest
 from shuffify.models.db import WorkspaceSettings, db
 from shuffify.spotify.api import SpotifyAPI
 from tests.paths import api_path
-from tests.workspaces import new_workspace, workspace_of
+from tests.workspaces import new_workspace, session_values, workspace_of
 
 
 @pytest.fixture
@@ -29,17 +29,7 @@ def auth_client(db_app, workspace):
     """Authenticated test client with mocked Spotify auth."""
     with db_app.test_client() as client:
         with client.session_transaction() as sess:
-            sess["spotify_token"] = {
-                "access_token": "test_token",
-                "token_type": "Bearer",
-                "expires_in": 3600,
-                "refresh_token": "test_refresh",
-            }
-            sess["user_data"] = {
-                "id": "route_test_user",
-                "display_name": "Route Test User",
-                "images": [],
-            }
+            sess.update(session_values(workspace_of("route_test_user")))
         yield client
 
 

@@ -24,12 +24,12 @@ from shuffify.services.live_review_scope import (
     routine_parts,
     schedule_scope,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def owner(db_app):
-    return UserService.sign_in_from_spotify({"id": "scope-owner", "display_name": "Owner", "images": []}).workspace
+    return saved_workspace("scope-owner", "Owner")
 
 
 @pytest.fixture

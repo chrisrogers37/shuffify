@@ -8,11 +8,13 @@ from flask_wtf.csrf import generate_csrf
 
 from shuffify.routes import (
     api_bp,
-    is_authenticated,
+    get_db_workspace,
     json_error,
     json_success,
     load_schedule_context,
+    public_url,
     require_auth_and_db,
+    usable_connection,
 )
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
 from shuffify.services import (
@@ -60,18 +62,26 @@ def _previous_login(workspace):
 
 @api_bp.route("/session")
 def session_context():
-    """Read session identity and consume one authored notice, including while signed out."""
+    """Read who is signed in, their workspace and its setup, and consume one authored notice.
+
+    A signed-in person with no Spotify connection that can act is still
+    signed in: ``setup`` says what the workspace needs, and the CSRF token
+    lets the setup pages save.
+    """
     notice = auth_notice(session.pop("auth_notice", None))
-    profile = session.get("user_data")
-    if not is_authenticated() or not isinstance(profile, dict) or not isinstance(profile.get("id"), str):
-        return json_success("Session loaded.", signed_in=False, user=None, notice=notice)
-    images = profile.get("images")
-    image_url = images[0].get("url") if isinstance(images, list) and images and isinstance(images[0], dict) else None
-    display_name = profile.get("display_name")
+    workspace = get_db_workspace()
+    if workspace is None:
+        return json_success("Session loaded.", signed_in=False, user=None, workspace=None, setup=None, notice=notice)
+    person, connection = workspace.user, workspace.spotify_connection
     return json_success(
         "Session loaded.", signed_in=True,
-        user={"id": profile["id"], "display_name": display_name if isinstance(display_name, str) else None,
-              "image_url": image_url if isinstance(image_url, str) else None},
+        user={"id": str(person.id), "display_name": person.display_name, "image_url": person.profile_image_url},
+        workspace={"id": workspace.id, "name": workspace.name},
+        setup={
+            "spotify_app": connection.status if connection is not None else "none",
+            "spotify_connected": usable_connection(workspace) is not None,
+            "redirect_url": public_url("/spotify/callback"),
+        },
         csrf_token=generate_csrf(), notice=notice,
     )
 
@@ -101,7 +111,6 @@ def library_context(api=None, workspace=None):
     dashboard = dashboard_context(
         DashboardService.get_dashboard_data(workspace.id, last_login_at=_previous_login(workspace))
     )
-    profile = session.get("user_data") or {}
     history = HistoryStore().session_for(
         workspace.id, get_history_scope(session), [row["id"] for row in favorites + visible + hidden],
         legacy=session.get("playlist_states"),
@@ -114,7 +123,7 @@ def library_context(api=None, workspace=None):
         algorithms=ShuffleService.list_algorithms(),
         shuffle_defaults=UserSettingsService.get_default_shuffle_settings(workspace.id),
         greeting={"is_new_user": bool(session.get("is_new_user")),
-                  "is_returning_user": dashboard["is_returning_user"], "display_name": profile.get("display_name"),
+                  "is_returning_user": dashboard["is_returning_user"], "display_name": workspace.user.display_name,
                   "activity_since_last_login_count": dashboard["activity_since_last_login_count"]},
         dashboard=dashboard,
     )

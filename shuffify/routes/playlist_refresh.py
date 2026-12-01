@@ -1,8 +1,8 @@
 """Share one refresh budget between the two views of the user's playlist list."""
 
-from flask import make_response, request, session
+from flask import make_response, request
 
-from shuffify.routes import is_authenticated, json_error
+from shuffify.routes import json_error, signed_in_and_connected
 
 
 def playlist_refresh_requested():
@@ -10,13 +10,9 @@ def playlist_refresh_requested():
 
 
 def _exempt_from_refresh_limit():
-    profile = session.get("user_data")
-    return not (
-        isinstance(profile, dict)
-        and profile.get("id")
-        and playlist_refresh_requested()
-        and is_authenticated()
-    )
+    """Only a refresh that can reach Spotify is charged: a person whose
+    connection can't act gets spotify_not_connected, never a 429."""
+    return not (playlist_refresh_requested() and signed_in_and_connected())
 
 
 def _refresh_limit_response(_limit):

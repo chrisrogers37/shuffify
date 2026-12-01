@@ -15,7 +15,7 @@ from tests.services.operations.test_repository import postgres_repository as pos
 from tests.services.operations.test_scheduled_admission import NOW
 from tests.services.operations.test_scheduled_admission import schedule as schedule
 from tests.services.operations.test_scheduler_recovery import scheduler_clock as scheduler_clock
-from tests.workspaces import workspace_of
+from tests.workspaces import session_values, workspace_of
 
 
 def prepare(schedule):
@@ -116,9 +116,9 @@ def test_busy_expiry_is_visible_once_to_owner_and_keeps_foreign_id_private(
         assert "using this playlist" in row["scheduled_skip"]["reason"]
         assert "blocking_operation_id" not in response.get_data(as_text=True)
     other = db_app.test_client()
+    owner = session_values(workspace_of("scheduler-owner"))
     with other.session_transaction() as session:
-        session["spotify_token"] = sample_token
-        session["user_data"] = {"id": "scheduler-owner"}
+        session.update(owner)
     assert other.get("/api/activity").json["executions"] == []
     assert other.get(f"/api/schedules/{schedule.id}/history").status_code == 404
 

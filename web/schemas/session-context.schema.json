@@ -33,6 +33,12 @@
         "user": {
           "type": "null"
         },
+        "workspace": {
+          "type": "null"
+        },
+        "setup": {
+          "type": "null"
+        },
         "notice": {
           "anyOf": [
             {
@@ -46,9 +52,11 @@
       },
       "required": [
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -111,6 +119,12 @@
         "user": {
           "$ref": "#/definitions/SessionUser"
         },
+        "workspace": {
+          "$ref": "#/definitions/SessionWorkspace"
+        },
+        "setup": {
+          "$ref": "#/definitions/WorkspaceSetup"
+        },
         "csrf_token": {
           "type": "string",
           "description": "Present only when signed in; never persisted in fixtures or logs from real sessions."
@@ -129,9 +143,11 @@
       "required": [
         "csrf_token",
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -160,6 +176,58 @@
         "image_url"
       ],
       "additionalProperties": false
+    },
+    "SessionWorkspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/DatabaseId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "WorkspaceSetup": {
+      "type": "object",
+      "properties": {
+        "spotify_app": {
+          "$ref": "#/definitions/SpotifyAppStatus"
+        },
+        "spotify_connected": {
+          "type": "boolean"
+        },
+        "redirect_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "spotify_app",
+        "spotify_connected",
+        "redirect_url"
+      ],
+      "additionalProperties": false
+    },
+    "SpotifyAppStatus": {
+      "type": "string",
+      "enum": [
+        "none",
+        "unchecked",
+        "ok",
+        "broken"
+      ]
     }
   }
 }

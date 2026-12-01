@@ -28,16 +28,21 @@ def limiter_app(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def signed_in_limiter_client(limiter_app, sample_token):
-    from shuffify.services import UserService
+def signed_in_limiter_client(limiter_app):
+    """``sign_in(spotify_id)``: a new client signed in as the person whose workspace has that Spotify account.
 
-    def sign_in(user_id):
-        profile = {"id": user_id, "display_name": "Workshop user"}
+    Every client for one account shares that person and workspace.
+    """
+    from tests.workspaces import make_workspace, session_values, workspace_or_none
+
+    def sign_in(spotify_id):
         with limiter_app.app_context():
-            UserService.sign_in_from_spotify(profile)
+            workspace = workspace_or_none(spotify_id) or make_workspace(spotify_id, "Workshop user")
+            db.session.commit()
+            values = session_values(workspace)
         client = limiter_app.test_client()
         with client.session_transaction() as session:
-            session.update(user_data=profile, spotify_token=sample_token)
+            session.update(values)
         return client
 
     return sign_in

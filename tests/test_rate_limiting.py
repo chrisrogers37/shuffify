@@ -1,9 +1,9 @@
 """
 Tests for rate limiting.
 
-Verifies that /login and /callback are rate-limited per address to
-prevent abuse of the OAuth flow, that signed-out queue guards key by
-address, and that a 429 says when its limit resets. Signed-in queue
+Verifies that Google sign-in and the Spotify connect pair are rate-limited
+per address to prevent abuse of the OAuth flows, that signed-out queue guards
+key by address, and that a 429 says when its limit resets. Signed-in queue
 submissions are exercised through real admission in the route tests.
 """
 
@@ -16,6 +16,10 @@ from flask import abort
 from flask_limiter.util import get_qualified_name, get_remote_address
 
 import shuffify
+from shuffify.models.db import db
+from tests.workspaces import make_workspace, session_values, workspace_of, workspace_or_none
+
+GOOGLE_CALLBACK = "/auth/google/callback"
 
 
 @pytest.fixture
@@ -63,14 +67,8 @@ class TestLoginRateLimit:
             response = rate_client.get("/login")
             assert response.status_code != 429
 
-    @patch("shuffify.routes.core.AuthService")
-    def test_login_returns_429_when_limit_exceeded(
-        self, mock_auth, rate_client
-    ):
+    def test_login_returns_429_when_limit_exceeded(self, rate_client):
         """Exceeding the rate limit should return 429."""
-        mock_auth.get_auth_url.return_value = (
-            "https://accounts.spotify.com/authorize"
-        )
         responses = []
         for _ in range(11):
             resp = rate_client.get("/login?legal_consent=true")
@@ -94,7 +92,7 @@ class TestRateLimitLog:
 
     def test_a_429_logs_no_client_address(self, rate_client, shuffify_logs):
         statuses = [
-            rate_client.get("/callback", environ_base={"REMOTE_ADDR": "203.0.113.77"}).status_code
+            rate_client.get(GOOGLE_CALLBACK, environ_base={"REMOTE_ADDR": "203.0.113.77"}).status_code
             for _ in range(21)
         ]
         assert 429 in statuses
@@ -103,12 +101,12 @@ class TestRateLimitLog:
 
 
 class TestCallbackRateLimit:
-    """Tests for rate limiting on the /callback endpoint."""
+    """Tests for rate limiting on the Google sign-in callback."""
 
     def test_callback_allows_requests_under_limit(self, rate_client):
         """Requests under the limit should not return 429."""
         for _ in range(10):
-            response = rate_client.get("/callback")
+            response = rate_client.get(GOOGLE_CALLBACK)
             assert response.status_code != 429
 
     def test_callback_returns_429_when_limit_exceeded(
@@ -117,15 +115,15 @@ class TestCallbackRateLimit:
         """Exceeding the rate limit should return 429."""
         responses = []
         for _ in range(21):
-            resp = rate_client.get("/callback")
+            resp = rate_client.get(GOOGLE_CALLBACK)
             responses.append(resp.status_code)
         assert 429 in responses
 
     def test_callback_429_response_is_json(self, rate_client):
         """The 429 response should use standard JSON error format."""
         for _ in range(21):
-            response = rate_client.get("/callback")
-        response = rate_client.get("/callback")
+            response = rate_client.get(GOOGLE_CALLBACK)
+        response = rate_client.get(GOOGLE_CALLBACK)
         if response.status_code == 429:
             data = response.get_json()
             assert data is not None
@@ -215,18 +213,15 @@ SIGNED_OUT_QUEUE_GUARDS = [
 ]
 
 
-def _signed_in(app, user_id):
-    """A client with a session for the given Spotify user."""
+def _signed_in(app, spotify_id):
+    """A client signed in as the person whose workspace has the given Spotify account."""
+    with app.app_context():
+        workspace = workspace_or_none(spotify_id) or make_workspace(spotify_id, spotify_id)
+        db.session.commit()
+        values = session_values(workspace)
     client = app.test_client()
     with client.session_transaction() as sess:
-        sess["spotify_token"] = {
-            "access_token": "test_token",
-            "token_type": "Bearer",
-            "expires_in": 3600,
-            "expires_at": time.time() + 3600,
-            "refresh_token": "test_refresh",
-        }
-        sess["user_data"] = {"id": user_id, "display_name": user_id}
+        sess.update(values)
     return client
 
 
@@ -245,7 +240,7 @@ def _allowed_before_429(client, method, path, address, headers=None, cap=50):
 class TestRateLimitKeys:
     """OAuth and signed-out queue guards remain per address."""
 
-    @pytest.mark.parametrize("path", ["/login", "/callback"])
+    @pytest.mark.parametrize("path", ["/login", GOOGLE_CALLBACK, "/spotify/connect", "/spotify/callback"])
     def test_sign_in_routes_stay_per_address(self, app, path):
         alice, bob = _signed_in(app, "alice"), _signed_in(app, "bob")
         _allowed_before_429(alice, "GET", path, SHARED_ADDRESS)
@@ -259,10 +254,12 @@ class TestRateLimitKeys:
         assert _status(second, "POST", path, SHARED_ADDRESS) == 429
         assert _allowed_before_429(second, "POST", path, OTHER_ADDRESS) == allowed
 
-    @pytest.mark.parametrize("forwarded", ["user:alice", "alice"])
+    @pytest.mark.parametrize("forwarded", ["user:{}", "{}"])
     def test_a_signed_out_request_never_counts_against_a_signed_in_user(self, app, forwarded):
         alice, stranger = _signed_in(app, "alice"), app.test_client()
-        _allowed_before_429(stranger, "POST", SHUFFLE, SHARED_ADDRESS, headers={"X-Forwarded-For": forwarded})
+        with app.app_context():
+            alice_key = forwarded.format(workspace_of("alice").user_id)
+        _allowed_before_429(stranger, "POST", SHUFFLE, SHARED_ADDRESS, headers={"X-Forwarded-For": alice_key})
         assert _status(alice, "POST", SHUFFLE, OTHER_ADDRESS) != 429
 
 
@@ -270,7 +267,9 @@ class TestRateLimitKeys:
 # written out here rather than read from shuffify.RATE_LIMITS.
 LIMITED_ENDPOINTS = {
     "auth.login": ("10 per 1 minute", get_remote_address),
-    "auth.callback": ("10 per 1 minute", get_remote_address),
+    "auth.google_callback": ("10 per 1 minute", get_remote_address),
+    "auth.spotify_connect": ("10 per 1 minute", get_remote_address),
+    "auth.spotify_callback": ("10 per 1 minute", get_remote_address),
     "api.shuffle": ("5 per 1 minute", get_remote_address),
     "api.workshop_commit": ("10 per 1 minute", get_remote_address),
     "api.run_schedule_now": ("5 per 1 minute", get_remote_address),
@@ -303,6 +302,26 @@ class TestLimitsAtBoot:
                 for limit in limiter.limit_manager.decorated_limits(get_qualified_name(view))
             ]
         assert applied == {endpoint: [expected] for endpoint, expected in LIMITED_ENDPOINTS.items()}
+
+    def test_every_sign_in_and_connect_view_has_a_limit(self, production_app):
+        """A sign-in, connect or app-saving view added without a registered limit fails here.
+
+        The boot refuses a limit whose view is missing, never a view whose
+        limit is missing, so this walks the views. Logout is the one auth view
+        without a limit.
+        """
+        (limiter,) = production_app.extensions["limiter"]
+        auth_views = [
+            endpoint
+            for endpoint in production_app.view_functions
+            if endpoint.startswith("auth.") and endpoint != "auth.logout"
+        ]
+        assert auth_views
+        for endpoint in auth_views:
+            assert endpoint in shuffify.RATE_LIMITS, endpoint
+            view = production_app.view_functions[endpoint]
+            assert getattr(view, "__wrapped__", None) is not None, endpoint
+            assert getattr(view, "__wrapper-limiter-instance", None) == limiter, endpoint
 
     @pytest.mark.parametrize("limiter_available", [True, False])
     def test_a_limited_endpoint_that_is_not_registered_fails_the_boot(self, monkeypatch, limiter_available):

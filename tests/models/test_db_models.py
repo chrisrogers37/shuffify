@@ -26,7 +26,7 @@ class TestUserModel:
 
     def test_create_user(self, db_session):
         """Should create a user with required fields."""
-        user = User(
+        user = User(google_sub="google-sub-1",
             display_name="Test User",
             email="test@example.com",
             profile_image_url="https://example.com/avatar.jpg",
@@ -41,7 +41,7 @@ class TestUserModel:
 
     def test_to_dict(self, db_session):
         """Should serialize all fields to a dictionary."""
-        user = User(display_name="Test User", email="test@example.com")
+        user = User(google_sub="google-sub-1", display_name="Test User", email="test@example.com")
         db_session.add(user)
         db_session.commit()
 
@@ -54,14 +54,14 @@ class TestUserModel:
 
     def test_repr(self, db_session):
         """Should have a useful string representation."""
-        user = User(display_name="Test User")
+        user = User(google_sub="google-sub-1", display_name="Test User")
         db_session.add(user)
         db_session.commit()
         assert repr(user) == f"<User {user.id} (Test User)>"
 
     def test_nullable_optional_fields(self, db_session):
         """Should allow null for optional fields."""
-        user = User()
+        user = User(google_sub="google-sub-1")
         db_session.add(user)
         db_session.commit()
 
@@ -71,7 +71,7 @@ class TestUserModel:
 
     def test_new_fields_defaults(self, db_session):
         """Should have correct defaults for login and status fields."""
-        user = User()
+        user = User(google_sub="google-sub-1")
         db_session.add(user)
         db_session.commit()
 
@@ -82,7 +82,7 @@ class TestUserModel:
     def test_create_user_with_all_fields(self, db_session):
         """Should create a user with all optional fields populated."""
         now = datetime.now(timezone.utc)
-        user = User(
+        user = User(google_sub="google-sub-1",
             display_name="Full User",
             email="full@example.com",
             profile_image_url="https://example.com/img.jpg",
@@ -100,7 +100,7 @@ class TestUserModel:
     def test_to_dict_includes_new_fields(self, db_session):
         """Should include login and status fields in serialized dict."""
         now = datetime.now(timezone.utc)
-        user = User(last_login_at=now, login_count=3, is_active=True)
+        user = User(google_sub="google-sub-1", last_login_at=now, login_count=3, is_active=True)
         db_session.add(user)
         db_session.commit()
 
@@ -111,7 +111,7 @@ class TestUserModel:
 
     def test_to_dict_null_new_fields(self, db_session):
         """Should serialize defaults for unpopulated login and status fields."""
-        user = User()
+        user = User(google_sub="google-sub-1")
         db_session.add(user)
         db_session.commit()
 
@@ -122,7 +122,7 @@ class TestUserModel:
 
     def test_is_active_can_be_set_false(self, db_session):
         """Should allow setting is_active to False."""
-        user = User(display_name="Inactive User", is_active=False)
+        user = User(google_sub="google-sub-1", display_name="Inactive User", is_active=False)
         db_session.add(user)
         db_session.commit()
 
@@ -369,7 +369,7 @@ class TestLoginHistoryModel:
     @pytest.fixture
     def user(self, db_session):
         """Create a test user."""
-        user = User(
+        user = User(google_sub="google-sub-1",
             display_name="Test User"
         )
         db_session.add(user)

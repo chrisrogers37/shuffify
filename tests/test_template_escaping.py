@@ -38,8 +38,11 @@ def test_markup_sink_guard_detects_runtime_parser_mutations(mutation):
 
 @pytest.mark.parametrize("name", ['Mix <img src=x onerror=alert(1)> & friends', '\"><script>alert(1)</script>'])
 def test_hostile_profile_names_remain_plain_json_session_data(auth_client, name):
-    with auth_client.session_transaction() as session:
-        session["user_data"]["display_name"] = name
+    from shuffify.models.db import db
+    from tests.workspaces import workspace_of
+
+    workspace_of("user123").user.display_name = name
+    db.session.commit()
     response = auth_client.get("/api/session")
     assert response.status_code == 200
     assert response.mimetype == "application/json"

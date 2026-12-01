@@ -57,7 +57,7 @@ def accounts(limiter_app, sample_token, monkeypatch):
         db.session.flush()
         db.session.add(WorkspaceSettings(workspace_id=alice.id, max_snapshots_per_playlist=10))
         db.session.commit()
-        yield alice.id, sign_in(limiter_app, "alice", sample_token), sign_in(limiter_app, "bob", sample_token), spotify
+        yield alice.id, sign_in(limiter_app, "alice"), sign_in(limiter_app, "bob"), spotify
         db.session.remove()
         db.engine.dispose()
 

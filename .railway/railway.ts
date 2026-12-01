@@ -88,6 +88,9 @@ export default defineRailway((rawContext) => {
     env: {
       ...shared,
       PUBLIC_ORIGIN: ctx.shared.PUBLIC_ORIGIN,
+      GOOGLE_CLIENT_ID: ctx.shared.GOOGLE_CLIENT_ID,
+      GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
+      GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,
       SHUFFIFY_PROCESS_ROLE: "api",
       PORT: "8000",
       WORKER_CONTROL_URL: "http://${{worker.RAILWAY_PRIVATE_DOMAIN}}:5001",

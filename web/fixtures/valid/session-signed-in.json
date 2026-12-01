@@ -7,6 +7,15 @@
     "display_name": "Alice",
     "image_url": null
   },
+  "workspace": {
+    "id": 1,
+    "name": "My workspace"
+  },
+  "setup": {
+    "spotify_app": "ok",
+    "spotify_connected": true,
+    "redirect_url": "https://raccoon.example/spotify/callback"
+  },
   "csrf_token": "fixture-only-csrf-token",
   "notice": null
 }

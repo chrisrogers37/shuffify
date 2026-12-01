@@ -33,6 +33,8 @@ export const signed = (actor) => ({
   success: true,
   signed_in: true,
   user: { id: actor, display_name: actor, image_url: null },
+  workspace: { id: 1, name: "My workspace" },
+  setup: { spotify_app: "ok", spotify_connected: true, redirect_url: null },
   csrf_token: "csrf",
   notice: null,
 });

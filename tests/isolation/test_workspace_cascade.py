@@ -59,7 +59,7 @@ def owned_rows(workspace_id):
 def exercise_cascade(connection):
     db.metadata.create_all(connection)
     with Session(bind=connection) as storage:
-        person = User(display_name="Alice")
+        person = User(google_sub="google-alice", display_name="Alice")
         kept, deleted = Workspace(user=person, name="Kept"), Workspace(user=person, name="Deleted")
         storage.add_all([kept, deleted])
         storage.flush()

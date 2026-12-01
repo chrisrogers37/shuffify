@@ -106,10 +106,8 @@ def test_replay_identity_user_isolation_and_window_reset(full_budget, signed_in_
 def test_accounts_that_share_a_display_name_keep_separate_budgets(full_budget, signed_in_limiter_client):
     alice, _ = full_budget
     namesake = signed_in_limiter_client("alice-namesake")
-    with alice.session_transaction() as session:
-        shared = session["user_data"]["display_name"]
-    with namesake.session_transaction() as session:
-        assert session["user_data"]["display_name"] == shared
+    with alice.application.app_context():
+        assert workspace_of("alice").user.display_name == workspace_of("alice-namesake").user.display_name
 
     assert_limited(alice.post(SHUFFLE, environ_base=SHARED_IP))
     assert namesake.post(SHUFFLE, environ_base=SHARED_IP).status_code == 202

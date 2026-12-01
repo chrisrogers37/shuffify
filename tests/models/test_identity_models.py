@@ -20,6 +20,7 @@ def user(db_app):
 
 
 def add_user(**values):
+    values.setdefault("google_sub", f"google-{uuid4().hex}")
     person = User(**values)
     db.session.add(person)
     db.session.commit()
@@ -57,11 +58,10 @@ class TestUniqueness:
 
         assert "google_sub" in message
 
-    def test_users_without_google_sub_coexist(self, db_app):
-        db.session.add_all([User(display_name="One"), User(display_name="Two")])
-        db.session.commit()
+    def test_a_person_needs_a_google_subject(self, db_app):
+        message = refused(lambda: add_user(google_sub=None))
 
-        assert User.query.filter(User.google_sub.is_(None)).count() == 2
+        assert "google_sub" in message
 
     def test_a_workspace_has_one_connection(self, user):
         workspace = add_workspace(user)
@@ -169,7 +169,7 @@ def exercise_cascade(connection):
     stamps = {"created_at": now, "updated_at": now}
     for user_id in (1, 2):
         connection.execute(users.insert().values(
-            id=user_id, login_count=0, is_active=True,
+            id=user_id, google_sub=f"google-sub-{user_id}", login_count=0, is_active=True,
             email_verified=False, **stamps,
         ))
         connection.execute(workspaces.insert().values(id=user_id, user_id=user_id, name="My workspace", **stamps))

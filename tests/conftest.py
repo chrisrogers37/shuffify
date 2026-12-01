@@ -365,35 +365,26 @@ def app_ctx(db_app):
 
 @pytest.fixture
 def auth_client(db_app):
-    """Authenticated test client with valid session and pre-seeded user.
+    """A test client signed in, with a workspace whose Spotify connection can act.
 
-    Includes a pre-seeded user in the database matching the session
-    user_data. Use for route tests that require authentication.
+    The person signed in with Google. Their workspace's connection holds the
+    Spotify account user123 and a stored refresh token, and the session holds
+    an access token bound to it. Use for route tests that require
+    authentication.
     """
-    from shuffify.services.user_service import UserService
+    from shuffify.models.db import db
+    from shuffify.services.user_settings_service import UserSettingsService
+    from tests.workspaces import make_workspace, session_values
 
     with db_app.app_context():
-        UserService.sign_in_from_spotify(
-            {
-                "id": "user123",
-                "display_name": "Test User",
-                "images": [],
-            }
-        )
+        workspace = make_workspace("user123", "Test User")
+        db.session.commit()
+        UserSettingsService.get_or_create(workspace.id)
+        values = session_values(workspace)
 
     with db_app.test_client() as client:
         with client.session_transaction() as sess:
-            sess["spotify_token"] = {
-                "access_token": "test_token",
-                "token_type": "Bearer",
-                "expires_in": 3600,
-                "expires_at": time.time() + 3600,
-                "refresh_token": "test_refresh",
-            }
-            sess["user_data"] = {
-                "id": "user123",
-                "display_name": "Test User",
-            }
+            sess.update(values)
         yield client
 
 
