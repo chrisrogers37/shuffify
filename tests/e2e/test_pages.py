@@ -3,8 +3,8 @@
 Headless Chromium (Playwright) visits each page logged out, then as alice,
 signed in the way a person does: the landing page's consent box and button,
 the fake Google's account chooser, then, when her workspace has no Spotify
-connection yet, the Connect Spotify button and the fake Spotify's consent
-page. Library, Routines and Activity are
+connection yet, her own Spotify app saved, the Connect Spotify button and the
+fake Spotify's consent page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
-from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, greets, pid
+from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, greets, person_app, pid
 from tests.routine_flow import create_routine
 
 SCREENSHOTS = Path(__file__).resolve().parents[2] / ".harness" / "screenshots"
@@ -141,6 +141,7 @@ class Visit:
         library.or_(connect).wait_for()
         # A workspace another session already connected opens the Library at once.
         if connect.is_visible():
+            self.save_app(user)
             connect.click()
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")
@@ -148,6 +149,22 @@ class Visit:
             library.wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
+
+    def save_app(self, user: str) -> None:
+        """Register the person's app with the fake and save it in this browser's session, as setup step 3
+        does, so Connect goes through it."""
+        session = self.page.request.get(f"{APP}/api/session").json()
+        client_id = person_app(user)
+        registered = self.page.request.post(
+            f"{FAKE}/_fake/apps", data={"client_id": client_id, "redirect_uris": [session["setup"]["redirect_url"]]}
+        )
+        assert registered.status == 201, registered.text()
+        saved = self.page.request.put(
+            f"{APP}/api/workspace/spotify-app",
+            data={"client_id": client_id},
+            headers={"X-CSRFToken": session["csrf_token"]},
+        )
+        assert saved.ok, saved.text()
 
     def check(self, pages: dict) -> None:
         for name, path in pages.items():
