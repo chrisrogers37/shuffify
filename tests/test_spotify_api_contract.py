@@ -76,7 +76,6 @@ class TestInjectedClient:
         # is that the real resolution path produces a real SpotifyAPI.
         app.config.update(
             SPOTIFY_CLIENT_ID="contract_client_id",
-            SPOTIFY_CLIENT_SECRET="contract_client_secret",
             SPOTIFY_REDIRECT_URI="http://localhost:5000/callback",
         )
 

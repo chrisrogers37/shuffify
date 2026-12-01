@@ -93,7 +93,6 @@ test("both processes share durable infrastructure and reference credentials with
       "SECRET_KEY",
       "TOKEN_ENCRYPTION_KEY",
       "SPOTIFY_CLIENT_ID",
-      "SPOTIFY_CLIENT_SECRET",
       "SPOTIFY_REDIRECT_URI",
       "WORKER_CONTROL_TOKEN",
     ]) {
@@ -203,7 +202,7 @@ test("native CLI evaluation emits no graph when owner source inputs are missing 
 test("an injected shared-reference context is preserved", async () => {
   const original = createRailwayContext({environment: "verification"});
   const names = ["DATABASE_URL", "SECRET_KEY", "TOKEN_ENCRYPTION_KEY", "SPOTIFY_CLIENT_ID",
-    "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REDIRECT_URI", "WORKER_CONTROL_TOKEN"];
+    "SPOTIFY_REDIRECT_URI", "WORKER_CONTROL_TOKEN"];
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));

@@ -23,12 +23,15 @@ produce one when a test needs it:
   Dashboard", Spotify's answer for an account that isn't on a
   development-mode app's user list.
 
-Three more arm the token endpoint, ``"POST /api/token"``. The two refusals
-answer a token request of either grant, before it is checked:
+Four more arm the token endpoint, ``"POST /api/token"``. The two refusals,
+and ``redirect``, answer a token request of either grant, before it is
+checked:
 
 - ``app_rejected``: 400 ``invalid_client``, Spotify refusing the app.
 - ``grant_revoked``: 400 ``invalid_grant``, Spotify refusing the refresh
   token (access removed) or the code.
+- ``redirect``: a 307 to ``/_fake/redirect-target``, which records each
+  request it gets (``GET /_fake/redirected``).
 - ``rotate_refresh``: a refresh is answered with a new refresh token, and
   the one presented stops working, as Spotify's documentation says a
   refresh may be
@@ -61,7 +64,9 @@ TOKEN_OPERATION = "POST /api/token"
 # The token endpoint's refusals, each the OAuth (error, error_description) it answers with.
 TOKEN_REFUSALS = {"app_rejected": ("invalid_client", "Invalid client"),
                   "grant_revoked": ("invalid_grant", "Refresh token revoked")}
-TOKEN_KINDS = (*TOKEN_REFUSALS, "rotate_refresh")
+# The token faults that answer a request before it is checked.
+TOKEN_ANSWERS = (*TOKEN_REFUSALS, "redirect")
+TOKEN_KINDS = (*TOKEN_ANSWERS, "rotate_refresh")
 KINDS = ("rate_limit", "quota", "server_error", "slow", "user_not_allowed", *TOKEN_KINDS)
 SERVER_ERRORS = {500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable"}
 MAX_DELAY = 60  # seconds: a slow answer, not a hung test

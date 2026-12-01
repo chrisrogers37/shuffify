@@ -5,7 +5,7 @@ Provides a dataclass for Spotify OAuth credentials that does not depend on
 Flask, and ``credentials_for``, the one place any code gets them.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .exceptions import SpotifyAppUnavailable
 
@@ -16,11 +16,11 @@ class SpotifyCredentials:
     Immutable container for Spotify OAuth credentials.
 
     This class encapsulates all credentials needed for Spotify OAuth,
-    enabling dependency injection without depending on Flask.
+    enabling dependency injection without depending on Flask. The app is
+    public: authorization uses PKCE, and no secret exists.
 
     Attributes:
         client_id: The Spotify application client ID.
-        client_secret: The Spotify application client secret.
         redirect_uri: The OAuth callback URL.
 
     Example:
@@ -30,24 +30,17 @@ class SpotifyCredentials:
         # Or create directly
         credentials = SpotifyCredentials(
             client_id='your_client_id',
-            client_secret='your_client_secret',
             redirect_uri='http://127.0.0.1:8000/spotify/callback'
         )
     """
 
     client_id: str
-    # repr=False keeps the secret out of every string rendering of this
-    # object — tracebacks, log lines, and error-reporter frame locals all
-    # serialize via repr, so excluding it here is what makes those safe.
-    client_secret: str = field(repr=False)
     redirect_uri: str
 
     def __post_init__(self):
         """Validate credentials on creation."""
         if not self.client_id:
             raise ValueError("client_id is required")
-        if not self.client_secret:
-            raise ValueError("client_secret is required")
         if not self.redirect_uri:
             raise ValueError("redirect_uri is required")
 
@@ -67,7 +60,6 @@ class SpotifyCredentials:
         """
         return cls(
             client_id=config.get("SPOTIFY_CLIENT_ID", ""),
-            client_secret=config.get("SPOTIFY_CLIENT_SECRET", ""),
             redirect_uri=config.get("SPOTIFY_REDIRECT_URI", ""),
         )
 
@@ -80,7 +72,7 @@ def credentials_for(owner) -> SpotifyCredentials:
     site's app, from the Flask config of the running app.
 
     Raises:
-        SpotifyAppUnavailable: If the app's client ID, secret or redirect URI is not set.
+        SpotifyAppUnavailable: If the app's client ID or redirect URI is not set.
     """
     from flask import current_app
 

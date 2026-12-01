@@ -495,16 +495,16 @@ class TestKnownSecretScrubbing:
         event = {"logentry": {"message": "failed using private-worker-control-token"}}
         assert "private-worker-control-token" not in _strip_pii(event, hint=None)["logentry"]["message"]
 
-    def test_client_secret_is_redacted_from_free_text(self):
+    def test_the_token_encryption_key_is_redacted_from_free_text(self):
         class Cfg(_FakeConfig):
-            SPOTIFY_CLIENT_SECRET = "s3cr3t-client-value"
+            TOKEN_ENCRYPTION_KEY = "s3cr3t-encryption-key-value"
 
         _register_sentry_secret_values(Cfg)
 
-        event = {"logentry": {"message": "auth failed using s3cr3t-client-value as the secret"}}
+        event = {"logentry": {"message": "auth failed using s3cr3t-encryption-key-value as the secret"}}
         cleaned = _strip_pii(event, hint=None)
 
-        assert "s3cr3t-client-value" not in cleaned["logentry"]["message"]
+        assert "s3cr3t-encryption-key-value" not in cleaned["logentry"]["message"]
         assert "auth failed using" in cleaned["logentry"]["message"]
 
     def test_secret_key_is_redacted_from_exception_text(self):
@@ -522,7 +522,7 @@ class TestKnownSecretScrubbing:
         """A blank or trivially short secret must not redact everything."""
 
         class Cfg(_FakeConfig):
-            SPOTIFY_CLIENT_SECRET = ""
+            GOOGLE_CLIENT_SECRET = ""
             SECRET_KEY = "dev"
 
         _register_sentry_secret_values(Cfg)
@@ -535,7 +535,7 @@ class TestKnownSecretScrubbing:
     def test_init_registers_config_secrets(self):
         class Cfg(_FakeConfig):
             SENTRY_DSN = "https://x@y/1"
-            SPOTIFY_CLIENT_SECRET = "registered-via-init-secret"
+            TOKEN_ENCRYPTION_KEY = "registered-via-init-secret"
 
         with patch("sentry_sdk.init"):
             _init_sentry(Cfg)
@@ -567,8 +567,8 @@ class TestKnownSecretScrubbing:
 class TestSecretPolicyDoesNotRot:
     """Guards on the places where redaction coverage can silently stop."""
 
-    # Config attributes whose *name* looks secret-shaped. Adding
-    # SPOTIFY_CLIENT_SECRET_V2 to config.py and forgetting to register it is a
+    # Config attributes whose *name* looks secret-shaped. Adding a new
+    # secret setting to config.py and forgetting to register it is a
     # leak every other layer reports as green.
     SECRET_SHAPED = re.compile(r"SECRET|TOKEN|KEY|PASSWORD|DSN|URL|URI|CRED", re.I)
 

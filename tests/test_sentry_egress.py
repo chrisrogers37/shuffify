@@ -32,7 +32,10 @@ AUTH_CODE = "SECRETMARKER-auth-code-8f14e45fceea"
 ACCESS_TOKEN = "SECRETMARKER-access-token-c9f0f895fb98"
 REFRESH_TOKEN = "SECRETMARKER-refresh-token-45c48cce2e2d"
 CLIENT_SECRET = "SECRETMARKER-client-secret-d3d9446802a4"
-ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET)
+SPOTIFY_VERIFIER = "SECRETMARKER-spotify-verifier-6512bd43d9caa6e02c990b0a82652dca"
+# URL-safe characters to fill a Spotify-shaped token to the lengths Spotify issues.
+SPOTIFY_TOKEN_FILLER = "SECRETMARKERspotify" * 20
+ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET, SPOTIFY_VERIFIER)
 
 # The markers above are deliberately unlike real OAuth material, so they
 # exercise the key and known-secret paths. This one carries the BQ prefix
@@ -103,10 +106,10 @@ def _sink_config(server):
         SENTRY_TRACES_SAMPLE_RATE = 0.0
         SENTRY_PROFILES_SAMPLE_RATE = 0.0
         SENTRY_RELEASE = ""
-        # Production always holds this, and _init_sentry registers it for
-        # exact-match free-text redaction. Declaring it here keeps the
+        # Production's API always holds this, and _init_sentry registers it
+        # for exact-match free-text redaction. Declaring it here keeps the
         # sink boot faithful to the real one.
-        SPOTIFY_CLIENT_SECRET = CLIENT_SECRET
+        GOOGLE_CLIENT_SECRET = CLIENT_SECRET
 
     return SinkConfig
 
@@ -116,11 +119,11 @@ def _trigger_token_exchange_error():
 
     A malformed expires_in makes TokenInfo.from_dict raise, which lands in
     the generic handler that logs at ERROR with exc_info=True. At that
-    moment code, token_data, and the credentials object are live locals.
+    moment the code, the PKCE verifier, token_data (a refresh token
+    included) and the credentials object are live locals.
     """
     credentials = SpotifyCredentials(
         client_id="test-client-id",
-        client_secret=CLIENT_SECRET,
         redirect_uri="http://localhost:8000/callback",
     )
     manager = SpotifyAuthManager(credentials)
@@ -140,7 +143,7 @@ def _trigger_token_exchange_error():
 
     with patch("shuffify.spotify.auth.requests.post", return_value=_MalformedResponse):
         with pytest.raises(SpotifyTokenError):
-            manager.exchange_code(AUTH_CODE)
+            manager.exchange_code(AUTH_CODE, code_verifier=SPOTIFY_VERIFIER)
 
 
 def _flush_and_read(server):
@@ -402,21 +405,38 @@ class TestStripPiiExceptionFrames:
         assert _strip_pii(event, None) == event
 
 
-class TestCredentialsRepr:
-    """The secret must not be renderable, independent of Sentry."""
+class TestSpotifyConnectEgress:
+    """What leaves the process when Spotify connect material reaches an event."""
 
-    def test_repr_omits_client_secret(self):
-        credentials = SpotifyCredentials(
-            client_id="public-id",
-            client_secret=CLIENT_SECRET,
-            redirect_uri="http://localhost:8000/callback",
-        )
+    def test_a_refresh_token_and_a_kept_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        rendered = repr(credentials)
+        kept = {"state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7}
+        _emit_error("spotify connect failed", extra={"refresh_token": REFRESH_TOKEN, "spotify_connect": kept})
+        payload = _flush_and_read(sentry_sink)
 
-        assert CLIENT_SECRET not in rendered
-        assert "public-id" in rendered
-        assert credentials.client_secret == CLIENT_SECRET
+        assert "spotify connect failed" in payload
+        assert '"refresh_token"' in payload and '"spotify_connect"' in payload
+        assert REFRESH_TOKEN not in payload
+        assert SPOTIFY_VERIFIER not in payload
+
+    @pytest.mark.parametrize("prefix, length", list(TestIssuedTokenShapes.SHAPES.values()),
+                             ids=list(TestIssuedTokenShapes.SHAPES))
+    def test_a_token_of_an_issued_shape_in_a_message_or_an_exception_does_not_egress(
+        self, sentry_sink, sentry_client_teardown, prefix, length
+    ):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+        token = prefix + SPOTIFY_TOKEN_FILLER[: length - len(prefix)]
+
+        try:
+            raise ValueError(f"Spotify answered with {token}")
+        except ValueError:
+            _emit_error(f"the connect kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Spotify answered with" in payload and "the connect kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
 
 
 # Google sign-in material: an ID token as the sign-in receives one (unsigned,

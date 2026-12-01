@@ -66,7 +66,9 @@ def _sign_in(client):
 
 def _connect_spotify(client):
     with client.session_transaction() as sess:
-        sess["spotify_connect"] = {"state": "connect-5d41", "workspace_id": sess["workspace_id"]}
+        sess["spotify_connect"] = {
+            "state": "connect-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
+        }
     return client.get(
         "/spotify/callback?code=code-5d41&state=connect-5d41",
         environ_base={"REMOTE_ADDR": CLIENT_IP},

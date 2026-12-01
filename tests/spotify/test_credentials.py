@@ -5,6 +5,8 @@ Tests cover credential creation, validation, and factory methods, and
 credentials_for, which every caller gets them from.
 """
 
+from dataclasses import fields
+
 import pytest
 
 from shuffify.spotify.credentials import SpotifyCredentials, credentials_for
@@ -18,19 +20,20 @@ class TestSpotifyCredentialsInit:
         """Should create credentials with valid inputs."""
         creds = SpotifyCredentials(
             client_id='test_client_id',
-            client_secret='test_client_secret',
             redirect_uri='http://localhost:5000/callback'
         )
 
         assert creds.client_id == 'test_client_id'
-        assert creds.client_secret == 'test_client_secret'
         assert creds.redirect_uri == 'http://localhost:5000/callback'
+
+    def test_the_credentials_are_the_client_id_and_the_redirect_uri_and_nothing_else(self):
+        """The app is public (PKCE): no field holds a secret."""
+        assert [field.name for field in fields(SpotifyCredentials)] == ["client_id", "redirect_uri"]
 
     def test_credentials_are_immutable(self):
         """Credentials should be frozen (immutable)."""
         creds = SpotifyCredentials(
             client_id='test',
-            client_secret='secret',
             redirect_uri='http://localhost/callback'
         )
 
@@ -42,27 +45,15 @@ class TestSpotifyCredentialsInit:
         with pytest.raises(ValueError) as exc_info:
             SpotifyCredentials(
                 client_id='',
-                client_secret='secret',
                 redirect_uri='http://localhost/callback'
             )
         assert 'client_id is required' in str(exc_info.value)
-
-    def test_missing_client_secret_raises_error(self):
-        """Should raise ValueError for empty client_secret."""
-        with pytest.raises(ValueError) as exc_info:
-            SpotifyCredentials(
-                client_id='test',
-                client_secret='',
-                redirect_uri='http://localhost/callback'
-            )
-        assert 'client_secret is required' in str(exc_info.value)
 
     def test_missing_redirect_uri_raises_error(self):
         """Should raise ValueError for empty redirect_uri."""
         with pytest.raises(ValueError) as exc_info:
             SpotifyCredentials(
                 client_id='test',
-                client_secret='secret',
                 redirect_uri=''
             )
         assert 'redirect_uri is required' in str(exc_info.value)
@@ -75,14 +66,12 @@ class TestSpotifyCredentialsFromFlaskConfig:
         """Should create credentials from Flask config dict."""
         config = {
             'SPOTIFY_CLIENT_ID': 'flask_client_id',
-            'SPOTIFY_CLIENT_SECRET': 'flask_secret',
             'SPOTIFY_REDIRECT_URI': 'http://flask/callback'
         }
 
         creds = SpotifyCredentials.from_flask_config(config)
 
         assert creds.client_id == 'flask_client_id'
-        assert creds.client_secret == 'flask_secret'
         assert creds.redirect_uri == 'http://flask/callback'
 
     def test_from_flask_config_missing_keys(self):
@@ -103,7 +92,6 @@ class TestCredentialsFor:
 
     SETTINGS = {
         "SPOTIFY_CLIENT_ID": "config_client_id",
-        "SPOTIFY_CLIENT_SECRET": "config_secret",
         "SPOTIFY_REDIRECT_URI": "http://127.0.0.1:8000/callback",
     }
 
@@ -111,7 +99,7 @@ class TestCredentialsFor:
         app.config.update(self.SETTINGS)
         with app.app_context():
             assert credentials_for(None) == credentials_for(object()) == SpotifyCredentials(
-                "config_client_id", "config_secret", "http://127.0.0.1:8000/callback"
+                "config_client_id", "http://127.0.0.1:8000/callback"
             )
 
     @pytest.mark.parametrize("key", sorted(SETTINGS))

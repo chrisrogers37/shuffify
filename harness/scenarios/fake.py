@@ -11,6 +11,8 @@ FOREIGN = "bob-finds"  # Bob's public playlist: alice follows it and cannot edit
 # What shuffify asks for (shuffify/spotify/auth.py, DEFAULT_SCOPES).
 SCOPES = ("playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public "
           "user-read-private")
+# The Spotify app the replay's token is issued to, registered with each fresh fake.
+CLIENT_ID = "5ce4a5105ce4a5105ce4a5105ce4a510"
 
 
 class FakeTarget:
@@ -20,8 +22,13 @@ class FakeTarget:
     def __init__(self):
         self.app = create_app()
         self.client = self.app.test_client()
+        registered = self.client.post(
+            "/_fake/apps", json={"client_id": CLIENT_ID, "redirect_uris": ["http://127.0.0.1:8000/spotify/callback"]})
+        if registered.status_code != 201:
+            raise ScenarioFailure(f"the fake refused the replay's app: {registered.get_json()}")
         self.store = self.app.config["STORE"]
-        self.headers = {"Authorization": f"Bearer {tokens.mint('access', 3600, user=USER, scope=SCOPES)}"}
+        token = tokens.mint("access", 3600, user=USER, scope=SCOPES, client_id=CLIENT_ID)
+        self.headers = {"Authorization": f"Bearer {token}"}
 
     def violations(self) -> list:
         return list(self.app.config["VIOLATIONS"])

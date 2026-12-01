@@ -4,8 +4,10 @@ Tests for SpotifyAuthManager and TokenInfo.
 Tests cover token validation, OAuth flow, and token refresh.
 """
 
+import re
 import time
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -13,13 +15,20 @@ from shuffify.spotify.auth import (
     DEFAULT_SCOPES,
     SpotifyAuthManager,
     TokenInfo,
+    code_challenge,
+    new_code_verifier,
 )
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
+    SpotifyReadTransientError,
     SpotifyTokenError,
     SpotifyTokenExpiredError,
 )
+
+# RFC 7636, appendix B: a verifier and its S256 challenge.
+RFC_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+RFC_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
 # =============================================================================
 # Fixtures
@@ -31,7 +40,6 @@ def credentials():
     """Valid SpotifyCredentials for testing."""
     return SpotifyCredentials(
         client_id="test_client_id",
-        client_secret="test_client_secret",
         redirect_uri="http://localhost:5000/callback",
     )
 
@@ -224,38 +232,64 @@ class TestSpotifyAuthManagerInit:
         assert manager._scopes == DEFAULT_SCOPES
 
 
+class TestPkce:
+    """The PKCE verifier and its S256 challenge (RFC 7636)."""
+
+    def test_the_challenge_of_the_rfc_example_verifier_is_the_rfc_example_challenge(
+        self,
+    ):
+        assert code_challenge(RFC_VERIFIER) == RFC_CHALLENGE
+
+    def test_a_verifier_is_86_unreserved_characters_and_never_repeats(self):
+        verifiers = {new_code_verifier() for _ in range(20)}
+        assert len(verifiers) == 20
+        assert all(
+            re.fullmatch(r"[A-Za-z0-9_-]{86}", verifier) for verifier in verifiers
+        )
+
+
+def _query(url):
+    return parse_qs(urlsplit(url).query)
+
+
 class TestSpotifyAuthManagerGetAuthUrl:
     """Tests for get_auth_url method."""
 
     def test_get_auth_url_returns_url(self, auth_manager):
         """Should return a Spotify authorization URL."""
-        url = auth_manager.get_auth_url()
-        assert url.startswith("https://accounts.spotify.com/authorize")
+        url = auth_manager.get_auth_url(state="abc123", code_challenge=RFC_CHALLENGE)
+        assert url.startswith("https://accounts.spotify.com/authorize?")
 
-    def test_get_auth_url_includes_client_id(self, auth_manager):
-        """Should include the client_id parameter."""
-        url = auth_manager.get_auth_url()
-        assert "client_id=test_client_id" in url
+    def test_the_url_names_the_app_the_callback_the_scopes_and_the_state(
+        self, auth_manager
+    ):
+        query = _query(
+            auth_manager.get_auth_url(state="abc123", code_challenge=RFC_CHALLENGE)
+        )
+        assert query["client_id"] == ["test_client_id"]
+        assert query["redirect_uri"] == ["http://localhost:5000/callback"]
+        assert query["response_type"] == ["code"]
+        assert query["scope"] == [" ".join(DEFAULT_SCOPES)]
+        assert query["state"] == ["abc123"]
 
-    def test_get_auth_url_includes_redirect_uri(self, auth_manager):
-        """Should include the redirect_uri parameter."""
-        url = auth_manager.get_auth_url()
-        assert "redirect_uri=" in url
+    def test_the_url_carries_the_s256_challenge_and_always_shows_the_account_dialog(
+        self, auth_manager
+    ):
+        query = _query(
+            auth_manager.get_auth_url(state="abc123", code_challenge=RFC_CHALLENGE)
+        )
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["code_challenge"] == [RFC_CHALLENGE]
+        assert query["show_dialog"] == ["true"]
 
-    def test_get_auth_url_includes_response_type(self, auth_manager):
-        """Should include response_type=code."""
-        url = auth_manager.get_auth_url()
-        assert "response_type=code" in url
-
-    def test_get_auth_url_with_state(self, auth_manager):
-        """Should include state parameter when provided."""
-        url = auth_manager.get_auth_url(state="abc123")
-        assert "state=abc123" in url
-
-    def test_get_auth_url_without_state(self, auth_manager):
-        """Should not include state when not provided."""
-        url = auth_manager.get_auth_url()
-        assert "state=" not in url
+    @pytest.mark.parametrize("missing", ["state", "code_challenge"])
+    def test_no_url_can_be_built_without_a_state_and_a_challenge(
+        self, auth_manager, missing
+    ):
+        arguments = {"state": "abc123", "code_challenge": RFC_CHALLENGE}
+        del arguments[missing]
+        with pytest.raises(TypeError):
+            auth_manager.get_auth_url(**arguments)
 
 
 class TestSpotifyAuthManagerExchangeCode:
@@ -271,38 +305,60 @@ class TestSpotifyAuthManagerExchangeCode:
         """Should exchange code for token successfully."""
         mock_post.return_value = _mock_response(200, valid_token_data)
 
-        token = auth_manager.exchange_code("test_code")
+        token = auth_manager.exchange_code("test_code", code_verifier=RFC_VERIFIER)
 
         assert isinstance(token, TokenInfo)
         assert token.access_token == valid_token_data["access_token"]
         mock_post.assert_called_once()
 
     @patch("shuffify.spotify.auth.requests.post")
-    def test_exchange_code_sends_correct_data(
+    def test_the_exchange_sends_the_client_id_and_the_verifier_in_the_body_and_nothing_in_a_header(
         self,
         mock_post,
         auth_manager,
         valid_token_data,
     ):
-        """Should send correct grant_type and code."""
         mock_post.return_value = _mock_response(200, valid_token_data)
 
-        auth_manager.exchange_code("test_code")
+        auth_manager.exchange_code("test_code", code_verifier=RFC_VERIFIER)
 
-        call_kwargs = mock_post.call_args
-        assert call_kwargs[1]["data"]["grant_type"] == "authorization_code"
-        assert call_kwargs[1]["data"]["code"] == "test_code"
+        kwargs = mock_post.call_args.kwargs
+        assert kwargs["data"] == {
+            "grant_type": "authorization_code",
+            "code": "test_code",
+            "redirect_uri": "http://localhost:5000/callback",
+            "client_id": "test_client_id",
+            "code_verifier": RFC_VERIFIER,
+        }
+        assert "auth" not in kwargs and "headers" not in kwargs
+        assert kwargs["allow_redirects"] is False
+
+    def test_no_code_can_be_exchanged_without_a_verifier(self, auth_manager):
+        with pytest.raises(TypeError):
+            auth_manager.exchange_code("test_code")
 
     def test_exchange_code_with_empty_code(self, auth_manager):
         """Should raise SpotifyAuthError for empty code."""
         with pytest.raises(SpotifyAuthError) as exc_info:
-            auth_manager.exchange_code("")
+            auth_manager.exchange_code("", code_verifier=RFC_VERIFIER)
         assert "code is required" in str(exc_info.value)
 
     def test_exchange_code_with_none_code(self, auth_manager):
         """Should raise SpotifyAuthError for None code."""
         with pytest.raises(SpotifyAuthError):
-            auth_manager.exchange_code(None)
+            auth_manager.exchange_code(None, code_verifier=RFC_VERIFIER)
+
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    @patch("shuffify.spotify.auth.requests.post")
+    def test_a_redirect_from_the_token_endpoint_is_a_plain_token_error(
+        self, mock_post, auth_manager, status
+    ):
+        mock_post.return_value = _mock_response(status)
+
+        with pytest.raises(SpotifyTokenError) as raised:
+            auth_manager.exchange_code("test_code", code_verifier=RFC_VERIFIER)
+        assert type(raised.value) is SpotifyTokenError
+        mock_post.return_value.json.assert_not_called()
 
     @patch("shuffify.spotify.auth.requests.post")
     def test_exchange_code_api_returns_error(
@@ -317,7 +373,7 @@ class TestSpotifyAuthManagerExchangeCode:
         )
 
         with pytest.raises(SpotifyTokenError, match="Invalid code"):
-            auth_manager.exchange_code("bad_code")
+            auth_manager.exchange_code("bad_code", code_verifier=RFC_VERIFIER)
 
     @patch("shuffify.spotify.auth.requests.post")
     def test_exchange_code_network_failure(
@@ -329,7 +385,7 @@ class TestSpotifyAuthManagerExchangeCode:
         mock_post.side_effect = Exception("Connection refused")
 
         with pytest.raises(SpotifyTokenError):
-            auth_manager.exchange_code("test_code")
+            auth_manager.exchange_code("test_code", code_verifier=RFC_VERIFIER)
 
 
 class TestSpotifyAuthManagerRefreshToken:
@@ -419,6 +475,38 @@ class TestSpotifyAuthManagerRefreshToken:
         with pytest.raises(SpotifyTokenError):
             auth_manager.refresh_token(token)
 
+    @patch("shuffify.spotify.auth.requests.post")
+    def test_a_refresh_sends_the_client_id_in_the_body_and_nothing_in_a_header(
+        self, mock_post, auth_manager, valid_token_data
+    ):
+        mock_post.return_value = _mock_response(
+            200, {"access_token": "new_access", "token_type": "Bearer"}
+        )
+
+        auth_manager.refresh_token(TokenInfo.from_dict(valid_token_data))
+
+        kwargs = mock_post.call_args.kwargs
+        assert kwargs["data"] == {
+            "grant_type": "refresh_token",
+            "refresh_token": "test_refresh_token",
+            "client_id": "test_client_id",
+        }
+        assert "auth" not in kwargs and "headers" not in kwargs
+        assert kwargs["allow_redirects"] is False
+
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    @patch("shuffify.spotify.auth.requests.post")
+    def test_a_redirect_from_the_token_endpoint_is_a_plain_token_error_never_a_transient_one(
+        self, mock_post, auth_manager, valid_token_data, status
+    ):
+        mock_post.return_value = _mock_response(status)
+
+        with pytest.raises(SpotifyTokenError) as raised:
+            auth_manager.refresh_token(TokenInfo.from_dict(valid_token_data))
+        assert type(raised.value) is SpotifyTokenError
+        assert not isinstance(raised.value, SpotifyReadTransientError)
+        mock_post.return_value.json.assert_not_called()
+
 
 class TestSpotifyAuthManagerEnsureValidToken:
     """Tests for ensure_valid_token method."""
@@ -467,10 +555,15 @@ class TestSpotifyAuthManagerRevokeToken:
         result = auth_manager.revoke_token("test_token")
 
         assert result is True
-        call_kwargs = mock_post.call_args
-        assert call_kwargs[1]["data"]["token"] == "test_token"
-        assert call_kwargs[1]["data"]["token_type_hint"] == "access_token"
-        assert call_kwargs[1]["timeout"] == 2
+        kwargs = mock_post.call_args.kwargs
+        assert kwargs["data"] == {
+            "token": "test_token",
+            "token_type_hint": "access_token",
+            "client_id": "test_client_id",
+        }
+        assert "auth" not in kwargs and "headers" not in kwargs
+        assert kwargs["timeout"] == 2
+        assert kwargs["allow_redirects"] is False
 
     @patch("shuffify.spotify.auth.requests.post")
     def test_revoke_token_returns_false_on_non_200(

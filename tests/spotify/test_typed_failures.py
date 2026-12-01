@@ -50,7 +50,7 @@ def _api_error(status, message):
 
 @pytest.fixture
 def manager():
-    return SpotifyAuthManager(SpotifyCredentials("client-id", "client-secret", "http://127.0.0.1:8000/callback"))
+    return SpotifyAuthManager(SpotifyCredentials("client-id", "http://127.0.0.1:8000/callback"))
 
 
 def _token(expires_in=3600):
@@ -91,7 +91,7 @@ def test_a_refused_code_exchange_raises_the_failure_its_oauth_error_names(manage
     body = {"error": error, "error_description": "Refused for the test"}
     with patch("shuffify.spotify.auth.requests.post", return_value=_response(400, body)):
         with pytest.raises(failure) as raised:
-            manager.exchange_code("code")
+            manager.exchange_code("code", code_verifier="verifier")
     assert (raised.value.error, raised.value.error_description) == (error, "Refused for the test")
     assert str(raised.value) == "Token exchange failed: Refused for the test"
 

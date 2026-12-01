@@ -237,10 +237,27 @@ because a fake built that way agrees with the app's mistakes.
     new playlist's; without `playlist-read-private`, `/me/playlists` lists
     public playlists only. Missing scopes are a 403. The scope the fake asks
     for must be one the schema lists for that operation;
-  - redirect URIs follow Spotify's rule: HTTPS, or HTTP on a
-    loopback IP literal, and never `localhost`, even when registered;
+  - an app's redirect URIs follow Spotify's rule: HTTPS, or HTTP on a
+    loopback IP literal, and never `localhost`; registration refuses any
+    other;
   - every href and `next` link stays on the fake's own origin, and images are
     `data:` URIs, so nothing a client follows leaves the machine.
+- **Apps and OAuth.** The fake starts with no Spotify app. `POST /_fake/apps`
+  registers one, as a developer does on Spotify's dashboard: a client ID (32
+  lowercase hexadecimal characters), its redirect URIs, and optionally the
+  users it lets in; anyone else's Web API calls get Spotify's 403 "User not
+  registered in the Developer Dashboard". `DELETE /_fake/apps/{client_id}`
+  deletes one, and its client ID then gets `invalid_client`. Registrations
+  outlive `/_fake/reset`, and `scripts/harness.sh` registers the harness's
+  app when the fake starts.
+  - OAuth is the authorization code flow with PKCE, for a public app:
+    `/authorize` needs a registered app, one of its redirect URIs and an S256
+    `code_challenge`, and the token endpoint takes `client_id` in the form,
+    checks `code_verifier` against the challenge, and refuses any
+    `Authorization` header, which it also records as a violation.
+  - Codes and tokens are tied to the app they were issued to.
+  - A refresh answers with no new refresh token, as Spotify's does, unless
+    the `rotate_refresh` fault is armed.
 - **Profile.** It models a Spotify Development Mode app: the field changes
   for those apps apply, and the endpoints removed for them
   (`POST /users/{id}/playlists`, `GET /tracks`) are not served. Nor is
@@ -301,15 +318,16 @@ because a fake built that way agrees with the app's mistakes.
   | `slow` | served normally, `delay` seconds late (at most 60), or as soon as it is released. A write is still applied after a client that gave up on it |
   | `user_not_allowed` | 403, "User not registered in the Developer Dashboard", Spotify's answer for an account that isn't on a development-mode app's user list |
 
-  Three more arm the token endpoint, with `"operation": "POST /api/token"`.
-  `app_rejected` and `grant_revoked` answer a token request of either grant;
-  `rotate_refresh` changes how a refresh is answered and leaves a code
-  exchange alone:
+  Four more arm the token endpoint, with `"operation": "POST /api/token"`.
+  `app_rejected`, `grant_revoked` and `redirect` answer a token request of
+  either grant; `rotate_refresh` changes how a refresh is answered and leaves
+  a code exchange alone:
 
   | `kind` | Answer |
   |---|---|
   | `app_rejected` | 400 `{"error": "invalid_client", ...}`: Spotify refusing the app |
   | `grant_revoked` | 400 `{"error": "invalid_grant", ...}`: Spotify refusing the refresh token or the code |
+  | `redirect` | a 307 to `/_fake/redirect-target`, which records each request it gets (`GET /_fake/redirected`) |
   | `rotate_refresh` | a refresh answered with a new refresh token; the one presented is refused from then on (until a reset), as Spotify's documentation says a refresh may be |
 
   Unarmed, the token endpoint answers as Spotify does: a refresh returns no

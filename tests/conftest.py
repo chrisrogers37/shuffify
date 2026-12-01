@@ -222,7 +222,6 @@ def app():
     import os
 
     os.environ["SPOTIFY_CLIENT_ID"] = "test_client_id"
-    os.environ["SPOTIFY_CLIENT_SECRET"] = "test_client_secret"
     os.environ["SPOTIFY_REDIRECT_URI"] = "http://localhost:5000/callback"
     os.environ["SECRET_KEY"] = "test-secret-key-for-testing"
     os.environ.pop("DATABASE_URL", None)
@@ -308,7 +307,6 @@ def production_boot_env(monkeypatch):
     monkeypatch.setattr(ProdConfig, "SQLALCHEMY_DATABASE_URI", "sqlite:///:memory:")
     monkeypatch.setattr(ProdConfig, "SQLALCHEMY_ENGINE_OPTIONS", {})
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test_client_id")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "test_client_secret")
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing")
 
 
@@ -336,7 +334,6 @@ def db_app():
     import os
 
     os.environ["SPOTIFY_CLIENT_ID"] = "test_id"
-    os.environ["SPOTIFY_CLIENT_SECRET"] = "test_secret"
     os.environ.pop("DATABASE_URL", None)
 
     from shuffify import create_app

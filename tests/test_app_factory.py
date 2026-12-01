@@ -19,7 +19,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -36,7 +35,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "APP_CONFIG": "development",
                 "REDIS_URL": "",
             },
@@ -59,7 +57,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -77,7 +74,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -100,7 +96,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
             },
             clear=True,
         ):
@@ -121,7 +116,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -142,7 +136,6 @@ class TestCreateApp:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -308,7 +301,6 @@ class TestSecretKeyValidation:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
             },
             clear=False,
         ):
@@ -327,7 +319,6 @@ class TestSecretKeyValidation:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "SECRET_KEY": "a-real-secret-from-env",
             },
         ):
@@ -341,7 +332,6 @@ class TestSecretKeyValidation:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
             },
             clear=False,
         ):
@@ -414,7 +404,6 @@ class TestRedisProductionRequirement:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -455,7 +444,7 @@ class TestLimiterProductionRequirement:
         production_redis.ping.assert_called_once()
 
     def test_development_boots_without_a_limiter_when_it_fails(self):
-        env = {"SPOTIFY_CLIENT_ID": "test_id", "SPOTIFY_CLIENT_SECRET": "test_secret", "REDIS_URL": ""}
+        env = {"SPOTIFY_CLIENT_ID": "test_id", "REDIS_URL": ""}
         with patch.dict("os.environ", env):
             with patch("shuffify.Limiter", autospec=True, side_effect=RuntimeError("storage unavailable")):
                 from shuffify import create_app
@@ -495,7 +484,6 @@ class TestSecurityHeaders:
             "os.environ",
             {
                 "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
             },
         ):
             from shuffify import create_app

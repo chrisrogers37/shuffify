@@ -49,7 +49,7 @@ def validate_required_env_vars(config_name=None):
     if config_name == "harness":
         HarnessConfig.assert_safe()
 
-    required_vars = ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"]
+    required_vars = ["SPOTIFY_CLIENT_ID"]
     if config_name == "production":
         required_vars.append("SECRET_KEY")
         process_role = os.getenv("SHUFFIFY_PROCESS_ROLE")
@@ -78,8 +78,8 @@ def validate_required_env_vars(config_name=None):
         if process_role == "api":
             required_vars.extend(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"])
         # The overrides exist for the local fakes. In production either would
-        # redirect OAuth -- and the client secret sent to the token endpoint --
-        # away from the provider, so its presence is a boot failure.
+        # redirect OAuth -- and what each token endpoint is sent -- away from
+        # the provider, so its presence is a boot failure.
         for override in ("SPOTIFY_BASE_URL", "GOOGLE_BASE_URL"):
             if os.getenv(override):
                 raise ValueError(f"{override} must not be set in production")
@@ -90,9 +90,10 @@ def validate_required_env_vars(config_name=None):
 
 # OAuth client credentials the local test harness runs with. They are not
 # registered with Spotify or Google, so no real token can ever be minted from
-# them, and HarnessConfig refuses to start with any other credentials.
-HARNESS_FAKE_CLIENT_ID = "harness-fake-client-id"
-HARNESS_FAKE_CLIENT_SECRET = "harness-fake-client-secret"
+# them, and HarnessConfig refuses to start with any other credentials. The
+# Spotify app is public (PKCE): a client ID, with no secret, shaped as Spotify
+# issues one.
+HARNESS_FAKE_CLIENT_ID = "0123456789abcdef0123456789abcdef"
 HARNESS_FAKE_GOOGLE_CLIENT_ID = "harness-fake-google-client-id"
 HARNESS_FAKE_GOOGLE_CLIENT_SECRET = "harness-fake-google-client-secret"
 
@@ -172,7 +173,6 @@ class Config:
 
     SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "shuffify_session")
     SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
-    SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
     # The redirect URI must match the one set in your Spotify Developer Dashboard
     SPOTIFY_REDIRECT_URI = os.getenv(
         "SPOTIFY_REDIRECT_URI", DEFAULT_SPOTIFY_REDIRECT_URI
@@ -255,14 +255,6 @@ class Config:
     SENTRY_TRACES_SAMPLE_RATE = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0"))
     SENTRY_PROFILES_SAMPLE_RATE = float(os.getenv("SENTRY_PROFILES_SAMPLE_RATE", "0.0"))
     SENTRY_RELEASE = os.getenv("GIT_SHA", "")
-
-    @classmethod
-    def get_spotify_credentials(cls) -> dict:
-        return {
-            "client_id": cls.SPOTIFY_CLIENT_ID,
-            "client_secret": cls.SPOTIFY_CLIENT_SECRET,
-            "redirect_uri": cls.SPOTIFY_REDIRECT_URI,
-        }
 
 
 class ProdConfig(Config):
@@ -388,8 +380,8 @@ class HarnessConfig(Config):
             problems.append("REDIS_URL must be a redis:// URL on localhost")
         if cls.SENTRY_DSN:
             problems.append("SENTRY_DSN must be empty (harness errors must not reach Sentry)")
-        if cls.SPOTIFY_CLIENT_ID != HARNESS_FAKE_CLIENT_ID or cls.SPOTIFY_CLIENT_SECRET != HARNESS_FAKE_CLIENT_SECRET:
-            problems.append("Spotify client credentials must be the harness fakes, never real ones")
+        if cls.SPOTIFY_CLIENT_ID != HARNESS_FAKE_CLIENT_ID:
+            problems.append("The Spotify client ID must be the harness fake's, never a real one")
         # The base the Spotify client will actually use, resolved from
         # SPOTIFY_BASE_URL at import.
         from shuffify.spotify import endpoints

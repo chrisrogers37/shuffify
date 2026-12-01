@@ -73,6 +73,9 @@ SPOTIFY_REDIRECT_URI="${APP_URL}/spotify/callback"
 # (API, OAuth, public pages) is pointed here via SPOTIFY_BASE_URL.
 FAKE_SPOTIFY_PORT="${HARNESS_FAKE_SPOTIFY_PORT:-8900}"
 FAKE_SPOTIFY_URL="http://127.0.0.1:${FAKE_SPOTIFY_PORT}"
+# The harness's Spotify app, registered with the fake when it starts.
+# HarnessConfig refuses any other client ID (config.py, HARNESS_FAKE_CLIENT_ID).
+FAKE_SPOTIFY_CLIENT_ID=0123456789abcdef0123456789abcdef
 # Where the local fake Google listens: both Google hosts the app talks to
 # (sign-in and the token endpoint), via GOOGLE_BASE_URL.
 FAKE_GOOGLE_PORT="${HARNESS_FAKE_GOOGLE_PORT:-8901}"
@@ -218,8 +221,7 @@ harness_cmd() {
     FLASK_APP=run.py
     DATABASE_URL="${db}"
     REDIS_URL="${redis}"
-    SPOTIFY_CLIENT_ID=harness-fake-client-id
-    SPOTIFY_CLIENT_SECRET=harness-fake-client-secret
+    SPOTIFY_CLIENT_ID="${FAKE_SPOTIFY_CLIENT_ID}"
     SPOTIFY_REDIRECT_URI="${SPOTIFY_REDIRECT_URI}"
     SPOTIFY_BASE_URL="${FAKE_SPOTIFY_URL}"
     GOOGLE_CLIENT_ID=harness-fake-google-client-id
@@ -431,10 +433,11 @@ require_netguard() {
     || die "the network guard is not active in harness processes"
 }
 
-# The fake Spotify every Spotify URL in the app points at. It accepts the one
-# redirect URI the app sends, as a registered Spotify app would. It needs
-# none of the app's settings or secrets, so it gets none: only the network
-# guard, allowing nothing but its own port.
+# The fake Spotify every Spotify URL in the app points at. It needs none of
+# the app's settings or secrets, so it gets none: only the network guard,
+# allowing nothing but its own port. It starts with no Spotify app, so the
+# harness's is registered once it answers, with the one redirect URI the app
+# sends, as a developer registers an app on Spotify's dashboard.
 start_fake_spotify() {
   local py="$1"
   stop_proc fake-spotify
@@ -445,13 +448,17 @@ start_fake_spotify() {
     SHUFFIFY_NETGUARD=1
     SHUFFIFY_NETGUARD_ALLOW_PORTS="${FAKE_SPOTIFY_PORT}"
     SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
-    "${py}" -m harness.fake_spotify --port "${FAKE_SPOTIFY_PORT}" --redirect-uri "${SPOTIFY_REDIRECT_URI}")
+    "${py}" -m harness.fake_spotify --port "${FAKE_SPOTIFY_PORT}")
   launch_proc fake-spotify "${FAKE_SPOTIFY_URL}/_fake/health"
+  curl --noproxy '*' -fsS -o /dev/null -X POST -H 'Content-Type: application/json' \
+    --data "{\"client_id\": \"${FAKE_SPOTIFY_CLIENT_ID}\", \"redirect_uris\": [\"${SPOTIFY_REDIRECT_URI}\"]}" \
+    "${FAKE_SPOTIFY_URL}/_fake/apps" || die "the fake Spotify refused the harness's app"
 }
 
-# The fake Google both Google URLs in the app point at, for sign-in. Like the
-# fake Spotify it accepts the one redirect URI the app sends and gets none of
-# the app's settings or secrets: only the network guard, allowing its own port.
+# The fake Google both Google URLs in the app point at, for sign-in. It
+# accepts the one redirect URI the app sends and, like the fake Spotify, gets
+# none of the app's settings or secrets: only the network guard, allowing its
+# own port.
 start_fake_google() {
   local py="$1"
   stop_proc fake-google
@@ -622,7 +629,7 @@ run_checks() {
   # CI's backend job values plus disabled Flask dotenv loading. Exported
   # SENTRY_DSN or DATABASE_URL values must not reach the suite.
   clean_env "${py}"
-  "${CLEAN_ENV[@]}" APP_CONFIG=testing SPOTIFY_CLIENT_ID=test_client_id SPOTIFY_CLIENT_SECRET=test_client_secret \
+  "${CLEAN_ENV[@]}" APP_CONFIG=testing SPOTIFY_CLIENT_ID=test_client_id \
     SPOTIFY_REDIRECT_URI=http://localhost:8000/callback SECRET_KEY=ci-test-secret-key \
     "${py}" -m pytest tests/ -m "not integration" -q -p no:cacheprovider
 }

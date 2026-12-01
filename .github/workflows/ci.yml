@@ -78,7 +78,6 @@ jobs:
       # Fixtures override these; production values are never used in CI.
       APP_CONFIG: testing
       SPOTIFY_CLIENT_ID: test_client_id
-      SPOTIFY_CLIENT_SECRET: test_client_secret
       SPOTIFY_REDIRECT_URI: http://localhost:8000/callback
       SECRET_KEY: ci-test-secret-key
     steps:
@@ -168,7 +167,6 @@ jobs:
       # Fixtures override these; production values are never used in CI.
       APP_CONFIG: testing
       SPOTIFY_CLIENT_ID: test_client_id
-      SPOTIFY_CLIENT_SECRET: test_client_secret
       SPOTIFY_REDIRECT_URI: http://localhost:8000/callback
       SECRET_KEY: ci-test-secret-key
       # One collection order in every process that has to agree on it.

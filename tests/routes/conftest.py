@@ -21,7 +21,6 @@ def limiter_app(monkeypatch, tmp_path):
     from shuffify import create_app
 
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test_id")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "test_secret")
     monkeypatch.setattr(TestConfig, "REDIS_URL", None)
     monkeypatch.chdir(tmp_path)
     return create_app("testing")

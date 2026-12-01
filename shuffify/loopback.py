@@ -2,7 +2,7 @@
 
 ``SPOTIFY_BASE_URL`` and ``GOOGLE_BASE_URL`` move a provider's OAuth (and,
 for Spotify, its Web API) to a local fake. Each OAuth token endpoint receives
-a client secret, so the setting is accepted only as a bare loopback origin.
+credentials, so the setting is accepted only as a bare loopback origin.
 """
 
 import ipaddress
@@ -58,6 +58,6 @@ def local_origin(
     ):
         raise error(
             f"{setting} must be a bare loopback origin such as http://127.0.0.1:8900 "
-            f"(the OAuth token endpoint receives the client secret), got {value!r}"
+            f"(the OAuth token endpoint receives credentials), got {value!r}"
         )
     return origin
