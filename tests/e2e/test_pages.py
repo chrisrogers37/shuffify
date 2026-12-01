@@ -2,8 +2,9 @@
 
 Headless Chromium (Playwright) visits each page logged out, then as alice,
 signed in the way a person does: the landing page's consent box and button,
-the fake Google's account chooser, then the Connect Spotify button and the
-fake Spotify's consent page. Library, Routines and Activity are
+the fake Google's account chooser, then, when her workspace has no Spotify
+connection yet, the Connect Spotify button and the fake Spotify's consent
+page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -134,13 +135,17 @@ class Visit:
         self.page.click("#login-button")
         self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
         self.page.click(f"a.user[data-user={user}]")
-        # Signed in with Google; the workspace has no Spotify account yet.
         self.page.wait_for_url(f"{APP}/library")
-        self.page.get_by_role("button", name="Connect Spotify", exact=True).click()
-        self.page.wait_for_url(f"{FAKE}/authorize*")
-        self.page.click(f"a.user[data-user={user}]")
-        self.page.wait_for_url(f"{APP}/library")
-        self.page.get_by_role("heading", name="Your playlists", exact=True).wait_for()
+        library = self.page.get_by_role("heading", name="Your playlists", exact=True)
+        connect = self.page.get_by_role("button", name="Connect Spotify", exact=True)
+        library.or_(connect).wait_for()
+        # A workspace another session already connected opens the Library at once.
+        if connect.is_visible():
+            connect.click()
+            self.page.wait_for_url(f"{FAKE}/authorize*")
+            self.page.click(f"a.user[data-user={user}]")
+            self.page.wait_for_url(f"{APP}/library")
+            library.wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
 

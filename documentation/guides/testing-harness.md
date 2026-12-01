@@ -478,8 +478,8 @@ starts. It connects through the very URLs that check read; the database's
 reaches libpq exactly as the check parsed it. A test fails if the fake
 recorded any call that departs from Spotify's documentation while it ran.
 Whether the tests pass or not, `e2e` then checks the network guard's log and
-the fake's record, as `setup` does: it fails if either recorded anything, and
-otherwise exits with pytest's status.
+both fakes' records, as `setup` does: it fails if any of them recorded
+anything, and otherwise exits with pytest's status.
 
 ### The browser pass
 
@@ -487,8 +487,9 @@ otherwise exits with pytest's status.
 at phone (360x800, the most common Android width), folding-phone cover
 screen (280x653, the narrowest in common use) and desktop (1440x900) sizes. It visits the logged-out pages (landing, terms, privacy, a missing
 page), then signs in as alice the way a person does: the landing page's
-consent box and button, the fake Google's account chooser, then the Connect
-Spotify button and the fake Spotify's consent page. As alice it visits the
+consent box and button, the fake Google's account chooser, then, when her
+workspace has no Spotify connection yet, the Connect Spotify button and the
+fake Spotify's consent page. As alice it visits the
 dashboard, schedules and activity before anything is made (the activity
 already lists her log-ins), then makes a shuffle and a schedule and visits the dashboard, the Workshop hub, a
 playlist's Workshop, schedules, settings, activity and a missing page. Each
