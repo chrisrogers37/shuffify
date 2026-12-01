@@ -31,7 +31,7 @@ class SpotifyCredentials:
         credentials = SpotifyCredentials(
             client_id='your_client_id',
             client_secret='your_client_secret',
-            redirect_uri='http://127.0.0.1:8000/callback'
+            redirect_uri='http://127.0.0.1:8000/spotify/callback'
         )
     """
 
