@@ -435,9 +435,7 @@ require_netguard() {
 
 # The fake Spotify every Spotify URL in the app points at. It needs none of
 # the app's settings or secrets, so it gets none: only the network guard,
-# allowing nothing but its own port. It starts with no Spotify app, so the
-# harness's is registered once it answers, with the one redirect URI the app
-# sends, as a developer registers an app on Spotify's dashboard.
+# allowing nothing but its own port. It starts with no Spotify app.
 start_fake_spotify() {
   local py="$1"
   stop_proc fake-spotify
@@ -450,9 +448,16 @@ start_fake_spotify() {
     SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
     "${py}" -m harness.fake_spotify --port "${FAKE_SPOTIFY_PORT}")
   launch_proc fake-spotify "${FAKE_SPOTIFY_URL}/_fake/health"
+}
+
+# The harness's Spotify app, registered with the running fake with the one
+# redirect URI the app sends, as a developer registers an app on Spotify's
+# dashboard.
+register_fake_spotify_app() {
   curl --noproxy '*' -fsS -o /dev/null -X POST -H 'Content-Type: application/json' \
     --data "{\"client_id\": \"${FAKE_SPOTIFY_CLIENT_ID}\", \"redirect_uris\": [\"${SPOTIFY_REDIRECT_URI}\"]}" \
     "${FAKE_SPOTIFY_URL}/_fake/apps" || die "the fake Spotify refused the harness's app"
+  log "fake Spotify: the harness's app is registered"
 }
 
 # The fake Google both Google URLs in the app point at, for sign-in. It
@@ -652,6 +657,7 @@ cmd_setup() {
     run_checks "${py}"
   fi
   start_fake_spotify "${py}"
+  register_fake_spotify_app
   start_fake_google "${py}"
   start_app "${py}"
   start_worker "${py}"

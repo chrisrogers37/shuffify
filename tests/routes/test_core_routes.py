@@ -404,8 +404,11 @@ class TestSpotifyConnect:
         with new_person.session_transaction() as sess:
             sess["spotify_connect"] = pending_connect("connect_state", sess["workspace_id"])
         token = {"access_token": "spotify-access", "token_type": "Bearer", "expires_at": time.time() + 3600}
-        with patch("shuffify.routes.core.AuthService.exchange_code_for_token", return_value=token) as exchange, patch(
-            "shuffify.routes.core.AuthService.authenticate_and_get_user", return_value=(MagicMock(), dict(PROFILE))
+        signed_in_user = (MagicMock(), dict(PROFILE))
+        with patch(
+            "shuffify.routes.core.AuthService.exchange_code_for_token", autospec=True, return_value=token
+        ) as exchange, patch(
+            "shuffify.routes.core.AuthService.authenticate_and_get_user", autospec=True, return_value=signed_in_user
         ):
             new_person.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": "connect_state"})
         exchange.assert_called_once()
@@ -415,7 +418,7 @@ class TestSpotifyConnect:
     def test_a_kept_state_without_a_verifier_is_refused_before_any_exchange(self, new_person):
         with new_person.session_transaction() as sess:
             sess["spotify_connect"] = {"state": "connect_state", "workspace_id": sess["workspace_id"]}
-        with patch("shuffify.routes.core.AuthService.exchange_code_for_token") as exchange:
+        with patch("shuffify.routes.core.AuthService.exchange_code_for_token", autospec=True) as exchange:
             resp = new_person.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": "connect_state"})
         assert (resp.status_code, resp.headers["Location"]) == (302, "/")
         exchange.assert_not_called()
