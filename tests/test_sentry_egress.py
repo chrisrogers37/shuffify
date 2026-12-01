@@ -33,6 +33,7 @@ ACCESS_TOKEN = "SECRETMARKER-access-token-c9f0f895fb98"
 REFRESH_TOKEN = "SECRETMARKER-refresh-token-45c48cce2e2d"
 CLIENT_SECRET = "SECRETMARKER-client-secret-d3d9446802a4"
 SPOTIFY_VERIFIER = "SECRETMARKER-spotify-verifier-6512bd43d9caa6e02c990b0a82652dca"
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
 # URL-safe characters to fill a Spotify-shaped token to the lengths Spotify issues.
 SPOTIFY_TOKEN_FILLER = "SECRETMARKERspotify" * 20
 ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET, SPOTIFY_VERIFIER)
@@ -124,7 +125,6 @@ def _trigger_token_exchange_error():
     """
     credentials = SpotifyCredentials(
         client_id="test-client-id",
-        redirect_uri="http://localhost:8000/callback",
     )
     manager = SpotifyAuthManager(credentials)
 
@@ -143,7 +143,7 @@ def _trigger_token_exchange_error():
 
     with patch("shuffify.spotify.auth.requests.post", return_value=_MalformedResponse):
         with pytest.raises(SpotifyTokenError):
-            manager.exchange_code(AUTH_CODE, code_verifier=SPOTIFY_VERIFIER)
+            manager.exchange_code(AUTH_CODE, code_verifier=SPOTIFY_VERIFIER, redirect_uri=REDIRECT)
 
 
 def _flush_and_read(server):
@@ -371,6 +371,13 @@ class TestStripPiiExceptionFrames:
         assert frame["vars"]["token_data"] == "[Filtered]"
         assert frame["vars"]["token_info"] == "[Filtered]"
         assert AUTH_CODE not in json.dumps(scrubbed)
+
+    def test_redacts_a_client_id_under_its_key(self):
+        event = self._event_with_vars({"client_id": "fedcba9876543210fedcba9876543210"})
+
+        frame = _strip_pii(event, None)["exception"]["values"][0]["stacktrace"]["frames"][0]
+
+        assert frame["vars"]["client_id"] == "[Filtered]"
 
     def test_keeps_diagnostic_keys_that_merely_contain_code(self):
         """Over-redaction defeats the point of the error reporter."""

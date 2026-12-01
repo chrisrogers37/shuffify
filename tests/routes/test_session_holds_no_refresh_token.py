@@ -27,11 +27,7 @@ EXPIRED = {"access_token": "expired-5d41", "token_type": "Bearer", "expires_at":
 
 @pytest.fixture
 def spotify_app(db_app):
-    """The app with Spotify credentials configured, so a client can be built."""
-    db_app.config.update(
-        SPOTIFY_CLIENT_ID="client-5d41",
-        SPOTIFY_REDIRECT_URI="http://localhost:5000/spotify/callback",
-    )
+    """The app, with no refresh token kept in this process before or after the test."""
     credential_refresher._kept.clear()
     yield db_app
     credential_refresher._kept.clear()
@@ -97,7 +93,8 @@ def signed_in(app, workspace):
 
 def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_app, monkeypatch):
     spotify = Spotify(monkeypatch)
-    # Signed in with Google; the workspace has no Spotify account yet.
+    monkeypatch.setitem(spotify_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
+    # Signed in with Google, and the workspace's app saved; no Spotify account yet.
     workspace = make_workspace(None, "Alice", encrypted_refresh_token=None)
     db.session.commit()
     client = signed_in(spotify_app, workspace)

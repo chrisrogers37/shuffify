@@ -70,15 +70,6 @@ class TestInjectedClient:
         from shuffify.models.db import db
         from tests.workspaces import make_workspace, session_values
 
-        # Config reads these at class-definition time, so the env vars the app
-        # fixture exports land too late to reach current_app.config. Set them
-        # here rather than mock the credential lookup -- the point of this test
-        # is that the real resolution path produces a real SpotifyAPI.
-        app.config.update(
-            SPOTIFY_CLIENT_ID="contract_client_id",
-            SPOTIFY_REDIRECT_URI="http://localhost:5000/callback",
-        )
-
         with app.app_context():
             workspace = make_workspace()
             db.session.commit()

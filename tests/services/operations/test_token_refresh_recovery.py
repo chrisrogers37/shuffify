@@ -24,7 +24,7 @@ def response(status, body):
 
 @pytest.mark.parametrize('failure', [500, 503, requests.ConnectionError, requests.Timeout])
 def test_expired_refresh_network_and_server_failures_are_transient(monkeypatch, failure):
-    manager = SpotifyAuthManager(SpotifyCredentials('fake-id', 'http://localhost/callback'))
+    manager = SpotifyAuthManager(SpotifyCredentials('fake-id'))
 
     def post(*args, **kwargs):
         if isinstance(failure, type):
@@ -78,7 +78,7 @@ def test_a_real_expired_worker_token_503_defers_then_reuses_the_same_operation(d
 
 
 def test_invalid_grant_remains_an_auth_failure(monkeypatch):
-    manager = SpotifyAuthManager(SpotifyCredentials('fake-id', 'http://localhost/callback'))
+    manager = SpotifyAuthManager(SpotifyCredentials('fake-id'))
     monkeypatch.setattr(
         'shuffify.spotify.auth.requests.post', lambda *a, **kw: response(400, {'error': 'invalid_grant'}),
     )
@@ -93,7 +93,7 @@ def test_401_refresh_503_defers_worker_instead_of_needs_attention(db_app, termin
         connection = storage.get(Workspace, terminal.workspace_id).spotify_connection
         connection.encrypted_refresh_token = TokenService.encrypt_token('fake-refresh')
 
-    credentials = SpotifyCredentials('fake-id', 'http://localhost/callback')
+    credentials = SpotifyCredentials('fake-id')
     manager = SpotifyAuthManager(credentials)
     monkeypatch.setattr('shuffify.spotify.auth.requests.post', lambda *a, **kw: response(503, {
         'error_description': 'Temporary refresh outage',

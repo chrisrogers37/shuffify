@@ -65,9 +65,9 @@ def client():
     instance.close()
 
 
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
 CREDENTIALS = SpotifyCredentials(
     client_id='fixture-client',
-    redirect_uri='https://example.invalid/callback',
 )
 
 
@@ -279,7 +279,7 @@ def test_oauth_exchange_and_revocation_cap_http_timeout(clock, manager):
         'access_token': 'fixture-exchanged', 'token_type': 'Bearer', 'expires_in': 3600,
     })) as post:
         with spotify_deadline(1.5):
-            manager.exchange_code('fixture-code', code_verifier='fixture-verifier')
+            manager.exchange_code('fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT)
             manager.revoke_token('fixture-token')
     assert [item.kwargs['timeout'] for item in post.call_args_list] == [1.5, 1.5]
 
@@ -291,7 +291,7 @@ def test_token_rate_limits_preserve_provider_delay(clock, manager, method):
         with spotify_deadline(5):
             with pytest.raises(SpotifyRateLimitError) as error:
                 if method == 'exchange_code':
-                    manager.exchange_code(argument, code_verifier='fixture-verifier')
+                    manager.exchange_code(argument, code_verifier='fixture-verifier', redirect_uri=REDIRECT)
                 else:
                     manager.refresh_token(argument)
     assert error.value.retry_after == 25
@@ -538,7 +538,7 @@ def test_direct_oauth_exchange_checks_completed_budget(clock, manager, phase):
     with patch('shuffify.spotify.auth.request_with_deadline', side_effect=post):
         with spotify_deadline(5):
             with pytest.raises(SpotifyDeadlineError):
-                manager.exchange_code('fixture-code', code_verifier='fixture-verifier')
+                manager.exchange_code('fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT)
 
 
 def test_unscoped_oauth_rate_limit_keeps_authentication_error_contract(manager):
@@ -547,13 +547,16 @@ def test_unscoped_oauth_rate_limit_keeps_authentication_error_contract(manager):
     with patch.object(AuthService, '_auth_manager', return_value=manager):
         with patch.object(manager, 'exchange_code', side_effect=SpotifyRateLimitError('fixture limit', retry_after=25)):
             with pytest.raises(AuthenticationError):
-                AuthService.exchange_code_for_token(CREDENTIALS, 'fixture-code', code_verifier='fixture-verifier')
+                AuthService.exchange_code_for_token(
+                    CREDENTIALS, 'fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT
+                )
 
 
-def test_oauth_callback_rate_limit_redirects_and_keeps_one_time_notice(db_app, manager):
+def test_oauth_callback_rate_limit_redirects_and_keeps_one_time_notice(db_app, manager, monkeypatch):
     from shuffify.models.db import db
     from tests.workspaces import make_workspace, session_values
 
+    monkeypatch.setitem(db_app.config, 'PUBLIC_ORIGIN', 'http://127.0.0.1:5000')
     workspace = make_workspace(None, encrypted_refresh_token=None)
     db.session.commit()
     signed_in = session_values(workspace)
@@ -565,8 +568,9 @@ def test_oauth_callback_rate_limit_redirects_and_keeps_one_time_notice(db_app, m
             }
         with patch.object(AuthService, '_auth_manager', return_value=manager):
             with patch.object(manager, 'exchange_code',
-                              side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)):
+                              side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)) as exchange:
                 reply = web_client.get('/spotify/callback?code=fixture-code&state=fixture-state')
+        exchange.assert_called_once()
         assert reply.status_code == 302
         assert reply.headers['Location'] == '/'
         with web_client.session_transaction() as saved_session:

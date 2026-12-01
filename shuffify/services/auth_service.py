@@ -86,7 +86,7 @@ class AuthService:
         return SpotifyAuthManager(credentials)
 
     @staticmethod
-    def get_auth_url(credentials: SpotifyCredentials, *, state: str, code_challenge: str) -> str:
+    def get_auth_url(credentials: SpotifyCredentials, *, state: str, code_challenge: str, redirect_uri: str) -> str:
         """
         Generate the Spotify authorization URL.
 
@@ -94,6 +94,7 @@ class AuthService:
             credentials: The app's credentials, from ``credentials_for``.
             state: The state the callback must return.
             code_challenge: The PKCE challenge of the verifier the exchange will send.
+            redirect_uri: The site's Spotify callback (``public_url``).
 
         Returns:
             The authorization URL to redirect users to.
@@ -102,13 +103,17 @@ class AuthService:
             AuthenticationError: If URL generation fails.
         """
         try:
-            return AuthService._auth_manager(credentials).get_auth_url(state=state, code_challenge=code_challenge)
+            return AuthService._auth_manager(credentials).get_auth_url(
+                state=state, code_challenge=code_challenge, redirect_uri=redirect_uri
+            )
         except Exception as e:
             logger.error(f"Failed to generate auth URL: {e}", exc_info=True)
             raise AuthenticationError(f"Failed to generate authorization URL: {e}", cause=e) from e
 
     @staticmethod
-    def exchange_code_for_token(credentials: SpotifyCredentials, code: str, *, code_verifier: str) -> Dict[str, Any]:
+    def exchange_code_for_token(
+        credentials: SpotifyCredentials, code: str, *, code_verifier: str, redirect_uri: str
+    ) -> Dict[str, Any]:
         """
         Exchange an authorization code for an access token.
 
@@ -116,6 +121,7 @@ class AuthService:
             credentials: The app's credentials, from ``credentials_for``.
             code: The authorization code from Spotify callback.
             code_verifier: The PKCE verifier whose challenge the authorize URL carried.
+            redirect_uri: The callback the authorize URL named.
 
         Returns:
             Token data dictionary with access_token, refresh_token, etc.
@@ -129,7 +135,7 @@ class AuthService:
 
         try:
             manager = AuthService._auth_manager(credentials)
-            token_data = manager.exchange_code(code, code_verifier=code_verifier).to_dict()
+            token_data = manager.exchange_code(code, code_verifier=code_verifier, redirect_uri=redirect_uri).to_dict()
 
             # Validate token structure
             AuthService._validate_token_structure(token_data)

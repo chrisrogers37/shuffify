@@ -14,7 +14,6 @@ from psycopg2.extensions import parse_dsn
 from sqlalchemy import create_engine
 
 from config import (
-    HARNESS_FAKE_CLIENT_ID,
     HARNESS_FAKE_GOOGLE_CLIENT_ID,
     HARNESS_FAKE_GOOGLE_CLIENT_SECRET,
     HarnessConfig,
@@ -28,7 +27,6 @@ SAFE = {
     "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg2://shuffify@127.0.0.1:54329/shuffify_harness",
     "REDIS_URL": "redis://127.0.0.1:63799/0",
     "SENTRY_DSN": "",
-    "SPOTIFY_CLIENT_ID": HARNESS_FAKE_CLIENT_ID,
     "GOOGLE_CLIENT_ID": HARNESS_FAKE_GOOGLE_CLIENT_ID,
     "GOOGLE_CLIENT_SECRET": HARNESS_FAKE_GOOGLE_CLIENT_SECRET,
     "PUBLIC_ORIGIN": "http://127.0.0.1:8000",
@@ -152,7 +150,6 @@ def test_libpq_redirecting_environment_refused(harness, monkeypatch, name, value
         ("REDIS_URL", "redis://redis.internal:6379/0", "REDIS_URL"),
         ("REDIS_URL", "", "REDIS_URL"),
         ("SENTRY_DSN", "https://key@o0.ingest.sentry.io/0", "SENTRY_DSN"),
-        ("SPOTIFY_CLIENT_ID", "any-other-client-id", "Spotify client ID"),
         ("GOOGLE_CLIENT_ID", "any-other-google-client-id", "Google client credentials"),
         ("GOOGLE_CLIENT_SECRET", "any-other-google-client-secret", "Google client credentials"),
         ("GOOGLE_CLIENT_SECRET", None, "Google client credentials"),

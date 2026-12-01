@@ -7,7 +7,6 @@ from config import validate_required_env_vars
 
 
 def set_production_credentials(monkeypatch):
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fixture-client")
     monkeypatch.setenv("SECRET_KEY", "fixture-secret-key")
     monkeypatch.setenv(
         "DATABASE_URL", "postgresql+psycopg2://fixture@localhost/shuffify"
@@ -47,7 +46,6 @@ def test_non_api_production_roles_do_not_require_browser_origin(monkeypatch, rol
 def test_development_api_does_not_require_public_origin(monkeypatch):
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
     monkeypatch.delenv("PUBLIC_ORIGIN", raising=False)
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fixture-client")
 
     validate_required_env_vars("development")
 

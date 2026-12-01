@@ -25,18 +25,20 @@ Usage:
     )
     from shuffify.spotify.auth import code_challenge, new_code_verifier
 
-    # Get the app's credentials for whoever the calls act for
-    credentials = credentials_for(user)
+    # Get the credentials of the Spotify app the workspace saved
+    credentials = credentials_for(workspace.spotify_connection)
 
     # Create auth manager
     auth_manager = SpotifyAuthManager(credentials)
 
-    # Get auth URL for the OAuth flow with PKCE
+    # Get auth URL for the OAuth flow with PKCE; redirect_uri is the site's Spotify callback
     verifier = new_code_verifier()
-    auth_url = auth_manager.get_auth_url(state=state, code_challenge=code_challenge(verifier))
+    auth_url = auth_manager.get_auth_url(
+        state=state, code_challenge=code_challenge(verifier), redirect_uri=redirect_uri
+    )
 
     # After callback, exchange code for token
-    token_info = auth_manager.exchange_code(code, code_verifier=verifier)
+    token_info = auth_manager.exchange_code(code, code_verifier=verifier, redirect_uri=redirect_uri)
 
     # Create API client for data operations (with optional caching)
     import redis

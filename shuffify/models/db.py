@@ -317,8 +317,9 @@ class SpotifyConnection(db.Model):
     """
     A workspace's Spotify app and the Spotify account connected through it.
 
-    One per workspace. `client_id` identifies the Spotify app; the account
-    columns are null until the account first connects. `status` is
+    One per workspace. `client_id` identifies the Spotify app the workspace
+    saved, and no two workspaces share one; the account columns are null
+    until the account first connects. `status` is
     'broken' exactly when `broken_reason` is set. `credential_generation`
     increases whenever the credentials are replaced, so a failure from a
     client built under an older generation can be told from a current one.
@@ -346,8 +347,9 @@ class SpotifyConnection(db.Model):
     spotify_uri = db.Column(db.String(255), nullable=True)
     # The Spotify refresh token's only home, for the web and the worker alike.
     # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
-    # Set at sign-in; every refresh reads it under a row lock and stores a
-    # rotated one (CredentialRefresher).
+    # Set when the account connects, and cleared when the app is replaced;
+    # every refresh reads it under a row lock, and stores a new one when
+    # Spotify sends one (CredentialRefresher).
     encrypted_refresh_token = db.Column(db.Text, nullable=True)
 
     status = db.Column(
@@ -382,6 +384,7 @@ class SpotifyConnection(db.Model):
     __table_args__ = (
         db.UniqueConstraint("workspace_id", name="uq_spotify_connections_workspace_id"),
         db.UniqueConstraint("spotify_id", name="uq_spotify_connections_spotify_id"),
+        db.UniqueConstraint("client_id", name="uq_spotify_connections_client_id"),
         db.CheckConstraint(
             "status IN ('unchecked', 'ok', 'broken')",
             name="ck_spotify_connections_status",

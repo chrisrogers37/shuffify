@@ -25,7 +25,6 @@ def credentials():
     """Valid SpotifyCredentials."""
     return SpotifyCredentials(
         client_id="test_client_id",
-        redirect_uri="http://localhost:5000/callback",
     )
 
 

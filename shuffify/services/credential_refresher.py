@@ -30,9 +30,9 @@ from shuffify.spotify.exceptions import (
 
 logger = logging.getLogger(__name__)
 
-# How long a refresh waits for another transaction's lock on the row, in
-# seconds. A refresh that would wait longer raises SpotifyRefreshUnavailable,
-# with this as its retry_after.
+# How long a refresh, or a save of the connection's app, waits for another
+# transaction's lock on the row, in seconds. A refresh that would wait longer
+# raises SpotifyRefreshUnavailable, with this as its retry_after.
 LOCK_TIMEOUT_SECONDS = 10
 
 # The access token of a client built without one: already expired, so the
@@ -95,8 +95,8 @@ def _forget(connection_id: int, kept: _KeptToken) -> None:
             del _kept[connection_id]
 
 
-def _bound_lock_wait(storage: Session) -> None:
-    """Set the lock timeout for this transaction only.
+def bound_lock_wait(storage: Session) -> None:
+    """Set the lock timeout, ``LOCK_TIMEOUT_SECONDS``, for this transaction only.
 
     Production connects through a transaction-mode pooler, where a
     session-level setting would stay on the server connection and reach
@@ -224,7 +224,7 @@ class CredentialRefresher:
         rotated = None
         try:
             with Session(db.engine) as storage, storage.begin():
-                _bound_lock_wait(storage)
+                bound_lock_wait(storage)
                 stored = _locked_stored_token(storage, connection_id)
                 if not stored:
                     raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
@@ -262,7 +262,7 @@ class CredentialRefresher:
         )
         try:
             with Session(db.engine) as storage, storage.begin():
-                _bound_lock_wait(storage)
+                bound_lock_wait(storage)
                 if (_locked_stored_token(storage, connection_id) != rotated.replaces
                         or not _holds(connection_id, rotated)):
                     # A newer token was stored since, or a later refresh here used this one and kept its own.

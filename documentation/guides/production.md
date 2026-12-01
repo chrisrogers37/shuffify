@@ -22,9 +22,7 @@ The `production` environment's shared variables hold every value that
 
 - `DATABASE_URL` (the Neon URL above)
 - `PUBLIC_ORIGIN` (`https://shuffify.app`)
-- `SPOTIFY_REDIRECT_URI` (`PUBLIC_ORIGIN` plus `/spotify/callback`)
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
-- `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
   which only the API reads

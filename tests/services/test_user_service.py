@@ -15,6 +15,8 @@ from shuffify.services.user_service import (
 )
 from tests.workspaces import make_workspace
 
+APP = "0123456789abcdef0123456789abcdef"
+
 
 def identity(sub="google-sub-1", *, email="person@example.com", email_verified=True, name="Person",
              picture="https://example.com/person.png"):
@@ -133,14 +135,17 @@ class TestSignInWithGoogle:
 class TestConnectSpotify:
     @pytest.fixture
     def workspace(self, app_ctx):
-        return UserService.sign_in_with_google(identity()).workspace
+        """A first sign-in's workspace, once it has saved its Spotify app."""
+        workspace = UserService.sign_in_with_google(identity()).workspace
+        UserService.save_spotify_app(workspace, APP)
+        return workspace
 
-    def test_a_first_connect_creates_the_connection_with_the_account_and_its_token(self, workspace):
+    def test_a_first_connect_fills_in_the_saved_connections_account_and_its_token(self, workspace):
         connection = UserService.connect_spotify(
             workspace, profile(country="GB", product="premium"), "refresh-1"
         )
 
-        assert connection.workspace_id == workspace.id
+        assert (connection.workspace_id, connection.client_id) == (workspace.id, APP)
         assert (connection.spotify_id, connection.spotify_display_name) == ("spotify-1", "Spotify Name")
         assert (connection.country, connection.spotify_product, connection.spotify_uri) == (
             "GB", "premium", "spotify:user:spotify-1",
@@ -178,7 +183,8 @@ class TestConnectSpotify:
             UserService.connect_spotify(workspace, profile(), "refresh-1")
 
         db.session.expire_all()
-        assert db.session.get(Workspace, workspace.id).spotify_connection is None
+        connection = db.session.get(Workspace, workspace.id).spotify_connection
+        assert (connection.spotify_id, connection.status, connection.credential_generation) == (None, "unchecked", 0)
 
     def test_a_second_account_for_a_workspace_that_has_one_is_refused(self, workspace):
         UserService.connect_spotify(workspace, profile("spotify-1"), "refresh-1")
@@ -193,4 +199,22 @@ class TestConnectSpotify:
     def test_a_profile_without_an_id_is_refused(self, workspace):
         with pytest.raises(UserServiceError):
             UserService.connect_spotify(workspace, {"display_name": "No id"}, "refresh-1")
+        assert SpotifyConnection.query.one().spotify_id is None
+
+    def test_a_first_connect_with_no_refresh_token_is_refused_and_leaves_the_app_unchecked(self, workspace):
+        with pytest.raises(UserServiceError):
+            UserService.connect_spotify(workspace, profile(), None)
+
+        db.session.expire_all()
+        connection = SpotifyConnection.query.one()
+        assert (connection.spotify_id, connection.status, connection.encrypted_refresh_token) == (
+            None, "unchecked", None,
+        )
+
+    def test_a_workspace_that_has_saved_no_app_is_refused(self, app_ctx):
+        workspace = UserService.sign_in_with_google(identity()).workspace
+
+        with pytest.raises(UserServiceError):
+            UserService.connect_spotify(workspace, profile(), "refresh-1")
+
         assert SpotifyConnection.query.count() == 0

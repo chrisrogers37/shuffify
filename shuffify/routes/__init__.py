@@ -39,7 +39,6 @@ from shuffify.services.credential_refresher import refresh_unavailable
 from shuffify.services.live_operation_service import preflight_error_code
 from shuffify.services.live_review_context import context_rejected
 from shuffify.spotify.credentials import credentials_for
-from shuffify.spotify.exceptions import SpotifyAppUnavailable
 
 logger = logging.getLogger(__name__)
 api_bp = Blueprint("api", __name__, url_prefix="/api")
@@ -117,16 +116,12 @@ def _forget_session_workspace(error):
 def usable_connection(workspace):
     """The workspace's Spotify connection when it can act, else None.
 
-    It can act once an account is connected and its refresh token stored,
-    while the connection is not broken.
+    It can act while its status is ok, which only a successful connect sets,
+    with the account and its refresh token stored. A saved app that has not
+    connected yet is unchecked, and holds no refresh token.
     """
     connection = workspace.spotify_connection
-    if (
-        connection is None
-        or not connection.spotify_id
-        or not connection.encrypted_refresh_token
-        or connection.status == ConnectionStatus.BROKEN
-    ):
+    if connection is None or connection.status != ConnectionStatus.OK:
         return None
     return connection
 
@@ -169,11 +164,12 @@ def require_auth():
     workspace = connected_workspace()
     if workspace is None:
         return None
+    connection = workspace.spotify_connection
     try:
         return AuthService.get_authenticated_api(
-            credentials_for(None), session.get("spotify_token"), connection=workspace.spotify_connection
+            credentials_for(connection), session.get("spotify_token"), connection=connection
         )
-    except (AuthenticationError, SpotifyAppUnavailable):
+    except AuthenticationError:
         return None
 
 
@@ -188,6 +184,15 @@ def public_url(path: str) -> Optional[str]:
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     port = f":{parts.port}" if parts.port is not None else ""
     return f"{parts.scheme}://{host}{port}{path}"
+
+
+def spotify_redirect_url() -> Optional[str]:
+    """The Spotify callback every workspace's app sends the browser back to.
+
+    The URL a person registers with their Spotify app, and the one the
+    authorize URL and the code exchange send. None without a public origin.
+    """
+    return public_url("/spotify/callback")
 
 
 def json_error(message: str, status_code: int = 400) -> tuple:
@@ -462,6 +467,7 @@ from shuffify.routes import (  # noqa: E402, F401
     settings,
     shuffle,
     snapshots,
+    spotify_app,
     track_locks,
     workshop,
 )

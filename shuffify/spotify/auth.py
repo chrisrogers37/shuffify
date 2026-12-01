@@ -48,6 +48,15 @@ def _token_failure(body: Dict[str, Any], message: str) -> SpotifyTokenError:
     return failure(message, error=error, error_description=body.get("error_description"))
 
 
+class _Unchanged(requests.auth.AuthBase):
+    """An auth that leaves the request as it is. A request sent with no auth
+    gets any credentials a .netrc file holds for its host, as an
+    Authorization header."""
+
+    def __call__(self, request):
+        return request
+
+
 # Minimal scopes — every scope maps to a core feature.
 # user-read-private is requested for user ID and display_name
 # (needed for dashboard, ownership checks).
@@ -181,10 +190,12 @@ class SpotifyAuthManager:
 
         # Get auth URL for user to visit
         verifier = new_code_verifier()
-        auth_url = auth_manager.get_auth_url(state=state, code_challenge=code_challenge(verifier))
+        auth_url = auth_manager.get_auth_url(
+            state=state, code_challenge=code_challenge(verifier), redirect_uri=redirect_uri
+        )
 
         # Exchange code for token
-        token_info = auth_manager.exchange_code(code, code_verifier=verifier)
+        token_info = auth_manager.exchange_code(code, code_verifier=verifier, redirect_uri=redirect_uri)
 
         # Refresh if needed
         if token_info.is_expired:
@@ -207,7 +218,7 @@ class SpotifyAuthManager:
     _AUTHORIZE_URL = f"{ACCOUNTS_BASE_URL}/authorize"
     _TOKEN_URL = f"{ACCOUNTS_BASE_URL}/api/token"
 
-    def get_auth_url(self, *, state: str, code_challenge: str) -> str:
+    def get_auth_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str:
         """
         Generate the Spotify authorization URL, for the code flow with PKCE.
 
@@ -218,6 +229,7 @@ class SpotifyAuthManager:
         Args:
             state: The state the callback must return.
             code_challenge: The S256 challenge of the verifier the exchange will send.
+            redirect_uri: The site's Spotify callback, where Spotify sends the browser back.
 
         Returns:
             The authorization URL to redirect users to.
@@ -225,7 +237,7 @@ class SpotifyAuthManager:
         params = {
             "client_id": self._credentials.client_id,
             "response_type": "code",
-            "redirect_uri": self._credentials.redirect_uri,
+            "redirect_uri": redirect_uri,
             "scope": self._scope_string,
             "state": state,
             "code_challenge_method": "S256",
@@ -236,10 +248,12 @@ class SpotifyAuthManager:
 
     def _post_token_request(self, url: str, data: Dict[str, str], timeout: float) -> requests.Response:
         """Post to a token endpoint as a public client: the client ID in the
-        body and no Authorization header. A 3xx answer is a refusal."""
+        body and no Authorization header, not even one from a .netrc file. A
+        3xx answer is a refusal."""
         response = request_with_deadline(
             requests.post, "POST", url,
             data={**data, "client_id": self._credentials.client_id},
+            auth=_Unchanged(),
             timeout=timeout,
             allow_redirects=False,
         )
@@ -247,13 +261,14 @@ class SpotifyAuthManager:
             raise SpotifyTokenError(f"Spotify answered the token request with HTTP {response.status_code}")
         return response
 
-    def exchange_code(self, code: str, *, code_verifier: str) -> TokenInfo:
+    def exchange_code(self, code: str, *, code_verifier: str, redirect_uri: str) -> TokenInfo:
         """
         Exchange an authorization code for tokens.
 
         Args:
             code: The authorization code from OAuth callback.
             code_verifier: The PKCE verifier whose challenge the authorize URL carried.
+            redirect_uri: The callback the authorize URL named.
 
         Returns:
             TokenInfo with access and refresh tokens.
@@ -273,7 +288,7 @@ class SpotifyAuthManager:
                 {
                     "grant_type": "authorization_code",
                     "code": code,
-                    "redirect_uri": self._credentials.redirect_uri,
+                    "redirect_uri": redirect_uri,
                     "code_verifier": code_verifier,
                 },
                 remaining_timeout(30),

@@ -86,7 +86,7 @@ class SpotifyAPI:
     Supports optional Redis caching for improved performance.
 
     Example:
-        credentials = credentials_for(user)
+        credentials = credentials_for(connection)
         auth_manager = SpotifyAuthManager(credentials)
         token_info = TokenInfo.from_dict(session['spotify_token'])
 

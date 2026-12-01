@@ -15,8 +15,10 @@ Example:
     from shuffify.spotify.credentials import credentials_for
 
     # Authenticate
-    credentials = credentials_for(None)
-    token = AuthService.exchange_code_for_token(credentials, code, code_verifier=verifier)
+    credentials = credentials_for(workspace.spotify_connection)
+    token = AuthService.exchange_code_for_token(
+        credentials, code, code_verifier=verifier, redirect_uri=redirect_uri
+    )
     client, user = AuthService.authenticate_and_get_user(credentials, token)
 
     # Get playlists
