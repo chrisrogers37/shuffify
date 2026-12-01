@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
+from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.state_service import StateService
@@ -122,6 +123,18 @@ def test_snapshot_replay_uses_accepted_order_after_source_is_deleted(auth_client
     assert replayed.status_code == 202
     assert replayed.json["operation_id"] == accepted.json["operation_id"]
     assert repository.get(replayed.json["operation_id"]).payload["command"]["snapshot"]["track_uris"] == [uri(1)]
+
+
+def test_a_connection_that_broke_is_refused_as_not_connected_before_queue(auth_client, local_sources,
+                                                                          forbid_spotify):
+    # Admitted, the command could only fail later in the worker; refused, the page offers Connect Spotify.
+    connection = workspace_of("user123").spotify_connection
+    connection.status, connection.broken_reason = ConnectionStatus.BROKEN, BrokenReason.ACCESS_REVOKED
+    db.session.commit()
+    path, options = writer_case("shuffle", None)
+    response = auth_client.post(path, **options)
+    assert (response.status_code, response.json.get("error_code")) == (401, "spotify_not_connected")
+    assert JobExecution.query.count() == 0
 
 
 def test_undo_without_history_is_rejected_before_queue(auth_client, forbid_spotify):
