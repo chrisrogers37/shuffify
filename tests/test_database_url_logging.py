@@ -108,14 +108,12 @@ def test_database_startup_log_omits_the_password(monkeypatch, caplog):
     """Boot the real factory with a password-bearing URL and read what it logs."""
     from config import TestConfig
     from shuffify import create_app
-    from shuffify.models.db import db
 
     monkeypatch.setattr(
         TestConfig, "SQLALCHEMY_DATABASE_URI", f"postgresql+psycopg2://shuffify:{FAKE}@{DB_HOST}:5432/app"
     )
-    # TestConfig builds tables directly; skip that so nothing connects to the
-    # (unreachable) host and the factory reaches the log line.
-    monkeypatch.setattr(db, "create_all", lambda *a, **k: None)
+    # Exercise the configured-URL log without connecting to the fixture host.
+    monkeypatch.setenv("SHUFFIFY_MIGRATION_STEP", "1")
 
     with caplog.at_level(logging.DEBUG):
         create_app("testing")
