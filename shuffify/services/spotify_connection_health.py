@@ -74,14 +74,18 @@ class SpotifyConnectionHealth:
             connection.status = ConnectionStatus.OK
             connection.broken_reason = None
             connection.status_changed_at = now
-            object_session(connection).execute(
-                update(Schedule)
-                .where(
-                    Schedule.workspace_id == connection.workspace_id,
-                    Schedule.is_enabled.is_(True),
+            session = object_session(connection)
+            # The caller's own changes flush at its commit, which handles
+            # what the database refuses there; this update mustn't flush them.
+            with session.no_autoflush:
+                session.execute(
+                    update(Schedule)
+                    .where(
+                        Schedule.workspace_id == connection.workspace_id,
+                        Schedule.is_enabled.is_(True),
+                    )
+                    .values(definition_changed_at=now)
                 )
-                .values(definition_changed_at=now)
-            )
 
     @staticmethod
     def mark_broken(connection, reason: BrokenReason, generation: int) -> bool:
