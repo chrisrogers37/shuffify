@@ -5,6 +5,7 @@ Sign-in, Spotify connect, logout and process health routes.
 import hmac
 import logging
 import secrets
+import time
 from datetime import datetime, timezone
 
 from flask import (
@@ -24,6 +25,7 @@ from shuffify.routes import (
     site_bp,
     spotify_redirect_url,
 )
+from shuffify.routes.spotify_app import CANDIDATE_KEY, CANDIDATE_TTL_SECONDS, candidate_for
 from shuffify.services import (
     AuthenticationError,
     AuthService,
@@ -39,18 +41,21 @@ from shuffify.services.auth_notice import (
     SPOTIFY_CONNECT,
     stored_notice,
 )
-from shuffify.services.auth_service import session_token, token_binding
+from shuffify.services.auth_service import session_token
 from shuffify.services.spotify_connection_health import (
     SpotifyConnectionHealth,
     broken_reason_of,
 )
 from shuffify.services.user_service import (
+    GoogleInvitationRequired,
     SpotifyAccountInUse,
+    SpotifyAppInUse,
     SpotifyConnectionChanged,
     WrongSpotifyAccount,
+    connection_version,
 )
 from shuffify.spotify.auth import TokenInfo, code_challenge, new_code_verifier
-from shuffify.spotify.credentials import credentials_for
+from shuffify.spotify.credentials import SpotifyCredentials, credentials_for
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyAppUnavailable,
@@ -84,6 +89,7 @@ _CONNECT_FAILURE_NOTICES = (
     (SpotifyConnectionChanged, "invalid_state"),
     (WrongSpotifyAccount, "wrong_spotify_account"),
     (SpotifyAccountInUse, "spotify_account_in_use_elsewhere"),
+    (SpotifyAppInUse, "app_in_use_elsewhere"),
 )
 
 
@@ -165,11 +171,16 @@ def _connect_redirect_url():
     return redirect_uri
 
 
+def _log_oauth_error(flow, error):
+    code = error if error in _AUTHORIZATION_ERRORS else "other"
+    logger.warning("%s returned an authorization error: %s", flow, code)
+
+
 def _callback_refusal(flow):
     """The refusal for an error or a missing code that a provider returned, or None."""
     error = request.args.get("error")
     if error:
-        logger.warning("%s returned an OAuth error: %r", flow, error[:100])
+        _log_oauth_error(flow, error)
         return "access_denied" if error == "access_denied" else "oauth_failed"
     if not request.args.get("code"):
         logger.error("No authorization code in the %s callback", flow)
@@ -248,7 +259,7 @@ def google_callback():
     a state is used once. The person is found by their Google subject, or
     created with a first workspace, in a transaction that commits before the
     session changes, so a failed sign-in leaves the session as it was. Then
-    the session id is regenerated, the session cleared, and the person, their
+    the session is cleared, its ID regenerated, and the person, their
     Google subject and their first workspace written to it. Login history and
     activity are best effort, and name the person by internal id only.
     """
@@ -283,6 +294,9 @@ def google_callback():
 
     try:
         result = UserService.sign_in_with_google(identity)
+    except GoogleInvitationRequired:
+        _auth_notice("invitation_required", GOOGLE_SIGN_IN)
+        return redirect("/")
     except UserServiceError as error:
         logger.error("Failed to save the sign-in: %s", type(error).__name__)
         _auth_notice("authentication_failed", GOOGLE_SIGN_IN)
@@ -290,18 +304,17 @@ def google_callback():
     workspace = result.workspace
     person = workspace.user
 
-    # Regenerate the session ID to prevent session fixation attacks.
-    # Flask-Session's regenerate() deletes the old server-side record,
-    # issues a new SID, and marks the session modified. Pre-sign-in data is
-    # cleared before the identity is written.
-    current_app.session_interface.regenerate(session)
     session.clear()
+    # Flask-Session only rotates a nonempty session. Set the onboarding flag
+    # first so rotation also works when google_state was the sole entry.
+    # Identity is written only after rotation succeeds.
+    session["is_new_user"] = result.is_new
+    current_app.session_interface.regenerate(session)
     session["user_id"] = person.id
     session["google_sub"] = person.google_sub
     session["workspace_id"] = workspace.id
     previous = result.previous_login_at
     session["previous_login_at"] = previous.isoformat() if previous else None
-    session["is_new_user"] = result.is_new
 
     try:
         LoginHistoryService.record_login(
@@ -333,31 +346,22 @@ def google_callback():
 
 @auth_bp.route("/spotify/connect")
 def spotify_connect():
-    """Start connecting the signed-in workspace's Spotify account, through the
-    Spotify app the workspace saved.
-
-    Another site must not start it: a request marked Sec-Fetch-Site:
-    cross-site goes back to the home page with the session unchanged. A
-    workspace that has saved no app goes to the setup step that saves one.
-    The state and the PKCE verifier are kept under their own session key,
-    ``spotify_connect``, so Google sign-in can neither consume nor overwrite
-    them, with the workspace they are for and its connection's client ID and
-    credential generation as they are now. Only the verifier's challenge
-    leaves the server. A connect notice the last connect left is removed.
-    """
+    """Start PKCE for the staged app or reconnect through the confirmed one."""
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         return redirect("/")
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
     connection = workspace.spotify_connection
-    if connection is None:
+    previous_client_id, generation = connection_version(connection)
+    client_id = candidate_for(workspace) or previous_client_id
+    if not client_id:
         return redirect("/setup/3")
     state = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
     try:
         auth_url = AuthService.get_auth_url(
-            credentials_for(connection),
+            SpotifyCredentials(client_id),
             state=state,
             code_challenge=code_challenge(verifier),
             redirect_uri=_connect_redirect_url(),
@@ -366,12 +370,16 @@ def spotify_connect():
         logger.error("Spotify connect could not start: %s", e)
         _auth_notice("login_failed", SPOTIFY_CONNECT)
         return redirect("/")
+    candidate = session.get(CANDIDATE_KEY)
+    expires_at = candidate["expires_at"] if candidate else time.time() + CANDIDATE_TTL_SECONDS
     session["spotify_connect"] = {
         "state": state,
         "verifier": verifier,
         "workspace_id": workspace.id,
-        "client_id": connection.client_id,
-        "credential_generation": connection.credential_generation,
+        "client_id": client_id,
+        "previous_client_id": previous_client_id,
+        "expires_at": expires_at,
+        "credential_generation": generation,
     }
     session.pop(CONNECT_NOTICE, None)
     logger.debug("Redirecting to Spotify")
@@ -380,50 +388,29 @@ def spotify_connect():
 
 @auth_bp.route("/spotify/callback")
 def spotify_callback():
-    """Finish connecting Spotify to the signed-in workspace.
-
-    ``spotify_connect`` is taken out of the session first, whatever the
-    outcome: its state and verifier are used once. Then, in order:
-
-    - the state must match, and name the session's workspace, which must still
-      have its saved app; else invalid_state, so a crafted link carrying an
-      error gets invalid_state too;
-    - an error Spotify returned is access_denied (Cancel on Spotify's dialog)
-      or spotify_error, and a missing code is missing_code;
-    - the connection's client ID and credential generation must still be the
-      ones the connect started with, so a code is never exchanged as another
-      app; else invalid_state;
-    - the code is exchanged and the account read as that app, through clients
-      of the callback's own that mark nothing (``exchange_code_for_account``);
-    - the connection is updated under its row lock, where the same check is
-      made again (``UserService.connect_spotify``).
-
-    Every way it ends short of connecting is a connect notice, kept for the
-    setup pages, and none changes the connection's refresh token or its
-    generation. Spotify refusing the app at the exchange or the account at
-    the profile read also marks a connection that has connected before (one
-    with a bound account) broken, through the generation the connect started
-    from; a first connect only gets the notice, and no other ending changes
-    the status. On success the session's access token is bound to the
-    connection and any connect notice is removed. The session is never
-    cleared: a signed-in person stays signed in.
-    """
+    """Verify a one-use PKCE attempt, then atomically claim its app and account."""
     pending = session.pop("spotify_connect", None)
     session.modified = True
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
     connection = workspace.spotify_connection
-    status = connection.status if connection is not None else None
-    # A connection that has connected before has a bound account, kept when
-    # its app is replaced.
-    bound = connection is not None and connection.spotify_id is not None
+    candidate = candidate_for(workspace)
+    status = connection.status if connection is not None and not candidate else None
+    previous_client_id, generation = connection_version(connection)
+    client_id = candidate or previous_client_id
     if not (
-        connection is not None
+        client_id
         and isinstance(pending, dict)
+        and pending.get("expires_at", 0) > time.time()
         and pending.get("workspace_id") == workspace.id
         and isinstance(pending.get("verifier"), str)
         and _state_matches(pending.get("state"), request.args.get("state"))
+        and pending.get("client_id") == client_id
+        and "previous_client_id" in pending
+        and pending["previous_client_id"] == previous_client_id
+        and "credential_generation" in pending
+        and pending["credential_generation"] == generation
     ):
         logger.warning(
             "Spotify connect refused for workspace %s: the state does not match",
@@ -432,8 +419,7 @@ def spotify_callback():
         return _connect_notice("invalid_state", status)
     returned_error = request.args.get("error")
     if returned_error:
-        logged = returned_error if returned_error in _AUTHORIZATION_ERRORS else "other"
-        logger.warning("Spotify returned an authorization error: %s", logged)
+        _log_oauth_error("Spotify", returned_error)
         return _connect_notice(
             "access_denied" if returned_error == "access_denied" else "spotify_error",
             status,
@@ -442,28 +428,19 @@ def spotify_callback():
     if not code:
         logger.warning("No authorization code in the Spotify callback")
         return _connect_notice("missing_code", status)
-    started = (pending.get("client_id"), pending.get("credential_generation"))
-    if started != (connection.client_id, connection.credential_generation):
-        logger.warning(
-            "Spotify connect refused for workspace %s: the connection changed",
-            workspace.id,
-        )
-        return _connect_notice("invalid_state", status)
-    client_id, generation = started
-
     try:
         token_data, profile = AuthService.exchange_code_for_account(
-            credentials_for(connection),
+            SpotifyCredentials(client_id),
             code,
             code_verifier=pending["verifier"],
             redirect_uri=_connect_redirect_url(),
         )
-        connection = UserService.connect_spotify(
+        binding = UserService.connect_spotify(
             workspace,
             profile,
             token_data.get("refresh_token"),
             client_id=client_id,
-            credential_generation=generation,
+            expected_version=(previous_client_id, generation),
         )
     except Exception as failure:
         notice = next(
@@ -480,16 +457,17 @@ def spotify_callback():
             notice,
             type(failure).__name__,
         )
-        if bound and _mark_broken(connection, failure, generation):
+        if not candidate and _mark_broken(connection, failure, generation):
             status = ConnectionStatus.BROKEN
         return _connect_notice(notice, status)
 
+    session.pop(CANDIDATE_KEY, None)
     session.pop(CONNECT_NOTICE, None)
     session["spotify_token"] = session_token(
-        TokenInfo.from_dict(token_data), token_binding(connection)
+        TokenInfo.from_dict(token_data), binding
     )
     if token_data.get("refresh_token"):
-        logger.debug("Stored encrypted refresh token for connection %s", connection.id)
+        logger.debug("Stored encrypted refresh token for connection %s", binding["connection_id"])
     logger.info("Connected Spotify to workspace %s", workspace.id)
     return redirect("/")
 

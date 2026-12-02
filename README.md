@@ -128,6 +128,8 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 | Worker | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_HOST`, `WORKER_CONTROL_PORT` |
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
 
+On the production API, new Google accounts need an invitation through `GOOGLE_SIGNUP_SUBJECTS`. Existing users can sign in with an empty list. [Google invitation setup](documentation/guides/production.md#inviting-a-google-account)
+
 Keep the OAuth callback on the public frontend origin. API rewrites preserve the same-origin session and CSRF flow. Public legal content receives its contact address at build time. Store credentials in the hosting platforms and keep environment files out of Git and build artifacts.
 
 Railway does not provision the application database. Production uses the Neon

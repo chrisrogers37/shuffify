@@ -42,7 +42,7 @@ export type ApiResponse<T extends SuccessEnvelope> = T | ApiError;
 
 export const authNoticeCodes = [
   'access_denied', 'oauth_failed', 'missing_code', 'invalid_state',
-  'authentication_failed', 'consent_required', 'login_failed',
+  'authentication_failed', 'consent_required', 'invitation_required', 'login_failed',
 ] as const;
 export type AuthNoticeCode = (typeof authNoticeCodes)[number];
 /** A fixed-map notice is consumed from the session once. No OAuth query text is returned. */
@@ -65,7 +65,7 @@ export type BrokenReason = (typeof brokenReasons)[number];
 export const connectNoticeCodes = [
   'access_denied', 'invalid_state', 'missing_code', 'oauth_failed', 'spotify_error',
   'spotify_app_rejected', 'spotify_user_not_allowed', 'wrong_spotify_account',
-  'spotify_account_in_use_elsewhere', 'authentication_failed',
+  'spotify_account_in_use_elsewhere', 'app_in_use_elsewhere', 'authentication_failed',
 ] as const;
 export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
 export interface WorkspaceSetup {
@@ -73,6 +73,8 @@ export interface WorkspaceSetup {
   // Whether the workspace's Spotify connection can act: an account connected,
   // its refresh token stored, and not broken.
   spotify_connected: boolean;
+  // This session has an app awaiting a successful connect.
+  spotify_app_pending: boolean;
   // The site's public origin plus /spotify/callback; null when none is configured.
   redirect_url: string | null;
   connect_notice: ConnectNoticeCode | null;

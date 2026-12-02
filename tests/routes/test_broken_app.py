@@ -167,13 +167,13 @@ def test_a_broken_app_stays_paused_through_its_fix_until_a_connect_succeeds(
     app = auth_client.application
     mark(auth_client, reason)
     if new_app:
-        saved = auth_client.put(api_path("/workspace/spotify-app"), json={"client_id": OTHER_APP_ID})
+        saved = auth_client.put(api_path("/workspace/spotify-app"), json={"dashboard_url": f"https://developer.spotify.com/dashboard/{OTHER_APP_ID}"})
         assert saved.get_json()["status"] == "unchecked"
     assert next_fire(app, daily_schedule) == "app_broken"
 
     failed = spotify_callback(auth_client, failure=failure)
 
-    assert failed.headers["Location"] == "/setup/problem"
+    assert failed.headers["Location"] == ("/setup/4" if new_app else "/setup/problem")
     assert health(app) == ("broken", reason)
     assert next_fire(app, daily_schedule) == "app_broken"
 

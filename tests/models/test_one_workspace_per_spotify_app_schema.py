@@ -25,7 +25,7 @@ CONNECTED = (1, 2)
 
 
 def test_the_revision_extends_the_google_subject_revision_without_a_fork():
-    assert SCRIPT.get_heads() == [REVISION]
+    assert SCRIPT.get_heads() == ["b2c8a94e17f6"]
     assert SCRIPT.get_revision(REVISION).down_revision == GOOGLE_SUB_REVISION
 
 

@@ -62,7 +62,8 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
                                      "image_url": "https://example.com/user.png"}
     assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
     assert response.json["setup"] == {
-        "spotify_app": "ok", "spotify_connected": True, "redirect_url": None, "connect_notice": None,
+        "spotify_app": "ok", "spotify_app_pending": False, "spotify_connected": True,
+        "redirect_url": None, "connect_notice": None,
         "broken_reason": None, "enabled_schedule_count": 0,
     }
     assert response.json["csrf_token"]
@@ -83,8 +84,8 @@ def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_
 @pytest.mark.parametrize(
     "connection, spotify_app",
     [
-        ({"status": "unchecked", "encrypted_refresh_token": None}, "unchecked"),
-        ({"status": "unchecked", "encrypted_refresh_token": None, "spotify_id": None}, "unchecked"),
+        ({"status": "unchecked", "encrypted_refresh_token": None}, "none"),
+        ({"status": "unchecked", "encrypted_refresh_token": None, "spotify_id": None}, "none"),
         ({"status": "broken", "broken_reason": "access_revoked"}, "broken"),
         (None, "none"),
     ],

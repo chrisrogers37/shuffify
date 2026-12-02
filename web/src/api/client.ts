@@ -188,6 +188,7 @@ function assertSession(value: unknown): asserts value is SessionContext {
       typeof value.setup.spotify_app !== "string" ||
       !appStatuses.has(value.setup.spotify_app) ||
       typeof value.setup.spotify_connected !== "boolean" ||
+      typeof value.setup.spotify_app_pending !== "boolean" ||
       !isNullableString(value.setup.redirect_url) ||
       !(
         value.setup.connect_notice === null ||

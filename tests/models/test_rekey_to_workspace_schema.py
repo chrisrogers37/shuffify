@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = ScriptDirectory(str(HERE.parents[1] / "migrations"))
 REVISION = "cd5eff54070c"
 # The revisions after this one, which the chain runs to reach the models' schema.
-LATER_REVISIONS = ("430c4a295400", "a088c6ae8a9a")
+LATER_REVISIONS = ("430c4a295400", "a088c6ae8a9a", "7c24a910db3e", "b2c8a94e17f6")
 IDENTITY_REVISION = "2dbd3eab76c1"
 SNAPSHOT_REVISION = "41b97c86ad20"
 SNAPSHOT_PATH = HERE / "schema_41b97c86ad20.{dialect}.sql"

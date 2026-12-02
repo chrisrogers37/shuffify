@@ -758,6 +758,110 @@ class TestUpgradeOverRowsOnPostgreSQL:
             assert conn.scalar(text("SELECT spotify_id FROM users")) == "alice"
 
 
+def configure_development_database(monkeypatch, database_app):
+    from config import DevConfig
+
+    monkeypatch.setattr(DevConfig, "SQLALCHEMY_DATABASE_URI", database_app.config["SQLALCHEMY_DATABASE_URI"])
+    monkeypatch.setattr(DevConfig, "REDIS_URL", "")
+    monkeypatch.setattr(DevConfig, "SENTRY_DSN", "")
+    monkeypatch.setattr(DevConfig, "SCHEDULER_ENABLED", False)
+    monkeypatch.delenv(MIGRATION_STEP_VAR)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stamped", [False, True])
+def test_postgres_development_refuses_legacy_bindings_before_serving(postgres_database_app, monkeypatch, stamped):
+    from shuffify import create_app
+    from shuffify.models.db import db
+    from tests.models.test_one_workspace_per_spotify_app_schema import REVISION, connection_row, seeded
+    from tests.models.test_rekey_to_workspace_schema import upgrade
+
+    with postgres_database_app.app_context(), db.engine.begin() as conn:
+        tables = seeded(conn)
+        upgrade(conn, REVISION)
+        apps = tables["spotify_connections"]
+        conn.execute(apps.insert().values(connection_row(1)))
+        old_row = conn.execute(sa.select(apps)).one()
+    if stamped:
+        with postgres_database_app.app_context():
+            _stamp(postgres_database_app, REVISION)
+    configure_development_database(monkeypatch, postgres_database_app)
+    guidance = "flask db upgrade" if stamped else "new, empty PostgreSQL database.*flask create-schema"
+    with pytest.raises(SchemaOutOfDateError, match=guidance):
+        create_app("development")
+    with postgres_database_app.app_context(), db.engine.connect() as conn:
+        assert conn.execute(sa.select(apps)).one() == old_row
+    assert _revision(postgres_database_app) == (REVISION if stamped else None)
+
+    if stamped:
+        monkeypatch.setenv(MIGRATION_STEP_VAR, "1")
+        result = create_app("development").test_cli_runner().invoke(args=["db", "upgrade"])
+        assert result.exit_code == 0, result.output
+        monkeypatch.delenv(MIGRATION_STEP_VAR)
+        app = create_app("development")
+        with app.app_context(), db.engine.connect() as conn:
+            row = conn.execute(sa.select(apps)).one()
+            assert row.client_id is None and row.workspace_id == old_row.workspace_id
+
+
+class TestSQLiteIdentityUpgrades:
+    @pytest.mark.parametrize("revision", ["430c4a295400", "a088c6ae8a9a"])
+    def test_orphan_blocks_development_startup_and_upgrade_before_writes(
+        self, new_database_app, monkeypatch, caplog, revision
+    ):
+        from shuffify import create_app
+        from shuffify.models.db import db
+        from tests.models.test_one_workspace_per_spotify_app_schema import connection_row
+        from tests.models.test_require_google_sub_schema import DELETED, seeded, sqlite_data, upgrade
+
+        with new_database_app.app_context(), db.engine.begin() as conn:
+            tables = seeded(conn, second_subject="old-google-sub")
+            upgrade(conn, "430c4a295400")
+            if revision == "a088c6ae8a9a":
+                upgrade(conn, revision)
+            tables["spotify_connections"] = sa.Table("spotify_connections", sa.MetaData(), autoload_with=conn)
+            conn.execute(tables["spotify_connections"].insert(), [connection_row(DELETED)])
+            # Reproduce the rows the old SQLite migration left after deleting a subject-less user.
+            conn.execute(tables["login_history"].delete().where(tables["login_history"].c.user_id == DELETED))
+            conn.execute(tables["users"].delete().where(tables["users"].c.id == DELETED))
+            before = sqlite_data(conn, tables)
+        with new_database_app.app_context():
+            _stamp(new_database_app, revision)
+
+        configure_development_database(monkeypatch, new_database_app)
+        with pytest.raises(SchemaOutOfDateError, match="workspace has no matching user.*new, empty SQLite file"):
+            create_app("development")
+
+        # The CLI can still construct the app. Its pending revision refuses too,
+        # including at the intermediate version preceding the Spotify connection purge.
+        monkeypatch.setenv(MIGRATION_STEP_VAR, "1")
+        cli = create_app("development").test_cli_runner()
+        result = cli.invoke(args=["db", "upgrade"])
+        assert result.exit_code == 1
+        assert "workspace has no matching user" in caplog.text
+        assert _revision(new_database_app) == revision
+        with new_database_app.app_context(), db.engine.connect() as conn:
+            assert sqlite_data(conn, tables) == before
+
+    def test_create_all_refuses_an_unstamped_legacy_app_binding_before_adding_tables(self, tmp_path):
+        app = _bare_app(tmp_path)
+        app.config["TESTING"] = True
+        engine = sa.create_engine(app.config["SQLALCHEMY_DATABASE_URI"])
+        try:
+            with engine.begin() as connection:
+                connection.exec_driver_sql("CREATE TABLE spotify_connections (client_id TEXT NOT NULL)")
+                connection.exec_driver_sql("INSERT INTO spotify_connections VALUES ('old-client')")
+            guidance = "unstamped database.*new, empty SQLite file.*flask create-schema"
+            with pytest.raises(SchemaOutOfDateError, match=guidance):
+                _init_database(app)
+            with engine.connect() as connection:
+                assert sa.inspect(connection).get_table_names() == ["spotify_connections"]
+                saved = connection.exec_driver_sql("SELECT client_id FROM spotify_connections").scalar_one()
+                assert saved == "old-client"
+        finally:
+            engine.dispose()
+
+
 class TestUpgradeNeverBuildsADatabase:
     """The base revision creates nothing, so a database joins the chain by stamp."""
 
