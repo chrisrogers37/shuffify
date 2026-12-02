@@ -77,6 +77,17 @@ test("session reads use same-origin credentials and validate signed-in/out data"
   );
 });
 
+test("a signed-in session's Spotify app status is a listed one", async () => {
+  const app = (status) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, spotify_app: status },
+  });
+  const wire = scriptedTransport([response(app("ok")), response(app(["ok"]))]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), app("ok"));
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
 test("a signed-in session's connect notice is a listed code or null", async () => {
   const noticed = (code) => ({
     ...signedIn,
@@ -85,9 +96,11 @@ test("a signed-in session's connect notice is a listed code or null", async () =
   const wire = scriptedTransport([
     response(noticed("access_denied")),
     response(noticed("query-text")),
+    response(noticed(["access_denied"])),
   ]);
   const client = createApiClient({ transport: wire.transport });
   assert.deepEqual(await client.getSession(), noticed("access_denied"));
+  await assert.rejects(client.getSession(), ProtocolError);
   await assert.rejects(client.getSession(), ProtocolError);
 });
 
@@ -807,6 +820,20 @@ test("session rejects an unknown auth notice code instead of displaying untyped 
         },
       }),
   });
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
+test("a session's auth notice category is a listed one", async () => {
+  const noticed = (category) => ({
+    ...signedOut,
+    notice: { code: "login_failed", category, message: "Sign-in failed." },
+  });
+  const wire = scriptedTransport([
+    response(noticed("error")),
+    response(noticed(["error"])),
+  ]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), noticed("error"));
   await assert.rejects(client.getSession(), ProtocolError);
 });
 
