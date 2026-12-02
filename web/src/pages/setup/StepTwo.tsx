@@ -30,10 +30,16 @@ export function StepTwo() {
           then <strong>Edit</strong>, and paste this under{" "}
           <strong>Redirect URIs</strong>. Then save.
         </p>
-        <p className="sh-spotify-setup-value" id="redirect-url">
-          {url}
-        </p>
-        <CopyButton value={url} label="Copy the redirect URL" />
+        {url === null ? (
+          <p>Raccoon's redirect URL isn't set up yet.</p>
+        ) : (
+          <>
+            <p className="sh-spotify-setup-value" id="redirect-url">
+              {url}
+            </p>
+            <CopyButton value={url} label="Copy the redirect URL" />
+          </>
+        )}
         <p>
           If it's missing or not exactly this, Spotify stops on its own page,
           which reads “INVALID_CLIENT: Invalid redirect URI”, and never sends

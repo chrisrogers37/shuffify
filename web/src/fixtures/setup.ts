@@ -2,7 +2,7 @@ import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: 
 import type {
   BrokenReason,
   ConnectNoticeCode,
-  SessionSetup,
+  WorkspaceSetup,
 } from "../api/contracts";
 export const setupScenarios = [
   "setup-none",
@@ -24,7 +24,6 @@ export const setupScenarios = [
   "setup-notice-spotify-user-not-allowed",
   "setup-notice-spotify-app-rejected",
   "setup-notice-wrong-spotify-account",
-  "setup-notice-wrong-spotify-account-unnamed",
   "setup-notice-spotify-account-in-use-elsewhere",
   "setup-notice-spotify-error",
   "setup-notice-authentication-failed",
@@ -48,29 +47,26 @@ const failure = (message: string, code: string, retryable: boolean) => ({
   category: "error",
   retryable,
 });
-const base: SessionSetup = {
+const base: WorkspaceSetup = {
   spotify_app: "none",
   spotify_connected: false,
   redirect_url: "https://app.example.invalid/spotify/callback",
   connect_notice: null,
   broken_reason: null,
-  paused_schedules: 0,
-  spotify_display_name: null,
+  enabled_schedule_count: 0,
 };
-const broken = (reason: BrokenReason, paused: number): SessionSetup => ({
+const broken = (reason: BrokenReason, enabled: number): WorkspaceSetup => ({
   ...base,
   spotify_app: "broken",
   broken_reason: reason,
-  paused_schedules: paused,
-  spotify_display_name: "Alice's Spotify",
+  enabled_schedule_count: enabled,
 });
-const notice = (code: ConnectNoticeCode, named = true): SessionSetup => ({
+const notice = (code: ConnectNoticeCode): WorkspaceSetup => ({
   ...base,
   spotify_app: "unchecked",
   connect_notice: code,
-  spotify_display_name: named ? "Alice's Spotify" : null,
 });
-function initial(scenario: SetupScenario): SessionSetup {
+function initial(scenario: SetupScenario): WorkspaceSetup {
   switch (scenario) {
     case "setup-none":
     case "setup-unnamed":
@@ -82,19 +78,9 @@ function initial(scenario: SetupScenario): SessionSetup {
     case "setup-unchecked":
       return { ...base, spotify_app: "unchecked" };
     case "setup-replacing":
-      return {
-        ...base,
-        spotify_app: "unchecked",
-        paused_schedules: 3,
-        spotify_display_name: "Alice's Spotify",
-      };
+      return { ...base, spotify_app: "unchecked", enabled_schedule_count: 3 };
     case "setup-ok":
-      return {
-        ...base,
-        spotify_app: "ok",
-        spotify_connected: true,
-        spotify_display_name: "Alice's Spotify",
-      };
+      return { ...base, spotify_app: "ok", spotify_connected: true };
     case "setup-broken-app-rejected":
       return broken("app_rejected", 0);
     case "setup-broken-app-rejected-paused":
@@ -126,8 +112,6 @@ function initial(scenario: SetupScenario): SessionSetup {
       return notice("spotify_app_rejected");
     case "setup-notice-wrong-spotify-account":
       return notice("wrong_spotify_account");
-    case "setup-notice-wrong-spotify-account-unnamed":
-      return notice("wrong_spotify_account", false);
     case "setup-notice-spotify-account-in-use-elsewhere":
       return notice("spotify_account_in_use_elsewhere");
     case "setup-notice-spotify-error":

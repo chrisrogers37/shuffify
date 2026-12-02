@@ -325,12 +325,10 @@ for (const [code, text, links] of notices) {
   });
 }
 
-test("the wrong-account notice names the bound account, or the first one without a name", async ({ page }) => {
+test("the wrong-account notice asks for the account the workspace first connected", async ({ page }) => {
   await page.goto("/setup/4?scenario=setup-notice-wrong-spotify-account");
-  await expect(page.getByRole("alert")).toContainText("Connect Alice's Spotify to keep your routines and history.");
-  await expect(page.getByRole("alert")).toContainText("Switching to a different account isn't available yet.");
-  await page.goto("/setup/4?scenario=setup-notice-wrong-spotify-account-unnamed");
   await expect(page.getByRole("alert")).toContainText("Connect the account you first connected to keep your routines and history.");
+  await expect(page.getByRole("alert")).toContainText("Switching to a different account isn't available yet.");
   await keepScreen(page, "step-4-notice");
 });
 

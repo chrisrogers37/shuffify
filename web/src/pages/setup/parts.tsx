@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useAnnouncer } from "../../a11y/Announcer";
-import type { SessionSetup, SessionUser } from "../../api/contracts";
+import type { SessionUser, WorkspaceSetup } from "../../api/contracts";
+import { pausedSchedules } from "../../app/setup-routing";
 import { LogoutForm } from "../../auth/LogoutForm";
 import { useSession } from "../../auth/SessionProvider";
 import { Button } from "../../components/ui/controls";
@@ -9,15 +10,10 @@ import { Button } from "../../components/ui/controls";
 /** The signed-in session's person and setup state, or null while it is being read again. */
 export function useSetupSession(): {
   user: SessionUser;
-  setup: SessionSetup;
+  setup: WorkspaceSetup;
 } | null {
   const snapshot = useSession();
-  if (
-    snapshot.status !== "ready" ||
-    !snapshot.session.signed_in ||
-    !snapshot.session.setup
-  )
-    return null;
+  if (snapshot.status !== "ready" || !snapshot.session.signed_in) return null;
   return { user: snapshot.session.user, setup: snapshot.session.setup };
 }
 
@@ -63,7 +59,8 @@ export function StepPage({
 
 /** Shown on every setup page while the workspace has schedules waiting on its app. */
 export function PausedBanner() {
-  const count = useSetupSession()?.setup.paused_schedules ?? 0;
+  const setup = useSetupSession()?.setup;
+  const count = setup ? pausedSchedules(setup) : 0;
   if (count === 0) return null;
   return (
     <div

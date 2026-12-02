@@ -1,4 +1,4 @@
-import type { SessionContext } from "../api/contracts.ts";
+import type { SessionContext, WorkspaceSetup } from "../api/contracts.ts";
 
 /** Where a person stands: signed out, or their workspace's Spotify app status. */
 export type SetupState = "signed_out" | "none" | "unchecked" | "broken" | "ok";
@@ -23,8 +23,15 @@ const steps = new Set<string>(setupStepPaths);
 
 export function setupState(session: SessionContext): SetupState {
   if (!session.signed_in) return "signed_out";
-  // A session without setup fields signed in through Spotify, so its account is connected.
-  return session.setup?.spotify_app ?? "ok";
+  return session.setup.spotify_app;
+}
+
+/**
+ * How many of the workspace's schedules are paused. A schedule runs only while
+ * its workspace's Spotify app is ok, so otherwise every enabled one is paused.
+ */
+export function pausedSchedules(setup: WorkspaceSetup): number {
+  return setup.spotify_app === "ok" ? 0 : setup.enabled_schedule_count;
 }
 
 type Column = "landing" | "index" | "step" | "problem" | "unknown" | "app";

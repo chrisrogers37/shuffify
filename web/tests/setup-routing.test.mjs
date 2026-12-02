@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-const { resolveSetupRoute, setupState, setupStepPaths } = await import(
+const { pausedSchedules, resolveSetupRoute, setupState, setupStepPaths } = await import(
   "../src/app/setup-routing.ts"
 );
 
@@ -64,27 +64,37 @@ test("a redirect lands on a page that renders, in one hop", () => {
     }
 });
 
+const setup = (spotify_app, fields = {}) => ({
+  spotify_app,
+  spotify_connected: spotify_app === "ok",
+  redirect_url: "https://example.invalid/spotify/callback",
+  connect_notice: null,
+  broken_reason: spotify_app === "broken" ? "app_rejected" : null,
+  enabled_schedule_count: 0,
+  ...fields,
+});
+
 test("the state comes from the session's Spotify app status, never from spotify_connected", () => {
   const session = (setup) => ({
     success: true,
     signed_in: true,
     user: { id: "person-1", display_name: "Alice", image_url: null },
+    workspace: { id: 1, name: "My workspace" },
+    setup,
     csrf_token: "token",
     notice: null,
-    ...(setup ? { setup } : {}),
   });
-  const setup = (spotify_app, spotify_connected) => ({
-    spotify_app,
-    spotify_connected,
-    redirect_url: "https://example.invalid/spotify/callback",
-    connect_notice: null,
-    broken_reason: spotify_app === "broken" ? "app_rejected" : null,
-    paused_schedules: 0,
-    spotify_display_name: null,
-  });
-  assert.equal(setupState({ success: true, signed_in: false, user: null, notice: null }), "signed_out");
+  const signedOut = { success: true, signed_in: false, user: null, workspace: null, setup: null, notice: null };
+  assert.equal(setupState(signedOut), "signed_out");
   for (const status of ["none", "unchecked", "broken", "ok"])
     for (const connected of [true, false])
-      assert.equal(setupState(session(setup(status, connected))), status);
-  assert.equal(setupState(session(null)), "ok");
+      assert.equal(setupState(session(setup(status, { spotify_connected: connected }))), status);
+});
+
+test("every enabled schedule is paused while the app isn't ok, and none while it is", () => {
+  for (const status of ["none", "unchecked", "broken"]) {
+    assert.equal(pausedSchedules(setup(status, { enabled_schedule_count: 3 })), 3, status);
+    assert.equal(pausedSchedules(setup(status, { enabled_schedule_count: 0 })), 0, status);
+  }
+  assert.equal(pausedSchedules(setup("ok", { enabled_schedule_count: 3 })), 0);
 });

@@ -1,8 +1,6 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
-import library from "../../fixtures/valid/library-context.json" with { type: "json" };
-import settings from "../../fixtures/valid/settings-custom-params.json" with { type: "json" };
 import { clientId, expectRouted, keepScreen } from "./support";
 
 const setup = (fields: Record<string, unknown> = {}) => ({
@@ -11,8 +9,7 @@ const setup = (fields: Record<string, unknown> = {}) => ({
   redirect_url: "https://staging.example.invalid/spotify/callback",
   connect_notice: null,
   broken_reason: null,
-  paused_schedules: 0,
-  spotify_display_name: null,
+  enabled_schedule_count: 0,
   ...fields,
 });
 const refusal = (code: string) => ({
@@ -23,52 +20,45 @@ const refusal = (code: string) => ({
   retryable: false,
 });
 
-async function serveSession(page: Page, initial: Record<string, unknown> | null) {
+async function serveSession(page: Page, initial: Record<string, unknown>) {
   const state = { session: initial, reads: 0 };
   await page.route("**/api/session", (route) => {
     state.reads++;
-    return route.fulfill({
-      json: state.session ? { ...signedIn, setup: state.session } : signedIn,
-    });
+    return route.fulfill({ json: { ...signedIn, setup: state.session } });
   });
   return state;
 }
 
-test("a break seen mid-session lands on the problem page, with no sign-in panel and no retry loop", async ({ page }) => {
-  const state = await serveSession(page, setup({ spotify_app: "ok", spotify_connected: true }));
-  let settingsReads = 0;
-  await page.route("**/api/settings", (route) => {
-    settingsReads++;
-    state.session = setup({
-      spotify_app: "broken",
-      broken_reason: "access_revoked",
-      paused_schedules: 2,
-      spotify_display_name: "Alice's Spotify",
+const fixes = [
+  ["app_rejected", "Create a new Spotify app"],
+  ["access_revoked", "Connect Spotify again"],
+  ["user_not_allowed", "Add your account to your app"],
+] as const;
+for (const [reason, fix] of fixes) {
+  test(`a ${reason} break seen mid-session lands on its fix, with no sign-in panel and no retry loop`, async ({ page }) => {
+    const state = await serveSession(page, setup({ spotify_app: "ok", spotify_connected: true }));
+    let settingsReads = 0;
+    await page.route("**/api/settings", (route) => {
+      settingsReads++;
+      state.session = setup({
+        spotify_app: "broken",
+        broken_reason: reason,
+        enabled_schedule_count: 2,
+      });
+      return route.fulfill({ status: 401, json: refusal("spotify_app_broken") });
     });
-    return route.fulfill({ status: 401, json: refusal("spotify_app_broken") });
+    await page.goto("/settings");
+    await expectRouted(page, "Uh oh, Spotify stopped accepting your app");
+    await expect(page).toHaveURL((url) => url.pathname === "/setup/problem");
+    await expect(page.getByRole("heading", { level: 2, name: fix, exact: true })).toBeVisible();
+    await expect(page.getByText("2 schedules are paused")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Connect to Spotify" })).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    expect(settingsReads).toBe(1);
+    expect(state.reads).toBe(2);
+    await keepScreen(page, `problem-mid-session-${reason}`);
   });
-  await page.goto("/settings");
-  await expectRouted(page, "Uh oh, Spotify stopped accepting your app");
-  await expect(page).toHaveURL((url) => url.pathname === "/setup/problem");
-  await expect(page.getByText("2 schedules are paused")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Connect to Spotify" })).toHaveCount(0);
-  await page.waitForTimeout(1000);
-  expect(settingsReads).toBe(1);
-  expect(state.reads).toBe(2);
-  await keepScreen(page, "problem-mid-session");
-});
-
-test("a session without setup fields signed in through Spotify and routes as connected", async ({ page }) => {
-  await serveSession(page, null);
-  await page.route("**/api/settings", (route) => route.fulfill({ json: settings }));
-  await page.route("**/api/library", (route) => route.fulfill({ json: library }));
-  await page.goto("/settings");
-  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
-  for (const from of ["/setup", "/setup/3", "/setup/problem"]) {
-    await page.goto(from);
-    await expect(page).toHaveURL((url) => url.pathname === "/library");
-  }
-});
+}
 
 test("the landing sends a signed-in person where setup resumes", async ({ page }) => {
   const state = await serveSession(page, setup());
@@ -80,6 +70,14 @@ test("the landing sends a signed-in person where setup resumes", async ({ page }
   state.session = setup({ spotify_app: "broken", broken_reason: "user_not_allowed" });
   await page.goto("/");
   await expect(page).toHaveURL((url) => url.pathname === "/setup/problem");
+});
+
+test("step 2 has no redirect URL to copy while the site has none", async ({ page }) => {
+  await serveSession(page, setup({ redirect_url: null }));
+  await page.goto("/setup/2");
+  await expectRouted(page, "Tell Spotify where to send you back");
+  await expect(page.getByText("Raccoon's redirect URL isn't set up yet.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy the redirect URL" })).toHaveCount(0);
 });
 
 test("saving sends only the typed client ID with the CSRF token, and the page never submits itself", async ({ page }) => {

@@ -14,7 +14,7 @@ function Notice({ title, children }: { title: string; children?: ReactNode }) {
   );
 }
 
-function copy(code: ConnectNoticeCode, account: string | null) {
+function copy(code: ConnectNoticeCode) {
   switch (code) {
     case "access_denied":
       return (
@@ -58,9 +58,8 @@ function copy(code: ConnectNoticeCode, account: string | null) {
     case "wrong_spotify_account":
       return (
         <Notice title="This isn't the Spotify account this workspace started with.">
-          Connect {account ?? "the account you first connected"} to keep your
-          routines and history. Switching to a different account isn't
-          available yet.
+          Connect the account you first connected to keep your routines and
+          history. Switching to a different account isn't available yet.
         </Notice>
       );
     case "spotify_account_in_use_elsewhere":
@@ -87,10 +86,8 @@ function copy(code: ConnectNoticeCode, account: string | null) {
 
 /** The last connect attempt's outcome, from the session, so it survives a reload. */
 export function ConnectNotice() {
-  const session = useSetupSession();
-  const code = session?.setup.connect_notice;
-  if (!session || !code) return null;
-  return copy(code, session.setup.spotify_display_name);
+  const code = useSetupSession()?.setup.connect_notice;
+  return code ? copy(code) : null;
 }
 
 /** The save's answer when another workspace already uses the app. */

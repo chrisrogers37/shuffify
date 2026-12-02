@@ -29,8 +29,7 @@ const restart = (primary: boolean) => (
   </Link>
 );
 
-function fix(reason: BrokenReason, account: string | null) {
-  const original = account ?? "the account you first connected";
+function fix(reason: BrokenReason) {
   switch (reason) {
     case "app_rejected":
       return (
@@ -48,10 +47,7 @@ function fix(reason: BrokenReason, account: string | null) {
               Add the redirect URL and your account, then paste the new client
               ID.
             </li>
-            <li>
-              Connect Spotify with the same account as before
-              {account ? `, ${account}` : ""}.
-            </li>
+            <li>Connect Spotify with the same account as before.</li>
           </ol>
           {restart(true)}
         </Fix>
@@ -62,8 +58,8 @@ function fix(reason: BrokenReason, account: string | null) {
           <p>
             Spotify no longer accepts Raccoon's access through the app you
             created for Raccoon, for example after it was removed from your
-            Spotify account's Apps page. Connect {original} again through the
-            same app.
+            Spotify account's Apps page. Connect the account you first
+            connected again through the same app.
           </p>
           <ConnectForm />
           {restart(false)}
@@ -76,7 +72,7 @@ function fix(reason: BrokenReason, account: string | null) {
           title="Add your account to your app"
         >
           <p>
-            Spotify says {account ?? "your Spotify account"} isn't listed under{" "}
+            Spotify says your Spotify account isn't listed under{" "}
             <strong>User Management</strong> in your app. Add its name and email
             there (an app allows five accounts), then connect again.{" "}
             <Link to="/setup/2#allow-list">How to add it (step 2)</Link>
@@ -92,7 +88,7 @@ function fix(reason: BrokenReason, account: string | null) {
 export function ProblemPage() {
   const session = useSetupSession();
   if (!session) return null;
-  const { broken_reason: reason, spotify_display_name: account } = session.setup;
+  const reason = session.setup.broken_reason;
   return (
     <div className="sh-container sh-spotify-setup-page">
       <header className="sh-spotify-setup-intro">
@@ -107,7 +103,7 @@ export function ProblemPage() {
       </header>
       <PausedBanner />
       <ConnectNotice />
-      {reason && fix(reason, account)}
+      {reason && fix(reason)}
       <Panel title="Not the problem?">
         <p>
           Swap in a different Spotify app instead. Delete the old one in
