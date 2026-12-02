@@ -250,7 +250,7 @@ throwaway script, not committed, with no token pasted anywhere)
    refresh token and invalidate the old one) rest on Spotify's
    documentation, and the fake Spotify enforces those same assumptions**, so
    no test could contradict them. The first real contact would otherwise be
-   staging in phase 06, after four more phases. Before 02b is built, run a
+   the cutover (phase 09). Before 02b is built, run a
    script against the existing Spotify app and write down what Spotify does:
    - authorize with PKCE (`code_challenge_method=S256`) and exchange the code
      with `client_id` and `code_verifier` in the body and no authorization
@@ -518,7 +518,7 @@ throwaway script, not committed, with no token pasted anywhere)
       token signs in once more at its next expiry.
 - [ ] After 02b deploys, the production logs show no `invalid_grant` and no
       503 from a refresh over the next day of scheduled runs. That day is the
-      only run through the pooled host before staging.
+      only check of the pooled host before the cutover.
       `feat/workspaces` is cut only after that day (overview, Dependencies).
 - [ ] CI is green on each PR.
 

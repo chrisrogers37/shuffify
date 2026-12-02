@@ -178,8 +178,8 @@ endpoints and the broken state before this merges.
           client ID.
 
         It says how to come back: the browser's Back button. The quoted
-        texts are the fake Spotify's until staging has recorded the live
-        wording (phase 06's staging checks).
+        texts are the fake Spotify's until the live wording is recorded
+        (phase 09 step 12).
       - **Connect notices render inline here** (and on `/setup/problem`),
         from the notice's code, each with its fix and a link to the step it
         names, and they are still there after a reload. A notice today is a
@@ -217,8 +217,8 @@ endpoints and the broken state before this merges.
    and forth between them is free.
 5. **Copy follows the mockups.** Screenshots of Spotify's dashboard are
    placeholders until they've been checked against the live dashboard
-   (design: left to the builder). The staging walk records, for the copy
-   follow-up PR:
+   (design: left to the builder). The cutover's timed setup (phase 09 step
+   12) records, for the copy follow-up PR:
    - the fields of Spotify's Create app form (if it asks for redirect URIs
      at creation, step 2's URL moves into step 1);
    - what the allow-list section is called now ("User Management");
@@ -300,17 +300,11 @@ endpoints and the broken state before this merges.
 - [ ] A broken workspace reaches step 3 from `/setup/problem` and saves a new
       client ID (the routing table's round trip).
 - [ ] Log out is reachable from every setup page.
-- [ ] On staging, the owner walks the setup pages against real Spotify and
-      Google, and the copy follow-up PR's description lists every place the
-      copy differs from Spotify's live dashboard, or says none was found,
-      with step 5's list answered. The walk includes the "uh oh" page on
-      real Spotify: the owner breaks the app as in phase 08's staging drill
-      (which stops production the same way), and the page appears, still
-      appears on the next request after the account is removed from User
-      Management, and clears with the fix. Setup step 1's run from scratch, on
-      staging with the owner's second Spotify account, gates the cutover
-      only (phase 09 step 1), not this phase; the timed run of the whole
-      guide is at cutover (phase 09 step 12).
+- [ ] The setup pages first meet real Spotify at the cutover's timed setup
+      (phase 09 step 12), and the copy follow-up PR's
+      description lists every place the copy differs from Spotify's live
+      dashboard, or says none was found, with step 5's list answered. The
+      "uh oh" page on real Spotify is phase 09 step 13's broken-app drill.
 
 ## What NOT To Do
 - Don't hard-code `raccoon.fm` in the web app; the redirect URL comes from

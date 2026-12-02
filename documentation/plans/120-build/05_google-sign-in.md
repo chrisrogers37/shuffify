@@ -142,8 +142,8 @@ Spotify stops being a way to sign in; from here on it's only a connection
      the API for any of them.
    - **`GET /spotify/connect` and `GET /spotify/callback`, as a stopgap until
      06 (F13).** The redirect URL is `PUBLIC_ORIGIN` plus `/spotify/callback`;
-     the site app needs it registered (phase 01b adds it, and staging adds its
-     own). `/spotify/connect` requires a signed-in person, refuses a
+     the site app needs it registered (phase 01b adds it).
+     `/spotify/connect` requires a signed-in person, refuses a
      cross-site start like `/login`, stores `{state, workspace_id}` under
      `spotify_connect`, and redirects to Spotify with the site app.
      `/spotify/callback` requires a signed-in person, takes `spotify_connect`
@@ -160,8 +160,8 @@ Spotify stops being a way to sign in; from here on it's only a connection
      still builds from config (phase 02), so the stopgap's authorize URL sends
      the `SPOTIFY_REDIRECT_URI` setting. The harness sets it to its own
      `/spotify/callback`, the URI the fake Spotify registers. The harness is
-     the only place the stopgap runs: staging doesn't stand up until phase 06,
-     which deletes the setting. `/api/session`'s `setup.redirect_url` is
+     the only place the stopgap runs, and phase 06 deletes the setting.
+     `/api/session`'s `setup.redirect_url` is
      `PUBLIC_ORIGIN` plus `/spotify/callback` and is the same value in the
      harness (tested). From phase 06 both come from `PUBLIC_ORIGIN` plus the
      path.

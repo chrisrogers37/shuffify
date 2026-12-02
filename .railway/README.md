@@ -6,7 +6,7 @@ The configuration declares the API, worker and Redis resources. Both application
 
 The Railway PostgreSQL that held these services' data before the move to Neon was deleted on 2026-10-19, and the configuration no longer declares it. `railway config plan` still proposes an explicit restart policy for `api` and `worker` (`ON_FAILURE`, 10 retries). Those are Railway's defaults, which Railway reports as unset, so that part of the plan only redeploys both services. On services applied from an earlier version of the configuration, the plan also removes the Spotify app references it no longer passes ([Production](../documentation/guides/production.md) names them); nothing else should appear.
 
-There is no staging environment yet. Its database is a separate Neon project, not a branch of `shuffify-db` (a backup branch is not staging either), reached through that project's pooled URL as production is, and it must never use the production URL. Verify the project and endpoint from Neon metadata before any migration.
+Production is the only environment. Verify the project and endpoint from Neon metadata before any migration.
 
 The split API also requires the owner-set shared `PUBLIC_ORIGIN`, `https://shuffify.app` in production. The private worker does not need `PUBLIC_ORIGIN`.
 

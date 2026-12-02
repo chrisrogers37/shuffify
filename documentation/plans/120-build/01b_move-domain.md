@@ -17,7 +17,7 @@ when the owner buys raccoon.fm.
 The current site moves to raccoon.fm on main, long before the workspaces
 code ships. The redirect URL every person will paste into their Spotify app
 is `https://raccoon.fm/spotify/callback`, and it is already on the current
-site's Spotify app by the time the new flow arrives (staging uses that app).
+site's Spotify app by the time the new flow arrives.
 The current site keeps using `https://raccoon.fm/callback` until the cutover. Cutover day (phase 09) then
 needs no domain work: it is the wipe and the merge.
 
@@ -57,8 +57,7 @@ step of this plan (Fix forward).
 01 (the rename). The owner buys raccoon.fm.
 
 ### Blocks
-09. Phase 06's code doesn't need it; only 06's staging step needs the domain
-bought, because staging is `staging.raccoon.fm`.
+09. Phase 06's code doesn't need it.
 
 ### Steps
 
@@ -69,14 +68,12 @@ bought, because staging is `staging.raccoon.fm`.
      `Strict-Transport-Security` header, submit raccoon.fm at
      hstspreload.org. Inclusion ships with browser releases over weeks, so it
      starts here and not at the cutover.
-   - The overview's staging address check (Staging, Address) can run from
-     this point; it doesn't wait for phase 06.
 2. Add two redirect URIs to the current Spotify app, next to the shuffify.app
    one: `https://raccoon.fm/callback` (the current site) and
    `https://raccoon.fm/spotify/callback` (the new flow's callback, F13). Don't
    remove the old one yet. In the same dashboard visit, rename the app to
-   "Raccoon": Spotify's consent dialog shows the app's own name, to new grants
-   and on staging's walk, which reuses this app.
+   "Raccoon": Spotify's consent dialog shows the app's own name to new
+   grants.
 3. In one sitting, on a quiet moment, change the shared Railway variables
    `PUBLIC_ORIGIN` to `https://raccoon.fm` and `SPOTIFY_REDIRECT_URI` to
    `https://raccoon.fm/callback`, and deploy the staged changes. Once that
