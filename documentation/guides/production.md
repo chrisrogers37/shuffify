@@ -10,10 +10,10 @@ previous platform is gone.
 | --- | --- | --- |
 | Domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel. The zone has no MX, TXT or `www` records. |
 | Frontend | Vercel project `shuffify` (team `chrisrogers37`), domains `shuffify.app` and `shuffify.vercel.app` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
-| API | Railway project `shuffify`, environment `production`, service `api` | Public at `https://api-production-391dd.up.railway.app`. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
+| API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
 | Redis | Same environment, service `redis` | Sessions, rate-limit counters, Spotify caching and worker coordination. |
-| Database | Neon project `shuffify-db` (`proud-dew-57305636`), branch `production` (`br-snowy-bird-ai3vjw7w`), database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
+| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 
@@ -65,7 +65,7 @@ Interactive checks embedded in setup saves, routine activation or state changes 
 
 ## Backups
 
-- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17` (`br-wispy-brook-aijw6fkz`), with no compute. It was taken from `production` on 2026-10-17, after the previous application stopped and before the cutover changed any data. It holds:
+- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17`, with no compute. It was taken from `production` on 2026-10-17, after the previous application stopped and before the cutover changed any data. It holds:
   - the pre-cutover schema (`f7a8b9c0d1e2`)
   - the original users and routines, with routines enabled
   - refresh tokens that the current encryption key cannot read
@@ -110,7 +110,7 @@ Stop the worker first, so no operation runs across the restore: in Railway, open
 
 ```sh
 npx neonctl branches restore production '^self@2026-10-20T12:00:00Z' \
-  --project-id proud-dew-57305636 --preserve-under-name production-before-restore
+  --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
 ```
 
 Connections drop briefly and the API reconnects. Then redeploy the API, then the worker. If the restore point
@@ -124,12 +124,12 @@ This discards everything since 2026-10-17.
 1. Stop the worker as described above.
 2. Restore `production` from the backup branch:
    ```sh
-   npx neonctl branches restore production br-wispy-brook-aijw6fkz \
-     --project-id proud-dew-57305636 --preserve-under-name production-before-restore
+   npx neonctl branches restore production backup-final-before-v2-cutover-2026-10-17 \
+     --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
    ```
 3. Clear the unreadable tokens and pause routines, as the cutover did. Use the branch's direct connection string:
    ```sh
-   psql "$(npx neonctl connection-string production --project-id proud-dew-57305636 --database-name neondb)" \
+   psql "$(npx neonctl connection-string production --project-id <project id of shuffify-db> --database-name neondb)" \
      -c "BEGIN; UPDATE users SET encrypted_refresh_token = NULL; UPDATE schedules SET is_enabled = false; COMMIT;"
    ```
 4. Redeploy the API. Its pre-deploy step upgrades the schema from `f7a8b9c0d1e2` to `e1f2a3b4c5d6`.

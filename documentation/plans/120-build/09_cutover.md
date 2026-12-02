@@ -263,7 +263,7 @@ wipe and one build. The dress rehearsal's timings say how long that is.
 8. **Take the snapshot.** With the old worker and api stopped, create a Neon
    backup branch of `production` (the 2026-10-17 precedent; `npx neonctl
    branches create --name backup-before-workspaces-<date> --parent
-   production --project-id proud-dew-57305636`, flags confirmed with
+   production --project-id <project id of shuffify-db>`, flags confirmed with
    `neonctl branches create --help` because the repo docs don't show this
    command), and note its id. It is kept only for step 14's check of the
    rebuilt configuration.
