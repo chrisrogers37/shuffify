@@ -69,6 +69,8 @@ function copy(code: ConnectNoticeCode) {
           in with that one. Otherwise, connect a different Spotify account.
         </Notice>
       );
+    case "app_in_use_elsewhere":
+      return <AppInUseNotice />;
     case "spotify_error":
       return (
         <Notice title="Spotify returned an error before connecting.">
@@ -90,12 +92,12 @@ export function ConnectNotice() {
   return code ? copy(code) : null;
 }
 
-/** The save's answer when another workspace already uses the app. */
+/** When another workspace already uses the app. */
 export function AppInUseNotice() {
   return (
     <Notice title="This app is already used by another workspace.">
       Each Spotify app can belong to only one workspace, so create a new app (
-      <Link to="/setup/1">step 1</Link>) and paste its client ID.
+      <Link to="/setup/1">step 1</Link>) and connect through it.
     </Notice>
   );
 }

@@ -25,6 +25,7 @@ export const setupScenarios = [
   "setup-notice-spotify-app-rejected",
   "setup-notice-wrong-spotify-account",
   "setup-notice-spotify-account-in-use-elsewhere",
+  "setup-notice-app-in-use-elsewhere",
   "setup-notice-spotify-error",
   "setup-notice-authentication-failed",
   "setup-save-invalid",
@@ -50,6 +51,7 @@ const failure = (message: string, code: string, retryable: boolean) => ({
 const base: WorkspaceSetup = {
   spotify_app: "none",
   spotify_connected: false,
+  spotify_app_pending: false,
   redirect_url: "https://app.example.invalid/spotify/callback",
   connect_notice: null,
   broken_reason: null,
@@ -61,9 +63,11 @@ const broken = (reason: BrokenReason, enabled: number): WorkspaceSetup => ({
   broken_reason: reason,
   enabled_schedule_count: enabled,
 });
+// An app awaiting its first connect is unchecked, and pending in the session that saved it.
 const notice = (code: ConnectNoticeCode): WorkspaceSetup => ({
   ...base,
   spotify_app: "unchecked",
+  spotify_app_pending: true,
   connect_notice: code,
 });
 function initial(scenario: SetupScenario): WorkspaceSetup {
@@ -76,9 +80,14 @@ function initial(scenario: SetupScenario): WorkspaceSetup {
     case "setup-save-unavailable":
       return base;
     case "setup-unchecked":
-      return { ...base, spotify_app: "unchecked" };
+      return { ...base, spotify_app: "unchecked", spotify_app_pending: true };
     case "setup-replacing":
-      return { ...base, spotify_app: "unchecked", enabled_schedule_count: 3 };
+      return {
+        ...base,
+        spotify_app: "unchecked",
+        spotify_app_pending: true,
+        enabled_schedule_count: 3,
+      };
     case "setup-ok":
       return { ...base, spotify_app: "ok", spotify_connected: true };
     case "setup-broken-app-rejected":
@@ -114,6 +123,8 @@ function initial(scenario: SetupScenario): WorkspaceSetup {
       return notice("wrong_spotify_account");
     case "setup-notice-spotify-account-in-use-elsewhere":
       return notice("spotify_account_in_use_elsewhere");
+    case "setup-notice-app-in-use-elsewhere":
+      return notice("app_in_use_elsewhere");
     case "setup-notice-spotify-error":
       return notice("spotify_error");
     case "setup-notice-authentication-failed":

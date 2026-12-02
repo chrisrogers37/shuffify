@@ -307,6 +307,7 @@ const notices = [
   ["spotify-app-rejected", "Spotify didn't recognise this app.", [["step 3", "/setup/3"], ["step 1", "/setup/1"]]],
   ["wrong-spotify-account", "This isn't the Spotify account this workspace started with.", []],
   ["spotify-account-in-use-elsewhere", "This Spotify account is already connected to another workspace.", []],
+  ["app-in-use-elsewhere", "This app is already used by another workspace.", [["step 1", "/setup/1"]]],
   ["spotify-error", "Spotify returned an error before connecting.", []],
   ["authentication-failed", "Raccoon couldn't finish connecting.", []],
 ] as const;

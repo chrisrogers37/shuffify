@@ -67,6 +67,7 @@ test("a redirect lands on a page that renders, in one hop", () => {
 const setup = (spotify_app, fields = {}) => ({
   spotify_app,
   spotify_connected: spotify_app === "ok",
+  spotify_app_pending: spotify_app === "unchecked",
   redirect_url: "https://example.invalid/spotify/callback",
   connect_notice: null,
   broken_reason: spotify_app === "broken" ? "app_rejected" : null,

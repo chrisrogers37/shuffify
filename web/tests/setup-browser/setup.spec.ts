@@ -6,6 +6,7 @@ import { clientId, expectRouted, keepScreen } from "./support";
 const setup = (fields: Record<string, unknown> = {}) => ({
   spotify_app: "none",
   spotify_connected: false,
+  spotify_app_pending: false,
   redirect_url: "https://staging.example.invalid/spotify/callback",
   connect_notice: null,
   broken_reason: null,
