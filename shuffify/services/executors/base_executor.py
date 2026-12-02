@@ -96,8 +96,11 @@ class JobExecutorService:
 
         try:
             hook = SpotifyConnectionHealth.failure_hook(connection)
+            credentials = credentials_for(connection)
             refresher = CredentialRefresher(
-                SpotifyAuthManager(credentials_for(connection)), connection.id, on_typed_failure=hook
+                SpotifyAuthManager(credentials), connection.id,
+                client_id=credentials.client_id, credential_generation=connection.credential_generation,
+                on_typed_failure=hook,
             )
 
             # Inject the Redis cache (None when Redis is unavailable) so

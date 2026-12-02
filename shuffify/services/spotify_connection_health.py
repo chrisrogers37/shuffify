@@ -88,7 +88,10 @@ class SpotifyConnectionHealth:
                 )
 
     @staticmethod
-    def mark_broken(connection, reason: BrokenReason, generation: int) -> bool:
+    def mark_broken(
+        connection, reason: BrokenReason, generation: int, *,
+        attempt_is_current: Optional[Callable[[Session], bool]] = None,
+    ) -> bool:
         """Mark the connection broken for ``reason``, unless its credentials have changed since ``generation``.
 
         ``connection`` is the connection's row, or a ``ConnectionRef`` to it.
@@ -117,6 +120,8 @@ class SpotifyConnectionHealth:
         )
         with Session(db.engine) as storage, storage.begin():
             bound_lock_wait(storage)
+            if attempt_is_current is not None and not attempt_is_current(storage):
+                return False
             became_broken = storage.execute(
                 update(SpotifyConnection)
                 .where(current, SpotifyConnection.status != ConnectionStatus.BROKEN)

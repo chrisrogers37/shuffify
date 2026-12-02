@@ -15,7 +15,6 @@ from flask import (
     request,
     session,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ActivityType, ConnectionStatus
 from shuffify.routes import (
@@ -25,9 +24,7 @@ from shuffify.routes import (
     site_bp,
     spotify_redirect_url,
 )
-from shuffify.routes.spotify_app import CANDIDATE_KEY, CANDIDATE_TTL_SECONDS, candidate_for
 from shuffify.services import (
-    AuthenticationError,
     AuthService,
     LoginHistoryService,
     UserService,
@@ -38,11 +35,11 @@ from shuffify.services.auth_notice import (
     CONNECT_NOTICE,
     CONNECT_NOTICE_CODES,
     GOOGLE_SIGN_IN,
-    SPOTIFY_CONNECT,
     stored_notice,
 )
-from shuffify.services.auth_service import session_token
+from shuffify.services.spotify_connect_flow import ATTEMPT_TTL_SECONDS, SpotifyConnectFlow, staged_app
 from shuffify.services.spotify_connection_health import (
+    ConnectionRef,
     SpotifyConnectionHealth,
     broken_reason_of,
 )
@@ -54,7 +51,7 @@ from shuffify.services.user_service import (
     WrongSpotifyAccount,
     connection_version,
 )
-from shuffify.spotify.auth import TokenInfo, code_challenge, new_code_verifier
+from shuffify.spotify.auth import code_challenge, new_code_verifier
 from shuffify.spotify.credentials import SpotifyCredentials, credentials_for
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
@@ -113,7 +110,7 @@ def _state_matches(stored, returned):
     )
 
 
-def _mark_broken(connection, failure, generation):
+def _mark_broken(connection, failure, generation, store, version):
     """Mark a connection that has connected before broken, when Spotify refused its app or its account.
 
     ``invalid_client`` at the code exchange and "not registered" at the
@@ -130,8 +127,10 @@ def _mark_broken(connection, failure, generation):
     if reason is None:
         return False
     try:
-        return SpotifyConnectionHealth.mark_broken(connection, reason, generation)
-    except SQLAlchemyError as error:
+        return SpotifyConnectionHealth.mark_broken(
+            connection, reason, generation, attempt_is_current=lambda storage: store.lock_and_check(storage, version)
+        )
+    except Exception as error:
         logger.warning(
             "The Spotify connection of workspace %s could not be marked broken (%s)",
             connection.workspace_id,
@@ -140,22 +139,35 @@ def _mark_broken(connection, failure, generation):
         return False
 
 
-def _connect_notice(code, status):
-    """Keep a connect notice for the setup pages, and send the browser to the
-    page that shows it: setup step 4, or the problem page while the
-    connection is broken.
-
-    ``status`` is the connection's as the callback loaded it, or broken when
-    the callback has just marked it so, or None without one. A code off the
-    connect notices' list is a mistake here, never a notice the session would
-    report as none.
-    """
+def _connect_notice(store, version, code, status, *, allow_pending=False):
+    """Publish an outcome only while its flow is still current."""
     if code not in CONNECT_NOTICE_CODES:
         raise ValueError(f"{code!r} is not a connect notice")
-    session[CONNECT_NOTICE] = code
-    return redirect(
-        "/setup/problem" if status == ConnectionStatus.BROKEN else "/setup/4"
-    )
+    try:
+        with store.locked() as flow:
+            if (
+                flow.get("version") == version
+                and (allow_pending or "attempt" not in flow)
+                and (code != "invalid_state" or CONNECT_NOTICE not in flow)
+            ):
+                flow[CONNECT_NOTICE] = code
+                store.write(flow)
+    except Exception as error:
+        logger.warning("Spotify connect notice could not be saved (%s)", type(error).__name__)
+    return redirect("/setup/problem" if status == ConnectionStatus.BROKEN else "/setup/4")
+
+
+def _retire_spotify_flow():
+    """Discard the old SID's attempt before clearing or rotating the login."""
+    workspace_id = session.get("workspace_id")
+    if workspace_id is None:
+        return
+    try:
+        store = SpotifyConnectFlow(workspace_id)
+        with store.locked():
+            store.write({})
+    except Exception as error:
+        logger.warning("Spotify authorization could not be cleared (%s)", type(error).__name__)
 
 
 def _connect_redirect_url():
@@ -304,6 +316,7 @@ def google_callback():
     workspace = result.workspace
     person = workspace.user
 
+    _retire_spotify_flow()
     session.clear()
     # Flask-Session only rotates a nonempty session. Set the onboarding flag
     # first so rotation also works when google_state was the sole entry.
@@ -352,82 +365,92 @@ def spotify_connect():
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
-    connection = workspace.spotify_connection
-    previous_client_id, generation = connection_version(connection)
-    client_id = candidate_for(workspace) or previous_client_id
-    if not client_id:
-        return redirect("/setup/3")
+    store = SpotifyConnectFlow(workspace.id)
     state = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
+    version = None
     try:
-        auth_url = AuthService.get_auth_url(
-            SpotifyCredentials(client_id),
-            state=state,
-            code_challenge=code_challenge(verifier),
-            redirect_uri=_connect_redirect_url(),
-        )
-    except (AuthenticationError, SpotifyAppUnavailable) as e:
-        logger.error("Spotify connect could not start: %s", e)
-        _auth_notice("login_failed", SPOTIFY_CONNECT)
-        return redirect("/")
-    candidate = session.get(CANDIDATE_KEY)
-    expires_at = candidate["expires_at"] if candidate else time.time() + CANDIDATE_TTL_SECONDS
-    session["spotify_connect"] = {
-        "state": state,
-        "verifier": verifier,
-        "workspace_id": workspace.id,
-        "client_id": client_id,
-        "previous_client_id": previous_client_id,
-        "expires_at": expires_at,
-        "credential_generation": generation,
-    }
-    session.pop(CONNECT_NOTICE, None)
+        with store.locked() as flow:
+            version = flow.get("version")
+            previous_client_id, generation = connection_version(workspace.spotify_connection)
+            candidate = staged_app(flow)
+            client_id = candidate["client_id"] if candidate else previous_client_id
+            if not client_id:
+                return redirect("/setup/3")
+            # Building the URL is local. Never hold this lock for token or profile calls.
+            auth_url = AuthService.get_auth_url(
+                SpotifyCredentials(client_id),
+                state=state,
+                code_challenge=code_challenge(verifier),
+                redirect_uri=_connect_redirect_url(),
+            )
+            expires_at = candidate["expires_at"] if candidate else time.time() + ATTEMPT_TTL_SECONDS
+            flow.update(version=state, expires_at=expires_at, attempt={
+                "state": state,
+                "verifier": verifier,
+                "client_id": client_id,
+                "previous_client_id": previous_client_id,
+                "credential_generation": generation,
+            })
+            flow.pop(CONNECT_NOTICE, None)
+            if candidate is None:
+                flow.pop("candidate", None)
+            store.write(flow)
+    except Exception as error:
+        logger.warning("Spotify connect could not start (%s)", type(error).__name__)
+        return _connect_notice(store, version, "authentication_failed", None, allow_pending=True)
     logger.debug("Redirecting to Spotify")
     return redirect(auth_url)
 
 
 @auth_bp.route("/spotify/callback")
 def spotify_callback():
-    """Verify a one-use PKCE attempt, then atomically claim its app and account."""
-    pending = session.pop("spotify_connect", None)
-    session.modified = True
+    """Consume a PKCE attempt once, then claim it only if it stayed current."""
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
-    connection = workspace.spotify_connection
-    candidate = candidate_for(workspace)
-    status = connection.status if connection is not None and not candidate else None
-    previous_client_id, generation = connection_version(connection)
-    client_id = candidate or previous_client_id
-    if not (
-        client_id
-        and isinstance(pending, dict)
-        and pending.get("expires_at", 0) > time.time()
-        and pending.get("workspace_id") == workspace.id
-        and isinstance(pending.get("verifier"), str)
-        and _state_matches(pending.get("state"), request.args.get("state"))
-        and pending.get("client_id") == client_id
-        and "previous_client_id" in pending
-        and pending["previous_client_id"] == previous_client_id
-        and "credential_generation" in pending
-        and pending["credential_generation"] == generation
-    ):
-        logger.warning(
-            "Spotify connect refused for workspace %s: the state does not match",
-            workspace.id,
-        )
-        return _connect_notice("invalid_state", status)
+    workspace_id = workspace.id
+    store = SpotifyConnectFlow(workspace_id)
+    version, status = None, None
+    try:
+        with store.locked() as flow:
+            pending = flow.get("attempt")
+            version = flow.get("version")
+            candidate = staged_app(flow)
+            connection = workspace.spotify_connection
+            connection_ref = ConnectionRef(connection.id, workspace_id) if connection is not None else None
+            status = connection.status if connection is not None and not candidate else None
+            previous_client_id, generation = connection_version(connection)
+            client_id = candidate["client_id"] if candidate else previous_client_id
+            matching_state = pending and _state_matches(pending.get("state"), request.args.get("state"))
+            if matching_state:
+                del flow["attempt"]
+                store.write(flow)
+            valid = (
+                matching_state
+                and client_id
+                and flow["expires_at"] > time.time()
+                and isinstance(pending.get("verifier"), str)
+                and pending["client_id"] == client_id
+                and pending["previous_client_id"] == previous_client_id
+                and pending["credential_generation"] == generation
+            )
+    except Exception as error:
+        logger.warning("Spotify connect state could not be read (%s)", type(error).__name__)
+        return _connect_notice(store, version, "authentication_failed", status)
+    if not valid:
+        logger.warning("Spotify connect refused for workspace %s: the state does not match", workspace_id)
+        return _connect_notice(store, version, "invalid_state", status)
     returned_error = request.args.get("error")
     if returned_error:
         _log_oauth_error("Spotify", returned_error)
         return _connect_notice(
-            "access_denied" if returned_error == "access_denied" else "spotify_error",
-            status,
+            store, version, "access_denied" if returned_error == "access_denied" else "spotify_error", status
         )
     code = request.args.get("code")
     if not code:
         logger.warning("No authorization code in the Spotify callback")
-        return _connect_notice("missing_code", status)
+        return _connect_notice(store, version, "missing_code", status)
     try:
         token_data, profile = AuthService.exchange_code_for_account(
             SpotifyCredentials(client_id),
@@ -441,34 +464,29 @@ def spotify_callback():
             token_data.get("refresh_token"),
             client_id=client_id,
             expected_version=(previous_client_id, generation),
+            attempt_is_current=lambda: store.is_current(version),
         )
     except Exception as failure:
         notice = next(
-            (
-                notice
-                for kind, notice in _CONNECT_FAILURE_NOTICES
-                if isinstance(failure, kind)
-            ),
+            (notice for kind, notice in _CONNECT_FAILURE_NOTICES if isinstance(failure, kind)),
             "authentication_failed",
         )
-        logger.warning(
-            "Spotify connect for workspace %s ended in %s: %s",
-            workspace.id,
-            notice,
-            type(failure).__name__,
-        )
-        if not candidate and _mark_broken(connection, failure, generation):
+        logger.warning("Spotify connect for workspace %s ended in %s: %s", workspace_id, notice, type(failure).__name__)
+        if connection_ref is not None and not candidate and _mark_broken(
+            connection_ref, failure, generation, store, version
+        ):
             status = ConnectionStatus.BROKEN
-        return _connect_notice(notice, status)
+        return _connect_notice(store, version, notice, status)
 
-    session.pop(CANDIDATE_KEY, None)
-    session.pop(CONNECT_NOTICE, None)
-    session["spotify_token"] = session_token(
-        TokenInfo.from_dict(token_data), binding
-    )
+    try:
+        with store.locked() as flow:
+            if flow.get("version") == version:
+                store.write({})
+    except Exception as error:
+        logger.warning("Completed Spotify authorization could not be cleared (%s)", type(error).__name__)
     if token_data.get("refresh_token"):
         logger.debug("Stored encrypted refresh token for connection %s", binding["connection_id"])
-    logger.info("Connected Spotify to workspace %s", workspace.id)
+    logger.info("Connected Spotify to workspace %s", workspace_id)
     return redirect("/")
 
 
@@ -514,5 +532,6 @@ def logout():
     except Exception as e:
         logger.warning("Failed to record logout: %s", e)
 
+    _retire_spotify_flow()
     session.clear()
     return redirect("/")

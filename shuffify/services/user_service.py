@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.auth_service import token_binding
-from shuffify.services.base import commit_failure, safe_commit
+from shuffify.services.base import commit_failure, lock_workspace_inventory, safe_commit
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
@@ -272,6 +272,7 @@ class UserService:
         *,
         client_id: str,
         expected_version: tuple[Optional[str], Optional[int]],
+        attempt_is_current: Optional[Callable[[], bool]] = None,
     ) -> dict:
         """Claim an app and account after PKCE and /me succeed, in one transaction.
 
@@ -301,10 +302,8 @@ class UserService:
 
         try:
             bound_lock_wait(db.session)
-            if expected_version == (None, None):
-                db.session.execute(
-                    select(Workspace.id).where(Workspace.id == workspace_id).with_for_update(key_share=True)
-                )
+            if attempt_is_current is not None or expected_version == (None, None):
+                lock_workspace_inventory(workspace_id)
             connection = db.session.scalar(
                 select(SpotifyConnection)
                 .where(SpotifyConnection.workspace_id == workspace_id)
@@ -313,6 +312,8 @@ class UserService:
             )
             if connection_version(connection) != expected_version:
                 raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
+            if attempt_is_current is not None and not attempt_is_current():
+                raise SpotifyConnectionChanged("The Spotify authorization attempt was superseded or expired")
             if connection is not None and connection.spotify_id and connection.spotify_id != spotify_id:
                 raise WrongSpotifyAccount("The workspace's Spotify connection holds another account")
             check_claims()
@@ -336,6 +337,6 @@ class UserService:
             SpotifyConnectionHealth.mark_ok(connection)
             connection.credential_generation += 1
             return _commit_connection(connection, recheck_conflicts)
-        except (UserServiceError, SQLAlchemyError):
+        except Exception:
             db.session.rollback()
             raise

@@ -103,13 +103,15 @@ def test_a_refresh_refused_inside_a_writes_401_retry_defers_the_run_with_no_furt
 
         api._http._session.request = expired_access_token
         # The worker's client refreshes from the connection row on a 401.
+        connection = workspace.spotify_connection
         api._auth_manager = CredentialRefresher(
-            create_autospec(SpotifyAuthManager, instance=True), workspace.spotify_connection.id,
+            create_autospec(SpotifyAuthManager, instance=True), connection.id,
+            client_id=connection.client_id, credential_generation=connection.credential_generation,
         )
         api._http._on_token_refresh = api._handle_token_refresh
         return api
 
-    def row_lock_held(storage, connection_id):
+    def row_lock_held(storage, connection_id, version):
         raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
     monkeypatch.setattr(credential_refresher, "_locked_stored_token", row_lock_held)

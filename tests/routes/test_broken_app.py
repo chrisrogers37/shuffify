@@ -61,9 +61,11 @@ def test_a_broken_connection_is_refused_before_any_spotify_client_is_built(auth_
     assert answer(read) == answer(queued) == (401, "spotify_app_broken", False)
 
 
-def test_a_saved_app_that_has_not_connected_is_still_spotify_not_connected(auth_client):
+def test_a_migrated_binding_without_an_app_is_still_spotify_not_connected(auth_client):
     with auth_client.application.app_context():
-        SpotifyConnection.query.update({"status": "unchecked"})
+        SpotifyConnection.query.update({
+            "client_id": None, "status": "unchecked", "encrypted_refresh_token": None,
+        })
         db.session.commit()
 
     assert answer(auth_client.get(api_path("/library")))[:2] == (401, "spotify_not_connected")

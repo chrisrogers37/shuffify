@@ -11,7 +11,7 @@ run for it.
 
 import logging
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Callable, Optional, Union
 
 from sqlalchemy import select, text, update
@@ -46,14 +46,21 @@ def expired_token() -> TokenInfo:
     return TokenInfo(access_token=_EXPIRED_ACCESS_TOKEN, token_type="Bearer", expires_at=0)
 
 
+@dataclass(frozen=True)
+class _CredentialVersion:
+    client_id: str
+    generation: int
+
+
 class _KeptToken:
     """A rotated refresh token this process has not stored, and the stored ciphertext it replaces."""
 
-    __slots__ = ("token", "replaces")
+    __slots__ = ("token", "replaces", "version")
 
-    def __init__(self, token: str, replaces: str):
+    def __init__(self, token: str, replaces: str, version: _CredentialVersion):
         self.token = token
         self.replaces = replaces
+        self.version = version
 
     def __repr__(self) -> str:
         return "<_KeptToken>"
@@ -62,17 +69,17 @@ class _KeptToken:
 # Rotated refresh tokens this process has not stored, by connection row id. Each is
 # kept from the moment Spotify issues it, under the row lock, so the row's next
 # refresh in this process uses it, one already waiting for the lock included,
-# while the stored token is still the one it replaced. It is dropped once a
-# store succeeds or the stored token changes. The other process can't see them.
+# while its version and stored ciphertext still match. It is dropped after
+# a successful store or when a later refresh observes a change.
 _kept: dict = {}
 _kept_lock = threading.Lock()
 
 
-def _kept_for(connection_id: int, stored: str) -> Optional[str]:
+def _kept_for(connection_id: int, stored: str, version: _CredentialVersion) -> Optional[str]:
     """The kept token for this row while it still replaces ``stored``; a stale one is dropped."""
     with _kept_lock:
         kept = _kept.get(connection_id)
-        if kept is not None and kept.replaces != stored:
+        if kept is not None and (kept.replaces != stored or kept.version != version):
             del _kept[connection_id]
             kept = None
         return kept.token if kept is not None else None
@@ -116,17 +123,21 @@ def bound_lock_wait(storage: Session) -> None:
         )
 
 
-def _locked_stored_token(storage: Session, connection_id: int) -> Optional[str]:
-    """Lock the connection row and read its stored refresh token.
-
-    FOR NO KEY UPDATE: two refreshes of one connection take turns, and a
-    write that only references the row doesn't wait for a refresh.
-    """
-    return storage.execute(
-        select(SpotifyConnection.encrypted_refresh_token)
+def _locked_stored_token(storage: Session, connection_id: int, version: _CredentialVersion) -> Optional[str]:
+    """Lock and match the app and generation before reading their refresh token."""
+    # FOR NO KEY UPDATE serializes credential writers without blocking foreign-key checks.
+    current = storage.execute(
+        select(SpotifyConnection.client_id, SpotifyConnection.credential_generation)
         .where(SpotifyConnection.id == connection_id)
         .with_for_update(key_share=True)
-    ).scalar_one_or_none()
+    ).one_or_none()
+    if current is None:
+        raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
+    if current != (version.client_id, version.generation):
+        raise SpotifyRefreshUnavailable("The Spotify connection changed. Refresh through a new client.")
+    return storage.scalar(
+        select(SpotifyConnection.encrypted_refresh_token).where(SpotifyConnection.id == connection_id)
+    )
 
 
 def _store(storage: Session, connection_id: int, refresh_token: str) -> None:
@@ -174,6 +185,8 @@ class CredentialRefresher:
 
     ``connection_id`` is the connection row, or a callable that finds it when a
     refresh first needs it and returns None when the workspace has none.
+    The app and generation are fixed when the client is built. A later
+    refresh that observes a replacement asks the caller to retry.
     ``on_typed_failure`` is called with a ``SpotifyAppRejected`` or
     ``SpotifyGrantRevoked`` once the refresh's transaction has ended.
     """
@@ -183,10 +196,13 @@ class CredentialRefresher:
         auth_manager: SpotifyAuthManager,
         connection_id: Union[Optional[int], Callable[[], Optional[int]]],
         *,
+        client_id: str,
+        credential_generation: int,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
     ):
         self._auth_manager = auth_manager
         self._connection_id = connection_id
+        self._version = _CredentialVersion(client_id, credential_generation)
         self._on_typed_failure = on_typed_failure
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -200,8 +216,8 @@ class CredentialRefresher:
         """Refresh with the stored refresh token, whatever ``token_info`` holds, and store a rotated one.
 
         Raises:
-            SpotifyRefreshUnavailable: The database refused it: a lock
-                timeout or a failed connection.
+            SpotifyRefreshUnavailable: The client's connection version is stale
+                or a database lock or connection failed.
             SpotifyAppRejected: Spotify refused the app (``invalid_client``).
             SpotifyGrantRevoked: Spotify refused the stored token (``invalid_grant``).
             SpotifyTokenError: There is no stored token, or Spotify refused
@@ -232,16 +248,16 @@ class CredentialRefresher:
         try:
             with Session(db.engine) as storage, storage.begin():
                 bound_lock_wait(storage)
-                stored = _locked_stored_token(storage, connection_id)
+                stored = _locked_stored_token(storage, connection_id, self._version)
                 if not stored:
                     raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
-                kept = _kept_for(connection_id, stored)
+                kept = _kept_for(connection_id, stored, self._version)
                 presented = kept if kept is not None else _decrypt(stored, connection_id)
                 fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
                 # Store what Spotify answered with whenever the stored token is
                 # behind it: after a rotation, or while a kept token stands in.
                 if kept is not None or fresh.refresh_token != presented:
-                    rotated = _KeptToken(fresh.refresh_token, stored)
+                    rotated = _KeptToken(fresh.refresh_token, stored, self._version)
                     # Kept while the row is locked, before the commit can fail: a
                     # refresh waiting for the lock takes it as soon as this one ends.
                     _keep(connection_id, rotated)
@@ -270,12 +286,15 @@ class CredentialRefresher:
         try:
             with Session(db.engine) as storage, storage.begin():
                 bound_lock_wait(storage)
-                if (_locked_stored_token(storage, connection_id) != rotated.replaces
+                if (_locked_stored_token(storage, connection_id, rotated.version) != rotated.replaces
                         or not _holds(connection_id, rotated)):
                     # A newer token was stored since, or a later refresh here used this one and kept its own.
                     _forget(connection_id, rotated)
                     return
                 _store(storage, connection_id, rotated.token)
+        except (SpotifyRefreshUnavailable, SpotifyTokenError):
+            _forget(connection_id, rotated)
+            raise
         except SQLAlchemyError as again:
             logger.warning(
                 "Storing the rotated refresh token for connection %s failed again (%s); keeping it in this process",

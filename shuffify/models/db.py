@@ -397,6 +397,12 @@ class SpotifyConnection(db.Model):
             "(status = 'broken') = (broken_reason IS NOT NULL)",
             name="ck_spotify_connections_broken_has_reason",
         ),
+        db.CheckConstraint(
+            "client_id IS NULL OR (status IN ('ok', 'broken') "
+            "AND spotify_id IS NOT NULL AND spotify_id <> '' "
+            "AND encrypted_refresh_token IS NOT NULL AND encrypted_refresh_token <> '')",
+            name="ck_spotify_connections_app_has_grant",
+        ),
     )
 
     # Relationships

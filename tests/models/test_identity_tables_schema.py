@@ -16,13 +16,13 @@ from tests.postgres_server import LOCAL_HOSTS
 SCRIPT = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
 REVISION = "2dbd3eab76c1"
 # Of the revisions after this one, those that change the new tables.
-LATER_REVISIONS = ("a088c6ae8a9a", "b2c8a94e17f6")
+LATER_REVISIONS = ("a088c6ae8a9a", "b2c8a94e17f6", "e6c7f3a92d10")
 NEW_TABLES = ("workspaces", "spotify_connections")
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
 def test_new_revision_extends_the_deployed_head_without_a_fork():
-    assert SCRIPT.get_heads() == ["b2c8a94e17f6"]
+    assert SCRIPT.get_heads() == ["e6c7f3a92d10"]
     assert SCRIPT.get_revision(REVISION).down_revision == "41b97c86ad20"
 
 
@@ -167,7 +167,7 @@ def assert_names_are_described(described):
     }
     assert {name for name, _ in connections["check"]} == {
         "ck_spotify_connections_status", "ck_spotify_connections_broken_reason",
-        "ck_spotify_connections_broken_has_reason",
+        "ck_spotify_connections_broken_has_reason", "ck_spotify_connections_app_has_grant",
     }
     assert [key[0] for key in connections["foreign_keys"]] == ["fk_spotify_connections_workspace_id"]
     assert [key[0] for key in workspaces["foreign_keys"]] == ["fk_workspaces_user_id"]

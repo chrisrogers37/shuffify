@@ -55,6 +55,7 @@ web
 
 # Session and cache
 .flask_session
+.flask_session_spotify_oauth
 
 # Docker
 Dockerfile

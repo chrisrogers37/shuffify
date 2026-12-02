@@ -15,6 +15,7 @@ from shuffify.models.db import ActivityLog, LoginHistory
 from shuffify.services.token_service import TokenService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from tests.google_sign_in import unsigned_id_token
+from tests.routes.test_core_routes import start_connect
 
 CLIENT_IP = "203.0.113.77"
 GOOGLE_SUB = "google-sub-5d41"
@@ -68,9 +69,7 @@ def _sign_in(client):
 def _connect_spotify(client):
     saved = client.put("/api/workspace/spotify-app", json={"dashboard_url": f"https://developer.spotify.com/dashboard/{APP}"})
     assert saved.status_code == 200
-    client.get("/spotify/connect")
-    with client.session_transaction() as sess:
-        state = sess["spotify_connect"]["state"]
+    state = start_connect(client)["state"]
     return client.get(
         "/spotify/callback", query_string={"code": "code-5d41", "state": state},
         environ_base={"REMOTE_ADDR": CLIENT_IP},
