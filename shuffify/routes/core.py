@@ -35,7 +35,6 @@ from shuffify.services.auth_notice import (
     CONNECT_NOTICE,
     CONNECT_NOTICE_CODES,
     GOOGLE_SIGN_IN,
-    SPOTIFY_CONNECT,
     stored_notice,
 )
 from shuffify.services.spotify_connect_flow import ATTEMPT_TTL_SECONDS, SpotifyConnectFlow, staged_app
@@ -369,8 +368,10 @@ def spotify_connect():
     store = SpotifyConnectFlow(workspace.id)
     state = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
+    version = None
     try:
         with store.locked() as flow:
+            version = flow.get("version")
             previous_client_id, generation = connection_version(workspace.spotify_connection)
             candidate = staged_app(flow)
             client_id = candidate["client_id"] if candidate else previous_client_id
@@ -397,8 +398,7 @@ def spotify_connect():
             store.write(flow)
     except Exception as error:
         logger.warning("Spotify connect could not start (%s)", type(error).__name__)
-        _auth_notice("login_failed", SPOTIFY_CONNECT)
-        return redirect("/")
+        return _connect_notice(store, version, "authentication_failed", None)
     logger.debug("Redirecting to Spotify")
     return redirect(auth_url)
 

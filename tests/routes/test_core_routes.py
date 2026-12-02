@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from shuffify.models.db import ActivityLog, SpotifyConnection, User, Workspace, db
 from shuffify.services import UserService, google_oidc
-from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES, GOOGLE_SIGN_IN, SPOTIFY_CONNECT
+from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES, GOOGLE_SIGN_IN
 from shuffify.services.auth_service import bound_session_token
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow
 from shuffify.services.token_service import TokenService
@@ -918,13 +918,14 @@ class TestNoSpotifyAppToConnect:
         assert "spotify_token" not in sess
         mock_auth_svc.exchange_code_for_account.assert_not_called()
 
-    def test_connect_without_a_public_origin_goes_home_with_the_login_notice(self, db_app, monkeypatch, connecting):
+    def test_missing_public_origin_returns_to_setup_with_a_connect_notice(self, db_app, monkeypatch, connecting):
         monkeypatch.setitem(db_app.config, "PUBLIC_ORIGIN", "")
+        before = session_of(connecting)
         resp = connecting.get("/spotify/connect")
-        assert (resp.status_code, resp.headers["Location"]) == (302, "/")
-        sess = session_of(connecting)
-        assert sess["auth_notice"] == {"code": "login_failed", "flow": SPOTIFY_CONNECT}
-        assert "spotify_connect" not in sess
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/setup/4")
+        assert session_of(connecting) == before
+        assert "Set-Cookie" not in resp.headers
+        assert connect_notice_of(connecting) == "authentication_failed"
 
     @patch("shuffify.routes.core.AuthService", autospec=True)
     def test_a_callback_without_a_public_origin_gets_the_authentication_failed_notice(

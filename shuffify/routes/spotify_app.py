@@ -1,4 +1,4 @@
-"""Stage a Spotify Developer Dashboard app URL in the signed-in session."""
+"""Stage a Spotify Developer Dashboard app URL for the signed-in workspace's PKCE flow."""
 
 import logging
 import re

@@ -126,6 +126,39 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     assert stored() == "refresh-2"
 
 
+@pytest.mark.parametrize("operation", ["stage", "start"])
+def test_staging_and_starting_connect_cannot_restore_a_retired_login(spotify_app, monkeypatch, operation):
+    replacement = spotify_app.test_client()
+    retire_on_response = False
+
+    @spotify_app.after_request
+    def retire_login_before_session_save(response):
+        if retire_on_response and request.endpoint in {"api.save_spotify_app", "auth.spotify_connect"}:
+            with spotify_app.app_context():
+                assert replacement.post("/logout").status_code == 302
+        return response
+
+    original, _ = staged_connect(spotify_app, monkeypatch)
+    cookie_name = spotify_app.config["SESSION_COOKIE_NAME"]
+    original_cookie = original.get_cookie(cookie_name)
+    replacement.set_cookie(original_cookie.key, original_cookie.value)
+    with original.session_transaction() as login:
+        old_sid = login.sid
+
+    retire_on_response = True
+    if operation == "stage":
+        response = original.put(api_path("/workspace/spotify-app"), json={
+            "dashboard_url": f"https://developer.spotify.com/dashboard/{'b' * 32}",
+        })
+        assert response.status_code == 200
+    else:
+        response = original.get("/spotify/connect")
+        assert response.status_code == 302
+    assert "Set-Cookie" not in response.headers and "Cookie" in response.vary
+    interface = spotify_app.session_interface
+    assert interface._retrieve_session_data(interface._get_store_id(old_sid)) is None
+
+
 @pytest.mark.parametrize("identity_change", ["logout", "google_sign_in"])
 @pytest.mark.parametrize("callback_result", ["success", "failure"])
 def test_a_late_spotify_callback_cannot_restore_a_retired_login(

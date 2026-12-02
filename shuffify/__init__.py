@@ -156,8 +156,9 @@ def _init_login_session(app):
     save_session = interface.save_session
 
     def save_login_session(app, session, response):
-        if request.endpoint == "auth.spotify_callback":
-            # The provider exchange can outlast logout or a Google SID rotation.
+        if request.endpoint in {"api.save_spotify_app", "auth.spotify_connect", "auth.spotify_callback"}:
+            # These routes store their changes in the dedicated Spotify flow.
+            # Any response can arrive after logout or a Google SID rotation.
             # Saving the request's old snapshot would revive the retired login.
             response.vary.add("Cookie")
             return
