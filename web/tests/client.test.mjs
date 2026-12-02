@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createApiClient } from "../src/api/client.ts";
+import { brokenReasons } from "../src/api/contracts.ts";
 import {
   ApiRequestError,
   ConflictError,
@@ -76,6 +77,17 @@ test("session reads use same-origin credentials and validate signed-in/out data"
   );
 });
 
+test("a signed-in session's Spotify app status is a listed one", async () => {
+  const app = (status) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, spotify_app: status },
+  });
+  const wire = scriptedTransport([response(app("ok")), response(app(["ok"]))]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), app("ok"));
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
 test("a signed-in session's connect notice is a listed code or null", async () => {
   const noticed = (code) => ({
     ...signedIn,
@@ -84,10 +96,39 @@ test("a signed-in session's connect notice is a listed code or null", async () =
   const wire = scriptedTransport([
     response(noticed("access_denied")),
     response(noticed("query-text")),
+    response(noticed(["access_denied"])),
   ]);
   const client = createApiClient({ transport: wire.transport });
   assert.deepEqual(await client.getSession(), noticed("access_denied"));
   await assert.rejects(client.getSession(), ProtocolError);
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
+test("a signed-in session's broken reason is a listed one while broken and null otherwise, beside a schedule count", async () => {
+  const setup = (changes) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, ...changes },
+  });
+  const broken = { spotify_app: "broken", spotify_connected: false };
+  const accepted = brokenReasons.map((reason) =>
+    setup({ ...broken, broken_reason: reason }),
+  );
+  const refused = [
+    setup({ ...broken, broken_reason: null }),
+    setup({ ...broken, broken_reason: "query-text" }),
+    setup({ ...broken, broken_reason: ["app_rejected"] }),
+    setup({ broken_reason: "app_rejected" }),
+    setup({ enabled_schedule_count: -1 }),
+    setup({ enabled_schedule_count: 1.5 }),
+  ];
+  const wire = scriptedTransport([...accepted, ...refused].map((value) => response(value)));
+  const client = createApiClient({ transport: wire.transport });
+  for (const value of accepted) {
+    assert.deepEqual(await client.getSession(), value);
+  }
+  for (const _ of refused) {
+    await assert.rejects(client.getSession(), ProtocolError);
+  }
 });
 
 test("unsafe requests attach current CSRF and preserve caller payload and request key", async () => {
@@ -779,6 +820,20 @@ test("session rejects an unknown auth notice code instead of displaying untyped 
         },
       }),
   });
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
+test("a session's auth notice category is a listed one", async () => {
+  const noticed = (category) => ({
+    ...signedOut,
+    notice: { code: "login_failed", category, message: "Sign-in failed." },
+  });
+  const wire = scriptedTransport([
+    response(noticed("error")),
+    response(noticed(["error"])),
+  ]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), noticed("error"));
   await assert.rejects(client.getSession(), ProtocolError);
 });
 

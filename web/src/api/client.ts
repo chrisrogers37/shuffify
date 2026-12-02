@@ -1,5 +1,6 @@
 import {
   authNoticeCodes,
+  brokenReasons,
   connectNoticeCodes,
   operationStates,
   spotifyAppStatuses,
@@ -46,6 +47,7 @@ type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
 const appStatuses = new Set<string>(spotifyAppStatuses);
+const reasons = new Set<string>(brokenReasons);
 const connectNotices = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
@@ -165,7 +167,8 @@ function assertSession(value: unknown): asserts value is SessionContext {
       (isRecord(value.notice) &&
         typeof value.notice.code === "string" &&
         noticeCodes.has(value.notice.code) &&
-        ["error", "success", "info"].includes(String(value.notice.category)) &&
+        typeof value.notice.category === "string" &&
+        ["error", "success", "info"].includes(value.notice.category) &&
         typeof value.notice.message === "string")
     )
   ) {
@@ -182,13 +185,20 @@ function assertSession(value: unknown): asserts value is SessionContext {
       !isId(value.workspace.id) ||
       typeof value.workspace.name !== "string" ||
       !isRecord(value.setup) ||
-      !appStatuses.has(String(value.setup.spotify_app)) ||
+      typeof value.setup.spotify_app !== "string" ||
+      !appStatuses.has(value.setup.spotify_app) ||
       typeof value.setup.spotify_connected !== "boolean" ||
       !isNullableString(value.setup.redirect_url) ||
       !(
         value.setup.connect_notice === null ||
-        connectNotices.has(String(value.setup.connect_notice))
+        (typeof value.setup.connect_notice === "string" &&
+          connectNotices.has(value.setup.connect_notice))
       ) ||
+      !(value.setup.spotify_app === "broken"
+        ? typeof value.setup.broken_reason === "string" &&
+          reasons.has(value.setup.broken_reason)
+        : value.setup.broken_reason === null) ||
+      !isCount(value.setup.enabled_schedule_count) ||
       typeof value.csrf_token !== "string" ||
       value.csrf_token.length === 0
     ) {

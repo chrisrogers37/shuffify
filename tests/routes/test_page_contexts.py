@@ -10,7 +10,7 @@ from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.spotify.api import SpotifyAPI
 from tests.test_scheduler_registration import snapshot
-from tests.workspaces import workspace_of
+from tests.workspaces import make_workspace, workspace_of
 
 
 @pytest.fixture
@@ -62,7 +62,8 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
                                      "image_url": "https://example.com/user.png"}
     assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
     assert response.json["setup"] == {
-        "spotify_app": "ok", "spotify_connected": True, "redirect_url": None, "connect_notice": None
+        "spotify_app": "ok", "spotify_connected": True, "redirect_url": None, "connect_notice": None,
+        "broken_reason": None, "enabled_schedule_count": 0,
     }
     assert response.json["csrf_token"]
     assert "private@example.invalid" not in response.get_data(as_text=True)
@@ -106,6 +107,34 @@ def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_conne
     assert response.json["setup"]["spotify_app"] == spotify_app
     assert response.json["setup"]["spotify_connected"] is False
     assert response.json["csrf_token"]
+
+
+@pytest.mark.parametrize(
+    "connection, reason",
+    [
+        ({"status": "broken", "broken_reason": "access_revoked"}, "access_revoked"),
+        ({"status": "unchecked", "encrypted_refresh_token": None}, None),
+    ],
+    ids=["broken", "app-replaced"],
+)
+def test_the_session_says_why_the_app_broke_and_counts_only_the_workspaces_enabled_schedules(
+    auth_client, connection, reason
+):
+    workspace, other = workspace_of("user123"), make_workspace("someone-else")
+    for number, (owner, enabled) in enumerate(
+        [(workspace, True), (workspace, True), (workspace, False), (other, True)]
+    ):
+        db.session.add(Schedule(
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id=f"target-{number}",
+            algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily", is_enabled=enabled,
+        ))
+    for field, value in connection.items():
+        setattr(workspace.spotify_connection, field, value)
+    db.session.commit()
+
+    setup = auth_client.get("/api/session").json["setup"]
+
+    assert (setup["broken_reason"], setup["enabled_schedule_count"]) == (reason, 2)
 
 
 @pytest.mark.parametrize(

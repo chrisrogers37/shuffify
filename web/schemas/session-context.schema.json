@@ -221,13 +221,28 @@
               "type": "null"
             }
           ]
+        },
+        "broken_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrokenReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled_schedule_count": {
+          "$ref": "#/definitions/Count"
         }
       },
       "required": [
         "spotify_app",
         "spotify_connected",
         "redirect_url",
-        "connect_notice"
+        "connect_notice",
+        "broken_reason",
+        "enabled_schedule_count"
       ],
       "additionalProperties": false
     },
@@ -254,6 +269,18 @@
         "spotify_account_in_use_elsewhere",
         "authentication_failed"
       ]
+    },
+    "BrokenReason": {
+      "type": "string",
+      "enum": [
+        "app_rejected",
+        "access_revoked",
+        "user_not_allowed"
+      ]
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }
