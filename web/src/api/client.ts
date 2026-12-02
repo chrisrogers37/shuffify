@@ -192,7 +192,8 @@ function assertSession(value: unknown): asserts value is SessionContext {
         connectNotices.has(String(value.setup.connect_notice))
       ) ||
       !(value.setup.spotify_app === "broken"
-        ? reasons.has(String(value.setup.broken_reason))
+        ? typeof value.setup.broken_reason === "string" &&
+          reasons.has(value.setup.broken_reason)
         : value.setup.broken_reason === null) ||
       !isCount(value.setup.enabled_schedule_count) ||
       typeof value.csrf_token !== "string" ||
