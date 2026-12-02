@@ -9,6 +9,7 @@ from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.spotify.api import SpotifyAPI
+from tests.routes.test_core_routes import set_flow
 from tests.test_scheduler_registration import snapshot
 from tests.workspaces import make_workspace, workspace_of
 
@@ -71,25 +72,23 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
 
 
 def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_client):
-    with auth_client.session_transaction() as session:
-        session["connect_notice"] = "access_denied"
+    set_flow(auth_client, {"connect_notice": "access_denied"})
     assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
     assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
     for stored in ("<script>untrusted</script>", "login_failed", {"code": "access_denied"}, ["access_denied"]):
-        with auth_client.session_transaction() as session:
-            session["connect_notice"] = stored
+        set_flow(auth_client, {"connect_notice": stored})
         assert auth_client.get("/api/session").json["setup"]["connect_notice"] is None
 
 
 @pytest.mark.parametrize(
     "connection, spotify_app",
     [
-        ({"status": "unchecked", "encrypted_refresh_token": None}, "none"),
-        ({"status": "unchecked", "encrypted_refresh_token": None, "spotify_id": None}, "none"),
+        ({"status": "unchecked", "client_id": None, "encrypted_refresh_token": None}, "none"),
+        ({"status": "unchecked", "client_id": None, "encrypted_refresh_token": None, "spotify_id": None}, "none"),
         ({"status": "broken", "broken_reason": "access_revoked"}, "broken"),
         (None, "none"),
     ],
-    ids=["app-replaced", "app-saved", "broken", "no-app"],
+    ids=["migrated-account", "no-account", "broken", "no-app"],
 )
 def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_connected(
     auth_client, connection, spotify_app
@@ -114,7 +113,7 @@ def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_conne
     "connection, reason",
     [
         ({"status": "broken", "broken_reason": "access_revoked"}, "access_revoked"),
-        ({"status": "unchecked", "encrypted_refresh_token": None}, None),
+        ({"status": "unchecked", "client_id": None, "encrypted_refresh_token": None}, None),
     ],
     ids=["broken", "app-replaced"],
 )

@@ -124,6 +124,12 @@ depends on 01b.
    - the regression tests carried over with the security fixes merged from
      main (overview, Dependencies) are listed here and pass at the candidate
      SHA;
+   - before deploying the candidate against a populated staging database,
+     remove the old API's active deployment, confirm it has stopped, then
+     trigger the candidate deploy. Wait for the API to become healthy on the
+     intended SHA. The migration releases any unverified IDs the old API
+     wrote after the earlier cleanup and enforces that a saved app ID has a
+     Spotify grant;
    - walking the setup pages against real Spotify with the existing app, so
      the copy is checked once before the timed run;
    - **the run of setup step 1 from scratch, on staging, with the owner's

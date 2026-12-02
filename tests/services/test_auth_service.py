@@ -40,6 +40,7 @@ def stored_connection(refresh_token="stored_refresh_token"):
     from tests.workspaces import make_workspace
 
     workspace = make_workspace(f"user-{db.session.query(SpotifyConnection).count()}",
+                               client_id=CREDENTIALS.client_id,
                                encrypted_refresh_token=TokenService.encrypt_token(refresh_token))
     db.session.commit()
     return workspace.spotify_connection
@@ -312,7 +313,7 @@ class TestAuthServiceGetAuthenticatedApi:
         from shuffify.services import credential_refresher
         from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 
-        def unavailable(storage, connection_id):
+        def unavailable(storage, connection_id, version):
             raise OperationalError("SELECT", {}, Exception("connection lost"))
 
         monkeypatch.setattr(credential_refresher, "_locked_stored_token", unavailable)

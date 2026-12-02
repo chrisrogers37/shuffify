@@ -1,18 +1,31 @@
 """PUT /api/workspace/spotify-app: a workspace saves the Spotify app it connects through."""
 
 import time
-from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
+from flask_session.redis import RedisSessionInterface
+from redis import Redis
 
 from config import TestConfig
 from shuffify import create_app
 from shuffify.models.db import User, Workspace, db
-from shuffify.routes.spotify_app import CANDIDATE_KEY
+from shuffify.services.user_service import UserService
+from shuffify.spotify.exceptions import SpotifyAppRejected
 from tests.paths import api_path
-from tests.routes.test_core_routes import EXCHANGE, PROFILE, exchanged, spotify_callback, start_connect
+from tests.routes.test_core_routes import (
+    EXCHANGE,
+    PROFILE,
+    exchanged,
+    flow_of,
+    set_flow,
+    spotify_callback,
+    start_connect,
+)
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.services.test_scheduler_state_lock import threaded_app as threaded_app
 from tests.workspaces import make_workspace, session_values
 
 PATH = api_path("/workspace/spotify-app")
@@ -57,16 +70,17 @@ def test_saving_needs_a_signed_in_person(db_app):
 @pytest.mark.parametrize("suffix", ["", "/", "/settings", "/settings/"])
 def test_staging_a_dashboard_link_keeps_only_the_public_id_in_the_session(db_app, suffix):
     client = signed_in(db_app)
-    with client.session_transaction() as saved:
-        saved["connect_notice"] = "access_denied"
+    set_flow(client, {"connect_notice": "access_denied"})
     response = client.put(PATH, json={"dashboard_url": dashboard(APP.upper()) + suffix})
 
     assert (response.status_code, response.json["status"]) == (200, "unchecked")
     assert APP not in response.get_data(as_text=True).lower()
     assert connection_of(db_app, client) is None
+    flow = flow_of(client)
+    assert flow["candidate"]["client_id"] == APP
+    assert "connect_notice" not in flow
     with client.session_transaction() as saved:
-        assert saved[CANDIDATE_KEY]["client_id"] == APP
-        assert "connect_notice" not in saved
+        assert "spotify_app_candidate" not in saved
     setup = client.get(api_path("/session")).json["setup"]
     assert (setup["spotify_app"], setup["spotify_app_pending"]) == ("unchecked", True)
     assert setup["spotify_connected"] is False
@@ -96,8 +110,7 @@ def test_invalid_input_is_never_reflected_logged_staged_or_persisted(db_app, shu
         assert marker not in response.get_data(as_text=True)
         assert marker not in shuffify_logs.text
     assert connection_of(db_app, client) is None
-    with client.session_transaction() as saved:
-        assert CANDIDATE_KEY not in saved
+    assert flow_of(client) == {}
 
 
 def test_an_expired_candidate_cannot_start_or_complete_an_exchange(db_app, monkeypatch):
@@ -105,9 +118,10 @@ def test_an_expired_candidate_cannot_start_or_complete_an_exchange(db_app, monke
     client = signed_in(db_app)
     client.put(PATH, json={"dashboard_url": dashboard(APP)})
     pending = start_connect(client)
-    with client.session_transaction() as saved:
-        candidate = saved[CANDIDATE_KEY]
-        saved[CANDIDATE_KEY] = {**candidate, "expires_at": time.time() - 1}
+    flow = flow_of(client)
+    expired = time.time() - 1
+    flow["candidate"]["expires_at"] = flow["expires_at"] = expired
+    set_flow(client, flow)
     with patch(EXCHANGE) as exchange:
         client.get("/spotify/callback", query_string={"state": pending["state"], "code": "test"})
         exchange.assert_not_called()
@@ -115,6 +129,20 @@ def test_an_expired_candidate_cannot_start_or_complete_an_exchange(db_app, monke
     setup = client.get(api_path("/session")).json["setup"]
     assert (setup["spotify_app"], setup["spotify_app_pending"]) == ("none", False)
     assert setup["connect_notice"] == "invalid_state"
+    assert connection_of(db_app, client) is None
+
+
+def test_an_attempt_from_the_old_login_session_must_restart(db_app):
+    client = signed_in(db_app)
+    with client.session_transaction() as login:
+        login["spotify_connect"] = {"state": "old-state"}
+        login["spotify_app_candidate"] = {"client_id": APP, "expires_at": time.time() + 900}
+
+    assert client.get("/spotify/connect").location == "/setup/3"
+    with patch(EXCHANGE) as exchange:
+        reply = client.get("/spotify/callback", query_string={"state": "old-state", "code": "test"})
+    assert reply.location == "/setup/4"
+    exchange.assert_not_called()
     assert connection_of(db_app, client) is None
 
 
@@ -179,15 +207,125 @@ def backend_app(request):
     return request.getfixturevalue("db_app" if request.param == "sqlite" else "postgres_app")
 
 
-@pytest.mark.parametrize("legacy_id", [None, APP], ids=["migrated", "unverified"])
-def test_a_legacy_binding_requires_a_fresh_link_and_the_original_account(db_app, monkeypatch, legacy_id):
+@pytest.fixture(params=["threaded_app", pytest.param("postgres_app", marks=pytest.mark.integration)])
+def flow_race_app(request, monkeypatch):
+    app = request.getfixturevalue(request.param)
+    monkeypatch.setitem(app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
+    return app
+
+
+def same_session(app, client):
+    other = app.test_client()
+    name = app.config["SESSION_COOKIE_NAME"]
+    other.set_cookie(name, client.get_cookie(name).value)
+    return other
+
+
+@pytest.mark.parametrize("new_app", [APP, OTHER_APP], ids=["same-app", "different-app"])
+def test_restaging_during_exchange_prevents_the_previous_claim(flow_race_app, new_app):
+    client = signed_in(flow_race_app)
+    tab = same_session(flow_race_app, client)
+    assert client.put(PATH, json={"dashboard_url": dashboard(APP)}).status_code == 200
+    original = start_connect(client)
+
+    def stage_and_cancel():
+        assert tab.put(PATH, json={"dashboard_url": dashboard(new_app)}).status_code == 200
+        state = start_connect(tab)["state"]
+        reply = tab.get("/spotify/callback", query_string={"state": state, "error": "access_denied"})
+        assert reply.location == "/setup/4"
+        return flow_of(tab)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def exchange(*args, **kwargs):
+            nonlocal newer_flow
+            newer_flow = pool.submit(stage_and_cancel).result(timeout=5)
+            return exchanged()
+
+        newer_flow = None
+        with patch(EXCHANGE, side_effect=exchange):
+            response = client.get("/spotify/callback", query_string={"state": original["state"], "code": "test"})
+
+    assert response.location == "/setup/4"
+    assert connection_of(flow_race_app, client) is None
+    assert newer_flow["candidate"]["client_id"] == new_app
+    assert newer_flow["connect_notice"] == "access_denied"
+    assert flow_of(client) == newer_flow
+    client.get("/spotify/callback", query_string={"state": original["state"], "code": "test"})
+    assert flow_of(client) == newer_flow
+    assert spotify_callback(client).location == "/"
+    assert connection_of(flow_race_app, client)["client_id"] == new_app
+
+
+def test_a_successful_callback_keeps_a_new_stage_after_its_commit(flow_race_app):
+    client = signed_in(flow_race_app)
+    tab = same_session(flow_race_app, client)
+    client.put(PATH, json={"dashboard_url": dashboard(APP)})
+    connect = UserService.connect_spotify
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def commit_then_stage(*args, **kwargs):
+            binding = connect(*args, **kwargs)
+            staged = pool.submit(tab.put, PATH, json={"dashboard_url": dashboard(OTHER_APP)}).result(timeout=5)
+            assert staged.status_code == 200
+            return binding
+
+        with patch.object(UserService, "connect_spotify", side_effect=commit_then_stage):
+            assert spotify_callback(client).location == "/"
+
+    assert connection_of(flow_race_app, client)["client_id"] == APP
+    assert flow_of(client)["candidate"]["client_id"] == OTHER_APP
+    assert spotify_callback(client).location == "/"
+    assert connection_of(flow_race_app, client)["client_id"] == OTHER_APP
+
+
+def test_provider_refusal_marks_only_the_current_verified_app_on_file_sqlite(threaded_app, monkeypatch):
+    monkeypatch.setitem(threaded_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
+    client = signed_in(threaded_app, client_id=APP)
+    reply = spotify_callback(client, failure=SpotifyAppRejected("refused"))
+
+    assert reply.location == "/setup/problem"
+    assert connection_of(threaded_app, client)["broken_reason"] == "app_rejected"
+
+
+def test_redis_keeps_flow_and_login_keys_separate_and_bounds_active_ttl(db_app, monkeypatch):
+    stored, lifetimes = {}, {}
+    redis = Mock(spec=Redis)
+
+    def put(name, value, ex):
+        stored[name], lifetimes[name] = value, ex
+        return True
+
+    redis.set.side_effect = put
+    redis.get.side_effect = stored.get
+    redis.delete.side_effect = lambda key: stored.pop(key, None)
+    monkeypatch.delitem(db_app.extensions, "spotify_flow_cache", raising=False)
+    monkeypatch.setattr(db_app, "session_interface", RedisSessionInterface(
+        db_app, client=redis, key_prefix=db_app.config["SESSION_KEY_PREFIX"], permanent=False,
+    ))
+    monkeypatch.setitem(db_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
+    client = signed_in(db_app)
+    assert client.put(PATH, json={"dashboard_url": dashboard(APP)}).status_code == 200
+    state = start_connect(client)["state"]
+    key = next(key for key in stored if key.startswith("spotify-oauth:"))
+    assert 0 < lifetimes[key] <= 900
+    with client.session_transaction() as login:
+        assert login.sid not in key
+        assert "spotify_connect" not in login and "spotify_app_candidate" not in login
+    client.get("/spotify/callback", query_string={"state": state, "error": "access_denied"})
+    assert "attempt" not in flow_of(client)
+    assert lifetimes[f"{key}:notice"] == int(db_app.permanent_session_lifetime.total_seconds())
+    assert spotify_callback(client).location == "/"
+    assert key not in stored and f"{key}:notice" not in stored
+
+
+def test_a_legacy_binding_requires_a_fresh_link_and_the_original_account(db_app, monkeypatch):
     from shuffify.models.db import SpotifyConnection
 
     monkeypatch.setitem(db_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
     client = signed_in(db_app, client_id=APP)
     with db_app.app_context():
         row = SpotifyConnection.query.one()
-        row.client_id = legacy_id
+        row.client_id = None
         row.status = "unchecked"
         row.encrypted_refresh_token = None
         db.session.commit()
@@ -198,6 +336,6 @@ def test_a_legacy_binding_requires_a_fresh_link_and_the_original_account(db_app,
     client.put(PATH, json={"dashboard_url": dashboard(OTHER_APP)})
     assert spotify_callback(client, profile={"id": "different"}).location == "/setup/4"
     assert client.get(api_path("/session")).json["setup"]["connect_notice"] == "wrong_spotify_account"
-    assert connection_of(db_app, client)["client_id"] == legacy_id
+    assert connection_of(db_app, client)["client_id"] is None
     assert spotify_callback(client, profile={"id": original_account}).location == "/"
     assert connection_of(db_app, client)["client_id"] == OTHER_APP

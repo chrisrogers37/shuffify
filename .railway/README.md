@@ -23,3 +23,12 @@ The worker starts one replica and uses its private control listener for health c
 Set these shared variable names in Railway before provisioning the services: `DATABASE_URL`, `PUBLIC_ORIGIN`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_SIGNUP_SUBJECTS`, `WORKER_CONTROL_TOKEN`. Values remain in the platform. The configuration references them, the owner-set database and the Redis variables, and connects the API to the worker's private hostname. Keep both services in the same environment.
 
 Each API deployment runs its pre-deploy command, which checks and upgrades the database before the new process starts; a failure blocks that deployment. Container startup never migrates. An empty development database first needs an explicit, one-time `flask create-schema` invocation with migration-process settings; upgrading never silently stamps an existing database. With `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` set on the api to the Neon endpoint id of a new database, read from Neon's metadata and not from `DATABASE_URL`, pre-deploy runs `flask create-schema` first, which refuses a database that isn't on that endpoint, builds one that has no revision and no tables, an empty version table aside, leaves one that has a revision to the upgrade, and refuses one that has any other table and no revision; the variable is set only while a new database is being built.
+
+When deploying the verified Spotify app binding change onto a populated database,
+remove the old API's active deployment in Railway and confirm it has stopped
+before triggering the candidate deploy. Wait for the new API to report healthy
+on the intended SHA. If pre-deploy fails, check its log and the applied
+Alembic revision, then fix the failure and retry with the old API still
+stopped. The migration releases unverified app IDs under a table lock and
+installs a check that rejects new unverified IDs. Taking the old API out of
+service also keeps users from reaching its outdated setup flow during the handoff.

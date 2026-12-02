@@ -17,7 +17,7 @@ KEPT, DELETED = 1, 2
 
 
 def test_the_revision_extends_the_workspace_revision_without_a_fork():
-    assert SCRIPT.get_heads() == ["b2c8a94e17f6"]
+    assert SCRIPT.get_heads() == ["e6c7f3a92d10"]
     assert SCRIPT.get_revision(REVISION).down_revision == WORKSPACE_REVISION
 
 

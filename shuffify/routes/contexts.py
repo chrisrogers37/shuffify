@@ -17,7 +17,6 @@ from shuffify.routes import (
     usable_connection,
 )
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
-from shuffify.routes.spotify_app import candidate_for
 from shuffify.services import (
     ActivityLogService,
     DashboardService,
@@ -39,6 +38,7 @@ from shuffify.services.playlist_preference_service import PlaylistPreferenceServ
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.routine_activation_service import ROUTINE_STATES, schedule_payloads
 from shuffify.services.scheduler_service import SchedulerService
+from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.user_service import verified_app_id
 
 logger = logging.getLogger(__name__)
@@ -80,7 +80,8 @@ def session_context():
     if workspace is None:
         return json_success("Session loaded.", signed_in=False, user=None, workspace=None, setup=None, notice=notice)
     person, connection = workspace.user, workspace.spotify_connection
-    pending = candidate_for(workspace) is not None
+    flow = SpotifyConnectFlow(workspace.id).read()
+    pending = staged_app(flow) is not None
     status = connection.status if verified_app_id(connection) else ("unchecked" if pending else "none")
     return json_success(
         "Session loaded.", signed_in=True,
@@ -91,7 +92,7 @@ def session_context():
             "spotify_app_pending": pending,
             "spotify_connected": usable_connection(workspace) is not None,
             "redirect_url": spotify_redirect_url(),
-            "connect_notice": connect_notice(session.get(CONNECT_NOTICE)),
+            "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
             "broken_reason": connection.broken_reason if status == "broken" else None,
             "enabled_schedule_count": SchedulerService.count_enabled_schedules(workspace.id),
         },

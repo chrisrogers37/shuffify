@@ -7,10 +7,11 @@ connected.
 """
 
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
-from flask import session
+from flask import request, session
 from sqlalchemy.exc import OperationalError
 
 from shuffify.models.db import User, db
@@ -18,6 +19,7 @@ from shuffify.routes import get_db_workspace, require_auth
 from shuffify.services import credential_refresher
 from shuffify.services.token_service import TokenService
 from tests.paths import api_path
+from tests.routes.test_core_routes import google_callback
 from tests.workspaces import make_workspace, session_values, workspace_of
 
 REFRESH_KEYS = {"refresh_token", "encrypted_refresh_token"}
@@ -91,25 +93,80 @@ def signed_in(app, workspace):
     return client
 
 
-def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_app, monkeypatch):
-    spotify = Spotify(monkeypatch)
-    monkeypatch.setitem(spotify_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
-    # Signed in with Google, and the workspace's app saved; no Spotify account yet.
+def staged_connect(app, monkeypatch):
+    monkeypatch.setitem(app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
     workspace = make_workspace(None, "Alice", encrypted_refresh_token=None)
     db.session.commit()
-    client_id = workspace.spotify_connection.client_id
-    client = signed_in(spotify_app, workspace)
-    client.put("/api/workspace/spotify-app", json={"dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}"})
-    client.get("/spotify/connect")
-    with client.session_transaction() as sess:
-        state = sess["spotify_connect"]["state"]
+    client = signed_in(app, workspace)
+    client_id = "a" * 32
+    response = client.put(api_path("/workspace/spotify-app"), json={
+        "dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}",
+    })
+    assert response.status_code == 200
+    authorize = client.get("/spotify/connect")
+    return client, parse_qs(urlsplit(authorize.location).query)["state"][0]
+
+
+def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_app, monkeypatch):
+    spotify = Spotify(monkeypatch)
+    client, state = staged_connect(spotify_app, monkeypatch)
     response = client.get("/spotify/callback", query_string={"code": "code-5d41", "state": state})
 
     assert response.status_code == 302 and spotify.grants == ["authorization_code"]
+    assert "Set-Cookie" not in response.headers and "Cookie" in response.vary
+    assert "spotify_token" not in session_of(client)
+    assert stored() == "refresh-1"
+
+    assert client.get(api_path("/activity")).status_code == 200
+
+    assert spotify.presented == ["refresh-1"]
     token = session_of(client)["spotify_token"]
     assert set(token) == {"access_token", "token_type", "expires_at"} | BINDING_KEYS
-    assert token["access_token"] == "access-1"
-    assert stored() == "refresh-1"
+    assert token["access_token"] == "access-2"
+    assert stored() == "refresh-2"
+
+
+@pytest.mark.parametrize("identity_change", ["logout", "google_sign_in"])
+@pytest.mark.parametrize("callback_result", ["success", "failure"])
+def test_a_late_spotify_callback_cannot_restore_a_retired_login(
+    spotify_app, monkeypatch, identity_change, callback_result,
+):
+    Spotify(monkeypatch)
+    replacement = spotify_app.test_client()
+
+    @spotify_app.after_request
+    def change_identity_before_session_save(response):
+        # Flask runs this after the view's grant commit or refusal but before its session write.
+        if request.endpoint == "auth.spotify_callback":
+            with spotify_app.app_context():
+                changed = (
+                    replacement.post("/logout")
+                    if identity_change == "logout"
+                    else google_callback(replacement, sub="new-google-account")
+                )
+                assert changed.status_code == 302
+        return response
+
+    original, state = staged_connect(spotify_app, monkeypatch)
+    cookie_name = spotify_app.config["SESSION_COOKIE_NAME"]
+    original_cookie = original.get_cookie(cookie_name)
+    replacement.set_cookie(original_cookie.key, original_cookie.value)
+    with original.session_transaction() as old_login:
+        old_sid = old_login.sid
+    params = {"code": "code-5d41"} if callback_result == "success" else {"error": "access_denied"}
+
+    response = original.get("/spotify/callback", query_string={"state": state, **params})
+
+    assert response.location == ("/" if callback_result == "success" else "/setup/4")
+    assert "Set-Cookie" not in response.headers and "Cookie" in response.vary
+    interface = spotify_app.session_interface
+    assert interface._retrieve_session_data(interface._get_store_id(old_sid)) is None
+    assert original.get(api_path("/session")).get_json()["signed_in"] is False
+    if identity_change == "google_sign_in":
+        assert replacement.get_cookie(cookie_name).value != original_cookie.value
+        assert session_of(replacement)["google_sub"] == "new-google-account"
+    else:
+        assert replacement.get_cookie(cookie_name) is None
 
 
 def test_a_refresh_writes_the_access_token_to_the_session_and_the_rotated_token_to_the_row(
@@ -245,7 +302,7 @@ def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(s
     spotify = Spotify(monkeypatch)
     workspace = add_workspace()
 
-    def unavailable(storage, connection_id):
+    def unavailable(storage, connection_id, version):
         raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
     monkeypatch.setattr(credential_refresher, "_locked_stored_token", unavailable)

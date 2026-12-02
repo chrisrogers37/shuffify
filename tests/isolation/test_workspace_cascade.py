@@ -63,8 +63,12 @@ def exercise_cascade(connection):
         kept, deleted = Workspace(user=person, name="Kept"), Workspace(user=person, name="Deleted")
         storage.add_all([kept, deleted])
         storage.flush()
-        deleted.spotify_connection = SpotifyConnection(client_id="test-client-id", spotify_id="alice",
-                                                       status=ConnectionStatus.OK)
+        deleted.spotify_connection = SpotifyConnection(
+            client_id="test-client-id",
+            spotify_id="alice",
+            status=ConnectionStatus.OK,
+            encrypted_refresh_token="stored-refresh-token",
+        )
         storage.add_all([*owned_rows(kept.id), *owned_rows(deleted.id),
                          LoginHistory(user_id=person.id, login_type="oauth_initial")])
         storage.flush()

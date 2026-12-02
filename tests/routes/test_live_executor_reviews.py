@@ -407,9 +407,11 @@ def test_invalid_configuration_blocks_without_reading_spotify(workshop, change):
 @pytest.mark.parametrize("kind", ["raid", "drip", "raid_and_drip", "schedule"])
 def test_missing_stored_authorization_blocks_executor_reviews(workshop, kind):
     row = routine(workshop.workspace, JobType.SHUFFLE)
-    # As replacing the app leaves the connection: unchecked, with no stored token.
+    # A migrated account binding without a verified app cannot run a review.
     connection = workshop.workspace.spotify_connection
-    connection.status, connection.encrypted_refresh_token = ConnectionStatus.UNCHECKED, None
+    connection.client_id = None
+    connection.status = ConnectionStatus.UNCHECKED
+    connection.encrypted_refresh_token = None
     db.session.commit()
     response = routine_review(workshop.client, row.id) if kind == "schedule" else post_context(
         workshop.client, "target", {"kind": kind}

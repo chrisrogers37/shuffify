@@ -239,7 +239,9 @@ class AuthService:
             return SpotifyAPI(
                 token_info,
                 CredentialRefresher(
-                    AuthService._auth_manager(credentials), binding["connection_id"], on_typed_failure=hook
+                    AuthService._auth_manager(credentials), binding["connection_id"],
+                    client_id=credentials.client_id, credential_generation=binding["credential_generation"],
+                    on_typed_failure=hook,
                 ),
                 auto_refresh=True,
                 cache=get_spotify_cache(),

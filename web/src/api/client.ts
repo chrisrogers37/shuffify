@@ -353,11 +353,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function getSession(
     init: Pick<ApiRequestInit, "signal"> = {},
   ): Promise<SessionContext> {
-    const result = await request<SessionContext>("/api/session", init);
+    const result = await request<unknown>("/api/session", init);
     if (result.status !== "completed")
       throw new ProtocolError("Session reads cannot accept operations.", 202);
-    assertSession(result.data);
-    return result.data;
+    const data = result.data;
+    // During a rolling deploy the previous API omits this field on signed-in sessions.
+    if (isRecord(data) && data.signed_in === true && isRecord(data.setup) && !("spotify_app_pending" in data.setup)) {
+      data.setup.spotify_app_pending = false;
+    }
+    assertSession(data);
+    return data;
   }
   async function getOperation(
     id: number,

@@ -77,6 +77,19 @@ test("session reads use same-origin credentials and validate signed-in/out data"
   );
 });
 
+test("older workspace sessions default the pending app flag and reject malformed flags", async () => {
+  const { spotify_app_pending, ...oldSetup } = signedIn.setup;
+  const wire = scriptedTransport([
+    response({ ...signedIn, setup: oldSetup }),
+    response({ ...signedIn, setup: { ...oldSetup, spotify_app_pending: true } }),
+    response({ ...signedIn, setup: { ...oldSetup, spotify_app_pending: null } }),
+  ]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.equal((await client.getSession()).setup.spotify_app_pending, false);
+  assert.equal((await client.getSession()).setup.spotify_app_pending, true);
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
 test("a signed-in session's Spotify app status is a listed one", async () => {
   const app = (status) => ({
     ...signedIn,

@@ -2,32 +2,20 @@
 
 import logging
 import re
+import secrets
 import time
 
-from flask import request, session
+from flask import request
 
 from shuffify.error_handlers import json_error_response
 from shuffify.routes import api_bp, get_db_workspace, json_error, json_success
-from shuffify.services.auth_notice import CONNECT_NOTICE
+from shuffify.services.spotify_connect_flow import ATTEMPT_TTL_SECONDS, SpotifyConnectFlow
 
 logger = logging.getLogger(__name__)
 
 # A bare client secret has the same shape as a client ID. Require the URL
 # copied from the app's Dashboard page, and keep only its public ID.
 _DASHBOARD_APP = re.compile(r"https://developer\.spotify\.com/dashboard/([0-9a-fA-F]{32})(?:/settings)?/?")
-CANDIDATE_KEY = "spotify_app_candidate"
-CANDIDATE_TTL_SECONDS = 15 * 60
-
-
-def candidate_for(workspace):
-    """Read an unexpired candidate only in the workspace that staged it."""
-    candidate = session.get(CANDIDATE_KEY)
-    if not candidate:
-        return None
-    if candidate["workspace_id"] != workspace.id or candidate["expires_at"] <= time.time():
-        session.pop(CANDIDATE_KEY, None)
-        return None
-    return candidate["client_id"]
 
 
 @api_bp.route("/workspace/spotify-app", methods=["PUT"])
@@ -47,13 +35,19 @@ def save_spotify_app():
             error_code="invalid_dashboard_url",
             retryable=False,
         )
-    session[CANDIDATE_KEY] = {
-        "workspace_id": workspace.id,
-        "client_id": match[1].lower(),
-        "expires_at": time.time() + CANDIDATE_TTL_SECONDS,
-    }
-    # Staging again invalidates an outstanding authorization, even for the same ID.
-    session.pop("spotify_connect", None)
-    session.pop(CONNECT_NOTICE, None)
-    logger.info("Staged a Spotify app for workspace %s", workspace.id)
+    workspace_id = workspace.id
+    flow = SpotifyConnectFlow(workspace_id)
+    try:
+        with flow.locked():
+            flow.write({
+                "version": secrets.token_urlsafe(32),
+                "candidate": {
+                    "client_id": match[1].lower(),
+                    "expires_at": time.time() + ATTEMPT_TTL_SECONDS,
+                },
+            })
+    except Exception as error:
+        logger.warning("Staging a Spotify app for workspace %s failed (%s)", workspace_id, type(error).__name__)
+        return json_error_response("The Spotify app could not be prepared just now.", 503, retryable=True)
+    logger.info("Staged a Spotify app for workspace %s", workspace_id)
     return json_success("Spotify app ready to connect.", status="unchecked")

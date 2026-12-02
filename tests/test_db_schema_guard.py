@@ -769,8 +769,10 @@ def configure_development_database(monkeypatch, database_app):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("stamped", [False, True])
-def test_postgres_development_refuses_legacy_bindings_before_serving(postgres_database_app, monkeypatch, stamped):
+@pytest.mark.parametrize("stamped_revision", [None, "a088c6ae8a9a", "b2c8a94e17f6"])
+def test_postgres_development_refuses_legacy_bindings_before_serving(
+    postgres_database_app, monkeypatch, stamped_revision,
+):
     from shuffify import create_app
     from shuffify.models.db import db
     from tests.models.test_one_workspace_per_spotify_app_schema import REVISION, connection_row, seeded
@@ -779,21 +781,24 @@ def test_postgres_development_refuses_legacy_bindings_before_serving(postgres_da
     with postgres_database_app.app_context(), db.engine.begin() as conn:
         tables = seeded(conn)
         upgrade(conn, REVISION)
+        if stamped_revision == "b2c8a94e17f6":
+            upgrade(conn, "7c24a910db3e")
+            upgrade(conn, stamped_revision)
         apps = tables["spotify_connections"]
         conn.execute(apps.insert().values(connection_row(1)))
         old_row = conn.execute(sa.select(apps)).one()
-    if stamped:
+    if stamped_revision:
         with postgres_database_app.app_context():
-            _stamp(postgres_database_app, REVISION)
+            _stamp(postgres_database_app, stamped_revision)
     configure_development_database(monkeypatch, postgres_database_app)
-    guidance = "flask db upgrade" if stamped else "new, empty PostgreSQL database.*flask create-schema"
+    guidance = "flask db upgrade" if stamped_revision else "new, empty PostgreSQL database.*flask create-schema"
     with pytest.raises(SchemaOutOfDateError, match=guidance):
         create_app("development")
     with postgres_database_app.app_context(), db.engine.connect() as conn:
         assert conn.execute(sa.select(apps)).one() == old_row
-    assert _revision(postgres_database_app) == (REVISION if stamped else None)
+    assert _revision(postgres_database_app) == stamped_revision
 
-    if stamped:
+    if stamped_revision:
         monkeypatch.setenv(MIGRATION_STEP_VAR, "1")
         result = create_app("development").test_cli_runner().invoke(args=["db", "upgrade"])
         assert result.exit_code == 0, result.output

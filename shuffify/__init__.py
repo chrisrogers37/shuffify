@@ -150,6 +150,26 @@ def _init_redis(app):
     return None
 
 
+def _init_login_session(app):
+    Session(app)
+    interface = app.session_interface
+    save_session = interface.save_session
+
+    def save_login_session(app, session, response):
+        if request.endpoint == "auth.spotify_callback":
+            # The provider exchange can outlast logout or a Google SID rotation.
+            # Saving the request's old snapshot would revive the retired login.
+            response.vary.add("Cookie")
+            return
+        save_session(app, session, response)
+
+    interface.save_session = save_login_session
+
+    from shuffify.services.spotify_connect_flow import init_spotify_flow_store
+
+    init_spotify_flow_store(app)
+
+
 def _user_or_address_key():
     """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the client address.
 
@@ -559,6 +579,9 @@ _SENTRY_PII_EXACT_KEYS = (
     "dashboard_url",
 )
 
+# Whole query fields are redacted in structured events only.
+_SENTRY_QUERY_KEYS = frozenset({"query_string", "url.query", "http.query"})
+
 
 def _sentry_key_is_sensitive(key):
     """True when a payload key must have its value redacted.
@@ -567,7 +590,7 @@ def _sentry_key_is_sensitive(key):
     that leaves uncovered.
     """
     lowered = str(key).lower()
-    if lowered in _SENTRY_PII_EXACT_KEYS:
+    if lowered in _SENTRY_QUERY_KEYS or lowered in _SENTRY_PII_EXACT_KEYS:
         return True
     return any(token in lowered for token in _SENTRY_PII_DENYLIST)
 
@@ -607,7 +630,7 @@ _SENTRY_BEARER_RE = re.compile(r"\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})", re.IGNO
 
 
 def _sentry_sensitive_key_pattern():
-    """Derive a key sub-pattern from the two lists _sentry_key_is_sensitive reads.
+    """Derive the free-text key pattern from the substring and exact denylists.
 
     Only a *sensitive* key may open a match. Letting any key open one lets a
     harmless pair swallow a sensitive pair inside its value span: in
@@ -774,13 +797,10 @@ def _strip_pii(event, hint):
     logging handlers, which this hook is not in the path of.
     """
 
-    def _sensitive(key):
-        return str(key).lower() in {"query_string", "url.query", "http.query"} or _sentry_key_is_sensitive(key)
-
     def _redact(obj):
         if isinstance(obj, dict):
             return {
-                k: (_SENTRY_REDACTED if _sensitive(k) else _redact(v))
+                k: (_SENTRY_REDACTED if _sentry_key_is_sensitive(k) else _redact(v))
                 for k, v in obj.items()
             }
         if isinstance(obj, (list, tuple)):
@@ -1036,7 +1056,7 @@ def create_app(config_name=None):
     CSRFProtect(app)
     global _redis_client, _limiter
     _redis_client = _init_redis(app)
-    Session(app)
+    _init_login_session(app)
     _limiter = _init_limiter(app, _redis_client)
     _init_token_encryption(app)
     _init_database(app)
