@@ -49,11 +49,11 @@ logger = logging.getLogger(__name__)
 @api_bp.route("/schedules/latest-results", methods=["GET"])
 @no_store
 @require_auth_and_db
-def latest_schedule_results(api=None, user=None):
+def latest_schedule_results(api=None, workspace=None):
     """Read each owned routine's latest execution in one bounded batch."""
     return json_success(
         "Latest routine results loaded",
-        results=SchedulerService.get_latest_executions(user.id, request.args.get("playlist_id")),
+        results=SchedulerService.get_latest_executions(workspace.id, request.args.get("playlist_id")),
     )
 
 
@@ -62,14 +62,14 @@ def latest_schedule_results(api=None, user=None):
 )
 @require_auth_and_db
 def delete_schedule(
-    schedule_id, api=None, user=None
+    schedule_id, api=None, workspace=None
 ):
     """Delete a schedule."""
     # Worker refresh removes the memory registration after the DB delete commits,
     # so a failed delete can't orphan a live job.
     try:
         SchedulerService.delete_schedule(
-            schedule_id, user.id
+            schedule_id, workspace.id
         )
     except ScheduleBusyError as error:
         return json_reply(busy_error(str(error)))
@@ -77,7 +77,7 @@ def delete_schedule(
     logger.info(f"Deleted schedule {schedule_id}")
 
     log_activity(
-        user_id=user.id,
+        workspace_id=workspace.id,
         activity_type=ActivityType.SCHEDULE_DELETE,
         description=(
             f"Deleted schedule {schedule_id}"
@@ -132,14 +132,14 @@ def _run_preflight_error(message, status_code):
     "/schedules/<int:schedule_id>/run", methods=["POST"]
 )
 @require_session_and_db(on_preflight_error=_run_preflight_error)
-def run_schedule_now(schedule_id, api=None, user=None):
+def run_schedule_now(schedule_id, api=None, workspace=None):
     """Accept one owned routine without authenticating or calling Spotify."""
     # An optional reviewed binding; a malformed one is refused before any read.
     try:
         binding = request_binding(request, "schedule")
     except ReviewBindingError:
         return _run_result_response(invalid_binding_result("schedule"))
-    return admit_schedule(user, schedule_id, reviewed=binding, on_rejection=_run_preflight_error)
+    return admit_schedule(workspace, schedule_id, reviewed=binding, on_rejection=_run_preflight_error)
 
 
 @api_bp.route(
@@ -147,10 +147,10 @@ def run_schedule_now(schedule_id, api=None, user=None):
 )
 @no_store
 @require_auth_and_db(on_preflight_error=context_preflight("schedule"))
-def run_schedule_context(schedule_id, api=None, user=None):
+def run_schedule_context(schedule_id, api=None, workspace=None):
     """Read-only review of running one owned routine now; changes nothing."""
     try:
-        reply = LiveExecutorContextService(api).schedule(schedule_id, user)
+        reply = LiveExecutorContextService(api).schedule(schedule_id, workspace)
     except Exception:
         logger.exception("Routine review unavailable for %s", schedule_id)
         reply = context_unavailable("schedule")
@@ -160,11 +160,11 @@ def run_schedule_context(schedule_id, api=None, user=None):
 @api_bp.route("/schedules/<int:schedule_id>/history")
 @require_auth_and_db
 def schedule_history(
-    schedule_id, api=None, user=None
+    schedule_id, api=None, workspace=None
 ):
     """Get execution history for a schedule."""
     history = SchedulerService.get_execution_history(
-        schedule_id, user.id, limit=10
+        schedule_id, workspace.id, limit=10
     )
 
     return jsonify({"success": True, "history": history})

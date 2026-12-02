@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 @api_bp.route("/user-playlists")
 @require_auth_and_db
-def api_user_playlists(api=None, user=None):
+def api_user_playlists(api=None, workspace=None):
     """Return the user's editable playlists as JSON; ``?refresh=1`` skips the cache."""
     try:
         playlist_service = PlaylistService(api)
@@ -65,7 +65,7 @@ def api_user_playlists(api=None, user=None):
         try:
             preferences = (
                 PlaylistPreferenceService
-                .get_user_preferences(user.id)
+                .get_workspace_preferences(workspace.id)
             )
             if preferences:
                 favs, visible, _hidden = (
@@ -109,7 +109,7 @@ def _visibility_preflight(message, status_code):
 )
 @require_session_and_db(on_preflight_error=_visibility_preflight)
 def toggle_visibility(
-    playlist_id, user=None
+    playlist_id, workspace=None
 ):
     """Queue explicit visibility intent for worker authorization and verification."""
     data = request.get_json(silent=True)
@@ -124,7 +124,7 @@ def toggle_visibility(
             message="The 'public' field must be true or false.",
         ))
     command = VisibilityCommand(playlist_id=playlist_id, public=public, reviewed=binding)
-    return enqueue_command(user, "visibility", command.model_dump(mode="json"), lambda _storage: (command, None))
+    return enqueue_command(workspace, "visibility", command.model_dump(mode="json"), lambda _storage: (command, None))
 
 
 def _live_context_body():
@@ -142,15 +142,15 @@ def _live_context_body():
 @api_bp.route("/playlist/<playlist_id>/live-context", methods=["POST"])
 @no_store
 @require_auth_and_db(on_preflight_error=context_preflight(), parse_body=_live_context_body)
-def live_context(playlist_id, api=None, user=None, body=None):
+def live_context(playlist_id, api=None, workspace=None, body=None):
     """Review one Library or Workshop live action."""
     kind, data = body
     try:
         history = session
         if kind == "undo":
-            history = HistoryStore().session_for(user.id, get_history_scope(session), [playlist_id],
+            history = HistoryStore().session_for(workspace.id, get_history_scope(session), [playlist_id],
                                                  legacy=session.get("playlist_states"))
-        reply = LiveActionContextService(api).resolve_parsed(playlist_id, user, history, kind, data)
+        reply = LiveActionContextService(api).resolve_parsed(playlist_id, workspace, history, kind, data)
     except StateError as error:
         reply = failure_rejected(kind, read_failure(error))
     except Exception:
@@ -180,17 +180,17 @@ def _inspect_live_body():
 @api_bp.route("/playlist/<playlist_id>/inspect-live", methods=["POST"])
 @no_store
 @require_auth_and_db(on_preflight_error=_inspection_preflight, parse_body=_inspect_live_body)
-def inspect_live(playlist_id, api=None, user=None, body=None):
+def inspect_live(playlist_id, api=None, workspace=None, body=None):
     """Observe current Spotify state against retained intent; never writes or replays."""
     kind, desired = body
     try:
         if kind == "privacy":
             result = LiveMetadataService(api).inspect_visibility(
-                playlist_id, user, desired_public=desired,
+                playlist_id, workspace, desired_public=desired,
             )
         else:
             result = LivePlaylistService(api).inspect_tracks(
-                playlist_id, user, desired_track_uris=desired,
+                playlist_id, workspace, desired_track_uris=desired,
             )
     except Exception:
         logger.exception("Live inspection unavailable for %s", playlist_id)

@@ -16,10 +16,15 @@ class Controller:
     def __init__(self):
         self.refreshes = self.wakes = 0
         self.ready = True
-        self.ids = []
+        self.ids, self.waits = [], []
 
     def request_refresh(self):
         self.refreshes += 1
+        return self.refreshes
+
+    def wait_applied(self, request, timeout):
+        self.waits.append((request, timeout))
+        return self.ready
 
     def wake(self):
         self.wakes += 1
@@ -59,6 +64,9 @@ def test_private_control_auth_health_and_batched_memory_read(private_server):
             assert http.post(server.url + path, json={}, timeout=1).status_code == 401
         client = module().WorkerControlClient(url=server.url, token="test-secret")
         assert client.poke() is True and controller.refreshes == controller.wakes == 1
+        assert controller.waits == []
+        assert client.refresh(0.25) is True and controller.refreshes == controller.wakes == 2
+        assert controller.waits == [(2, 0.25)]
         snapshot = client.registrations([1, 2])
         assert snapshot["registrations"] == {"1": None, "2": None}
         assert controller.ids[-1] == [1, 2]
@@ -84,6 +92,11 @@ def test_invalid_auth_and_payload_never_calls_memory_controller(private_server):
             )
             assert reply.status_code in (400, 413)
         assert controller.ids == []
+        for body in [{"wait": value} for value in (True, 0, -1, 5.5, "1", None, [1])] + [{"wait": 1, "ids": []}]:
+            reply = http.post(
+                server.url + "/internal/wake", json=body, headers={"Authorization": "Bearer test-secret"}, timeout=1
+            )
+            assert reply.status_code == 400
         assert (
             http.post(
                 server.url + "/internal/wake", json={}, headers={"Authorization": "Bearer wrong"}, timeout=1
@@ -139,6 +152,7 @@ def test_live_standby_passes_deployment_health_without_claiming_scheduler_leader
         assert health["scheduler"]["leader"] is False
         assert health["scheduler"]["scheduler_running"] is False
         assert client.registrations([1])["registrations"] == {"1": None}
+        assert client.refresh(0.25) is False
         state["scheduler_enabled"] = False
         assert http.get(server.url + "/health", timeout=1).json() == {"status": "ready"}
         state["running"] = False

@@ -7,8 +7,6 @@ from config import validate_required_env_vars
 
 
 def set_production_credentials(monkeypatch):
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fixture-client")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "fixture-secret")
     monkeypatch.setenv("SECRET_KEY", "fixture-secret-key")
     monkeypatch.setenv(
         "DATABASE_URL", "postgresql+psycopg2://fixture@localhost/shuffify"
@@ -27,6 +25,7 @@ def test_production_split_api_requires_public_origin(monkeypatch):
 
 def test_production_split_api_accepts_owner_supplied_public_origin(monkeypatch):
     set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify-v2.vercel.app")
 
@@ -47,8 +46,6 @@ def test_non_api_production_roles_do_not_require_browser_origin(monkeypatch, rol
 def test_development_api_does_not_require_public_origin(monkeypatch):
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
     monkeypatch.delenv("PUBLIC_ORIGIN", raising=False)
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fixture-client")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "fixture-secret")
 
     validate_required_env_vars("development")
 
@@ -83,3 +80,57 @@ def test_production_migration_does_not_require_token_encryption_key(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "migration")
 
     validate_required_env_vars("production")
+
+
+GOOGLE_SIGN_IN = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI")
+
+
+def set_google_sign_in(monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "fixture-google-client")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "fixture-google-secret")
+    monkeypatch.setenv(
+        "GOOGLE_REDIRECT_URI", "https://shuffify.app/auth/google/callback"
+    )
+
+
+@pytest.mark.parametrize("name", GOOGLE_SIGN_IN)
+def test_production_api_requires_the_google_sign_in_settings(monkeypatch, name):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.delenv(name)
+
+    with pytest.raises(ValueError, match=name):
+        validate_required_env_vars("production")
+
+
+def test_the_production_worker_needs_no_google_sign_in_settings(monkeypatch):
+    set_production_credentials(monkeypatch)
+    for name in GOOGLE_SIGN_IN:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+
+    validate_required_env_vars("production")
+
+
+@pytest.mark.parametrize("role", ["api", "worker"])
+def test_production_refuses_a_public_origin_that_is_not_https(monkeypatch, role):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", role)
+    monkeypatch.setenv("PUBLIC_ORIGIN", "http://127.0.0.1:8000")
+
+    with pytest.raises(ValueError, match="PUBLIC_ORIGIN must be an HTTPS origin"):
+        validate_required_env_vars("production")
+
+
+def test_production_refuses_the_google_override_for_every_role(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.setenv("GOOGLE_BASE_URL", "http://127.0.0.1:8901")
+    for role in ("api", "worker", "migration"):
+        monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", role)
+        with pytest.raises(ValueError, match="GOOGLE_BASE_URL"):
+            validate_required_env_vars("production")

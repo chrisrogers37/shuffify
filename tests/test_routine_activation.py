@@ -1,5 +1,6 @@
 """Contract checks for reviewed exact-ID routine activation."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from flask import current_app
 
-from shuffify.models.db import RoutineActivationReceipt, Schedule, User, db
+from shuffify.models.db import RoutineActivationReceipt, Schedule, Workspace, db
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE
 from shuffify.services import signed_digest
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
@@ -23,6 +24,7 @@ from shuffify.services.routine_activation_service import (
 from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduler_service import ScheduleBusyError, SchedulerService
 from tests.playlist_setup_fixtures import SetupSpotify, add_link, add_pair, add_routine, add_source
+from tests.workspaces import new_workspace
 
 
 def _other_thread_can_lock(target):
@@ -68,15 +70,15 @@ def _execution_held(target):
 
 @pytest.fixture
 def world(app_ctx):
-    user = User(spotify_id="user123", display_name="Test")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="user123", display_name="Test")
+    db.session.add(workspace)
     db.session.commit()
     api = SetupSpotify()
     with ExitStack() as stack:
         sync = stack.enter_context(patch("shuffify.scheduler.sync_schedule_registration", create=True))
         status = stack.enter_context(patch("shuffify.scheduler.get_schedule_registration", create=True))
         status.return_value = {"status": "unavailable", "next_run_at": None, "effective_timezone": None}
-        yield user, api, sync
+        yield workspace, api, sync
 
 
 @pytest.fixture
@@ -103,48 +105,48 @@ def _request(key, job_type="shuffle", **options):
     return {"request_key": key, "definition": definition, **options}
 
 
-def _review(user, api, request):
-    payload, status = RoutineActivationService.review(api, user, "target", request)
+def _review(workspace, api, request):
+    payload, status = RoutineActivationService.review(api, workspace, "target", request)
     assert status == 200, payload
     return payload
 
 
-def _activate(user, api, request, review):
-    return RoutineActivationService.activate(api, user, "target", {
+def _activate(workspace, api, request, review):
+    return RoutineActivationService.activate(api, workspace, "target", {
         **{key: value for key, value in request.items() if key != "definition"},
         "definition": review["definition"], "intent": review["intent"],
         "dependency_revision": review["dependency_revision"],
     })
 
 
-def _resigned(user, request, review, params):
+def _resigned(workspace, request, review, params):
     """``review`` with ``params`` as its options, signed for ``request``, so that activate's own check decides."""
     definition = {**review["definition"], "algorithm_params": params}
     body = {
         **{key: value for key, value in request.items() if key != "definition"},
         "definition": definition, "dependency_revision": review["dependency_revision"],
     }
-    intent = signed_digest.issue(INTENT_PURPOSE, _intent_payload(user.id, "target", body))
+    intent = signed_digest.issue(INTENT_PURPOSE, _intent_payload(workspace.id, "target", body))
     return {**review, "definition": definition, "intent": intent}
 
 
 @pytest.mark.parametrize("job_type", ["raid", "shuffle", "raid_and_shuffle", "raid_and_drip", "rotate", "drip"])
 @pytest.mark.parametrize("source_kind", ["search_query", "external"])
 def test_review_six_operations_with_saved_dependencies(world, job_type, source_kind):
-    user, api, _ = world
+    workspace, api, _ = world
     if source_kind == "search_query":
-        add_source(user, query="ambient", kind=source_kind)
+        add_source(workspace, query="ambient", kind=source_kind)
     else:
-        add_source(user, "ext1", kind=source_kind)
-    add_link(user, enabled=True)
-    add_pair(user)
+        add_source(workspace, "ext1", kind=source_kind)
+    add_link(workspace, enabled=True)
+    add_pair(workspace)
     before = (Schedule.query.count(), RoutineActivationReceipt.query.count())
-    context, status = RoutineActivationService.context(api, user, "target")
+    context, status = RoutineActivationService.context(api, workspace, "target")
     assert status == 200, context
     assert context["capabilities"][job_type] == {"available": True, "reason": None}
     assert before == (Schedule.query.count(), RoutineActivationReceipt.query.count())
     assert api.writes == []
-    review = _review(user, api, _request(f"key-{job_type}", job_type))
+    review = _review(workspace, api, _request(f"key-{job_type}", job_type))
     assert review["definition"]["source_playlist_ids"] == []
     assert review["resource_scope"]["source_ids"]
     assert before == (Schedule.query.count(), RoutineActivationReceipt.query.count())
@@ -153,14 +155,14 @@ def test_review_six_operations_with_saved_dependencies(world, job_type, source_k
 
 @pytest.mark.parametrize("source_ids", ["legacy1", ["invalid/id"], [1], {"id": "legacy1"}])
 def test_activation_rejects_malformed_supplied_legacy_source_ids(world, source_ids):
-    user, api, _ = world
-    add_source(user, query="ambient", kind="search_query")
+    workspace, api, _ = world
+    add_source(workspace, query="ambient", kind="search_query")
     request = _request("invalid-legacy-sources", "raid")
-    review = _review(user, api, request)
+    review = _review(workspace, api, request)
     review["definition"]["source_playlist_ids"] = source_ids
     api.calls.clear()
 
-    refused, status = _activate(user, api, request, review)
+    refused, status = _activate(workspace, api, request, review)
 
     assert status == 422, refused
     assert refused["error_code"] == "invalid_definition"
@@ -170,34 +172,34 @@ def test_activation_rejects_malformed_supplied_legacy_source_ids(world, source_i
 
 
 def test_replay_keeps_exact_row_and_later_pause(world):
-    user, api, sync = world
+    workspace, api, sync = world
     request = _request("once")
-    review = _review(user, api, request)
-    accepted, status = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, status = _activate(workspace, api, request, review)
     assert status == 200, accepted
     assert Schedule.query.count() == RoutineActivationReceipt.query.count() == 1
     schedule = Schedule.query.get(accepted["schedule_id"])
-    pause, status = RoutineActivationService.set_state(api, user, schedule.id, {
+    pause, status = RoutineActivationService.set_state(api, workspace, schedule.id, {
         "desired_enabled": False, "expected_revision": schedule_revision(schedule),
     })
     assert status == 200, pause
-    replay, status = _activate(user, api, request, review)
+    replay, status = _activate(workspace, api, request, review)
     assert status == 200 and replay["replayed"]
     assert replay["schedule_id"] == accepted["schedule_id"]
     assert schedule.is_enabled is False
     assert Schedule.query.count() == 1
     assert sync.call_count >= 2
-    assert replay["dependency_revision"] == configuration_revision(read_state(user.id, "target"))
+    assert replay["dependency_revision"] == configuration_revision(read_state(workspace.id, "target"))
 
 
 @pytest.mark.parametrize(("initial_enabled", "desired_enabled"), [(True, False), (False, True)])
 def test_state_change_can_commit_during_execution_lock(world, initial_enabled, desired_enabled):
-    user, api, sync = world
-    routine = add_routine(user, "shuffle", enabled=initial_enabled)
+    workspace, api, sync = world
+    routine = add_routine(workspace, "shuffle", enabled=initial_enabled)
     routine.algorithm_name = "BasicShuffle"
     db.session.commit()
     with _execution_held("target"):
-        answer, status = RoutineActivationService.set_state(api, user, routine.id, {
+        answer, status = RoutineActivationService.set_state(api, workspace, routine.id, {
             "desired_enabled": desired_enabled,
             "expected_revision": schedule_revision(routine),
         })
@@ -209,11 +211,11 @@ def test_state_change_can_commit_during_execution_lock(world, initial_enabled, d
 
 
 def test_new_activation_can_commit_during_execution_but_exact_edit_waits(world):
-    user, api, _ = world
+    workspace, api, _ = world
     new_request = _request("new-during-execution")
-    new_review = _review(user, api, new_request)
+    new_review = _review(workspace, api, new_request)
     with _execution_held("target"):
-        accepted, status = _activate(user, api, new_request, new_review)
+        accepted, status = _activate(workspace, api, new_request, new_review)
         assert status == 200, accepted
 
     schedule = db.session.get(Schedule, accepted["schedule_id"])
@@ -222,17 +224,17 @@ def test_new_activation_can_commit_during_execution_but_exact_edit_waits(world):
         "edit-during-execution", schedule_id=schedule.id,
         expected_revision=original_revision,
     )
-    edit_review = _review(user, api, edit_request)
+    edit_review = _review(workspace, api, edit_request)
     with patch("shuffify.services.routine_activation_service.LOCK_WAIT_S", 0):
         with _execution_held("target"):
-            answer, status = _activate(user, api, edit_request, edit_review)
+            answer, status = _activate(workspace, api, edit_request, edit_review)
     assert status == 409 and answer["error_code"] == "playlist_busy"
     db.session.expire_all()
     assert schedule_revision(db.session.get(Schedule, schedule.id)) == original_revision
 
 
 def test_initial_acceptance_and_receipt_replay_sync_under_target_lock(world):
-    user, api, sync = world
+    workspace, api, sync = world
     observed = []
 
     def observe(_schedule):
@@ -240,48 +242,48 @@ def test_initial_acceptance_and_receipt_replay_sync_under_target_lock(world):
 
     sync.side_effect = observe
     request = _request("lock-replay")
-    review = _review(user, api, request)
-    accepted, status = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, status = _activate(workspace, api, request, review)
     assert status == 200, accepted
-    assert accepted["dependency_revision"] == configuration_revision(read_state(user.id, "target"))
-    replay, status = _activate(user, api, request, review)
+    assert accepted["dependency_revision"] == configuration_revision(read_state(workspace.id, "target"))
+    replay, status = _activate(workspace, api, request, review)
     assert status == 200 and replay["replayed"]
     assert observed == [False, False]
 
 
 def test_changed_payload_conflicts_before_dependency_reads(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("same")
-    review = _review(user, api, request)
-    accepted, status = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, status = _activate(workspace, api, request, review)
     assert status == 200, accepted
     changed = {**request, "create_another": True}
-    answer, status = _activate(user, api, changed, review)
+    answer, status = _activate(workspace, api, changed, review)
     assert status == 409 and answer["error_code"] == "request_key_conflict"
 
 
 def test_expired_intent_cannot_create_after_receipt_cleanup(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("expired")
-    review = _review(user, api, request)
+    review = _review(workspace, api, request)
     body = {
         **{key: value for key, value in request.items() if key != "definition"},
         "definition": review["definition"], "dependency_revision": review["dependency_revision"],
     }
     old = dict(review)
     old["intent"] = signed_digest.issue(
-        INTENT_PURPOSE, _intent_payload(user.id, "target", body), now=1
+        INTENT_PURPOSE, _intent_payload(workspace.id, "target", body), now=1
     )
-    answer, status = _activate(user, api, request, old)
+    answer, status = _activate(workspace, api, request, old)
     assert status == 409 and answer["error_code"] == "intent_expired"
     assert Schedule.query.count() == RoutineActivationReceipt.query.count() == 0
 
 
 def test_expired_receipt_and_original_intent_cannot_recreate(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("old-key")
-    review = _review(user, api, request)
-    accepted, status = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, status = _activate(workspace, api, request, review)
     assert status == 200, accepted
     receipt = RoutineActivationReceipt.query.one()
     receipt.accepted_at = datetime.now(timezone.utc) - timedelta(days=8)
@@ -291,57 +293,58 @@ def test_expired_receipt_and_original_intent_cannot_recreate(world):
         "request_key": request["request_key"], "definition": review["definition"],
         "dependency_revision": review["dependency_revision"],
     }
-    expired = {**review, "intent": signed_digest.issue(INTENT_PURPOSE, _intent_payload(user.id, "target", body), now=1)}
-    refused, status = _activate(user, api, request, expired)
+    intent = signed_digest.issue(INTENT_PURPOSE, _intent_payload(workspace.id, "target", body), now=1)
+    expired = {**review, "intent": intent}
+    refused, status = _activate(workspace, api, request, expired)
     assert status == 409 and refused["error_code"] == "intent_expired"
     assert Schedule.query.count() == 0
 
 
 def test_invalid_dependencies_and_pause(world):
-    user, api, _ = world
-    answer, status = RoutineActivationService.review(api, user, "target", _request("need-source", "raid"))
+    workspace, api, _ = world
+    answer, status = RoutineActivationService.review(api, workspace, "target", _request("need-source", "raid"))
     assert status == 422 and answer["field_errors"][0]["path"] == "definition.job_type"
     request = _request("pause")
-    review = _review(user, api, request)
-    accepted, _ = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, _ = _activate(workspace, api, request, review)
     schedule = Schedule.query.get(accepted["schedule_id"])
     # No saved source or collection is needed to pause an owned exact row.
-    answer, status = RoutineActivationService.set_state(api, user, schedule.id, {
+    answer, status = RoutineActivationService.set_state(api, workspace, schedule.id, {
         "desired_enabled": False, "expected_revision": schedule_revision(schedule),
     })
     assert status == 200 and answer["schedule_id"] == schedule.id
 
 
 def test_existing_candidates_and_explicit_additional_creation(world):
-    user, api, _ = world
+    workspace, api, _ = world
     first = _request("first")
-    first_review = _review(user, api, first)
-    accepted, status = _activate(user, api, first, first_review)
+    first_review = _review(workspace, api, first)
+    accepted, status = _activate(workspace, api, first, first_review)
     assert status == 200, accepted
     second = _request("second")
-    second_review = _review(user, api, second)
+    second_review = _review(workspace, api, second)
     assert second_review["candidate_schedule_ids"] == [accepted["schedule_id"]]
-    refused, status = _activate(user, api, second, second_review)
+    refused, status = _activate(workspace, api, second, second_review)
     assert status == 409 and refused["error_code"] == "existing_candidates"
     deliberate = _request("third", create_another=True)
-    deliberate_review = _review(user, api, deliberate)
-    added, status = _activate(user, api, deliberate, deliberate_review)
+    deliberate_review = _review(workspace, api, deliberate)
+    added, status = _activate(workspace, api, deliberate, deliberate_review)
     assert status == 200 and added["schedule_id"] != accepted["schedule_id"]
     assert Schedule.query.count() == 2
 
 
 def test_deleted_replay_keeps_original_identity(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("deleted")
-    review = _review(user, api, request)
-    accepted, status = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, status = _activate(workspace, api, request, review)
     assert status == 200, accepted
     db.session.delete(Schedule.query.get(accepted["schedule_id"]))
     db.session.commit()
-    replay, status = _activate(user, api, request, review)
+    replay, status = _activate(workspace, api, request, review)
     assert status == 200 and replay["state"] == "deleted" and "state_code" not in replay
     assert replay["schedule_id"] == accepted["schedule_id"]
-    assert replay["dependency_revision"] == configuration_revision(read_state(user.id, "target"))
+    assert replay["dependency_revision"] == configuration_revision(read_state(workspace.id, "target"))
     assert Schedule.query.count() == 0
 
 
@@ -351,71 +354,71 @@ def test_deleted_replay_keeps_original_identity(world):
     (True, "needs_attention", "needs_attention"),
 ])
 def test_each_state_sends_its_code_as_state(world, enabled, registration, code):
-    user, _, _ = world
-    routine = add_routine(user, "shuffle", enabled=enabled)
+    workspace, _, _ = world
+    routine = add_routine(workspace, "shuffle", enabled=enabled)
     payload = _schedule_payload(routine, {"status": registration, "next_run_at": None, "effective_timezone": None})
     assert payload["state"] == code and "state_code" not in payload
 
 
 def test_stale_edit_and_final_merged_validation(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("create")
-    review = _review(user, api, request)
-    accepted, _ = _activate(user, api, request, review)
+    review = _review(workspace, api, request)
+    accepted, _ = _activate(workspace, api, request, review)
     schedule = Schedule.query.get(accepted["schedule_id"])
     edit = {
         "request_key": "edit", "schedule_id": schedule.id,
         "expected_revision": schedule_revision(schedule),
         "definition": {"timing": {"kind": "daily", "time": "08:00"}},
     }
-    edited = _review(user, api, edit)
+    edited = _review(workspace, api, edit)
     assert edited["definition"]["algorithm_name"] == "BasicShuffle"
     schedule.algorithm_name = None
     db.session.commit()
-    refused, status = _activate(user, api, edit, edited)
+    refused, status = _activate(workspace, api, edit, edited)
     assert status == 409 and refused["error_code"] == "routine_changed"
     fresh_edit = {**edit, "request_key": "bad-edit", "expected_revision": schedule_revision(schedule)}
-    bad, status = RoutineActivationService.review(api, user, "target", fresh_edit)
+    bad, status = RoutineActivationService.review(api, workspace, "target", fresh_edit)
     assert status == 422 and bad["field_errors"][0]["path"] == "definition.algorithm_name"
 
 
 def test_receipt_and_schedule_rollback_together(world):
-    user, api, _ = world
+    workspace, api, _ = world
     request = _request("rollback")
-    review = _review(user, api, request)
+    review = _review(workspace, api, request)
     with patch(
         "shuffify.services.routine_activation_service.ActivityLogService.log",
         side_effect=RuntimeError("failed"),
     ):
-        failed, status = _activate(user, api, request, review)
+        failed, status = _activate(workspace, api, request, review)
     assert status == 503 and failed["error_code"] == "activation_failed"
     assert Schedule.query.count() == RoutineActivationReceipt.query.count() == 0
 
 
 def test_cross_user_exact_id_is_not_accepted(world):
-    user, api, _ = world
-    other = User(spotify_id="another")
+    workspace, api, _ = world
+    other = new_workspace(spotify_id="another")
     db.session.add(other)
     db.session.commit()
     schedule = Schedule(
-        user_id=other.id, job_type="shuffle", target_playlist_id="target",
+        workspace_id=other.id, job_type="shuffle", target_playlist_id="target",
         target_playlist_name="Morning Mix", algorithm_name="BasicShuffle",
         schedule_type="interval", schedule_value="daily", is_enabled=True,
     )
     db.session.add(schedule)
     db.session.commit()
     request = _request("foreign", schedule_id=schedule.id, expected_revision=schedule_revision(schedule))
-    answer, status = RoutineActivationService.review(api, user, "target", request)
+    answer, status = RoutineActivationService.review(api, workspace, "target", request)
     assert status == 404 and answer["error_code"] == "routine_not_found"
 
 
 @pytest.mark.parametrize("job_type", ["raid", "raid_and_shuffle", "raid_and_drip"])
 def test_timing_edit_preserves_legacy_routine_only_source(world, job_type):
-    user, api, _ = world
-    add_source(user, "ext1")
+    workspace, api, _ = world
+    add_source(workspace, "ext1")
     if job_type == "raid_and_drip":
-        add_link(user, enabled=True)
-    routine = add_routine(user, job_type, ids=["legacy1"], enabled=False)
+        add_link(workspace, enabled=True)
+    routine = add_routine(workspace, job_type, ids=["legacy1"], enabled=False)
     if job_type == "raid_and_shuffle":
         routine.algorithm_name = "BasicShuffle"
         db.session.commit()
@@ -424,11 +427,11 @@ def test_timing_edit_preserves_legacy_routine_only_source(world, job_type):
         "expected_revision": schedule_revision(routine),
         "definition": {"timing": {"kind": "daily", "time": "08:00"}},
     }
-    reviewed = _review(user, api, request)
+    reviewed = _review(workspace, api, request)
     assert reviewed["definition"]["source_playlist_ids"] == ["legacy1"]
     assert reviewed["resource_scope"]["source_ids"]
     assert reviewed["resource_scope"]["routine_only_source_playlist_ids"] == ["legacy1"]
-    accepted, status = _activate(user, api, request, reviewed)
+    accepted, status = _activate(workspace, api, request, reviewed)
     assert status == 200, accepted
     assert accepted["schedule_id"] == routine.id
     assert accepted["definition"]["source_playlist_ids"] == ["legacy1"]
@@ -438,8 +441,8 @@ def test_timing_edit_preserves_legacy_routine_only_source(world, job_type):
 
 
 def test_a_new_drip_count_outside_its_range_is_refused_at_review_and_at_activate(world):
-    user, api, _ = world
-    add_link(user, enabled=True)
+    workspace, api, _ = world
+    add_link(workspace, enabled=True)
     low, high = DRIP_COUNT_RANGE
     refusal = [{
         "path": "definition.algorithm_params.drip_count", "message": f"Enter a whole number from {low} to {high}.",
@@ -447,27 +450,29 @@ def test_a_new_drip_count_outside_its_range_is_refused_at_review_and_at_activate
     for count in (low - 1, high + 1):
         request = _request(f"outside-{count}", "drip")
         request["definition"]["algorithm_params"] = {"drip_count": count}
-        refused, status = RoutineActivationService.review(api, user, "target", request)
+        refused, status = RoutineActivationService.review(api, workspace, "target", request)
         assert (status, refused["error_code"], refused["field_errors"]) == (422, "invalid_definition", refusal)
         # Activate checks the count itself: sign the refused count onto an accepted review.
         request["definition"]["algorithm_params"] = {"drip_count": low}
-        reviewed = _review(user, api, request)
-        refused, status = _activate(user, api, request, _resigned(user, request, reviewed, {"drip_count": count}))
+        reviewed = _review(workspace, api, request)
+        refused, status = _activate(
+            workspace, api, request, _resigned(workspace, request, reviewed, {"drip_count": count}),
+        )
         assert (status, refused["error_code"], refused["field_errors"]) == (422, "invalid_definition", refusal)
     assert Schedule.query.count() == 0
     for count in (low, high):
         request = _request(f"inside-{count}", "drip", create_another=True)
         request["definition"]["algorithm_params"] = {"drip_count": count}
-        accepted, status = _activate(user, api, request, _review(user, api, request))
+        accepted, status = _activate(workspace, api, request, _review(workspace, api, request))
         assert status == 200, accepted
         assert Schedule.query.get(accepted["schedule_id"]).algorithm_params == {"drip_count": count}
 
 
 def test_a_saved_drip_count_above_its_range_is_kept_until_an_edit_changes_it(world):
-    user, api, _ = world
-    add_link(user, enabled=True)
+    workspace, api, _ = world
+    add_link(workspace, enabled=True)
     saved, inside = DRIP_COUNT_RANGE[1] + 10, DRIP_COUNT_RANGE[1] - 10
-    routine = add_routine(user, "drip", params={"drip_count": saved})
+    routine = add_routine(workspace, "drip", params={"drip_count": saved})
 
     def edit(key, count):
         # The routine setup page sends the whole options object with every edit.
@@ -477,26 +482,28 @@ def test_a_saved_drip_count_above_its_range_is_kept_until_an_edit_changes_it(wor
         }
 
     raised, kept = edit("raised", saved + 1), edit("kept", saved)
-    refused, status = RoutineActivationService.review(api, user, "target", raised)
+    refused, status = RoutineActivationService.review(api, workspace, "target", raised)
     assert status == 422 and refused["field_errors"][0]["path"] == "definition.algorithm_params.drip_count"
-    reviewed = _review(user, api, kept)
-    refused, status = _activate(user, api, raised, _resigned(user, raised, reviewed, {"drip_count": saved + 1}))
+    reviewed = _review(workspace, api, kept)
+    refused, status = _activate(
+        workspace, api, raised, _resigned(workspace, raised, reviewed, {"drip_count": saved + 1}),
+    )
     assert status == 422 and refused["field_errors"][0]["path"] == "definition.algorithm_params.drip_count"
-    accepted, status = _activate(user, api, kept, reviewed)
+    accepted, status = _activate(workspace, api, kept, reviewed)
     assert status == 200, accepted
     assert routine.algorithm_params == {"drip_count": saved} and routine.schedule_value == "0 8 * * *"
     lowered = edit("lowered", inside)
-    accepted, status = _activate(user, api, lowered, _review(user, api, lowered))
+    accepted, status = _activate(workspace, api, lowered, _review(workspace, api, lowered))
     assert status == 200, accepted
     assert routine.algorithm_params == {"drip_count": inside}
 
 
 def test_resume_keeps_a_saved_drip_count_above_its_range(world):
-    user, api, _ = world
-    add_link(user, enabled=True)
+    workspace, api, _ = world
+    add_link(workspace, enabled=True)
     saved = DRIP_COUNT_RANGE[1] + 10
-    routine = add_routine(user, "drip", enabled=False, params={"drip_count": saved})
-    answer, status = RoutineActivationService.set_state(api, user, routine.id, {
+    routine = add_routine(workspace, "drip", enabled=False, params={"drip_count": saved})
+    answer, status = RoutineActivationService.set_state(api, workspace, routine.id, {
         "desired_enabled": True, "expected_revision": schedule_revision(routine),
     })
     assert status == 200, answer
@@ -504,56 +511,56 @@ def test_resume_keeps_a_saved_drip_count_above_its_range(world):
 
 
 def test_review_cannot_change_existing_legacy_sources(world):
-    user, api, _ = world
-    routine = add_routine(user, "raid", ids=["legacy1"])
+    workspace, api, _ = world
+    routine = add_routine(workspace, "raid", ids=["legacy1"])
     request = {
         "request_key": "bad-source-edit", "schedule_id": routine.id,
         "expected_revision": schedule_revision(routine),
         "definition": {"source_playlist_ids": ["other"]},
     }
-    refused, status = RoutineActivationService.review(api, user, "target", request)
+    refused, status = RoutineActivationService.review(api, workspace, "target", request)
     assert status == 422 and refused["field_errors"][0]["path"] == "definition"
     assert routine.source_playlist_ids == ["legacy1"]
 
 
 def test_legacy_only_source_remains_sufficient_for_edit(world):
-    user, api, _ = world
-    routine = add_routine(user, "raid", ids=["legacy1"])
+    workspace, api, _ = world
+    routine = add_routine(workspace, "raid", ids=["legacy1"])
     request = {
         "request_key": "only-legacy", "schedule_id": routine.id,
         "expected_revision": schedule_revision(routine),
         "definition": {"timing": {"kind": "interval", "interval": "weekly"}},
     }
-    reviewed = _review(user, api, request)
+    reviewed = _review(workspace, api, request)
     assert reviewed["definition"]["source_playlist_ids"] == ["legacy1"]
 
 
 def test_collection_is_checked_once_per_request(world):
-    user, api, _ = world
-    add_source(user, query="ambient", kind="search_query")
-    add_link(user, enabled=True)
+    workspace, api, _ = world
+    add_source(workspace, query="ambient", kind="search_query")
+    add_link(workspace, enabled=True)
     api.calls.clear()
-    context, status = RoutineActivationService.context(api, user, "target")
+    context, status = RoutineActivationService.context(api, workspace, "target")
     assert status == 200, context
     assert api.calls.count(("get_playlist_summary", "col1")) == 1
     api.calls.clear()
-    reviewed = _review(user, api, _request("memo", "raid_and_drip"))
+    reviewed = _review(workspace, api, _request("memo", "raid_and_drip"))
     assert api.calls.count(("get_playlist_summary", "col1")) == 1
     api.calls.clear()
-    accepted, status = _activate(user, api, _request("memo", "raid_and_drip"), reviewed)
+    accepted, status = _activate(workspace, api, _request("memo", "raid_and_drip"), reviewed)
     assert status == 200, accepted
     assert api.calls.count(("get_playlist_summary", "col1")) == 1
 
 
 def test_resume_pause_interleaving_cannot_leave_a_registered_job(file_db_app):
     app = current_app._get_current_object()
-    user = User(spotify_id="user123")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="user123")
+    db.session.add(workspace)
     db.session.commit()
-    routine = add_routine(user, "shuffle", enabled=False)
+    routine = add_routine(workspace, "shuffle", enabled=False)
     routine.algorithm_name = "BasicShuffle"
     db.session.commit()
-    user_id, routine_id = user.id, routine.id
+    workspace_id, routine_id = workspace.id, routine.id
     revision = schedule_revision(routine)
     api = SetupSpotify()
     resume_entered = Event()
@@ -583,14 +590,14 @@ def test_resume_pause_interleaving_cannot_leave_a_registered_job(file_db_app):
 
     def resume():
         with app.app_context():
-            actor = db.session.get(User, user_id)
+            actor = db.session.get(Workspace, workspace_id)
             return RoutineActivationService.set_state(api, actor, routine_id, {
                 "desired_enabled": True, "expected_revision": revision,
             })
 
     def pause():
         with app.app_context():
-            actor = db.session.get(User, user_id)
+            actor = db.session.get(Workspace, workspace_id)
             row = db.session.get(Schedule, routine_id)
             return RoutineActivationService.set_state(api, actor, routine_id, {
                 "desired_enabled": False, "expected_revision": schedule_revision(row),
@@ -614,15 +621,70 @@ def test_resume_pause_interleaving_cannot_leave_a_registered_job(file_db_app):
     assert registered == set()
 
 
+LATE_REFRESH_S = 0.3
+
+
+@contextmanager
+def _worker_refreshing_late(app, monkeypatch):
+    """The worker's scheduler behind its private control for this app, each refresh after its first one late."""
+    from shuffify.services.worker_control import WorkerControlServer
+    from shuffify.services.worker_scheduler import WorkerScheduler
+
+    monkeypatch.setitem(app.config, "SCHEDULER_ENABLED", True)
+    status = {"running": True, "stopping": False, "queue_checked": True}
+    with WorkerScheduler(app) as scheduler, WorkerControlServer(
+        scheduler, lambda: status, token="test-secret", port=0,
+    ) as server:
+        assert scheduler.ready.wait(5)
+        refresh = scheduler._refresh
+
+        def late_refresh():
+            time.sleep(LATE_REFRESH_S)
+            return refresh()
+
+        scheduler._refresh = late_refresh
+        monkeypatch.setitem(app.config, "WORKER_CONTROL_URL", server.url)
+        monkeypatch.setitem(app.config, "WORKER_CONTROL_TOKEN", "test-secret")
+        yield
+
+
+@pytest.mark.parametrize(("change", "state", "registration"), [
+    ("activate", "active", "registered"),
+    ("pause", "paused", "paused"),
+    ("resume", "active", "registered"),
+])
+def test_reply_reports_the_state_the_worker_applied_when_its_refresh_lands_late(
+    db_app, monkeypatch, change, state, registration,
+):
+    workspace = new_workspace(spotify_id="user123")
+    db.session.add(workspace)
+    db.session.commit()
+    api = SetupSpotify()
+    if change != "activate":
+        routine = add_routine(workspace, "shuffle", enabled=change == "pause")
+        routine.algorithm_name = "BasicShuffle"
+        db.session.commit()
+    with _worker_refreshing_late(db_app, monkeypatch):
+        if change == "activate":
+            request = _request("late-refresh")
+            answer, status = _activate(workspace, api, request, _review(workspace, api, request))
+        else:
+            answer, status = RoutineActivationService.set_state(api, workspace, routine.id, {
+                "desired_enabled": change == "resume", "expected_revision": schedule_revision(routine),
+            })
+    assert status == 200, answer
+    assert (answer["state"], answer["registration"]["status"]) == (state, registration)
+
+
 def test_legacy_edit_waits_for_activation_target_lock(file_db_app):
     app = file_db_app
-    user = User(spotify_id="user123")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="user123")
+    db.session.add(workspace)
     db.session.commit()
-    routine = add_routine(user, "shuffle", enabled=True)
+    routine = add_routine(workspace, "shuffle", enabled=True)
     routine.algorithm_name = "BasicShuffle"
     db.session.commit()
-    user_id, routine_id = user.id, routine.id
+    workspace_id, routine_id = workspace.id, routine.id
     began = Event()
     committed = Event()
 
@@ -630,7 +692,7 @@ def test_legacy_edit_waits_for_activation_target_lock(file_db_app):
         with app.app_context():
             began.set()
             SchedulerService.update_schedule(
-                routine_id, user_id, algorithm_params={"keep_first": 2}
+                routine_id, workspace_id, algorithm_params={"keep_first": 2}
             )
 
     with (
@@ -639,7 +701,7 @@ def test_legacy_edit_waits_for_activation_target_lock(file_db_app):
     ):
         with playlist_lock("target", timeout_s=2) as acquired:
             assert acquired
-            reviewed_revision = configuration_revision(read_state(user_id, "target"))
+            reviewed_revision = configuration_revision(read_state(workspace_id, "target"))
             db.session.rollback()  # release SQLite's read transaction before the other connection writes
             pending = pool.submit(legacy_update)
             assert began.wait(5)
@@ -649,11 +711,11 @@ def test_legacy_edit_waits_for_activation_target_lock(file_db_app):
     assert committed.is_set()
     db.session.expire_all()
     assert db.session.get(Schedule, routine_id).algorithm_params == {"keep_first": 2}
-    assert configuration_revision(read_state(user_id, "target")) != reviewed_revision
+    assert configuration_revision(read_state(workspace_id, "target")) != reviewed_revision
 
 
 def test_legacy_mutators_hold_target_locks_through_registration(world):
-    user, _, _ = world
+    workspace, _, _ = world
     observed = []
 
     def sync(row):
@@ -668,34 +730,34 @@ def test_legacy_mutators_hold_target_locks_through_registration(world):
 
     with patch.object(SchedulerService, "_sync_apscheduler_job", side_effect=sync):
         schedule = SchedulerService.create_schedule(
-            user.id, "shuffle", "target", "Morning Mix", "interval", "daily", algorithm_name="BasicShuffle"
+            workspace.id, "shuffle", "target", "Morning Mix", "interval", "daily", algorithm_name="BasicShuffle"
         )
-        SchedulerService.update_schedule(schedule.id, user.id, schedule_value="weekly")
-        SchedulerService.update_schedule(schedule.id, user.id, is_enabled=False)
+        SchedulerService.update_schedule(schedule.id, workspace.id, schedule_value="weekly")
+        SchedulerService.update_schedule(schedule.id, workspace.id, is_enabled=False)
         with patch.object(SchedulerService, "_sync_apscheduler_job", side_effect=sync_move):
-            SchedulerService.update_schedule(schedule.id, user.id, target_playlist_id="mine1")
+            SchedulerService.update_schedule(schedule.id, workspace.id, target_playlist_id="mine1")
     with patch.object(SchedulerService, "_remove_apscheduler_job", side_effect=removed):
-        SchedulerService.delete_schedule(schedule.id, user.id)
+        SchedulerService.delete_schedule(schedule.id, workspace.id)
     assert observed == [False] * 6
 
 
 def test_legacy_mutators_return_busy_without_changing_row(file_db_app):
     app = file_db_app
-    user = User(spotify_id="user123")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="user123")
+    db.session.add(workspace)
     db.session.commit()
-    routine = add_routine(user, "shuffle", enabled=True)
+    routine = add_routine(workspace, "shuffle", enabled=True)
     before = schedule_revision(routine)
-    user_id, routine_id = user.id, routine.id
+    workspace_id, routine_id = workspace.id, routine.id
 
     def try_mutations():
         with app.app_context():
             actions = [
-                lambda: SchedulerService.update_schedule(routine_id, user_id, schedule_value="weekly"),
-                lambda: SchedulerService.update_schedule(routine_id, user_id, is_enabled=False),
-                lambda: SchedulerService.delete_schedule(routine_id, user_id),
+                lambda: SchedulerService.update_schedule(routine_id, workspace_id, schedule_value="weekly"),
+                lambda: SchedulerService.update_schedule(routine_id, workspace_id, is_enabled=False),
+                lambda: SchedulerService.delete_schedule(routine_id, workspace_id),
                 lambda: SchedulerService.create_schedule(
-                    user_id, "shuffle", "target", "Morning Mix", "interval", "daily",
+                    workspace_id, "shuffle", "target", "Morning Mix", "interval", "daily",
                     algorithm_name="BasicShuffle",
                 ),
             ]

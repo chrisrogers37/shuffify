@@ -8,13 +8,14 @@ import pytest
 import requests
 from sqlalchemy import update
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.exceptions import SpotifyWriteRejectedError
 from shuffify.worker import OperationWorker
+from tests.workspaces import new_workspace
 
 PLAYLIST = "A" * 22
 
@@ -88,8 +89,8 @@ class SpotifyWorld:
 
 @pytest.fixture
 def setup_worker(db_app, monkeypatch, sample_token):
-    user = User(spotify_id="alice", display_name="Alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice", display_name="Alice")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
 
@@ -105,7 +106,7 @@ def setup_worker(db_app, monkeypatch, sample_token):
                                api_factory=api_factory, heartbeat_interval=0)
 
     def accept():
-        return repository.enqueue(kind="example", user_id=user.id, targets=[PLAYLIST], payload={"version": 1})
+        return repository.enqueue(kind="example", workspace_id=workspace.id, targets=[PLAYLIST], payload={"version": 1})
 
     def expire(operation_id):
         with repository.engine.begin() as connection:

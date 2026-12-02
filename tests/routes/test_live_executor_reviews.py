@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
 
-from shuffify.enums import JobType, SnapshotType
+from shuffify.enums import ConnectionStatus, JobType, SnapshotType
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -24,7 +24,6 @@ from shuffify.models.db import (
     Schedule,
     TrackLock,
     UpstreamSource,
-    User,
     db,
 )
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
@@ -41,6 +40,7 @@ from tests.paths import api_path
 from tests.queued_operations import post_and_run, run_operation, scoped_history, worker_api
 from tests.routes.live_review_helpers import binding_bundle, history, post_context, seed_history, serving
 from tests.routes.test_live_raid_outcomes import MutableSpotify, uri
+from tests.workspaces import new_workspace, workspace_of
 
 DIGEST = "a" * 64
 MUTATIONS = {"raid": "raid-now", "drip": "drip-now", "raid_and_drip": "raid-and-drip"}
@@ -73,10 +73,10 @@ class Spotify(MutableSpotify):
 @pytest.fixture
 def workshop(raid_target):
     """The shared raid target, paired with an 'archive', with stored executor authorization."""
-    user = raid_target.user
-    user.encrypted_refresh_token = "stored-refresh-token"
+    workspace = raid_target.workspace
+    workspace.spotify_connection.encrypted_refresh_token = "stored-refresh-token"
     pair = PlaylistPair(
-        user_id=user.id, production_playlist_id="target", production_playlist_name="Saved target",
+        workspace_id=workspace.id, production_playlist_id="target", production_playlist_name="Saved target",
         archive_playlist_id="archive", archive_playlist_name="Saved archive",
     )
     db.session.add(pair)
@@ -84,14 +84,14 @@ def workshop(raid_target):
     api = Spotify()
     with serving(api), patch("shuffify.scheduler.add_job_for_schedule") as register:
         yield SimpleNamespace(
-            client=raid_target.client, api=api, user=user, link=raid_target.link, pair=pair,
+            client=raid_target.client, api=api, workspace=workspace, link=raid_target.link, pair=pair,
             source=raid_target.source, register=register,
         )
 
 
-def routine(user, job_type, **fields):
+def routine(workspace, job_type, **fields):
     row = Schedule(**{
-        "user_id": user.id, "job_type": job_type, "target_playlist_id": "target",
+        "workspace_id": workspace.id, "job_type": job_type, "target_playlist_id": "target",
         "target_playlist_name": "Saved target", "schedule_type": "interval", "schedule_value": "daily",
         "is_enabled": False, "source_playlist_ids": ["persisted"], "algorithm_name": "BasicShuffle",
         "algorithm_params": {}, **fields,
@@ -274,7 +274,7 @@ def test_executor_review_requests_are_exact(workshop, body):
 ])
 def test_routine_review_follows_the_saved_job_type(workshop, job_type, params, resources, steps, bookkeeping,
                                                    action):
-    row = routine(workshop.user, job_type, algorithm_params=params)
+    row = routine(workshop.workspace, job_type, algorithm_params=params)
     before = state(row)
     response = routine_review(workshop.client, row.id)
     assert response.status_code == 200, response.get_json()
@@ -300,7 +300,7 @@ def test_routine_review_follows_the_saved_job_type(workshop, job_type, params, r
 def test_snapshot_review_reads_the_complete_target_and_binds_its_order(workshop):
     seed_history(workshop.client, "target", SAVED_HISTORY["states"])
     snapshot = PlaylistSnapshotService.create_snapshot(
-        workshop.user.id, "target", "Saved name", [uri(2), uri(1), uri(2)], SnapshotType.MANUAL,
+        workshop.workspace.id, "target", "Saved name", [uri(2), uri(1), uri(2)], SnapshotType.MANUAL,
     )
     response = workshop.client.get(api_path(f"/snapshots/{snapshot.id}/restore-context"))
     assert response.headers["Cache-Control"] == "no-store"
@@ -329,7 +329,7 @@ def test_snapshot_review_reads_the_complete_target_and_binds_its_order(workshop)
 def test_snapshot_review_uses_track_order_when_occurrences_agree(workshop):
     workshop.api.playlists["target"] = [uri(1), uri(2)]
     snapshot = PlaylistSnapshotService.create_snapshot(
-        workshop.user.id, "target", "Saved", [uri(2), uri(1)], SnapshotType.MANUAL,
+        workshop.workspace.id, "target", "Saved", [uri(2), uri(1)], SnapshotType.MANUAL,
     )
     context = workshop.client.get(api_path(f"/snapshots/{snapshot.id}/restore-context")).get_json()["context"]
     assert context["resources"] == [TARGET_ORDER]
@@ -346,7 +346,7 @@ def test_drip_kinds_without_a_link_block(workshop, kind):
     if kind in MUTATIONS:
         response = post_context(workshop.client, "target", {"kind": kind})
     else:
-        response = routine_review(workshop.client, routine(workshop.user, kind).id)
+        response = routine_review(workshop.client, routine(workshop.workspace, kind).id)
     assert response.status_code == 400
     operation = response.get_json()["operation"]
     assert (operation["error_code"], operation["retryable"]) == ("link_required", False)
@@ -376,21 +376,21 @@ def test_invalid_configuration_blocks_without_reading_spotify(workshop, change):
         workshop.pair.archive_playlist_id = "target"
         kind = "raid"
     elif change == "algorithm":
-        row = routine(workshop.user, JobType.SHUFFLE, algorithm_name="NoSuchShuffle")
+        row = routine(workshop.workspace, JobType.SHUFFLE, algorithm_name="NoSuchShuffle")
     elif change.startswith("rotation") or change == "no_pair":
         params = {"target_size": 3, **{
             "rotation_mode": {"rotation_mode": "shrink"}, "rotation_cap": {"target_size": None},
             "rotation_count": {"rotation_count": "many"},
         }.get(change, {})}
-        row = routine(workshop.user, JobType.ROTATE, algorithm_params=params)
+        row = routine(workshop.workspace, JobType.ROTATE, algorithm_params=params)
         if change == "no_pair":
             db.session.delete(workshop.pair)
     elif change == "non_finite":
         # SQLite keeps NaN (PostgreSQL JSON refuses it); a value that cannot be fingerprinted is still a
         # configuration problem, not an unavailable review.
-        row = routine(workshop.user, JobType.SHUFFLE, algorithm_params={"keep_first": float("nan")})
+        row = routine(workshop.workspace, JobType.SHUFFLE, algorithm_params={"keep_first": float("nan")})
     else:
-        row = routine(workshop.user, JobType.DRIP, algorithm_params={"drip_count": "lots"})
+        row = routine(workshop.workspace, JobType.DRIP, algorithm_params={"drip_count": "lots"})
     db.session.commit()
     if kind == "raid":
         response = post_context(workshop.client, "target", {"kind": kind})
@@ -406,22 +406,24 @@ def test_invalid_configuration_blocks_without_reading_spotify(workshop, change):
 
 @pytest.mark.parametrize("kind", ["raid", "drip", "raid_and_drip", "schedule"])
 def test_missing_stored_authorization_blocks_executor_reviews(workshop, kind):
-    row = routine(workshop.user, JobType.SHUFFLE)
-    workshop.user.encrypted_refresh_token = None
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    # As replacing the app leaves the connection: unchecked, with no stored token.
+    connection = workshop.workspace.spotify_connection
+    connection.status, connection.encrypted_refresh_token = ConnectionStatus.UNCHECKED, None
     db.session.commit()
     response = routine_review(workshop.client, row.id) if kind == "schedule" else post_context(
         workshop.client, "target", {"kind": kind}
     )
-    assert response.status_code == 409
+    # A connection without a stored token cannot act: the workspace is not connected.
+    assert response.status_code == 401
     body = response.get_json()
-    assert (body["operation"]["error_code"], body["operation"]["retryable"]) == ("authorization_unavailable", False)
-    assert "Sign in again" in body["message"]
+    assert (body["error_code"], body["retryable"]) == ("spotify_not_connected", False)
     assert workshop.api.metadata_reads == []
 
 
 @pytest.mark.parametrize("kind", ["raid", "schedule"])
 def test_unreadable_settings_are_retryable_never_absent(workshop, kind):
-    row = routine(workshop.user, JobType.RAID)
+    row = routine(workshop.workspace, JobType.RAID)
 
     def unavailable(*args):
         raise OperationalError("SELECT", {}, Exception("private database detail"))
@@ -459,7 +461,7 @@ def test_unreadable_or_uneditable_playlists_block_the_review(workshop, playlist,
 
 
 def test_routine_review_owned_lookup_matches_its_run(workshop):
-    other = User(spotify_id="someone-else", display_name="Other")
+    other = new_workspace(spotify_id="someone-else", display_name="Other")
     db.session.add(other)
     db.session.commit()
     foreign = routine(other, JobType.SHUFFLE)
@@ -481,11 +483,11 @@ def test_routine_review_owned_lookup_matches_its_run(workshop):
 
 
 def test_snapshot_review_owned_lookup_matches_its_restore(workshop):
-    other = User(spotify_id="someone-else", display_name="Other")
+    other = new_workspace(spotify_id="someone-else", display_name="Other")
     db.session.add(other)
     db.session.commit()
     foreign = PlaylistSnapshotService.create_snapshot(other.id, "target", "Other", [uri(1)], SnapshotType.MANUAL)
-    empty = PlaylistSnapshotService.create_snapshot(workshop.user.id, "target", "Empty", [], SnapshotType.MANUAL)
+    empty = PlaylistSnapshotService.create_snapshot(workshop.workspace.id, "target", "Empty", [], SnapshotType.MANUAL)
     for snapshot_id, status, code in ((foreign.id, 404, "snapshot_not_found"), (9999, 404, "snapshot_not_found"),
                                       (empty.id, 400, "empty_snapshot")):
         response = workshop.client.get(api_path(f"/snapshots/{snapshot_id}/restore-context"))
@@ -557,7 +559,7 @@ def run_url(kind, row=None):
     {"data": {"reviewed_scope": DIGEST}},
 ])
 def test_executor_binding_shapes_are_refused_before_any_read(workshop, kind, send):
-    row = routine(workshop.user, JobType.RAID)
+    row = routine(workshop.workspace, JobType.RAID)
     response = post_and_run(workshop.client, workshop.api, run_url(kind, row), **send)
     assert response.status_code == 400
     body = response.get_json()
@@ -651,7 +653,7 @@ def test_reviewed_raid_and_drip_runs_both_children(workshop):
 def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params):
     workshop.link.drip_enabled = True
     workshop.api.playlists["collection"] = [uri(4)]
-    row = routine(workshop.user, job_type, algorithm_params=params)
+    row = routine(workshop.workspace, job_type, algorithm_params=params)
     reviewed = scope(routine_review(workshop.client, row.id))
     response = post_and_run(
         workshop.client, workshop.api,
@@ -667,7 +669,7 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
 
 
 def test_names_timing_status_and_pause_are_not_review_inputs(workshop):
-    row = routine(workshop.user, JobType.RAID)
+    row = routine(workshop.workspace, JobType.RAID)
     reviewed = scope(routine_review(workshop.client, row.id))
     row.target_playlist_name, row.schedule_value, row.is_enabled, row.last_status = "Renamed", "weekly", True, "failed"
     workshop.link.raid_playlist_name = workshop.pair.archive_playlist_name = "Renamed"
@@ -719,7 +721,7 @@ def edit(workshop, row, change):
         db.session.delete(pair)
     elif change == "watch":
         db.session.add(UpstreamSource(
-            user_id=workshop.user.id, target_playlist_id="target", source_playlist_id="extra",
+            workspace_id=workshop.workspace.id, target_playlist_id="target", source_playlist_id="extra",
             source_type="own", raid_count=5,
         ))
     elif change == "unwatch":
@@ -740,7 +742,8 @@ def edit(workshop, row, change):
         row.algorithm_params = {**row.algorithm_params, "protect_count" if change == "rotation" else "keep_first": 1}
     elif change == "lock":
         db.session.add(TrackLock(
-            user_id=workshop.user.id, spotify_playlist_id="target", track_uri=uri(1), position=0, lock_tier="super",
+            workspace_id=workshop.workspace.id, spotify_playlist_id="target",
+            track_uri=uri(1), position=0, lock_tier="super",
         ))
     elif change == "target":
         row.target_playlist_id = "fresh"
@@ -812,7 +815,7 @@ def test_changed_workshop_inputs_dispatch_nothing(workshop, kind, change):
 def test_changed_routine_inputs_record_and_dispatch_nothing(workshop, job_type, change):
     workshop.api.playlists["collection"] = [uri(4)]
     params = {"target_size": 2} if job_type == JobType.ROTATE else {}
-    row = routine(workshop.user, job_type, algorithm_params=params)
+    row = routine(workshop.workspace, job_type, algorithm_params=params)
     reviewed = scope(routine_review(workshop.client, row.id))
     edit(workshop, row, change)
     before = state(row)
@@ -863,7 +866,7 @@ def lock_wait(change, on=1):
 
 @pytest.mark.parametrize("kind", ["raid", "schedule"])
 def test_a_change_during_the_lock_wait_is_compared_inside_the_lock(workshop, kind):
-    row = routine(workshop.user, JobType.RAID)
+    row = routine(workshop.workspace, JobType.RAID)
     reviewed = scope(routine_review(workshop.client, row.id) if kind == "schedule" else post_context(
         workshop.client, "target", {"kind": "raid"}
     ))
@@ -907,13 +910,13 @@ def test_a_relink_by_another_process_during_the_drip_lock_wait_is_refused_in_the
 
 
 def test_a_routine_deleted_during_the_lock_wait_is_a_changed_review(workshop):
-    row = routine(workshop.user, JobType.SHUFFLE)
+    row = routine(workshop.workspace, JobType.SHUFFLE)
     reviewed = scope(routine_review(workshop.client, row.id))
 
     def delete():
         from shuffify.services.scheduler_service import SchedulerService
 
-        SchedulerService.delete_schedule(row.id, workshop.user.id)
+        SchedulerService.delete_schedule(row.id, workshop.workspace.id)
 
     with lock_wait(delete):
         response = post_and_run(
@@ -925,7 +928,7 @@ def test_a_routine_deleted_during_the_lock_wait_is_a_changed_review(workshop):
 
 
 def test_an_unreadable_lock_comparison_is_retryable_and_runs_nothing(workshop):
-    row = routine(workshop.user, JobType.SHUFFLE)
+    row = routine(workshop.workspace, JobType.SHUFFLE)
     reviewed = scope(routine_review(workshop.client, row.id))
 
     def unavailable(*args):
@@ -985,7 +988,9 @@ def after_check(step, change):
 ])
 def test_executors_recheck_the_link_pair_and_count_they_consume(workshop, job_type, step, change):
     workshop.link.drip_enabled = True
-    row = routine(workshop.user, job_type, algorithm_params={"target_size": 2} if job_type == JobType.ROTATE else {})
+    row = routine(
+        workshop.workspace, job_type, algorithm_params={"target_size": 2} if job_type == JobType.ROTATE else {},
+    )
     reviewed = scope(routine_review(workshop.client, row.id))
     with after_check(step, lambda: edit(workshop, row, change)):
         response = post_and_run(
@@ -1007,7 +1012,7 @@ def test_executors_recheck_the_link_pair_and_count_they_consume(workshop, job_ty
 
 def test_every_routine_run_refuses_a_target_changed_while_it_waited(workshop):
     workshop.api.playlists["target"] = [uri(1), uri(2)]
-    row = routine(workshop.user, JobType.SHUFFLE)
+    row = routine(workshop.workspace, JobType.SHUFFLE)
     with lock_wait(lambda: edit(workshop, row, "target")):
         # an unreviewed run
         response = post_and_run(
@@ -1025,12 +1030,12 @@ def test_every_routine_run_refuses_a_target_changed_while_it_waited(workshop):
 
 def test_a_scheduled_fire_refuses_a_routine_retargeted_after_it_was_admitted(workshop, sample_token):
     workshop.api.playlists["target"] = [uri(1), uri(2)]
-    row = routine(workshop.user, JobType.SHUFFLE, is_enabled=True)
+    row = routine(workshop.workspace, JobType.SHUFFLE, is_enabled=True)
     fire = admit_scheduled(OperationRepository(), row.id, build_cadence(row).fingerprint, datetime.now(timezone.utc))
     assert fire.state == "admitted"
     worker = OperationWorker(
         workshop.client.application, handlers=COMMAND_HANDLERS, heartbeat_interval=0,
-        api_factory=lambda user: worker_api(workshop.api, sample_token),
+        api_factory=lambda workspace: worker_api(workshop.api, sample_token),
     )
     with lock_wait(lambda: edit(workshop, row, "target")):
         assert worker.run_once(fire.operation_id) is True
@@ -1045,7 +1050,7 @@ def test_a_scheduled_fire_refuses_a_routine_retargeted_after_it_was_admitted(wor
 @pytest.mark.parametrize("job_type,step", [(JobType.SHUFFLE, "shuffle"), (JobType.RAID_AND_SHUFFLE, "shuffle")])
 def test_reviewed_steps_recompare_after_the_record_commit(workshop, job_type, step):
     workshop.api.playlists["target"] = [uri(1), uri(6)]
-    row = routine(workshop.user, job_type)
+    row = routine(workshop.workspace, job_type)
     reviewed = scope(routine_review(workshop.client, row.id))
     with before_step(step, lambda: edit(workshop, row, "params")):
         response = post_and_run(
@@ -1063,7 +1068,7 @@ def test_reviewed_steps_recompare_after_the_record_commit(workshop, job_type, st
 
 
 def test_a_step_refused_by_its_check_reports_its_inbox_fact_as_not_started(workshop):
-    row = routine(workshop.user, JobType.RAID_AND_DRIP)
+    row = routine(workshop.workspace, JobType.RAID_AND_DRIP)
     reviewed = scope(routine_review(workshop.client, row.id))
     with before_step("drip", lambda: edit(workshop, row, "drip_count")):
         response = post_and_run(
@@ -1081,7 +1086,7 @@ def test_a_step_refused_by_its_check_reports_its_inbox_fact_as_not_started(works
 @pytest.mark.parametrize("reviewed", [True, False])
 def test_reviewed_collect_never_raids_a_source_unwatched_during_its_lock_wait(workshop, reviewed):
     scope_digest = scope(post_context(workshop.client, "target", {"kind": "raid"}))
-    late = UpstreamSourceService.add_source("user123", "target", "extra", source_type="own")
+    late = UpstreamSourceService.add_source(workspace_of("user123").id, "target", "extra", source_type="own")
     late_id = late.id
 
     def unwatch():
@@ -1138,7 +1143,7 @@ def test_raid_and_drip_child_compares_its_own_part_in_its_own_lock(workshop, cha
 
 
 def test_a_closed_drip_gate_after_a_collect_reports_the_target_as_not_started(workshop):
-    row = routine(workshop.user, JobType.RAID_AND_DRIP)  # The saved Drip setting is off.
+    row = routine(workshop.workspace, JobType.RAID_AND_DRIP)  # The saved Drip setting is off.
     reviewed = scope(routine_review(workshop.client, row.id))
     response = post_and_run(
         workshop.client, workshop.api,
@@ -1250,7 +1255,9 @@ def test_a_busy_reserved_target_defers_both_children_then_runs_the_same_operatio
 ])
 def test_a_step_refused_by_a_reviewed_input_it_consumes_never_started(workshop, job_type, step, change, name):
     workshop.link.drip_enabled = True
-    row = routine(workshop.user, job_type, algorithm_params={"target_size": 2} if job_type == JobType.ROTATE else {})
+    row = routine(
+        workshop.workspace, job_type, algorithm_params={"target_size": 2} if job_type == JobType.ROTATE else {},
+    )
     reviewed = scope(routine_review(workshop.client, row.id))
     with after_check(step, lambda: edit(workshop, row, change)):
         response = post_and_run(
@@ -1351,7 +1358,7 @@ def test_a_drip_whose_target_fails_verification_never_attempted_promotion(worksh
 @pytest.mark.parametrize("when", ["lock", "record"])
 def test_a_saved_value_that_no_longer_fingerprints_is_a_changed_review(workshop, when):
     workshop.api.playlists["target"] = [uri(1), uri(6)]
-    row = routine(workshop.user, JobType.SHUFFLE)
+    row = routine(workshop.workspace, JobType.SHUFFLE)
     reviewed = scope(routine_review(workshop.client, row.id))
 
     def corrupt():
@@ -1380,7 +1387,7 @@ def test_a_saved_value_that_no_longer_fingerprints_is_a_changed_review(workshop,
 
 @pytest.mark.parametrize("point,code", [("bind", "coordination_failed"), ("step", "execution_failed")])
 def test_a_programming_error_in_a_comparison_is_never_a_changed_review(workshop, point, code):
-    row = routine(workshop.user, JobType.SHUFFLE)
+    row = routine(workshop.workspace, JobType.SHUFFLE)
     reviewed = scope(routine_review(workshop.client, row.id))
     target = "_initial_binding" if point == "bind" else "_step_inputs"
     broken = patch(f"shuffify.services.operations.commands.routines.{target}", side_effect=ValueError("bug"))
@@ -1401,7 +1408,7 @@ def test_a_programming_error_in_a_comparison_is_never_a_changed_review(workshop,
 def test_reviewed_snapshot_restore_runs_against_the_reviewed_order(workshop):
     seed_history(workshop.client, "target", SAVED_HISTORY["states"])
     snapshot = PlaylistSnapshotService.create_snapshot(
-        workshop.user.id, "target", "Saved", [uri(2), uri(1)], SnapshotType.MANUAL,
+        workshop.workspace.id, "target", "Saved", [uri(2), uri(1)], SnapshotType.MANUAL,
     )
     context = workshop.client.get(api_path(f"/snapshots/{snapshot.id}/restore-context")).get_json()["context"]
     response = post_and_run(
@@ -1417,7 +1424,7 @@ def test_reviewed_snapshot_restore_runs_against_the_reviewed_order(workshop):
 def test_stale_snapshot_review_never_snapshots_writes_or_moves_history(workshop, change, code):
     seed_history(workshop.client, "target", SAVED_HISTORY["states"])
     reviewed, other = (
-        PlaylistSnapshotService.create_snapshot(workshop.user.id, "target", "Saved", order, SnapshotType.MANUAL)
+        PlaylistSnapshotService.create_snapshot(workshop.workspace.id, "target", "Saved", order, SnapshotType.MANUAL)
         for order in ([uri(2), uri(1)], [uri(3)])
     )
     context = workshop.client.get(api_path(f"/snapshots/{reviewed.id}/restore-context")).get_json()["context"]

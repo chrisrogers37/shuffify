@@ -78,11 +78,11 @@ def test_each_copy_of_the_snapshot_cap_is_the_cap():
     assert [rule.le for rule in field.metadata if hasattr(rule, "le")] == [MAX_SNAPSHOTS_LIMIT]
     check = next(
         str(constraint.sqltext)
-        for constraint in db.metadata.tables["user_settings"].constraints
-        if constraint.name == "ck_user_settings_max_snapshots"
+        for constraint in db.metadata.tables["workspace_settings"].constraints
+        if constraint.name == "ck_workspace_settings_max_snapshots"
     )
     assert re.findall(r"<=\s*(\d+)", check) == [str(MAX_SNAPSHOTS_LIMIT)], (
-        "Change ck_user_settings_max_snapshots's text and add a migration that replaces the constraint"
+        "Change ck_workspace_settings_max_snapshots's text and add a migration that replaces the constraint"
     )
     maxima = {}
     for path in sorted(SCHEMAS.glob("*.schema.json")):

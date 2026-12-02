@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
-from shuffify.models.db import JobExecution, PlaylistSnapshot, Schedule, UserSettings, db
+from shuffify.models.db import JobExecution, PlaylistSnapshot, Schedule, WorkspaceSettings, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from tests.mutable_spotify import uri
@@ -37,13 +37,13 @@ def test_bounded_cleanup_cutoff_cursor_snapshot_and_unsettled_evidence(accounts)
                 "plans": [{"batches": [{"state": "acknowledged"}]}], "result": {"success": True}}
 
     def execution(**values):
-        defaults = {"user_id": owner, "kind": "visibility", "state": "succeeded", "status": "success",
+        defaults = {"workspace_id": owner, "kind": "visibility", "state": "succeeded", "status": "success",
                     "completed_at": OLD, "journal": deepcopy(original), "payload": {"command": {}}}
         return JobExecution(**(defaults | values))
 
     old = execution()
     recent = execution(completed_at=RECENT)
-    legacy = JobExecution(status="success", completed_at=OLD)
+    legacy = JobExecution(workspace_id=owner, status="success", completed_at=OLD)
     linked = execution()
     running = execution(state="compensating")
     attention = execution(state="needs_attention")
@@ -51,13 +51,13 @@ def test_bounded_cleanup_cutoff_cursor_snapshot_and_unsettled_evidence(accounts)
     pending = execution(journal={"runtime": {"terminal_finalization": {"state": "succeeded", "done": False}}})
     malformed = execution(journal={**original, "plans": [{"batches": [{"state": {}}]}]})
     unfinished = execution(completed_at=None)
-    legacy_pending = JobExecution(status="running", completed_at=OLD)
+    legacy_pending = JobExecution(workspace_id=owner, status="running", completed_at=OLD)
     fixtures = [old, recent, legacy, linked, running, attention, unknown, pending,
                 unfinished, legacy_pending, malformed]
     db.session.add_all(fixtures)
     db.session.flush()
     old_id, recent_id, legacy_id = (row.id for row in fixtures[:3])
-    snapshot = PlaylistSnapshot(user_id=owner, playlist_id="linked", playlist_name="Linked", track_count=0,
+    snapshot = PlaylistSnapshot(workspace_id=owner, playlist_id="linked", playlist_name="Linked", track_count=0,
                                 track_uris_json="[]", job_execution_id=linked.id)
     db.session.add(snapshot)
     db.session.commit()
@@ -82,9 +82,9 @@ def test_bounded_cleanup_cutoff_cursor_snapshot_and_unsettled_evidence(accounts)
 
 def test_pending_undo_and_snapshot_restore_replay_survive_compaction(accounts):
     owner, alice, _, spotify = accounts
-    settings = UserSettings.query.filter_by(user_id=owner).one()
+    settings = WorkspaceSettings.query.filter_by(workspace_id=owner).one()
     settings.auto_snapshot_enabled = False
-    snapshot = PlaylistSnapshot(user_id=owner, playlist_id="target", playlist_name="Target", track_count=1)
+    snapshot = PlaylistSnapshot(workspace_id=owner, playlist_id="target", playlist_name="Target", track_count=1)
     snapshot.track_uris = [uri(3)]
     db.session.add(snapshot)
     db.session.commit()
@@ -117,7 +117,7 @@ def test_review_restore_and_child_replay_after_cleanup(restoration, sample_token
     browser = client(restoration, sample_token)
     base = f"/api/operations/{restoration.parent_id}"
     age(restoration.parent_id)
-    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.user))
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: restoration.factory(restoration.workspace))
     assert cleanup(restoration.app)["compacted"] == 0
     reviewed = browser.get(base + "/restore-context").json["context"]["reviewed"]
     options = {"json": {"reviewed": reviewed}, "headers": {"Idempotency-Key": "reviewed-child"}}
@@ -139,9 +139,9 @@ def test_review_restore_and_child_replay_after_cleanup(restoration, sample_token
 
 
 def test_compacted_scheduled_fire_replays_after_pause(routine):
-    schedule = Schedule(user_id=routine.user.id, job_type="shuffle", target_playlist_id="target",
+    schedule = Schedule(workspace_id=routine.workspace.id, job_type="shuffle", target_playlist_id="target",
                         algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily", timezone="UTC")
-    db.session.add_all([schedule, UserSettings(user_id=routine.user.id, auto_snapshot_enabled=False)])
+    db.session.add_all([schedule, WorkspaceSettings(workspace_id=routine.workspace.id, auto_snapshot_enabled=False)])
     db.session.commit()
     args = (routine.repository, schedule.id, build_cadence(schedule).fingerprint, OLD)
     fire = admit_scheduled(*args)

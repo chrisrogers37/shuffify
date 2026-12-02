@@ -92,9 +92,6 @@ test("both processes share durable infrastructure and reference credentials with
     for (const name of [
       "SECRET_KEY",
       "TOKEN_ENCRYPTION_KEY",
-      "SPOTIFY_CLIENT_ID",
-      "SPOTIFY_CLIENT_SECRET",
-      "SPOTIFY_REDIRECT_URI",
       "WORKER_CONTROL_TOKEN",
     ]) {
       assert.deepEqual(service.variables[name], {
@@ -120,6 +117,13 @@ test("split API requires the owner-supplied browser origin", () => {
     name: "PUBLIC_ORIGIN",
   });
   assert.equal(worker.variables.PUBLIC_ORIGIN, undefined);
+});
+
+test("only the API, which signs people in, gets the Google sign-in settings", () => {
+  for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]) {
+    assert.deepEqual(api.variables[name], { type: "sharedReference", name });
+    assert.equal(worker.variables[name], undefined);
+  }
 });
 
 
@@ -195,15 +199,16 @@ test("native CLI evaluation emits no graph when owner source inputs are missing 
 
 test("an injected shared-reference context is preserved", async () => {
   const original = createRailwayContext({environment: "verification"});
-  const names = ["DATABASE_URL", "SECRET_KEY", "TOKEN_ENCRYPTION_KEY", "SPOTIFY_CLIENT_ID",
-    "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REDIRECT_URI", "WORKER_CONTROL_TOKEN"];
+  const names = ["DATABASE_URL", "SECRET_KEY", "TOKEN_ENCRYPTION_KEY", "WORKER_CONTROL_TOKEN"];
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  shared.PUBLIC_ORIGIN = { type: "sharedReference", name: "provided_PUBLIC_ORIGIN" };
+  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"];
+  for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {
     for (const name of names) assert.equal(service.variables[name], shared[name]);
   }
-  assert.equal(injected.resources.find(resource => resource.name === "api").variables.PUBLIC_ORIGIN, shared.PUBLIC_ORIGIN);
+  const injectedApi = injected.resources.find(resource => resource.name === "api");
+  for (const name of apiOnly) assert.equal(injectedApi.variables[name], shared[name]);
 });

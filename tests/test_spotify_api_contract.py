@@ -64,21 +64,18 @@ class TestApiCallSites:
 
 
 class TestInjectedClient:
-    def test_require_auth_returns_a_spotify_api(self, app, sample_token):
+    def test_require_auth_returns_a_spotify_api(self, app):
         from flask import session
 
-        # Config reads these at class-definition time, so the env vars the app
-        # fixture exports land too late to reach current_app.config. Set them
-        # here rather than mock the credential lookup -- the point of this test
-        # is that the real resolution path produces a real SpotifyAPI.
-        app.config.update(
-            SPOTIFY_CLIENT_ID="contract_client_id",
-            SPOTIFY_CLIENT_SECRET="contract_client_secret",
-            SPOTIFY_REDIRECT_URI="http://localhost:5000/callback",
-        )
+        from shuffify.models.db import db
+        from tests.workspaces import make_workspace, session_values
 
+        with app.app_context():
+            workspace = make_workspace()
+            db.session.commit()
+            signed_in = session_values(workspace)
         with app.test_request_context():
-            session["spotify_token"] = sample_token
+            session.update(signed_in)
             assert isinstance(require_auth(), SpotifyAPI)
 
     def test_no_route_still_declares_a_client_kwarg(self):

@@ -6,9 +6,12 @@ This module is responsible for all authentication concerns,
 separating them from data operations.
 """
 
+import base64
+import hashlib
 import logging
+import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode
 
@@ -26,7 +29,7 @@ from .exceptions import (
     SpotifyTokenError,
     SpotifyTokenExpiredError,
 )
-from .transport import request_with_deadline
+from .transport import UnchangedAuth, request_with_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,17 @@ DEFAULT_SCOPES = [
 ]
 
 
+def new_code_verifier() -> str:
+    """A PKCE code verifier: 86 URL-safe characters, inside RFC 7636's 43 to 128."""
+    return secrets.token_urlsafe(64)
+
+
+def code_challenge(verifier: str) -> str:
+    """The S256 code challenge for ``verifier``: base64url(SHA-256(verifier)), unpadded (RFC 7636, 4.2)."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
 @dataclass
 class TokenInfo:
     """
@@ -66,10 +80,10 @@ class TokenInfo:
     and expiration checking.
     """
 
-    access_token: str
+    access_token: str = field(repr=False)
     token_type: str
     expires_at: float
-    refresh_token: Optional[str] = None
+    refresh_token: Optional[str] = field(default=None, repr=False)
     scope: Optional[str] = None
     expires_in: Optional[int] = None
 
@@ -162,14 +176,17 @@ class SpotifyAuthManager:
     tokens - it operates on tokens passed to it.
 
     Example:
-        credentials = credentials_for(user)
+        credentials = credentials_for(connection)
         auth_manager = SpotifyAuthManager(credentials)
 
         # Get auth URL for user to visit
-        auth_url = auth_manager.get_auth_url()
+        verifier = new_code_verifier()
+        auth_url = auth_manager.get_auth_url(
+            state=state, code_challenge=code_challenge(verifier), redirect_uri=redirect_uri
+        )
 
         # Exchange code for token
-        token_info = auth_manager.exchange_code(code)
+        token_info = auth_manager.exchange_code(code, code_verifier=verifier, redirect_uri=redirect_uri)
 
         # Refresh if needed
         if token_info.is_expired:
@@ -192,42 +209,57 @@ class SpotifyAuthManager:
     _AUTHORIZE_URL = f"{ACCOUNTS_BASE_URL}/authorize"
     _TOKEN_URL = f"{ACCOUNTS_BASE_URL}/api/token"
 
-    def get_auth_url(self, state: Optional[str] = None) -> str:
+    def get_auth_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str:
         """
-        Generate the Spotify authorization URL.
+        Generate the Spotify authorization URL, for the code flow with PKCE.
+
+        ``show_dialog`` makes Spotify show its account dialog every time, so a
+        browser already signed in to another Spotify account can't connect it
+        unseen.
 
         Args:
-            state: Optional state parameter for CSRF protection.
+            state: The state the callback must return.
+            code_challenge: The S256 challenge of the verifier the exchange will send.
+            redirect_uri: The site's Spotify callback, where Spotify sends the browser back.
 
         Returns:
             The authorization URL to redirect users to.
-
-        Raises:
-            SpotifyAuthError: If URL generation fails.
         """
-        try:
-            params = {
-                "client_id": self._credentials.client_id,
-                "response_type": "code",
-                "redirect_uri": self._credentials.redirect_uri,
-                "scope": self._scope_string,
-            }
-            if state:
-                params["state"] = state
+        params = {
+            "client_id": self._credentials.client_id,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "scope": self._scope_string,
+            "state": state,
+            "code_challenge_method": "S256",
+            "code_challenge": code_challenge,
+            "show_dialog": "true",
+        }
+        return f"{self._AUTHORIZE_URL}?{urlencode(params)}"
 
-            url = f"{self._AUTHORIZE_URL}?{urlencode(params)}"
-            logger.debug(f"Generated auth URL: {url[:50]}...")
-            return url
-        except Exception as e:
-            logger.error(f"Failed to generate auth URL: {e}")
-            raise SpotifyAuthError(f"Failed to generate authorization URL: {e}")
+    def _post_token_request(self, url: str, data: Dict[str, str], timeout: float) -> requests.Response:
+        """Post to a token endpoint as a public client: the client ID in the
+        body and no Authorization header, not even one from a .netrc file. A
+        3xx answer is a refusal."""
+        response = request_with_deadline(
+            requests.post, "POST", url,
+            data={**data, "client_id": self._credentials.client_id},
+            auth=UnchangedAuth(),
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if 300 <= response.status_code < 400:
+            raise SpotifyTokenError(f"Spotify answered the token request with HTTP {response.status_code}")
+        return response
 
-    def exchange_code(self, code: str) -> TokenInfo:
+    def exchange_code(self, code: str, *, code_verifier: str, redirect_uri: str) -> TokenInfo:
         """
         Exchange an authorization code for tokens.
 
         Args:
             code: The authorization code from OAuth callback.
+            code_verifier: The PKCE verifier whose challenge the authorize URL carried.
+            redirect_uri: The callback the authorize URL named.
 
         Returns:
             TokenInfo with access and refresh tokens.
@@ -242,18 +274,15 @@ class SpotifyAuthManager:
             raise SpotifyAuthError("Authorization code is required")
 
         try:
-            response = request_with_deadline(
-                requests.post, "POST", self._TOKEN_URL,
-                data={
+            response = self._post_token_request(
+                self._TOKEN_URL,
+                {
                     "grant_type": "authorization_code",
                     "code": code,
-                    "redirect_uri": self._credentials.redirect_uri,
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": code_verifier,
                 },
-                auth=(
-                    self._credentials.client_id,
-                    self._credentials.client_secret,
-                ),
-                timeout=remaining_timeout(30),
+                remaining_timeout(30),
             )
 
             if response.status_code == 429:
@@ -307,17 +336,10 @@ class SpotifyAuthManager:
             raise SpotifyTokenError("Cannot refresh: no refresh_token available")
 
         try:
-            response = request_with_deadline(
-                requests.post, "POST", self._TOKEN_URL,
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": token_info.refresh_token,
-                },
-                auth=(
-                    self._credentials.client_id,
-                    self._credentials.client_secret,
-                ),
-                timeout=remaining_timeout(30),
+            response = self._post_token_request(
+                self._TOKEN_URL,
+                {"grant_type": "refresh_token", "refresh_token": token_info.refresh_token},
+                remaining_timeout(30),
             )
 
             if response.status_code == 429:
@@ -393,17 +415,10 @@ class SpotifyAuthManager:
             True if the revocation request succeeded, False otherwise.
         """
         try:
-            response = request_with_deadline(
-                requests.post, "POST", self._REVOKE_URL,
-                data={
-                    "token": access_token,
-                    "token_type_hint": "access_token",
-                },
-                auth=(
-                    self._credentials.client_id,
-                    self._credentials.client_secret,
-                ),
-                timeout=remaining_timeout(2),
+            response = self._post_token_request(
+                self._REVOKE_URL,
+                {"token": access_token, "token_type_hint": "access_token"},
+                remaining_timeout(2),
             )
             # RFC 7009: 200 means revoked (or already invalid)
             if response.status_code == 200:

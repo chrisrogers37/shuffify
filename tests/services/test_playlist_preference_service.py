@@ -1,7 +1,7 @@
 """
 Tests for PlaylistPreferenceService.
 
-Covers get_user_preferences, save_order, toggle_hidden,
+Covers get_workspace_preferences, save_order, toggle_hidden,
 toggle_pinned, reset_preferences, and apply_preferences.
 """
 
@@ -9,57 +9,57 @@ import pytest
 
 from shuffify.models.db import (
     PlaylistPreference,
-    User,
     db,
 )
 from shuffify.services.playlist_preference_service import (
     PlaylistPreferenceService,
 )
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
-def test_user(app_ctx):
+def workspace(app_ctx):
     """Create a test user."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="pref_svc_user",
         display_name="Pref Svc User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 @pytest.fixture
 def other_user(app_ctx):
     """Create another test user for isolation tests."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="other_pref_user",
         display_name="Other User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 class TestGetUserPreferences:
-    """Tests for get_user_preferences."""
+    """Tests for get_workspace_preferences."""
 
     def test_empty_dict_when_no_prefs(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should return empty dict for new user."""
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert prefs == {}
 
     def test_keyed_by_spotify_id(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should return dict keyed by spotify_playlist_id."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="pl1",
             sort_order=0,
         )
@@ -68,17 +68,17 @@ class TestGetUserPreferences:
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert "pl1" in prefs
         assert prefs["pl1"].sort_order == 0
 
     def test_doesnt_leak_across_users(
-        self, app_ctx, test_user, other_user
+        self, app_ctx, workspace, other_user
     ):
         """Prefs from user A should not appear for user B."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="pl1",
         )
         db.session.add(pref)
@@ -86,7 +86,7 @@ class TestGetUserPreferences:
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(other_user.id)
+            .get_workspace_preferences(other_user.id)
         )
         assert prefs == {}
 
@@ -95,46 +95,46 @@ class TestSaveOrder:
     """Tests for save_order."""
 
     def test_creates_new_prefs(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create prefs for playlists."""
         count = PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1", "pl2", "pl3"]
+            workspace.id, ["pl1", "pl2", "pl3"]
         )
         assert count == 3
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert prefs["pl1"].sort_order == 0
         assert prefs["pl2"].sort_order == 1
         assert prefs["pl3"].sort_order == 2
 
     def test_updates_existing_prefs(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should update sort_order for existing."""
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1", "pl2"]
+            workspace.id, ["pl1", "pl2"]
         )
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl2", "pl1"]
+            workspace.id, ["pl2", "pl1"]
         )
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert prefs["pl2"].sort_order == 0
         assert prefs["pl1"].sort_order == 1
 
     def test_preserves_hidden_pinned(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should not reset hidden/pinned on reorder."""
         pref = PlaylistPreference(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             spotify_playlist_id="pl1",
             sort_order=0,
             is_hidden=True,
@@ -144,34 +144,34 @@ class TestSaveOrder:
         db.session.commit()
 
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1"]
+            workspace.id, ["pl1"]
         )
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert prefs["pl1"].is_hidden is True
         assert prefs["pl1"].is_pinned is True
 
-    def test_returns_count(self, app_ctx, test_user):
+    def test_returns_count(self, app_ctx, workspace):
         """Should return number of updated/created."""
         count = PlaylistPreferenceService.save_order(
-            test_user.id, ["a", "b", "c", "d"]
+            workspace.id, ["a", "b", "c", "d"]
         )
         assert count == 4
 
     def test_sequential_ordering(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Sort orders should be sequential 0..N-1."""
         PlaylistPreferenceService.save_order(
-            test_user.id,
+            workspace.id,
             ["z", "y", "x", "w", "v"],
         )
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         orders = sorted(
             p.sort_order for p in prefs.values()
@@ -183,60 +183,60 @@ class TestToggleHidden:
     """Tests for toggle_hidden."""
 
     def test_creates_on_first_toggle(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create pref and set hidden=True."""
         result = (
             PlaylistPreferenceService.toggle_hidden(
-                test_user.id, "pl1"
+                workspace.id, "pl1"
             )
         )
         assert result is True
 
         pref = (
-            PlaylistPreferenceService.get_user_preferences(
-                test_user.id
+            PlaylistPreferenceService.get_workspace_preferences(
+                workspace.id
             ).get("pl1")
         )
         assert pref is not None
         assert pref.is_hidden is True
 
     def test_toggles_both_directions(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should toggle True -> False."""
         PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         result = (
             PlaylistPreferenceService.toggle_hidden(
-                test_user.id, "pl1"
+                workspace.id, "pl1"
             )
         )
         assert result is False
 
     def test_returns_new_value(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Return value should be the new is_hidden."""
         r1 = PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         assert r1 is True
         r2 = PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         assert r2 is False
 
     def test_isolated_per_user(
-        self, app_ctx, test_user, other_user
+        self, app_ctx, workspace, other_user
     ):
         """Hiding for user A should not affect user B."""
         PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         pref = (
-            PlaylistPreferenceService.get_user_preferences(
+            PlaylistPreferenceService.get_workspace_preferences(
                 other_user.id
             ).get("pl1")
         )
@@ -247,36 +247,36 @@ class TestTogglePinned:
     """Tests for toggle_pinned."""
 
     def test_creates_on_first_toggle(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create pref and set pinned=True."""
         result = (
             PlaylistPreferenceService.toggle_pinned(
-                test_user.id, "pl1"
+                workspace.id, "pl1"
             )
         )
         assert result is True
 
     def test_toggles_both_directions(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should toggle True -> False."""
         PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         result = (
             PlaylistPreferenceService.toggle_pinned(
-                test_user.id, "pl1"
+                workspace.id, "pl1"
             )
         )
         assert result is False
 
     def test_returns_new_value(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Return value should be the new is_pinned."""
         r1 = PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         assert r1 is True
 
@@ -284,62 +284,62 @@ class TestTogglePinned:
 class TestResetPreferences:
     """Tests for reset_preferences."""
 
-    def test_deletes_all(self, app_ctx, test_user):
+    def test_deletes_all(self, app_ctx, workspace):
         """Should delete all prefs for user."""
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1", "pl2", "pl3"]
+            workspace.id, ["pl1", "pl2", "pl3"]
         )
         count = (
             PlaylistPreferenceService
-            .reset_preferences(test_user.id)
+            .reset_preferences(workspace.id)
         )
         assert count == 3
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         assert prefs == {}
 
-    def test_returns_count(self, app_ctx, test_user):
+    def test_returns_count(self, app_ctx, workspace):
         """Should return number deleted."""
         PlaylistPreferenceService.save_order(
-            test_user.id, ["a", "b"]
+            workspace.id, ["a", "b"]
         )
         count = (
             PlaylistPreferenceService
-            .reset_preferences(test_user.id)
+            .reset_preferences(workspace.id)
         )
         assert count == 2
 
     def test_doesnt_affect_other_users(
-        self, app_ctx, test_user, other_user
+        self, app_ctx, workspace, other_user
     ):
         """Reset for user A should not affect user B."""
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1"]
+            workspace.id, ["pl1"]
         )
         PlaylistPreferenceService.save_order(
             other_user.id, ["pl2"]
         )
 
         PlaylistPreferenceService.reset_preferences(
-            test_user.id
+            workspace.id
         )
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(other_user.id)
+            .get_workspace_preferences(other_user.id)
         )
         assert "pl2" in prefs
 
     def test_returns_zero_when_empty(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should return 0 when no prefs exist."""
         count = (
             PlaylistPreferenceService
-            .reset_preferences(test_user.id)
+            .reset_preferences(workspace.id)
         )
         assert count == 0
 
@@ -348,7 +348,7 @@ class TestApplyPreferences:
     """Tests for apply_preferences (3-tuple return)."""
 
     def test_favorites_separated(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Pinned playlists should appear in favorites."""
         playlists = [
@@ -358,15 +358,15 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl3"
+            workspace.id, "pl3"
         )
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1", "pl2", "pl3"]
+            workspace.id, ["pl1", "pl2", "pl3"]
         )
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService
@@ -378,7 +378,7 @@ class TestApplyPreferences:
         assert len(regular) == 2
         assert "pl3" not in [p["id"] for p in regular]
 
-    def test_hidden_excluded(self, app_ctx, test_user):
+    def test_hidden_excluded(self, app_ctx, workspace):
         """Hidden playlists not in visible lists."""
         playlists = [
             {"id": "pl1", "name": "A"},
@@ -386,11 +386,11 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl2"
+            workspace.id, "pl2"
         )
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService
@@ -403,7 +403,7 @@ class TestApplyPreferences:
         assert len(hidden) == 1
         assert hidden[0]["id"] == "pl2"
 
-    def test_unknown_at_end(self, app_ctx, test_user):
+    def test_unknown_at_end(self, app_ctx, workspace):
         """Playlists without prefs appear after known."""
         playlists = [
             {"id": "pl1", "name": "A"},
@@ -412,11 +412,11 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl1"]
+            workspace.id, ["pl1"]
         )
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService
@@ -428,7 +428,7 @@ class TestApplyPreferences:
         assert regular[2]["id"] == "pl3"
 
     def test_sort_order_respected(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Sort order should determine position."""
         playlists = [
@@ -438,11 +438,11 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl3", "pl1", "pl2"]
+            workspace.id, ["pl3", "pl1", "pl2"]
         )
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService
@@ -467,7 +467,7 @@ class TestApplyPreferences:
         assert len(hidden) == 0
 
     def test_hidden_pinned_goes_to_hidden(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """A playlist that is both pinned and hidden
         should go to hidden, not favorites."""
@@ -476,14 +476,14 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         PlaylistPreferenceService.toggle_hidden(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService
@@ -496,7 +496,7 @@ class TestApplyPreferences:
         assert hidden[0]["id"] == "pl1"
 
     def test_multiple_favorites_sorted(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Multiple favorites should be sorted by
         sort_order."""
@@ -507,18 +507,18 @@ class TestApplyPreferences:
         ]
 
         PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl1"
+            workspace.id, "pl1"
         )
         PlaylistPreferenceService.toggle_pinned(
-            test_user.id, "pl3"
+            workspace.id, "pl3"
         )
         PlaylistPreferenceService.save_order(
-            test_user.id, ["pl3", "pl1", "pl2"]
+            workspace.id, ["pl3", "pl1", "pl2"]
         )
 
         prefs = (
             PlaylistPreferenceService
-            .get_user_preferences(test_user.id)
+            .get_workspace_preferences(workspace.id)
         )
         favorites, regular, hidden = (
             PlaylistPreferenceService

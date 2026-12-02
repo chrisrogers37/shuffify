@@ -35,6 +35,7 @@ PLAYLISTS = {
 SCHEDULER_PATHS = [
     ("shuffify.scheduler", "add_job_for_schedule"),
     ("shuffify.scheduler", "remove_job_for_schedule"),
+    ("shuffify.scheduler", "sync_schedule_registration"),
     (SchedulerService, "create_schedule"),
     (SchedulerService, "update_schedule"),
     (SchedulerService, "delete_schedule"),
@@ -158,18 +159,18 @@ def collect_sources(schedule):
     from shuffify.services.operations.executors.raid import _sources
 
     with Session(db.engine) as storage:
-        command = capture_schedule(storage, schedule.user_id, schedule.id)
+        command = capture_schedule(storage, schedule.workspace_id, schedule.id)
     values = {"command": command.model_dump(mode="json"), "pending_track_uris": []}
-    config = routines._config(SimpleNamespace(user=SimpleNamespace(id=schedule.user_id)), "raid", values)
+    config = routines._config(SimpleNamespace(workspace=SimpleNamespace(id=schedule.workspace_id)), "raid", values)
     return _sources(config)
 
 
 # --- Seeding --------------------------------------------------------------------
 
 
-def add_source(user, playlist_id=None, *, query=None, name=None, count=5, target=TARGET, kind=None):
+def add_source(workspace, playlist_id=None, *, query=None, name=None, count=5, target=TARGET, kind=None):
     source = UpstreamSource(
-        user_id=user.id, target_playlist_id=target, source_playlist_id=playlist_id, search_query=query,
+        workspace_id=workspace.id, target_playlist_id=target, source_playlist_id=playlist_id, search_query=query,
         source_type=kind or ("search_query" if query else "external"), source_name=name, raid_count=count,
     )
     db.session.add(source)
@@ -177,9 +178,11 @@ def add_source(user, playlist_id=None, *, query=None, name=None, count=5, target
     return source
 
 
-def add_routine(user, job_type, ids=None, *, enabled=True, kind="interval", value="daily", params=None, target=TARGET):
+def add_routine(
+    workspace, job_type, ids=None, *, enabled=True, kind="interval", value="daily", params=None, target=TARGET,
+):
     schedule = Schedule(
-        user_id=user.id, job_type=job_type, target_playlist_id=target, target_playlist_name="Morning Mix",
+        workspace_id=workspace.id, job_type=job_type, target_playlist_id=target, target_playlist_name="Morning Mix",
         source_playlist_ids=ids, algorithm_params=params, schedule_type=kind, schedule_value=value,
         is_enabled=enabled,
     )
@@ -188,9 +191,9 @@ def add_routine(user, job_type, ids=None, *, enabled=True, kind="interval", valu
     return schedule
 
 
-def add_link(user, playlist_id="col1", *, name="Collection One", enabled=False, count=3, target=TARGET):
+def add_link(workspace, playlist_id="col1", *, name="Collection One", enabled=False, count=3, target=TARGET):
     link = RaidPlaylistLink(
-        user_id=user.id, target_playlist_id=target, raid_playlist_id=playlist_id, raid_playlist_name=name,
+        workspace_id=workspace.id, target_playlist_id=target, raid_playlist_id=playlist_id, raid_playlist_name=name,
         drip_enabled=enabled, drip_count=count,
     )
     db.session.add(link)
@@ -198,9 +201,9 @@ def add_link(user, playlist_id="col1", *, name="Collection One", enabled=False, 
     return link
 
 
-def add_pair(user, playlist_id="arc1", *, name="Archive One", auto=True, target=TARGET):
+def add_pair(workspace, playlist_id="arc1", *, name="Archive One", auto=True, target=TARGET):
     pair = PlaylistPair(
-        user_id=user.id, production_playlist_id=target, archive_playlist_id=playlist_id,
+        workspace_id=workspace.id, production_playlist_id=target, archive_playlist_id=playlist_id,
         archive_playlist_name=name, auto_archive_on_remove=auto,
     )
     db.session.add(pair)

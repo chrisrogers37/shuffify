@@ -1,0 +1,102 @@
+"""Deleting a workspace removes every row it owns; the person and their login history stay."""
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import (
+    ActivityLog,
+    JobExecution,
+    LoginHistory,
+    PendingRaidTrack,
+    PlaylistPair,
+    PlaylistPreference,
+    PlaylistSnapshot,
+    RaidPlaylistLink,
+    RoutineActivationReceipt,
+    Schedule,
+    SpotifyConnection,
+    TrackLock,
+    UpstreamSource,
+    User,
+    WorkshopSession,
+    Workspace,
+    WorkspaceSettings,
+    db,
+)
+from tests.isolation.test_scoping_columns import WORKSPACE_TABLES
+from tests.postgres_server import LOCAL_HOSTS
+
+NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+
+def owned_rows(workspace_id):
+    """One row of each kind a workspace owns."""
+    return [
+        WorkspaceSettings(workspace_id=workspace_id),
+        WorkshopSession(workspace_id=workspace_id, playlist_id="p1", session_name="Saved", track_uris_json="[]"),
+        UpstreamSource(workspace_id=workspace_id, target_playlist_id="p1", source_type="own"),
+        Schedule(workspace_id=workspace_id, job_type="shuffle", target_playlist_id="p1"),
+        RoutineActivationReceipt(workspace_id=workspace_id, request_key="key", payload_hash="hash", schedule_id=1,
+                                 schedule_created_at=NOW),
+        PlaylistSnapshot(workspace_id=workspace_id, playlist_id="p1", playlist_name="Mix", track_uris_json="[]",
+                         snapshot_type="manual"),
+        ActivityLog(workspace_id=workspace_id, activity_type="shuffle", description="Shuffled"),
+        PlaylistPair(workspace_id=workspace_id, production_playlist_id="p1", archive_playlist_id="archive"),
+        RaidPlaylistLink(workspace_id=workspace_id, target_playlist_id="p1", raid_playlist_id="raid"),
+        PlaylistPreference(workspace_id=workspace_id, spotify_playlist_id="p1"),
+        TrackLock(workspace_id=workspace_id, spotify_playlist_id="p1", track_uri="spotify:track:1", position=0),
+        PendingRaidTrack(workspace_id=workspace_id, target_playlist_id="p1", track_uri="spotify:track:1",
+                         track_name="Track"),
+        JobExecution(workspace_id=workspace_id, status="success"),
+    ]
+
+
+def exercise_cascade(connection):
+    db.metadata.create_all(connection)
+    with Session(bind=connection) as storage:
+        person = User(google_sub="google-alice", display_name="Alice")
+        kept, deleted = Workspace(user=person, name="Kept"), Workspace(user=person, name="Deleted")
+        storage.add_all([kept, deleted])
+        storage.flush()
+        deleted.spotify_connection = SpotifyConnection(client_id="test-client-id", spotify_id="alice",
+                                                       status=ConnectionStatus.OK)
+        storage.add_all([*owned_rows(kept.id), *owned_rows(deleted.id),
+                         LoginHistory(user_id=person.id, login_type="oauth_initial")])
+        storage.flush()
+        kept_id, deleted_id = kept.id, deleted.id
+
+        storage.execute(sa.delete(Workspace).where(Workspace.id == deleted_id))
+        storage.expire_all()
+
+        for name in sorted(WORKSPACE_TABLES):
+            table = db.metadata.tables[name]
+            owners = storage.scalars(sa.select(table.c.workspace_id)).all()
+            assert owners == [kept_id], name
+        assert storage.scalar(sa.select(sa.func.count()).select_from(SpotifyConnection)) == 0
+        assert storage.scalars(sa.select(LoginHistory.user_id)).all() == [person.id]
+        assert storage.scalars(sa.select(User.id)).all() == [person.id]
+
+
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
+def test_deleting_a_workspace_removes_its_rows_and_keeps_the_persons_login_history(backend, request):
+    url = request.getfixturevalue("postgres_url") if backend == "postgres" else "sqlite://"
+    assert backend == "sqlite" or sa.make_url(url).host in LOCAL_HOSTS
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as connection, connection.begin() as transaction:
+            if backend == "postgres":
+                schema = "workspace_cascade_" + uuid4().hex
+                connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+                connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+            else:
+                # SQLite enforces foreign keys only once this pragma is on, per connection.
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            exercise_cascade(connection)
+            transaction.rollback()
+    finally:
+        engine.dispose()

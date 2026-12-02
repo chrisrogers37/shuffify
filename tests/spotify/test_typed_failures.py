@@ -35,6 +35,7 @@ from shuffify.spotify.http_client import SpotifyHTTPClient
 
 NOT_REGISTERED = "User not registered in the Developer Dashboard"
 OAUTH_FAILURES = [("invalid_client", SpotifyAppRejected), ("invalid_grant", SpotifyGrantRevoked)]
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
 
 
 def _response(status, body):
@@ -50,7 +51,7 @@ def _api_error(status, message):
 
 @pytest.fixture
 def manager():
-    return SpotifyAuthManager(SpotifyCredentials("client-id", "client-secret", "http://127.0.0.1:8000/callback"))
+    return SpotifyAuthManager(SpotifyCredentials("client-id"))
 
 
 def _token(expires_in=3600):
@@ -91,7 +92,7 @@ def test_a_refused_code_exchange_raises_the_failure_its_oauth_error_names(manage
     body = {"error": error, "error_description": "Refused for the test"}
     with patch("shuffify.spotify.auth.requests.post", return_value=_response(400, body)):
         with pytest.raises(failure) as raised:
-            manager.exchange_code("code")
+            manager.exchange_code("code", code_verifier="verifier", redirect_uri=REDIRECT)
     assert (raised.value.error, raised.value.error_description) == (error, "Refused for the test")
     assert str(raised.value) == "Token exchange failed: Refused for the test"
 
@@ -127,7 +128,9 @@ def test_a_refresh_that_cannot_succeed_is_still_an_expired_token_to_its_catchers
         (SpotifyUserNotAllowed(f"API error 403: {NOT_REGISTERED}"), SpotifyForbiddenError("API error 403: Forbidden")),
     ],
 )
-def test_a_typed_failure_reaching_flask_gets_the_answer_its_base_class_gets(app, typed, plain):
+def test_a_typed_failure_reaching_flask_is_spotify_app_broken_while_its_base_class_keeps_its_answer(
+    app, typed, plain
+):
     current = {}
 
     def fail():
@@ -139,10 +142,10 @@ def test_a_typed_failure_reaching_flask_gets_the_answer_its_base_class_gets(app,
     for error in (plain, typed):
         current["error"] = error
         response = client.get("/raise-for-test")
-        answers.append((response.status_code, response.get_json()["message"]))
-    assert answers[1] == answers[0]
-    if isinstance(typed, SpotifyTokenExpiredError):
-        assert answers[1] == (401, "Session expired. Please log in again.")
+        body = response.get_json()
+        answers.append((response.status_code, body.get("error_code"), body.get("retryable")))
+    assert answers[1] == (401, "spotify_app_broken", False)
+    assert answers[0][1] != "spotify_app_broken"
 
 
 # ---------------------------------------------------------------------------

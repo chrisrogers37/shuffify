@@ -11,6 +11,7 @@ SDK actually POSTed.
 import gzip
 import json
 import logging
+import string
 import threading
 import time
 import zlib
@@ -23,6 +24,7 @@ from shuffify import _init_sentry, _strip_pii
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import SpotifyTokenError
+from tests.google_sign_in import unsigned_id_token
 
 # Distinctive values so a substring search over the payload cannot produce a
 # false negative through coincidental encoding.
@@ -30,7 +32,11 @@ AUTH_CODE = "SECRETMARKER-auth-code-8f14e45fceea"
 ACCESS_TOKEN = "SECRETMARKER-access-token-c9f0f895fb98"
 REFRESH_TOKEN = "SECRETMARKER-refresh-token-45c48cce2e2d"
 CLIENT_SECRET = "SECRETMARKER-client-secret-d3d9446802a4"
-ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET)
+SPOTIFY_VERIFIER = "SECRETMARKER-spotify-verifier-6512bd43d9caa6e02c990b0a82652dca"
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
+# URL-safe characters to fill a Spotify-shaped token to the lengths Spotify issues.
+SPOTIFY_TOKEN_FILLER = "SECRETMARKERspotify" * 20
+ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET, SPOTIFY_VERIFIER)
 
 # The markers above are deliberately unlike real OAuth material, so they
 # exercise the key and known-secret paths. This one carries the BQ prefix
@@ -101,10 +107,10 @@ def _sink_config(server):
         SENTRY_TRACES_SAMPLE_RATE = 0.0
         SENTRY_PROFILES_SAMPLE_RATE = 0.0
         SENTRY_RELEASE = ""
-        # Production always holds this, and _init_sentry registers it for
-        # exact-match free-text redaction. Declaring it here keeps the
+        # Production's API always holds this, and _init_sentry registers it
+        # for exact-match free-text redaction. Declaring it here keeps the
         # sink boot faithful to the real one.
-        SPOTIFY_CLIENT_SECRET = CLIENT_SECRET
+        GOOGLE_CLIENT_SECRET = CLIENT_SECRET
 
     return SinkConfig
 
@@ -114,12 +120,11 @@ def _trigger_token_exchange_error():
 
     A malformed expires_in makes TokenInfo.from_dict raise, which lands in
     the generic handler that logs at ERROR with exc_info=True. At that
-    moment code, token_data, and the credentials object are live locals.
+    moment the code, the PKCE verifier, token_data (a refresh token
+    included) and the credentials object are live locals.
     """
     credentials = SpotifyCredentials(
         client_id="test-client-id",
-        client_secret=CLIENT_SECRET,
-        redirect_uri="http://localhost:8000/callback",
     )
     manager = SpotifyAuthManager(credentials)
 
@@ -138,7 +143,7 @@ def _trigger_token_exchange_error():
 
     with patch("shuffify.spotify.auth.requests.post", return_value=_MalformedResponse):
         with pytest.raises(SpotifyTokenError):
-            manager.exchange_code(AUTH_CODE)
+            manager.exchange_code(AUTH_CODE, code_verifier=SPOTIFY_VERIFIER, redirect_uri=REDIRECT)
 
 
 def _flush_and_read(server):
@@ -315,6 +320,26 @@ class TestPersonalDataEgress:
         assert self.DISPLAY_NAME not in payload
 
 
+class TestIssuedTokenShapes:
+    """Unit-level coverage of the shape locator: a code or token of a shape Spotify issues is redacted whole."""
+
+    # Prefix and length of each, as Spotify issues them: a code, an access token from a code exchange and
+    # one from a refresh, and a refresh token.
+    SHAPES = {"code": ("AQ", 295), "access-token": ("BQ", 254), "refreshed-access-token": ("BQ", 386),
+              "refresh-token": ("AQ", 131)}
+
+    @pytest.mark.parametrize("prefix, length", list(SHAPES.values()), ids=list(SHAPES))
+    def test_a_token_of_an_issued_shape_is_redacted_whole(self, prefix, length):
+        # Spelled with every character a URL-safe token may hold.
+        url_safe = string.ascii_letters + string.digits + "-_"
+        token = prefix + (url_safe * 7)[: length - len(prefix)]
+        assert len(token) == length
+
+        event = _strip_pii({"message": f"Spotify sent {token} back"}, None)
+
+        assert event["message"] == "Spotify sent [Filtered] back"
+
+
 class TestStripPiiExceptionFrames:
     """Unit-level coverage of the exception-frame walk."""
 
@@ -346,6 +371,13 @@ class TestStripPiiExceptionFrames:
         assert frame["vars"]["token_data"] == "[Filtered]"
         assert frame["vars"]["token_info"] == "[Filtered]"
         assert AUTH_CODE not in json.dumps(scrubbed)
+
+    def test_redacts_a_client_id_under_its_key(self):
+        event = self._event_with_vars({"client_id": "fedcba9876543210fedcba9876543210"})
+
+        frame = _strip_pii(event, None)["exception"]["values"][0]["stacktrace"]["frames"][0]
+
+        assert frame["vars"]["client_id"] == "[Filtered]"
 
     def test_keeps_diagnostic_keys_that_merely_contain_code(self):
         """Over-redaction defeats the point of the error reporter."""
@@ -380,18 +412,94 @@ class TestStripPiiExceptionFrames:
         assert _strip_pii(event, None) == event
 
 
-class TestCredentialsRepr:
-    """The secret must not be renderable, independent of Sentry."""
+class TestSpotifyConnectEgress:
+    """What leaves the process when Spotify connect material reaches an event."""
 
-    def test_repr_omits_client_secret(self):
-        credentials = SpotifyCredentials(
-            client_id="public-id",
-            client_secret=CLIENT_SECRET,
-            redirect_uri="http://localhost:8000/callback",
-        )
+    def test_a_refresh_token_and_a_kept_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        rendered = repr(credentials)
+        kept = {
+            "state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7,
+            "client_id": "fedcba9876543210fedcba9876543210", "credential_generation": 3,
+        }
+        _emit_error("spotify connect failed", extra={"refresh_token": REFRESH_TOKEN, "spotify_connect": kept})
+        payload = _flush_and_read(sentry_sink)
 
-        assert CLIENT_SECRET not in rendered
-        assert "public-id" in rendered
-        assert credentials.client_secret == CLIENT_SECRET
+        assert "spotify connect failed" in payload
+        assert '"refresh_token"' in payload and '"spotify_connect"' in payload
+        assert REFRESH_TOKEN not in payload
+        assert SPOTIFY_VERIFIER not in payload
+        assert "fedcba9876543210fedcba9876543210" not in payload
+
+    @pytest.mark.parametrize("prefix, length", list(TestIssuedTokenShapes.SHAPES.values()),
+                             ids=list(TestIssuedTokenShapes.SHAPES))
+    def test_a_token_of_an_issued_shape_in_a_message_or_an_exception_does_not_egress(
+        self, sentry_sink, sentry_client_teardown, prefix, length
+    ):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+        token = prefix + SPOTIFY_TOKEN_FILLER[: length - len(prefix)]
+
+        try:
+            raise ValueError(f"Spotify answered with {token}")
+        except ValueError:
+            _emit_error(f"the connect kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Spotify answered with" in payload and "the connect kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
+
+
+# Google sign-in material: an ID token as the sign-in receives one (unsigned,
+# an empty third segment), the same token signed, a Google access token, and a
+# PKCE code verifier, which has no shape a scrubber could know.
+ID_TOKEN = unsigned_id_token("marker-state", sub="SECRETMARKER-google-sub-1679091c")
+SIGNED_ID_TOKEN = ID_TOKEN + "c2lnbmF0dXJlLW1hcmtlci04ZjE0ZTQ1Zg"
+GOOGLE_ACCESS_TOKEN = "ya29." + "SECRETMARKERgoogleaccesstoken" + "A" * 30
+CODE_VERIFIER = "SECRETMARKER-code-verifier-c81e728d9d4c2f636f067f89cc14862c"
+
+
+class TestGoogleSignInEgress:
+    """What leaves the process when Google sign-in material reaches an event."""
+
+    def test_an_id_token_and_a_code_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        _emit_error("google sign-in failed", extra={"id_token": ID_TOKEN, "code_verifier": CODE_VERIFIER})
+        payload = _flush_and_read(sentry_sink)
+
+        assert "google sign-in failed" in payload
+        assert '"id_token"' in payload and '"code_verifier"' in payload
+        assert ID_TOKEN not in payload
+        assert CODE_VERIFIER not in payload
+
+    @pytest.mark.parametrize(
+        "token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN], ids=["unsigned-jwt", "jwt", "google-access-token"]
+    )
+    def test_a_token_in_a_message_or_an_exception_does_not_egress(self, sentry_sink, sentry_client_teardown, token):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        try:
+            raise ValueError(f"Google answered with {token}")
+        except ValueError:
+            _emit_error(f"the sign-in kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Google answered with" in payload and "the sign-in kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
+
+    def test_the_id_token_key_redacts_a_value_of_any_shape(self):
+        # The key carries it: a value cut short or wrapped has no token shape to match.
+        opaque = "SECRETMARKER-opaque-sign-in-value"
+
+        event = _strip_pii({"extra": {"id_token": opaque}, "message": f"kept id_token={opaque}"}, None)
+
+        assert event["extra"]["id_token"] == "[Filtered]"
+        assert event["message"] == "kept id_token=[Filtered]"
+
+    @pytest.mark.parametrize("token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN])
+    def test_a_token_is_redacted_whole(self, token):
+        event = _strip_pii({"message": f"Google sent {token} back"}, None)
+
+        assert event["message"] == "Google sent [Filtered] back"

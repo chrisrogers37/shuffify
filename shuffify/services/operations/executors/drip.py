@@ -18,7 +18,7 @@ class PendingRow:
 
 @dataclass(frozen=True)
 class DripConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     collection_playlist_id: str
     drip_count: int = 3

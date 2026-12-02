@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import pytest
 from sqlalchemy import update
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, User, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, db
 from shuffify.services.operations.commands.direct import shuffle, snapshot_restore, undo, visibility
 from shuffify.services.operations.history import HistoryStore
 from shuffify.services.operations.repository import OperationRepository
@@ -16,6 +16,7 @@ from shuffify.spotify.http_client import SpotifyHTTPClient
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import Crash, World, uri
 from tests.services.operations.test_queued_direct_services import api_for
+from tests.workspaces import new_workspace
 
 SCOPE = 'direct-worker-' + 'a' * 32
 HANDLERS = {'shuffle': shuffle, 'undo': undo, 'snapshot_restore': snapshot_restore, 'visibility': visibility}
@@ -23,18 +24,18 @@ HANDLERS = {'shuffle': shuffle, 'undo': undo, 'snapshot_restore': snapshot_resto
 
 @pytest.fixture
 def setup(db_app):
-    user = User(spotify_id='owner', display_name='Owner')
-    db.session.add(user)
+    workspace = new_workspace(spotify_id='owner', display_name='Owner')
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
     world = World([uri(1), uri(2), uri(1)])
     world.playlists['target']['metadata']['description'] = None
     algorithms = []
-    return db_app, user.id, repository, world, algorithms
+    return db_app, workspace.id, repository, world, algorithms
 
 
 def worker_for(app, repository, world):
-    def factory(user):
+    def factory(workspace):
         api = api_for(world)
         client = SpotifyHTTPClient('fixture')
 
@@ -47,9 +48,9 @@ def worker_for(app, repository, world):
     return OperationWorker(app, repository=repository, handlers=HANDLERS, api_factory=factory, heartbeat_interval=0)
 
 
-def accept(repository, user_id, kind, command, legacy=None):
-    history = HistoryStore(repository.engine).capture(user_id, SCOPE, ['target'], legacy=legacy)
-    return repository.enqueue(kind=kind, user_id=user_id, targets=['target'], payload={
+def accept(repository, workspace_id, kind, command, legacy=None):
+    history = HistoryStore(repository.engine).capture(workspace_id, SCOPE, ['target'], legacy=legacy)
+    return repository.enqueue(kind=kind, workspace_id=workspace_id, targets=['target'], payload={
         'version': 1, 'command': {'playlist_id': 'target', **command}, 'history': history,
     })
 
@@ -63,14 +64,14 @@ def expire(operation_id):
 
 @pytest.mark.parametrize('cut', ['prepared', 'target_output', 'history_output', 'history_checkpoint'])
 def test_shuffle_crashes_reuse_one_frozen_order_and_one_confirmed_history_receipt(setup, monkeypatch, cut):
-    app, user_id, repository, world, algorithms = setup
+    app, workspace_id, repository, world, algorithms = setup
     desired = [uri(2), uri(1), uri(1)]
 
     def calculate(*args, **kwargs):
         algorithms.append(args)
         return desired
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute', calculate)
-    accepted = accept(repository, user_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
+    accepted = accept(repository, workspace_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
     runner = worker_for(app, repository, world)
     prepare, step = OperationRuntime.prepare, OperationRuntime.step
     stopped = []
@@ -108,7 +109,7 @@ def test_shuffle_crashes_reuse_one_frozen_order_and_one_confirmed_history_receip
     assert len(algorithms) == 1
     assert len(world.writes) == 1
     assert world.playlists['target']['track_uris'] == desired
-    entry, receipt = HistoryStore(repository.engine).load(user_id, SCOPE, 'target')
+    entry, receipt = HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target')
     assert receipt == accepted.id
     assert entry == {'states': [[uri(1), uri(2), uri(1)], desired], 'current_index': 1}
     assert db.session.query(JobExecution).count() == 1
@@ -119,13 +120,13 @@ def test_shuffle_crashes_reuse_one_frozen_order_and_one_confirmed_history_receip
 
 
 def test_visibility_worker_has_no_track_reader_and_does_not_publish_history(setup):
-    app, user_id, repository, world, _ = setup
-    accepted = accept(repository, user_id, 'visibility', {'public': True})
+    app, workspace_id, repository, world, _ = setup
+    accepted = accept(repository, workspace_id, 'visibility', {'public': True})
     runner = worker_for(app, repository, world)
     factory = runner.api_factory
 
-    def metadata_only(user):
-        api = factory(user)
+    def metadata_only(workspace):
+        api = factory(workspace)
         api.get_playlist_items_raw = lambda *a, **k: pytest.fail('Visibility read track items')
         return api
     runner.api_factory = metadata_only
@@ -140,46 +141,46 @@ def test_visibility_worker_has_no_track_reader_and_does_not_publish_history(setu
 
 @pytest.mark.parametrize('kind', ['undo', 'snapshot_restore'])
 def test_restores_finish_the_selected_history_without_an_extra_execution(setup, kind):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     desired = [uri(2), uri(1), uri(1)]
     legacy = {'target': {'states': [desired, list(world.playlists['target']['track_uris'])], 'current_index': 1}}
     command = {'selection': legacy['target']} if kind == 'undo' else {'snapshot': {
-        'id': 17, 'user_id': user_id, 'playlist_id': 'target', 'track_uris': desired,
+        'id': 17, 'workspace_id': workspace_id, 'playlist_id': 'target', 'track_uris': desired,
     }}
-    accepted = accept(repository, user_id, kind, command, legacy=legacy)
+    accepted = accept(repository, workspace_id, kind, command, legacy=legacy)
     assert worker_for(app, repository, world).run_once(accepted.id) is True
     row = repository.get(accepted.id)
     assert row.state == 'succeeded'
     assert world.playlists['target']['track_uris'] == desired
     assert len(world.writes) == 1
-    entry, receipt = HistoryStore(repository.engine).load(user_id, SCOPE, 'target')
+    entry, receipt = HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target')
     assert receipt == accepted.id
     assert entry['current_index'] == (0 if kind == 'undo' else 2)
     assert db.session.query(JobExecution).count() == 1
 
 
 def test_worker_undo_bounds_legacy_history_at_the_selected_revision(setup):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     initial = list(world.playlists['target']['track_uris'])
     previous = initial[1:] + initial[:1]
     old_states = [[uri(n)] * 251 for n in range(100, 218)]
     selection = {'states': [previous, initial, *old_states], 'current_index': 1}
-    accepted = accept(repository, user_id, 'undo', {'selection': selection}, legacy={'target': selection})
+    accepted = accept(repository, workspace_id, 'undo', {'selection': selection}, legacy={'target': selection})
 
     assert worker_for(app, repository, world).run_once(accepted.id)
     assert repository.get(accepted.id).state == 'succeeded'
     assert world.playlists['target']['track_uris'] == previous
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, 'target') == (
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target') == (
         {'states': [previous, initial, *old_states[:98]], 'current_index': 0},
         accepted.id,
     )
 
 
 def test_stale_review_remains_a_rich_no_effect_worker_failure(setup, monkeypatch):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute',
                         lambda *a, **k: pytest.fail('A stale review ran the algorithm'))
-    accepted = accept(repository, user_id, 'shuffle', {
+    accepted = accept(repository, workspace_id, 'shuffle', {
         'algorithm': 'BasicShuffle', 'params': {}, 'reviewed': {'reviewed_scope': '0' * 64},
     })
     assert worker_for(app, repository, world).run_once(accepted.id) is True
@@ -191,14 +192,14 @@ def test_stale_review_remains_a_rich_no_effect_worker_failure(setup, monkeypatch
 
 
 def test_history_confirmation_failure_keeps_verified_spotify_and_publishes_no_receipt(setup, monkeypatch):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     desired = [uri(2), uri(1), uri(1)]
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: desired)
 
     def unavailable(*args, **kwargs):
         raise RuntimeError('history unavailable')
     monkeypatch.setattr('shuffify.services.state_service.StateService.record_verified_change', unavailable)
-    accepted = accept(repository, user_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
+    accepted = accept(repository, workspace_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
     assert worker_for(app, repository, world).run_once(accepted.id) is True
     row = repository.get(accepted.id)
     assert row.state == 'needs_attention'
@@ -206,19 +207,19 @@ def test_history_confirmation_failure_keeps_verified_spotify_and_publishes_no_re
     assert row.journal['result']['operation']['error_code'] == 'history_confirmation_failed'
     assert world.playlists['target']['track_uris'] == desired
     assert len(world.writes) == 1
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, 'target') == (None, None)
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target') == (None, None)
 
 
 def test_a_real_429_defers_the_worker_without_a_false_step_result_or_history(setup, monkeypatch):
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute',
                         lambda *a, **k: [uri(2), uri(1), uri(1)])
-    accepted = accept(repository, user_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
+    accepted = accept(repository, workspace_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
     runner = worker_for(app, repository, world)
     factory, attempts = runner.api_factory, []
 
-    def limited(user):
-        api = factory(user)
+    def limited(workspace):
+        api = factory(workspace)
         api._http._session.request = lambda *a, **k: attempts.append(a) or SimpleNamespace(
             status_code=429, headers={'Retry-After': '120'},
         )
@@ -231,20 +232,20 @@ def test_a_real_429_defers_the_worker_without_a_false_step_result_or_history(set
     assert not row.journal.get('runtime', {}).get('steps')
     assert len(attempts) == 1
     expire(accepted.id)  # Even an eager reclaim must obey the provider's durable deadline.
-    runner.api_factory = lambda user: pytest.fail('Deferred recovery constructed Spotify')
+    runner.api_factory = lambda workspace: pytest.fail('Deferred recovery constructed Spotify')
     assert runner.run_once(accepted.id) is False
     assert len(attempts) == 1
     assert world.writes == []
-    assert HistoryStore(repository.engine).load(user_id, SCOPE, 'target') == (None, None)
+    assert HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target') == (None, None)
 
 
 def test_lost_ack_fence_is_reconciled_without_repeating_the_http_write(setup, monkeypatch):
     from shuffify.services.operations.repository import LeaseLost
 
-    app, user_id, repository, world, _ = setup
+    app, workspace_id, repository, world, _ = setup
     desired = [uri(2), uri(1), uri(1)]
     monkeypatch.setattr('shuffify.services.live_playlist_service.ShuffleService.execute', lambda *a, **k: desired)
-    accepted = accept(repository, user_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
+    accepted = accept(repository, workspace_id, 'shuffle', {'algorithm': 'BasicShuffle', 'params': {}})
     checkpoint, stopped = repository.checkpoint, []
 
     def fence(lease, document, **kwargs):
@@ -262,13 +263,13 @@ def test_lost_ack_fence_is_reconciled_without_repeating_the_http_write(setup, mo
     assert runner.run_once(accepted.id) is True
     assert repository.get(accepted.id).state == 'succeeded'
     assert len(world.writes) == 1
-    entry, _ = HistoryStore(repository.engine).load(user_id, SCOPE, 'target')
+    entry, _ = HistoryStore(repository.engine).load(workspace_id, SCOPE, 'target')
     assert entry['states'] == [[uri(1), uri(2), uri(1)], desired]
 
 
 def test_metadata_noop_recovery_does_not_report_stale_visibility_after_an_external_edit(setup, monkeypatch):
-    app, user_id, repository, world, _ = setup
-    accepted = accept(repository, user_id, 'visibility', {'public': False})
+    app, workspace_id, repository, world, _ = setup
+    accepted = accept(repository, workspace_id, 'visibility', {'public': False})
     original, stopped = OperationRuntime.prepare, []
 
     def interrupt(runtime, name, calculate):

@@ -15,11 +15,11 @@ from shuffify.models.db import PlaylistSnapshot
 from shuffify.services.playlist_snapshot_service import (
     PlaylistSnapshotService,
 )
-from shuffify.services.user_service import UserService
 from shuffify.spotify.api import SpotifyAPI
 from tests.mutable_spotify import MutableSpotify, uri
 from tests.paths import api_path
 from tests.queued_operations import post_and_run, scoped_history
+from tests.workspaces import saved_workspace, workspace_of
 
 
 class TestListSnapshots:
@@ -49,7 +49,6 @@ class TestListSnapshots:
                     "access_token": "t",
                     "expires_at": time.time() + 3600,
                 }
-                sess["user_data"] = {"id": "user123"}
             resp = client.get(
                 api_path("/playlist/p1/snapshots")
             )
@@ -76,11 +75,11 @@ class TestListSnapshots:
 
         # Create a snapshot directly
         with db_app.app_context():
-            user = UserService.get_by_spotify_id(
+            workspace = workspace_of(
                 "user123"
             )
             PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p1",
                 "Test",
                 ["spotify:track:a"],
@@ -101,12 +100,12 @@ class TestListSnapshots:
         mock_auth.return_value = MagicMock()
 
         with db_app.app_context():
-            user = UserService.get_by_spotify_id(
+            workspace = workspace_of(
                 "user123"
             )
             for i in range(5):
                 PlaylistSnapshotService.create_snapshot(
-                    user.id,
+                    workspace.id,
                     "p1",
                     f"S{i}",
                     [f"spotify:track:{i}"],
@@ -192,8 +191,8 @@ class TestCreateManualSnapshot:
             json={"playlist_name": "My Playlist", "track_uris": ["spotify:track:a"]},
         )
         assert resp.status_code == 200
-        user_id = UserService.get_by_spotify_id("user123").id
-        assert f"User {user_id} created manual snapshot for playlist p1" in shuffify_logs.text
+        workspace_id = workspace_of("user123").id
+        assert f"Workspace {workspace_id} created manual snapshot for playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text
 
     @patch("shuffify.routes.require_auth")
@@ -240,12 +239,12 @@ class TestViewSnapshot:
         mock_auth.return_value = MagicMock()
 
         with db_app.app_context():
-            user = UserService.get_by_spotify_id(
+            workspace = workspace_of(
                 "user123"
             )
             snap = (
                 PlaylistSnapshotService.create_snapshot(
-                    user.id,
+                    workspace.id,
                     "p1",
                     "Test",
                     ["spotify:track:a"],
@@ -288,12 +287,12 @@ class TestDeleteSnapshot:
         mock_auth.return_value = MagicMock()
 
         with db_app.app_context():
-            user = UserService.get_by_spotify_id(
+            workspace = workspace_of(
                 "user123"
             )
             snap = (
                 PlaylistSnapshotService.create_snapshot(
-                    user.id,
+                    workspace.id,
                     "p1",
                     "Test",
                     ["spotify:track:a"],
@@ -341,10 +340,10 @@ class TestRestoreSnapshot:
         assert resp.status_code == 404
 
     @staticmethod
-    def create_snapshot(order, *, user=None):
-        user = user or UserService.get_by_spotify_id("user123")
+    def create_snapshot(order, *, workspace=None):
+        workspace = workspace or workspace_of("user123")
         return PlaylistSnapshotService.create_snapshot(
-            user.id, "p1", "Saved name", order, SnapshotType.MANUAL,
+            workspace.id, "p1", "Saved name", order, SnapshotType.MANUAL,
         ).id
 
     @staticmethod
@@ -372,7 +371,7 @@ class TestRestoreSnapshot:
         with auth_client.session_transaction() as sess:
             assert "playlist_states" not in sess
         snapshots = PlaylistSnapshotService.get_snapshots(
-            UserService.get_by_spotify_id("user123").id, "p1"
+            workspace_of("user123").id, "p1"
         )
         auto = [snap for snap in snapshots if snap.snapshot_type == SnapshotType.AUTO_PRE_COMMIT]
         assert len(auto) == 1
@@ -406,12 +405,12 @@ class TestRestoreSnapshot:
         with auth_client.session_transaction() as sess:
             assert "playlist_states" not in sess
         assert len(PlaylistSnapshotService.get_snapshots(
-            UserService.get_by_spotify_id("user123").id, "p1"
+            workspace_of("user123").id, "p1"
         )) == 1
 
     def test_unowned_snapshot_is_not_dispatched(self, auth_client):
-        other = UserService.upsert_from_spotify({"id": "other", "display_name": "Other", "images": []}).user
-        snap_id = self.create_snapshot([uri(1)], user=other)
+        other = saved_workspace("other", "Other")
+        snap_id = self.create_snapshot([uri(1)], workspace=other)
         api = self.spotify([uri(2)])
         with patch("shuffify.routes.require_auth", return_value=api):
             resp = post_and_run(auth_client, api, api_path(f"/snapshots/{snap_id}/restore"))
@@ -490,7 +489,7 @@ class TestRestoreSnapshot:
         with patch(
             "shuffify.routes.require_auth", return_value=None if status == 401 and not missing_user else api
         ), patch("shuffify.is_db_available", return_value=status != 503), patch(
-            "shuffify.routes.get_db_user", return_value=None
+            "shuffify.routes.get_db_workspace", return_value=None
         ), patch("shuffify.routes.snapshots.PlaylistSnapshotService.get_snapshot") as lookup, patch(
             "shuffify.services.live_playlist_service.LivePlaylistService"
         ) as service:

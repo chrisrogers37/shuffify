@@ -1,8 +1,10 @@
 """Every page, in a real browser, at phone and desktop widths.
 
 Headless Chromium (Playwright) visits each page logged out, then as alice,
-logged in the way a person does: the landing page's consent box and button,
-then the fake's consent page. Library, Routines and Activity are
+signed in the way a person does: the landing page's consent box and button,
+the fake Google's account chooser, then, when her workspace has no Spotify
+connection yet, her own Spotify app saved, the Connect Spotify button and the
+fake Spotify's consent page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -20,18 +22,19 @@ keeps as an artifact.
 The browser reaches nothing off this machine. Its resolver refuses every
 hostname and every IP address but 127.0.0.1; it has no proxy, and pages
 have no WebRTC. Within 127.0.0.1, every request is routed through a handler
-that lets only the app and the fake through and reports anything else; a
+that lets only the app and the fakes through and reports anything else; a
 page's WebSockets are reported without being opened, and any that open
 anyway (a worker's) are reported too; service workers are blocked. Scripts,
 styles and fonts come from the production React build on the app origin.
 """
 
+import os
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import sync_playwright
 
-from tests.e2e.conftest import APP, FAKE, greets, pid
+from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, greets, person_app, pid
 from tests.routine_flow import create_routine
 
 SCREENSHOTS = Path(__file__).resolve().parents[2] / ".harness" / "screenshots"
@@ -49,6 +52,8 @@ CHROMIUM_ARGS = [
     # WebRTC would send UDP straight to an IP literal, past the resolver.
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ]
+# Chromium runs with its sandbox, except on GitHub's runners.
+CHROMIUM_SANDBOX = not os.environ.get("GITHUB_ACTIONS")
 MISSING = "/no-such-page"  # The React router renders the missing-route state.
 LOGGED_OUT = {"landing": "/", "terms": "/terms", "privacy": "/privacy", "not-found": MISSING}
 # Before anything is made, apart from the log-in entries in the activity.
@@ -67,7 +72,7 @@ LOGGED_IN = {
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as playwright:
-        chromium = playwright.chromium.launch(args=CHROMIUM_ARGS)
+        chromium = playwright.chromium.launch(args=CHROMIUM_ARGS, chromium_sandbox=CHROMIUM_SANDBOX)
         yield chromium
         chromium.close()
 
@@ -101,7 +106,7 @@ class Visit:
 
     def _only_the_harness(self, route) -> None:
         url = route.request.url
-        if url.startswith((f"{APP}/", f"{FAKE}/")):
+        if url.startswith((f"{APP}/", f"{FAKE}/", f"{FAKE_GOOGLE}/")):
             route.continue_()
         else:
             self._problem(f"tried to reach {url}")
@@ -128,12 +133,38 @@ class Visit:
         self.page.goto(f"{APP}/")
         self.page.check("#legal-consent")
         self.page.click("#login-button")
-        self.page.wait_for_url(f"{FAKE}/authorize*")
+        self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
         self.page.click(f"a.user[data-user={user}]")
         self.page.wait_for_url(f"{APP}/library")
-        self.page.get_by_role("heading", name="Your playlists", exact=True).wait_for()
+        library = self.page.get_by_role("heading", name="Your playlists", exact=True)
+        connect = self.page.get_by_role("button", name="Connect Spotify", exact=True)
+        library.or_(connect).wait_for()
+        # A workspace another session already connected opens the Library at once.
+        if connect.is_visible():
+            self.save_app(user)
+            connect.click()
+            self.page.wait_for_url(f"{FAKE}/authorize*")
+            self.page.click(f"a.user[data-user={user}]")
+            self.page.wait_for_url(f"{APP}/library")
+            library.wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
+
+    def save_app(self, user: str) -> None:
+        """Register the person's app with the fake and save it in this browser's session, as setup step 3
+        does, so Connect goes through it."""
+        session = self.page.request.get(f"{APP}/api/session").json()
+        client_id = person_app(user)
+        registered = self.page.request.post(
+            f"{FAKE}/_fake/apps", data={"client_id": client_id, "redirect_uris": [session["setup"]["redirect_url"]]}
+        )
+        assert registered.status == 201, registered.text()
+        saved = self.page.request.put(
+            f"{APP}/api/workspace/spotify-app",
+            data={"client_id": client_id},
+            headers={"X-CSRFToken": session["csrf_token"]},
+        )
+        assert saved.ok, saved.text()
 
     def check(self, pages: dict) -> None:
         for name, path in pages.items():

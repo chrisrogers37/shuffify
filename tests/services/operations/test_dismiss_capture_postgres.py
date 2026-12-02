@@ -5,22 +5,23 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, PendingRaidTrack, RaidPlaylistLink, User
+from shuffify.models.db import JobExecution, PendingRaidTrack, RaidPlaylistLink
 from shuffify.services.operations.commands.dismiss_capture import capture_dismiss, dismiss_captured
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 URI = "spotify:track:" + "a" * 22
 
 
 def setup(repository):
     with Session(repository.engine) as storage, storage.begin():
-        user = User(spotify_id="dismiss-postgres-owner")
-        storage.add(user)
+        workspace = new_workspace(spotify_id="dismiss-postgres-owner")
+        storage.add(workspace)
         storage.flush()
-        owner = user.id
-        link = RaidPlaylistLink(user_id=owner, target_playlist_id="target", raid_playlist_id="collection")
+        owner = workspace.id
+        link = RaidPlaylistLink(workspace_id=owner, target_playlist_id="target", raid_playlist_id="collection")
         row = PendingRaidTrack(
-            user_id=owner, target_playlist_id="target", track_uri=URI, track_name="A", status="pending"
+            workspace_id=owner, target_playlist_id="target", track_uri=URI, track_name="A", status="pending"
         )
         storage.add_all([link, row])
         storage.flush()
@@ -36,7 +37,7 @@ def test_real_postgres_dismissal_and_required_local_receipt_publish_together(pos
     owner, track_id, _, command = setup(repository)
     operation = repository.enqueue(
         kind="pending_dismiss",
-        user_id=owner,
+        workspace_id=owner,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
     )

@@ -4,15 +4,17 @@ Authentication service for Spotify OAuth flow.
 Handles OAuth URL generation, token exchange, validation, and session management.
 """
 
+import functools
 import logging
 from typing import Any, Dict, Optional, Tuple
 
-from shuffify.services.token_service import TokenEncryptionError, TokenService
+from shuffify.services.credential_refresher import CredentialRefresher, expired_token
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds
-from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyTokenError
+from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyRefreshUnavailable, SpotifyTokenError
 
 logger = logging.getLogger(__name__)
 
@@ -35,34 +37,50 @@ class TokenValidationError(AuthenticationError):
     pass
 
 
-def encrypt_session_token(token: Dict[str, Any]) -> Dict[str, Any]:
-    """Return a token dict as the session keeps it.
+class SpotifyNotConnected(Exception):
+    """The signed-in workspace has no Spotify connection that can act."""
 
-    The refresh token is stored encrypted, under ``encrypted_refresh_token``,
-    with the key that encrypts the users table's copy. The token passed in is
-    not changed.
+
+class SpotifyAppBroken(SpotifyNotConnected):
+    """The signed-in workspace's Spotify connection is broken: Spotify refused
+    its app, its access or its account, and only a connect can fix it."""
+
+
+def token_binding(connection) -> Dict[str, Any]:
+    """What a session token records about the Spotify connection it was issued for.
+
+    The connection's credential generation rises whenever its credentials are
+    replaced, so a token issued before then no longer matches.
     """
-    stored = dict(token)
-    refresh_token = stored.pop("refresh_token", None)
-    if refresh_token:
-        stored["encrypted_refresh_token"] = TokenService.encrypt_token(refresh_token)
-    return stored
+    return {
+        "connection_id": connection.id,
+        "credential_generation": connection.credential_generation,
+        "spotify_id": connection.spotify_id,
+    }
 
 
-def decrypt_session_token(stored: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the session's token with its refresh token decrypted.
+def session_token(token_info: TokenInfo, binding: Dict[str, Any]) -> Dict[str, Any]:
+    """A token as the session keeps it: the access token, its type and its
+    expiry, and the connection it was issued for (``token_binding``).
 
-    Raises:
-        AuthenticationError: If the refresh token cannot be decrypted.
+    The refresh token is stored on the Spotify connection only.
     """
-    token = dict(stored)
-    encrypted = token.pop("encrypted_refresh_token", None)
-    if encrypted:
-        try:
-            token["refresh_token"] = TokenService.decrypt_token(encrypted)
-        except TokenEncryptionError as error:
-            raise AuthenticationError("The session's refresh token cannot be decrypted") from error
-    return token
+    return {
+        "access_token": token_info.access_token,
+        "token_type": token_info.token_type,
+        "expires_at": token_info.expires_at,
+        **binding,
+    }
+
+
+def bound_session_token(token: Any, connection) -> Optional[Dict[str, Any]]:
+    """The session's token while it was issued for ``connection``'s account and
+    current credentials, else None, so a reconnect never serves the old
+    account's token."""
+    if not AuthService.validate_session_token(token):
+        return None
+    binding = token_binding(connection)
+    return token if all(token.get(key) == value for key, value in binding.items()) else None
 
 
 class AuthService:
@@ -74,13 +92,15 @@ class AuthService:
         return SpotifyAuthManager(credentials)
 
     @staticmethod
-    def get_auth_url(credentials: SpotifyCredentials, state: Optional[str] = None) -> str:
+    def get_auth_url(credentials: SpotifyCredentials, *, state: str, code_challenge: str, redirect_uri: str) -> str:
         """
         Generate the Spotify authorization URL.
 
         Args:
             credentials: The app's credentials, from ``credentials_for``.
-            state: Optional CSRF state token for OAuth security.
+            state: The state the callback must return.
+            code_challenge: The PKCE challenge of the verifier the exchange will send.
+            redirect_uri: The site's Spotify callback (``public_url``).
 
         Returns:
             The authorization URL to redirect users to.
@@ -89,48 +109,49 @@ class AuthService:
             AuthenticationError: If URL generation fails.
         """
         try:
-            return AuthService._auth_manager(credentials).get_auth_url(state=state)
+            return AuthService._auth_manager(credentials).get_auth_url(
+                state=state, code_challenge=code_challenge, redirect_uri=redirect_uri
+            )
         except Exception as e:
             logger.error(f"Failed to generate auth URL: {e}", exc_info=True)
             raise AuthenticationError(f"Failed to generate authorization URL: {e}", cause=e) from e
 
     @staticmethod
-    def exchange_code_for_token(credentials: SpotifyCredentials, code: str) -> Dict[str, Any]:
+    def exchange_code_for_account(
+        credentials: SpotifyCredentials, code: str, *, code_verifier: str, redirect_uri: str
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """
-        Exchange an authorization code for an access token.
+        Exchange a connect's authorization code, then read the account it connects.
+
+        The connect callback's own Spotify clients: the bare auth manager for
+        the exchange, and a profile client with no refresh and no failure
+        hook, so nothing inside them marks a connection. Every failure is
+        raised as it comes, the typed ones included, for the callback to sort.
 
         Args:
             credentials: The app's credentials, from ``credentials_for``.
-            code: The authorization code from Spotify callback.
+            code: The authorization code from the Spotify callback.
+            code_verifier: The PKCE verifier whose challenge the authorize URL carried.
+            redirect_uri: The callback the authorize URL named.
 
         Returns:
-            Token data dictionary with access_token, refresh_token, etc.
+            The token data (access_token, refresh_token and the rest) and the
+            Spotify user profile (GET /v1/me).
 
         Raises:
-            AuthenticationError: If token exchange fails.
-            TokenValidationError: If token structure is invalid.
+            SpotifyAppRejected: Spotify refused the app at the exchange.
+            SpotifyGrantRevoked: Spotify refused the code or the verifier.
+            SpotifyUserNotAllowed: The account isn't on the app's allow-list.
+            TokenValidationError: The token answer lacks a required field.
         """
-        if not code:
-            raise AuthenticationError("No authorization code provided")
+        from shuffify import get_spotify_cache
 
-        try:
-            token_data = AuthService._auth_manager(credentials).exchange_code(code).to_dict()
-
-            # Validate token structure
-            AuthService._validate_token_structure(token_data)
-
-            logger.debug("Successfully exchanged code for token")
-            return token_data
-
-        except (SpotifyDeadlineError, TokenValidationError):
-            raise
-        except SpotifyRateLimitError as error:
-            if remaining_seconds() is not None:
-                raise
-            raise AuthenticationError(f"Failed to exchange code for token: {error}", cause=error) from error
-        except Exception as e:
-            logger.error(f"Token exchange failed: {e}", exc_info=True)
-            raise AuthenticationError(f"Failed to exchange code for token: {e}", cause=e) from e
+        token_data = AuthService._auth_manager(credentials).exchange_code(
+            code, code_verifier=code_verifier, redirect_uri=redirect_uri
+        ).to_dict()
+        AuthService._validate_token_structure(token_data)
+        api = SpotifyAPI(TokenInfo.from_dict(token_data), auto_refresh=False, cache=get_spotify_cache())
+        return token_data, api.get_current_user()
 
     @staticmethod
     def _validate_token_structure(token_data: Any) -> None:
@@ -176,44 +197,57 @@ class AuthService:
 
     @staticmethod
     def get_authenticated_api(
-        credentials: SpotifyCredentials, token: Dict[str, Any], *, authenticated_user_id: Optional[str] = None
+        credentials: SpotifyCredentials,
+        token: Optional[Dict[str, Any]],
+        *,
+        connection,
     ) -> SpotifyAPI:
         """
-        Build an authenticated SpotifyAPI from a session token.
+        Build an authenticated SpotifyAPI that refreshes from the stored refresh token.
 
         Args:
             credentials: The app's credentials, from ``credentials_for``.
-            token: Valid token data dictionary.
-            authenticated_user_id: The account verified for this signed-in session.
-                Leave unset when authenticating a new token.
+            token: The session's access token, a cache. It is used only while
+                it was issued for ``connection``'s account and current
+                credentials (``bound_session_token``); otherwise the client
+                refreshes before its first call.
+            connection: The Spotify connection whose stored refresh token
+                every refresh uses, and whose account the client acts as. A
+                refreshed token is kept in the session, bound to it. A refusal
+                from Spotify marks it broken where the client raises it
+                (``SpotifyConnectionHealth.failure_hook``).
 
         Returns:
             An authenticated SpotifyAPI instance.
 
         Raises:
             AuthenticationError: If construction fails.
+            SpotifyRefreshUnavailable: If the stored refresh token can't be
+                reached just now. It is transient, not "signed out".
         """
         try:
             # Inject the Redis cache so responses are actually cached in
             # production (returns None when Redis is unavailable).
             from shuffify import get_spotify_cache
 
+            usable, binding = bound_session_token(token, connection), token_binding(connection)
             # Expiry is deliberately not pre-validated here. SpotifyAPI with
             # auto_refresh=True refreshes an expired token on construction and
-            # on 401 retries; rejecting an expired token up front would force a
-            # logout every hour even when a valid refresh_token is present.
-            # A structurally invalid token still fails in
-            # TokenInfo.from_dict, and an expired one with no refresh_token
-            # still fails through the refresh path.
+            # on 401 retries, from the refresh token stored on the connection.
+            token_info = TokenInfo.from_dict(usable) if usable else expired_token()
+            hook = SpotifyConnectionHealth.failure_hook(connection)
             return SpotifyAPI(
-                TokenInfo.from_dict(token),
-                AuthService._auth_manager(credentials),
+                token_info,
+                CredentialRefresher(
+                    AuthService._auth_manager(credentials), binding["connection_id"], on_typed_failure=hook
+                ),
                 auto_refresh=True,
                 cache=get_spotify_cache(),
-                authenticated_user_id=authenticated_user_id,
-                on_token_refresh=AuthService._persist_token_to_session,
+                authenticated_user_id=binding["spotify_id"],
+                on_token_refresh=functools.partial(AuthService._persist_token_to_session, binding=binding),
+                on_typed_failure=hook,
             )
-        except SpotifyDeadlineError:
+        except (SpotifyDeadlineError, SpotifyRefreshUnavailable):
             raise
         except SpotifyRateLimitError as error:
             if remaining_seconds() is not None:
@@ -227,13 +261,15 @@ class AuthService:
             raise AuthenticationError(f"Failed to create Spotify client: {e}", cause=e) from e
 
     @staticmethod
-    def _persist_token_to_session(token_info: "TokenInfo") -> None:
+    def _persist_token_to_session(token_info: "TokenInfo", *, binding: Dict[str, Any]) -> None:
         """
-        Write a refreshed Spotify token back to the Flask session.
+        Write a refreshed access token and its expiry back to the Flask session.
 
         Wired as SpotifyAPI's ``on_token_refresh`` callback so a token refreshed
-        mid-request is persisted for subsequent requests instead of being
-        discarded. No-ops outside a request context -- background
+        mid-request is reused by subsequent requests instead of being
+        discarded. The token is bound to the connection it was refreshed for.
+        The refresh token is not written: the refresher has
+        already stored a rotated one. No-ops outside a request context -- background
         scheduled jobs have no session to update, so they simply skip this.
 
         Best-effort: failures are logged and swallowed so token persistence can
@@ -241,6 +277,7 @@ class AuthService:
 
         Args:
             token_info: The freshly refreshed TokenInfo.
+            binding: The connection it was refreshed for (``token_binding``).
         """
         from flask import has_request_context, session
 
@@ -248,37 +285,11 @@ class AuthService:
             return
 
         try:
-            session["spotify_token"] = encrypt_session_token(token_info.to_dict())
+            session["spotify_token"] = session_token(token_info, binding)
             session.modified = True
             logger.debug("Persisted refreshed Spotify token to session")
         except Exception as e:
             logger.warning("Failed to persist refreshed token to session: %s", e)
-
-    @staticmethod
-    def get_user_data(api: SpotifyAPI) -> Dict[str, Any]:
-        """
-        Fetch the current user's profile data.
-
-        Args:
-            api: An authenticated SpotifyAPI.
-
-        Returns:
-            User profile data dictionary.
-
-        Raises:
-            AuthenticationError: If fetching user data fails.
-        """
-        try:
-            return api.get_current_user()
-        except SpotifyDeadlineError:
-            raise
-        except SpotifyRateLimitError as error:
-            if remaining_seconds() is not None:
-                raise
-            raise AuthenticationError(f"Failed to fetch user profile: {error}", cause=error) from error
-        except Exception as e:
-            logger.error(f"Failed to get user data: {e}", exc_info=True)
-            raise AuthenticationError(f"Failed to fetch user profile: {e}", cause=e) from e
 
     @staticmethod
     def revoke_access_token(credentials: SpotifyCredentials, access_token: str) -> bool:
@@ -300,25 +311,3 @@ class AuthService:
         except Exception as e:
             logger.debug("Token revocation skipped: %s", e)
             return False
-
-    @staticmethod
-    def authenticate_and_get_user(
-        credentials: SpotifyCredentials,
-        token: Dict[str, Any],
-    ) -> Tuple[SpotifyAPI, Dict[str, Any]]:
-        """
-        Authenticate with a token and retrieve user data in one operation.
-
-        Args:
-            credentials: The app's credentials, from ``credentials_for``.
-            token: Valid token data dictionary.
-
-        Returns:
-            Tuple of (SpotifyAPI, user_data).
-
-        Raises:
-            AuthenticationError: If authentication or user fetch fails.
-        """
-        api = AuthService.get_authenticated_api(credentials, token)
-        user_data = AuthService.get_user_data(api)
-        return api, user_data

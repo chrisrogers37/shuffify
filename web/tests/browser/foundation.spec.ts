@@ -541,7 +541,7 @@ test("signed-out fixture renders native consent before starting login", async ({
 }) => {
   await page.goto("/__foundation/app?scenario=signed-out");
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Queue fixture operation", exact: true }),
@@ -606,7 +606,7 @@ test("signed-out reconnect consent is adjacent, linked, required and submits leg
   await expect(consent).not.toBeChecked();
   const label = await form.locator("label").boundingBox();
   const button = await form
-    .getByRole("button", { name: "Connect with Spotify" })
+    .getByRole("button", { name: "Continue with Google" })
     .boundingBox();
   const panel = await page.locator(".sh-state").boundingBox();
   const mid = (b: { x: number; width: number } | null) => b!.x + b!.width / 2;
@@ -620,7 +620,7 @@ test("signed-out reconnect consent is adjacent, linked, required and submits leg
     navigated = true;
     await route.fulfill({ status: 200, contentType: "text/html", body: "ok" });
   });
-  await form.getByRole("button", { name: "Connect with Spotify" }).click();
+  await form.getByRole("button", { name: "Continue with Google" }).click();
   expect(navigated).toBe(false);
   expect(await form.evaluate((f: HTMLFormElement) => f.checkValidity())).toBe(
     false,

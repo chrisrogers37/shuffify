@@ -43,18 +43,17 @@ def test_backend_routes_do_not_render_server_pages():
 
 
 # Both guards inject their results as keyword arguments. A handler that
-# re-derives one of them runs the same query twice per request: get_db_user()
+# re-derives one of them runs the same query twice per request: get_db_workspace()
 # has no request-level cache, so the second call is a second round trip.
 INJECTED_BY = {
-    "require_auth_and_db": {"api", "user"},
-    "require_session_and_db": {"user"},
+    "require_auth_and_db": {"api", "workspace"},
+    "require_session_and_db": {"workspace"},
 }
 
 # The call a handler would re-derive each injected kwarg from.
 REDERIVES = {
-    "get_db_user": "user",
+    "get_db_workspace": "workspace",
     "require_auth": "api",
-    "get_user_data": "spotify_profile",
 }
 
 

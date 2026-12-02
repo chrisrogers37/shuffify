@@ -32,7 +32,7 @@ def migration():
 def test_new_revision_extends_the_deployed_queue_head_without_rewriting_it():
     assert MIGRATION.is_file()
     script = ScriptDirectory(str(ROOT / "migrations"))
-    assert script.get_heads() == ["2dbd3eab76c1"]
+    assert script.get_heads() == ["a088c6ae8a9a"]
     assert script.get_revision(REVISION).down_revision == "b8c9d0e1f2a3"
 
 
@@ -50,7 +50,7 @@ def test_model_recovery_start_has_no_server_default_and_is_separate_from_bookkee
 
 def test_bulk_creation_anchors_each_recovery_start_to_its_own_creation_instant(schedule):
     values = [
-        {"user_id": schedule.user_id, "job_type": "shuffle", "target_playlist_id": f"target-{index}",
+        {"workspace_id": schedule.workspace_id, "job_type": "shuffle", "target_playlist_id": f"target-{index}",
          "created_at": NOW - timedelta(days=index + 2)}
         for index in range(2)
     ]

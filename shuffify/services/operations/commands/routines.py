@@ -79,12 +79,12 @@ def _terminal_control(error):
 def _initial_binding(runtime, command):
     def capture():
         with Session(runtime.repository.engine) as storage:
-            current = recapture(storage, runtime.user.id, command)
+            current = recapture(storage, runtime.workspace.id, command)
             if isinstance(command, ScheduleRunCommand) and command.triggered_by == "scheduler":
                 enabled = storage.scalar(
                     select(Schedule.is_enabled).where(
                         Schedule.id == command.definition.schedule_id,
-                        Schedule.user_id == runtime.user.id,
+                        Schedule.workspace_id == runtime.workspace.id,
                     )
                 )
                 if not enabled:
@@ -99,20 +99,22 @@ def _step_inputs(runtime, command, name):
     values = runtime.get_journal().get("runtime", {}).get("prepared", {})
     if plan_key(name) not in values and input_key(name) in values:
         with Session(runtime.repository.engine) as storage:
-            recapture(storage, runtime.user.id, command, steps=(name,))
+            recapture(storage, runtime.workspace.id, command, steps=(name,))
 
     def capture():
         with Session(runtime.repository.engine) as storage:
-            current = recapture(storage, runtime.user.id, command, steps=(name,))
+            current = recapture(storage, runtime.workspace.id, command, steps=(name,))
             value = {"command": current.model_dump(mode="json")}
             if name == "raid":
-                value["pending_track_uris"] = list(capture_pending_uris(storage, runtime.user.id, command.playlist_id))
+                value["pending_track_uris"] = list(
+                    capture_pending_uris(storage, runtime.workspace.id, command.playlist_id)
+                )
             elif name == "drip":
                 value["pending_rows"] = [
                     row.__dict__
                     for row in capture_pending_rows(
                         storage,
-                        runtime.user.id,
+                        runtime.workspace.id,
                         command.playlist_id,
                     )
                 ]
@@ -129,12 +131,13 @@ def _config(runtime, name, values):
         else DIRECT_MODELS[raw["definition"]["job_type"]]
     )
     command = schema.model_validate(raw)
-    config, definition, user_id, target = command.config, command.definition, runtime.user.id, command.playlist_id
+    config, definition, target = command.config, command.definition, command.playlist_id
+    workspace_id = runtime.workspace.id
     link, pair = config.link, config.pair
     params = definition.algorithm_params or {}
     if name == "raid":
         return RaidConfig(
-            user_id,
+            workspace_id,
             target,
             link.raid_playlist_id if link else None,
             pair.archive_playlist_id if pair else None,
@@ -154,7 +157,7 @@ def _config(runtime, name, values):
                 "Drip count outside %s to %s: %s (schedule_id=%s)", low, high, count, definition.schedule_id
             )
         return DripConfig(
-            user_id,
+            workspace_id,
             target,
             link.raid_playlist_id,
             count,
@@ -167,7 +170,7 @@ def _config(runtime, name, values):
             raise CaptureRejected("pair_required", "No archive playlist is linked to this target.")
         mode, count, cap, protect = rotation_settings(params)
         return RotateConfig(
-            user_id,
+            workspace_id,
             target,
             pair.archive_playlist_id,
             mode,
@@ -177,13 +180,14 @@ def _config(runtime, name, values):
             tuple(lock.track_uri for lock in config.locks),
         )
     return ShuffleConfig(
-        user_id, target, definition.algorithm_name, params, {lock.position: lock.track_uri for lock in config.locks}
+        workspace_id, target, definition.algorithm_name, params,
+        {lock.position: lock.track_uri for lock in config.locks}
     )
 
 
 def _snapshots(runtime, name, prepared):
     def commit(storage):
-        bookkeeping = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+        bookkeeping = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
         destinations = {runtime.operation.payload["command"]["playlist_id"]}
         if name in {"raid", "drip"}:
             collection = prepared["config"].get("collection_playlist_id")
@@ -213,7 +217,7 @@ def _apply(runtime, command, name):
     prepared = prepare(runtime, config, prepare_key=plan_key(name))
     if first_prepare:
         with Session(runtime.repository.engine) as storage:
-            recapture(storage, runtime.user.id, command, steps=(name,))
+            recapture(storage, runtime.workspace.id, command, steps=(name,))
     # Includes read-only target/archive exclusions, before Rotate's archive purge.
     observe_resources(runtime, prepared["before"])
     snapshots = _snapshots(runtime, name, prepared)
@@ -261,14 +265,14 @@ def _commit(runtime, name, storage, applied):
         if name == "raid":
             receipt = apply_raid_local(
                 storage,
-                runtime.user.id,
+                runtime.workspace.id,
                 applied["local_actions"]["pending_stage"]["target_playlist_id"],
                 applied["local_actions"],
             )
         elif name == "drip":
             receipt = apply_drip_local(
                 storage,
-                runtime.user.id,
+                runtime.workspace.id,
                 applied["local_actions"]["pending_promotion"]["target_playlist_id"],
                 applied["local_actions"],
             )
@@ -278,7 +282,7 @@ def _commit(runtime, name, storage, applied):
                 for resource in applied["after"]
                 if resource == runtime.operation.payload["command"]["playlist_id"]
             )
-            updated = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id).reconcile_locks(
+            updated = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id).reconcile_locks(
                 target,
                 applied["after"][target]["track_uris"],
             )
@@ -455,7 +459,7 @@ class RoutineHandler:
                 )
                 recorded = activity_id
                 if effects or activity_id is not None:
-                    bookkeeping = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+                    bookkeeping = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
 
                     def activity():
                         metadata = {
@@ -470,7 +474,8 @@ class RoutineHandler:
                         }
                         previous = storage.get(ActivityLog, activity_id) if activity_id is not None else None
                         if previous is not None:
-                            if previous.user_id != runtime.user.id or previous.playlist_id != command.playlist_id:
+                            if (previous.workspace_id != runtime.workspace.id
+                                    or previous.playlist_id != command.playlist_id):
                                 raise ValueError("The previous run activity belongs to another operation")
                             previous.metadata_json = metadata
                             previous.activity_type = (
@@ -499,7 +504,7 @@ class RoutineHandler:
                 if command.definition.schedule_id is not None:
                     schedule = storage.scalar(
                         select(Schedule).where(
-                            Schedule.id == command.definition.schedule_id, Schedule.user_id == runtime.user.id
+                            Schedule.id == command.definition.schedule_id, Schedule.workspace_id == runtime.workspace.id
                         )
                     )
                     if schedule is None:

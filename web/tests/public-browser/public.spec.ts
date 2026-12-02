@@ -210,7 +210,7 @@ test("consent remains keyboard operated and submits only the native login contra
   await stable(page);
   const consent = page.getByRole("checkbox"),
     connect = page.getByRole("button", {
-      name: "Connect with Spotify to start shuffling playlists",
+      name: "Continue with Google to start shuffling playlists",
       exact: true,
     });
   await expect(connect).toBeDisabled();
@@ -406,7 +406,7 @@ test("all public pages retain useful content, native links and consent with Java
     );
     const consent = page.getByRole("checkbox"),
       connect = page.getByRole("button", {
-        name: "Connect with Spotify to start shuffling playlists",
+        name: "Continue with Google to start shuffling playlists",
         exact: true,
       });
     await expect(connect).toBeEnabled();
@@ -444,7 +444,7 @@ test("all public pages retain useful content, native links and consent with Java
     await page.getByRole("checkbox").check();
     await page
       .getByRole("button", {
-        name: "Connect with Spotify to start shuffling playlists",
+        name: "Continue with Google to start shuffling playlists",
         exact: true,
       })
       .click();

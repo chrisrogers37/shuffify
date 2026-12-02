@@ -16,7 +16,7 @@ from sqlalchemy import Text, and_, case, cast, event, func, or_, select, text, u
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session, aliased
 
-from shuffify.models.db import JobExecution, db
+from shuffify.models.db import JobExecution, SpotifyConnection, db
 from shuffify.services.execution_result_service import serialize_execution_detail
 from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL
 from shuffify.services.playlist_lock import (
@@ -29,7 +29,7 @@ from shuffify.services.playlist_lock import (
 )
 
 logger = logging.getLogger(__name__)
-MAX_OUTSTANDING_OPERATIONS_PER_USER = 5
+MAX_OUTSTANDING_OPERATIONS_PER_WORKSPACE = 5
 ACTIVE_STATES = frozenset({"queued", "running", "compensating"})
 LEASED_STATES = frozenset({"running", "compensating"})
 TERMINAL_STATES = frozenset({"succeeded", "failed", "rolled_back", "needs_attention"})
@@ -64,13 +64,13 @@ class RequestKeyConflict(RuntimeError):
 
 
 class OutstandingOperationLimit(RuntimeError):
-    """The user has no room for another durable operation."""
+    """The workspace has no room for another durable operation."""
 
     code = "outstanding_operation_limit"
 
     def __init__(self):
-        super().__init__(f"You can have up to {MAX_OUTSTANDING_OPERATIONS_PER_USER} unfinished playlist operations. "
-                         "Wait for one to finish, then try again.")
+        super().__init__(f"You can have up to {MAX_OUTSTANDING_OPERATIONS_PER_WORKSPACE} unfinished playlist "
+                         "operations. Wait for one to finish, then try again.")
 
 
 class LeaseLost(RuntimeError):
@@ -172,7 +172,7 @@ def public_operation(row, *, restoration_attempt=None):
         if released:
             recovery["acknowledged_targets"] = [target for target in (row.targets or []) if target in released]
         try:
-            capture_restore(row, row.user_id)
+            capture_restore(row, row.workspace_id)
             if restoration_attempt is None:
                 recovery.update(available=True, action="restore")
             else:
@@ -195,11 +195,11 @@ def _admission_lock_ids(keys):
     return [_playlist_lock_key("queue-admission:" + key) for key in encoded]
 
 
-def try_lock_history_owner(session, user_id):
+def try_lock_history_owner(session, workspace_id):
     """Exclude in-flight admission captures before expiring an otherwise superseded Undo receipt."""
     if session.get_bind().dialect.name != "postgresql":
         return True  # Cleanup and admission both own a SQLite write transaction.
-    owner_lock, = _admission_lock_ids([("owner", user_id)])
+    owner_lock, = _admission_lock_ids([("owner", workspace_id)])
     return session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": owner_lock})
 
 
@@ -234,15 +234,15 @@ class OperationRepository:
         session.expunge(row)
         return row
 
-    def _admission_locks(self, session, *, targets, user_id, request_key, schedule_id, scheduled_for):
+    def _admission_locks(self, session, *, targets, workspace_id, request_key, schedule_id, scheduled_for):
         if not self._postgres:
             return
         keys = [("target", target) for target in targets]
-        if user_id is not None:
+        if workspace_id is not None:
             # The owner key sorts before target keys, including targets acquired later by a factory.
-            keys.append(("owner", user_id))
+            keys.append(("owner", workspace_id))
             if request_key is not None:
-                keys.append(("request", user_id, request_key))
+                keys.append(("request", workspace_id, request_key))
         if schedule_id is not None and scheduled_for is not None:
             keys.append(("fire", schedule_id, scheduled_for.isoformat()))
         for lock_id in _admission_lock_ids(keys):
@@ -252,18 +252,18 @@ class OperationRepository:
     def scheduled_fire_transaction(self, schedule_id, due):
         """Serialize admission, busy deferral and final history for this exact fire."""
         with self._transaction(write=True) as storage:
-            self._admission_locks(storage, targets=(), user_id=None, request_key=None,
+            self._admission_locks(storage, targets=(), workspace_id=None, request_key=None,
                                   schedule_id=schedule_id, scheduled_for=due)
             yield storage
 
     @staticmethod
-    def _same_command(row, *, kind, user_id, targets, payload, schedule_id, scheduled_for):
-        return (row.kind == kind and row.user_id == user_id and tuple(row.targets or []) == targets
+    def _same_command(row, *, kind, workspace_id, targets, payload, schedule_id, scheduled_for):
+        return (row.kind == kind and row.workspace_id == workspace_id and tuple(row.targets or []) == targets
                 and json.dumps(row.payload, sort_keys=True, separators=(",", ":"))
                 == json.dumps(payload, sort_keys=True, separators=(",", ":"))
                 and row.schedule_id == schedule_id and row.scheduled_for == scheduled_for)
 
-    def enqueue(self, *, kind, user_id, targets=None, payload=None, request_key=None, schedule_id=None,
+    def enqueue(self, *, kind, workspace_id, targets=None, payload=None, request_key=None, schedule_id=None,
                 scheduled_for=None, intent=None, command_factory=None, storage=None, before_insert=None):
         """Reserve targets once, replaying keyed intent before capturing volatile local facts.
 
@@ -276,8 +276,8 @@ class OperationRepository:
         """
         if not isinstance(kind, str) or not kind or len(kind) > 80:
             raise ValueError("Operation kind must contain 1 to 80 characters.")
-        if user_id is not None and (type(user_id) is not int or user_id <= 0):
-            raise ValueError("User ID must be a positive integer.")
+        if type(workspace_id) is not int or workspace_id <= 0:
+            raise ValueError("Workspace ID must be a positive integer.")
         if request_key is not None and (
             not isinstance(request_key, str) or not request_key or len(request_key) > 128
         ):
@@ -293,21 +293,21 @@ class OperationRepository:
         else:
             intent = _json_copy(intent)
         with (nullcontext(storage) if storage is not None else self._transaction(write=True)) as session:
-            self._admission_locks(session, targets=targets or [], user_id=user_id, request_key=request_key,
-                                  schedule_id=schedule_id, scheduled_for=scheduled_for)
+            self._admission_locks(session, targets=targets or [], workspace_id=workspace_id,
+                                  request_key=request_key, schedule_id=schedule_id, scheduled_for=scheduled_for)
             lookup = []
-            if user_id is not None and request_key is not None:
-                lookup.append(and_(JobExecution.user_id == user_id, JobExecution.request_key == request_key))
+            if request_key is not None:
+                lookup.append(and_(JobExecution.workspace_id == workspace_id, JobExecution.request_key == request_key))
             if schedule_id is not None and scheduled_for is not None:
                 lookup.append(and_(JobExecution.schedule_id == schedule_id,
                                    JobExecution.scheduled_for == scheduled_for))
             existing = session.scalars(select(JobExecution).where(or_(*lookup))).all() if lookup else []
             for row in existing:
                 if command_factory is None:
-                    same = self._same_command(row, kind=kind, user_id=user_id, targets=targets, payload=payload,
-                                              schedule_id=schedule_id, scheduled_for=scheduled_for)
+                    same = self._same_command(row, kind=kind, workspace_id=workspace_id, targets=targets,
+                                              payload=payload, schedule_id=schedule_id, scheduled_for=scheduled_for)
                 else:
-                    same = (row.kind == kind and row.user_id == user_id
+                    same = (row.kind == kind and row.workspace_id == workspace_id
                             and isinstance(row.payload, dict) and "intent" in row.payload
                             and json.dumps(row.payload["intent"], sort_keys=True, separators=(",", ":"))
                             == json.dumps(intent, sort_keys=True, separators=(",", ":"))
@@ -318,36 +318,35 @@ class OperationRepository:
                 if len({row.id for row in existing}) != 1:
                     raise RequestKeyConflict("The request and scheduled fire identify different operations.")
                 return self._detach(session, existing[0])
-            if user_id is not None:
-                # The owner lock (or SQLite's write transaction) covers the capacity check and insert.
-                last_allowed = select(JobExecution.id).where(
-                    JobExecution.user_id == user_id, JobExecution.kind.is_not(None),
-                    JobExecution.state.in_(ACTIVE_STATES),
-                ).offset(MAX_OUTSTANDING_OPERATIONS_PER_USER - 1).limit(1)
-                if session.scalar(last_allowed) is not None:
-                    raise OutstandingOperationLimit()
+            # The owner lock (or SQLite's write transaction) covers the capacity check and insert.
+            last_allowed = select(JobExecution.id).where(
+                JobExecution.workspace_id == workspace_id, JobExecution.kind.is_not(None),
+                JobExecution.state.in_(ACTIVE_STATES),
+            ).offset(MAX_OUTSTANDING_OPERATIONS_PER_WORKSPACE - 1).limit(1)
+            if session.scalar(last_allowed) is not None:
+                raise OutstandingOperationLimit()
             if command_factory is not None:
                 targets, payload = command_factory(session)
                 targets, payload = _targets(targets), _json_copy(payload)
                 if not isinstance(payload, dict):
                     raise ValueError("An operation payload must be an object.")
                 payload["intent"] = intent
-                self._admission_locks(session, targets=targets, user_id=None, request_key=None,
+                self._admission_locks(session, targets=targets, workspace_id=None, request_key=None,
                                       schedule_id=None, scheduled_for=None)
             if targets:
                 overlap = self._target_overlap(targets)
-                active = self._admission_blocker(session, overlap, targets, user_id)
+                active = self._admission_blocker(session, overlap, targets, workspace_id)
                 if active is not None:
-                    raise BusyOperation(active.id, active.user_id)
+                    raise BusyOperation(active.id, active.workspace_id)
                 blocker = self._unresolved_attention(
-                    session, user_id, targets, exempt=self._restore_parent_id(kind, payload),
+                    session, workspace_id, targets, exempt=self._restore_parent_id(kind, payload),
                 )
                 if blocker is not None:
-                    raise PlaylistNeedsReview(blocker.id, blocker.user_id)
+                    raise PlaylistNeedsReview(blocker.id, blocker.workspace_id)
             if before_insert is not None:
                 before_insert()
             now = self._now(session)
-            row = JobExecution(kind=kind, user_id=user_id, targets=list(targets), payload=payload,
+            row = JobExecution(kind=kind, workspace_id=workspace_id, targets=list(targets), payload=payload,
                                request_key=request_key, schedule_id=schedule_id, scheduled_for=scheduled_for,
                                state="queued", status="queued", started_at=now, journal={})
             session.add(row)
@@ -365,19 +364,19 @@ class OperationRepository:
         return select(1).select_from(elements).where(elements.c.value.in_(targets)).exists()
 
     @staticmethod
-    def _admission_blocker(session, overlap, targets, user_id):
-        same_owner = JobExecution.user_id == user_id
+    def _admission_blocker(session, overlap, targets, workspace_id):
+        same_owner = JobExecution.workspace_id == workspace_id
         # Keep the indexed candidate set and its ID ordering. Only foreign leased
         # candidates need their write evidence inspected; queued rows have none.
         candidates = select(
-            JobExecution.id, JobExecution.user_id, JobExecution.targets,
+            JobExecution.id, JobExecution.workspace_id, JobExecution.targets,
             case((same_owner, None), else_=JobExecution.journal).label("journal"),
         ).where(
             JobExecution.kind.is_not(None), JobExecution.state.in_(ACTIVE_STATES), overlap,
             or_(same_owner, JobExecution.state.in_(LEASED_STATES)),
         ).order_by(JobExecution.id)
         for row in session.execute(candidates):
-            if row.user_id == user_id:
+            if row.workspace_id == workspace_id:
                 return row
             shared = set(targets).intersection(row.targets)
             if _has_confirmed_write(row.journal, shared):
@@ -399,7 +398,7 @@ class OperationRepository:
             if started is not None:
                 return "busy"
             if self._unresolved_attention(
-                session, row.user_id, row.targets, exempt=self._restore_parent_id(row.kind, row.payload),
+                session, row.workspace_id, row.targets, exempt=self._restore_parent_id(row.kind, row.payload),
             ) is not None:
                 return "needs_attention"
             owned, _ = self._leased_row(session, lease)
@@ -417,9 +416,11 @@ class OperationRepository:
                 pass
         return None
 
-    def _unresolved_attention(self, session, user_id, targets, *, exempt=None, lock=False):
+    def _unresolved_attention(self, session, workspace_id, targets, *, exempt=None, lock=False):
         """Find the oldest applicable hold on any requested target. A restore exempts its own parent."""
-        candidates = select(JobExecution.id, JobExecution.user_id, JobExecution.targets, JobExecution.journal).where(
+        candidates = select(
+            JobExecution.id, JobExecution.workspace_id, JobExecution.targets, JobExecution.journal,
+        ).where(
             JobExecution.kind.is_not(None), JobExecution.state == "needs_attention", self._target_overlap(targets),
         ).order_by(JobExecution.id)
         if lock:
@@ -432,28 +433,30 @@ class OperationRepository:
             if isinstance(restoration, dict) and restoration.get("operation_id") is not None:
                 continue
             shared = set(targets).intersection(row.targets).difference(runtime.get("acknowledgements", {}))
-            if shared and (row.user_id == user_id or _has_confirmed_write(row.journal, shared)):
+            if shared and (row.workspace_id == workspace_id or _has_confirmed_write(row.journal, shared)):
                 return row
         return None
 
-    def attention_review(self, user_id, playlist_id, snapshot_id, *, confirmation=_UNSET):
+    def attention_review(self, workspace_id, playlist_id, snapshot_id, *, confirmation=_UNSET):
         """Bind a review to one actor, Spotify version and blocking row, without exposing the row ID."""
         from shuffify.services import signed_digest
 
         applying = confirmation is not _UNSET
         purpose = "shuffify.playlist.attention.v1"
         with self._transaction(write=applying) as session:
-            row = self._unresolved_attention(session, user_id, [playlist_id], lock=applying)
+            row = self._unresolved_attention(session, workspace_id, [playlist_id], lock=applying)
             if row is None:
                 return None
-            facts = dict(user_id=user_id, playlist_id=playlist_id, snapshot_id=snapshot_id, operation_id=row.id)
+            facts = dict(
+                workspace_id=workspace_id, playlist_id=playlist_id, snapshot_id=snapshot_id, operation_id=row.id,
+            )
             if not applying:
                 return signed_digest.issue(purpose, facts)
             if signed_digest.verify(purpose, facts, confirmation, max_age_s=900) is not None:
                 return None
             journal = deepcopy(row.journal or {})
             acknowledgements = journal.setdefault("runtime", {}).setdefault("acknowledgements", {})
-            acknowledgements[playlist_id] = {"user_id": user_id, "snapshot_id": snapshot_id}
+            acknowledgements[playlist_id] = {"workspace_id": workspace_id, "snapshot_id": snapshot_id}
             session.execute(update(JobExecution).where(JobExecution.id == row.id).values(journal=journal))
             return True
 
@@ -462,13 +465,23 @@ class OperationRepository:
         with self._transaction() as session:
             return self._detach(session, session.get(JobExecution, operation_id))
 
-    def get_owned(self, user_id, operation_id):
+    def connection(self, workspace_id):
+        """The workspace's Spotify connection row id and status, or None before it has one."""
+        with self._transaction() as session:
+            return session.execute(
+                select(SpotifyConnection.id, SpotifyConnection.status).where(
+                    SpotifyConnection.workspace_id == workspace_id
+                )
+            ).one_or_none()
+
+    def get_owned(self, workspace_id, operation_id):
         """Return a sanitized operation DTO only to its persisted owner."""
-        if user_id is None:
+        if workspace_id is None:
             return None
         with self._transaction() as session:
             row = session.scalar(select(JobExecution).where(
-                JobExecution.id == operation_id, JobExecution.user_id == user_id, JobExecution.kind.is_not(None),
+                JobExecution.id == operation_id, JobExecution.workspace_id == workspace_id,
+                JobExecution.kind.is_not(None),
                 JobExecution.state.is_not(None),
             ))
             if row is None:
@@ -477,7 +490,7 @@ class OperationRepository:
             if row.state == "needs_attention":
                 from .restore_attempts import blocking_attempt
 
-                child = blocking_attempt(session, user_id, row.id)
+                child = blocking_attempt(session, workspace_id, row.id)
             return public_operation(row, restoration_attempt=child.id if child is not None else None)
 
     def next_ready_at(self):
@@ -493,11 +506,8 @@ class OperationRepository:
         """Rank by the later of stored started_at and the owner's most recent turn."""
         previous = aliased(JobExecution)
         latest = select(func.max(previous.last_claimed_at)).where(previous.last_claimed_at > JobExecution.started_at)
-        # Keep each lookup a range in the (user_id, last_claimed_at) index, including ownerless work.
-        last_turn = case(
-            (JobExecution.user_id.is_(None), latest.where(previous.user_id.is_(None)).scalar_subquery()),
-            else_=latest.where(previous.user_id == JobExecution.user_id).scalar_subquery(),
-        )
+        # Keep each lookup a range in the (workspace_id, last_claimed_at) index.
+        last_turn = latest.where(previous.workspace_id == JobExecution.workspace_id).scalar_subquery()
         return func.coalesce(last_turn, JobExecution.started_at)
 
     def claim(self, *, operation_id=None, lease_seconds=None):

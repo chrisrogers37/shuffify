@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.enums import ActivityType
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
-from shuffify.services.operations.control import propagate_control
+from shuffify.services.operations.control import propagate_control, propagate_refused_refresh
 from shuffify.services.operations.executors.collect_common import apply as apply_cleanup
 from shuffify.services.operations.journal import OperationDeferred
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
@@ -87,10 +87,10 @@ def _cleanup(runtime, command):
         }
 
     with Session(runtime.repository.engine) as storage:
-        recapture(storage, runtime.user.id, command, allow_dismissed=True)
+        recapture(storage, runtime.workspace.id, command, allow_dismissed=True)
     prepared = runtime.prepare(PLAN_KEY, prepare)
     with Session(runtime.repository.engine) as storage:
-        recapture(storage, runtime.user.id, command, allow_dismissed=True)
+        recapture(storage, runtime.workspace.id, command, allow_dismissed=True)
     return apply_cleanup(runtime, prepared, "Inbox cleanup")
 
 
@@ -109,14 +109,14 @@ class DismissHandler:
 
             def bind():
                 with Session(runtime.repository.engine) as storage:
-                    recapture(storage, runtime.user.id, command)
+                    recapture(storage, runtime.workspace.id, command)
                 return {"command": command.model_dump(mode="json")}
 
             command = PendingDismissCommand.model_validate(runtime.prepare(BINDING_KEY, bind)["command"])
 
             def dismiss(storage, _applied):
-                receipt = dismiss_captured(storage, runtime.user.id, command)
-                book = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+                receipt = dismiss_captured(storage, runtime.workspace.id, command)
+                book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
                 activity = book.optional(
                     lambda: book.activity(
                         ActivityType.RAID_DISMISS,
@@ -157,6 +157,7 @@ class DismissHandler:
             return OperationResult("needs_attention", result)
         except Exception as error:
             _control(error)
+            propagate_refused_refresh(error, runtime.journal)
             result = _result(
                 runtime,
                 command,

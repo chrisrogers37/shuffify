@@ -15,12 +15,14 @@ from tests.postgres_server import LOCAL_HOSTS
 
 SCRIPT = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
 REVISION = "2dbd3eab76c1"
+# Of the revisions after this one, those that change the new tables.
+LATER_REVISIONS = ("a088c6ae8a9a",)
 NEW_TABLES = ("workspaces", "spotify_connections")
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
 def test_new_revision_extends_the_deployed_head_without_a_fork():
-    assert SCRIPT.get_heads() == [REVISION]
+    assert SCRIPT.get_heads() == ["a088c6ae8a9a"]
     assert SCRIPT.get_revision(REVISION).down_revision == "41b97c86ad20"
 
 
@@ -100,7 +102,8 @@ def describe(connection, schema=None):
 
 
 def exercise_upgrade(connection, schema=None):
-    """Upgrade a users table that holds rows, check what survives, and describe the new tables."""
+    """Upgrade a users table that holds rows, check what survives, and describe the new tables as the
+    later revisions leave them."""
     legacy_metadata = sa.MetaData()
     users = legacy_users(legacy_metadata)
     legacy_metadata.create_all(connection)
@@ -143,6 +146,9 @@ def exercise_upgrade(connection, schema=None):
     ), {"active": True, "now": NOW})
     assert connection.scalar(sa.text("SELECT email_verified FROM users WHERE id = 3")) in (False, 0)
 
+    with Operations.context(MigrationContext.configure(connection)):
+        for later in LATER_REVISIONS:
+            SCRIPT.get_revision(later).module.upgrade()
     return describe(connection, schema)
 
 
@@ -157,6 +163,7 @@ def assert_names_are_described(described):
     connections, workspaces = described["spotify_connections"], described["workspaces"]
     assert {name for name, _ in connections["unique"]} == {
         "uq_spotify_connections_workspace_id", "uq_spotify_connections_spotify_id",
+        "uq_spotify_connections_client_id",
     }
     assert {name for name, _ in connections["check"]} == {
         "ck_spotify_connections_status", "ck_spotify_connections_broken_reason",

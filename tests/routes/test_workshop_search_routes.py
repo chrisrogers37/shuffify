@@ -15,6 +15,7 @@ from shuffify.schemas.requests import WorkshopSearchRequest
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.cache import SpotifyCache
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 # =============================================================================
 # Schema Validation Tests
@@ -166,21 +167,21 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 401
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_requires_json_body(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Search without JSON body should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -190,21 +191,21 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_validates_empty_query(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Empty query should return validation error."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -214,12 +215,12 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_returns_tracks(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -247,9 +248,9 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -268,12 +269,12 @@ class TestWorkshopSearchRoute:
         assert data["tracks"][0]["album_image_url"] == "https://example.com/help.jpg"
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_returns_empty_for_no_results(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -283,9 +284,9 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),

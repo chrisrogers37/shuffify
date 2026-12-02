@@ -45,7 +45,7 @@ def test_shuffle_reuses_one_frozen_choice_and_each_occurrences_added_at_after_lo
     monkeypatch.setattr(WorkshopCommitService, "read_complete", lambda self, target, owner: observe_tracks(world))
 
     def handler(runtime):
-        config = ShuffleConfig(runtime.user.id, PLAYLIST, "BasicShuffle", {}, {})
+        config = ShuffleConfig(runtime.workspace.id, PLAYLIST, "BasicShuffle", {}, {})
         value = execute_shuffle(runtime, config, prepare_key="shuffle.plan")
         return {"success": True, **value["result"]}
 
@@ -72,7 +72,7 @@ def test_shuffle_with_no_unlocked_tracks_never_runs_the_algorithm_or_writes(setu
 
     def handler(runtime):
         locked = {} if empty else dict(enumerate(BEFORE))
-        value = execute_shuffle(runtime, ShuffleConfig(runtime.user.id, PLAYLIST, "BasicShuffle", {}, locked),
+        value = execute_shuffle(runtime, ShuffleConfig(runtime.workspace.id, PLAYLIST, "BasicShuffle", {}, locked),
                                 prepare_key="shuffle.plan")
         assert value["result"] == ({"tracks_added": 0, "tracks_total": 0} if empty else {
             "tracks_added": 0, "tracks_total": 3, "skipped_reason": "all_tracks_locked",
@@ -87,11 +87,13 @@ def test_shuffle_with_no_unlocked_tracks_never_runs_the_algorithm_or_writes(setu
     assert world.calls == 0
 
 
-@pytest.mark.parametrize("user_id,target", [(999, PLAYLIST), (1, "unleased")])
-def test_shuffle_rejects_a_foreign_user_or_unleased_target_before_api_access(user_id, target):
-    runtime = SimpleNamespace(user=SimpleNamespace(id=1), lease=SimpleNamespace(targets=(PLAYLIST,)))
+@pytest.mark.parametrize("workspace_id,target", [(999, PLAYLIST), (1, "unleased")])
+def test_shuffle_rejects_a_foreign_user_or_unleased_target_before_api_access(workspace_id, target):
+    runtime = SimpleNamespace(workspace=SimpleNamespace(id=1), lease=SimpleNamespace(targets=(PLAYLIST,)))
     with pytest.raises(ValueError):
-        execute_shuffle(runtime, ShuffleConfig(user_id, target, "BasicShuffle", {}, {}), prepare_key="shuffle.plan")
+        execute_shuffle(
+            runtime, ShuffleConfig(workspace_id, target, "BasicShuffle", {}, {}), prepare_key="shuffle.plan",
+        )
 
 
 def test_algorithm_cannot_drop_a_duplicate_occurrence_before_dispatch(setup_worker, monkeypatch):
@@ -106,7 +108,7 @@ def test_algorithm_cannot_drop_a_duplicate_occurrence_before_dispatch(setup_work
     monkeypatch.setattr(WorkshopCommitService, "read_complete", lambda self, target, owner: observe_tracks(world))
 
     def handler(runtime):
-        value = execute_shuffle(runtime, ShuffleConfig(runtime.user.id, PLAYLIST, "BasicShuffle", {}, {}),
+        value = execute_shuffle(runtime, ShuffleConfig(runtime.workspace.id, PLAYLIST, "BasicShuffle", {}, {}),
                                 prepare_key="shuffle.plan")
         return {"success": True, **value["result"]}
 
@@ -131,7 +133,7 @@ def test_snapshot_only_edit_after_preparation_is_preserved_without_dispatch(setu
     monkeypatch.setattr(OperationRuntime, "prepare", prepare_then_edit)
 
     def handler(runtime):
-        value = execute_shuffle(runtime, ShuffleConfig(runtime.user.id, PLAYLIST, "BasicShuffle", {}, {}),
+        value = execute_shuffle(runtime, ShuffleConfig(runtime.workspace.id, PLAYLIST, "BasicShuffle", {}, {}),
                                 prepare_key="shuffle.plan")
         return {"success": True, **value["result"]}
 

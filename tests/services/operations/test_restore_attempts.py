@@ -76,12 +76,12 @@ def test_terminal_status_never_excuses_an_attempted_or_unproved_child(damage):
 def test_retention_protects_owned_parent_and_unresolved_child(stores, state):
     repository, history = stores
     with Session(repository.engine) as storage, storage.begin():
-        parent = JobExecution(kind="shuffle", user_id=1, targets=["target"], state="needs_attention", journal={})
+        parent = JobExecution(kind="shuffle", workspace_id=1, targets=["target"], state="needs_attention", journal={})
         storage.add(parent)
         storage.flush()
         child = JobExecution(
             kind="operation_restore",
-            user_id=1,
+            workspace_id=1,
             targets=["target"],
             state=state,
             journal={},
@@ -96,13 +96,13 @@ def test_retention_protects_owned_parent_and_unresolved_child(stores, state):
 def test_retention_never_protects_a_foreign_guessed_parent_or_a_conclusive_refusal(stores):
     repository, history = stores
     with Session(repository.engine) as storage, storage.begin():
-        foreign = JobExecution(kind="shuffle", user_id=2, targets=["target"], state="needs_attention", journal={})
-        own = JobExecution(kind="shuffle", user_id=1, targets=["target"], state="needs_attention", journal={})
+        foreign = JobExecution(kind="shuffle", workspace_id=2, targets=["target"], state="needs_attention", journal={})
+        own = JobExecution(kind="shuffle", workspace_id=1, targets=["target"], state="needs_attention", journal={})
         storage.add_all([foreign, own])
         storage.flush()
         guessed = JobExecution(
             kind="operation_restore",
-            user_id=1,
+            workspace_id=1,
             targets=["target"],
             state="queued",
             journal={},
@@ -110,7 +110,7 @@ def test_retention_never_protects_a_foreign_guessed_parent_or_a_conclusive_refus
         )
         declined = JobExecution(
             kind="operation_restore",
-            user_id=1,
+            workspace_id=1,
             targets=["target"],
             state="failed",
             completed_at=datetime.now(UTC),
@@ -129,12 +129,12 @@ def test_retention_never_protects_a_foreign_guessed_parent_or_a_conclusive_refus
 def test_confirmed_resolution_releases_retention_only_while_child_remains_confirmed(stores, child_state, protected):
     repository, history = stores
     with Session(repository.engine) as storage, storage.begin():
-        parent = JobExecution(kind="shuffle", user_id=1, targets=["target"], state="needs_attention", journal={})
+        parent = JobExecution(kind="shuffle", workspace_id=1, targets=["target"], state="needs_attention", journal={})
         storage.add(parent)
         storage.flush()
         child = JobExecution(
             kind="operation_restore",
-            user_id=1,
+            workspace_id=1,
             targets=["target"],
             state=child_state,
             journal={},

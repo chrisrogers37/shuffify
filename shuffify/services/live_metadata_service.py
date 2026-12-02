@@ -95,7 +95,7 @@ class LiveMetadataService:
             resource["desired_metadata"] = {"public": desired}
         return resource
 
-    def set_visibility(self, playlist_id, user, *, public, reviewed_scope=None, runtime=None):
+    def set_visibility(self, playlist_id, workspace, *, public, reviewed_scope=None, runtime=None):
         """Send at most one explicit Boolean update and verify fresh metadata.
 
         A reviewed request is compared after fresh authorization and before
@@ -107,10 +107,10 @@ class LiveMetadataService:
                 message="The 'public' field must be true or false.",
             )
         if runtime is not None:
-            return self._set_visibility_durable(playlist_id, user, public, reviewed_scope, runtime)
+            return self._set_visibility_durable(playlist_id, workspace, public, reviewed_scope, runtime)
         try:
             before = self.playlists.validate_user_can_edit(
-                playlist_id, user.spotify_id, skip_cache=True
+                playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
             )
         except Exception as error:
             self._propagate_control(error)
@@ -170,7 +170,7 @@ class LiveMetadataService:
             )
         try:
             after = self.playlists.validate_user_can_edit(
-                playlist_id, user.spotify_id, skip_cache=True
+                playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
             )
         except Exception as error:
             self._propagate_control(error)
@@ -192,12 +192,14 @@ class LiveMetadataService:
             resource, public=actual, message=f"Playlist set to {state}",
         )
 
-    def _set_visibility_durable(self, playlist_id, user, public, reviewed_scope, runtime):
+    def _set_visibility_durable(self, playlist_id, workspace, public, reviewed_scope, runtime):
         """Keep original metadata intent while replaying the journaled update once."""
         resource = None
         try:
             def prepare():
-                before = self.playlists.validate_user_can_edit(playlist_id, user.spotify_id, skip_cache=True)
+                before = self.playlists.validate_user_can_edit(
+                    playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
+                )
                 item = self._resource(playlist_id, before, public)
                 if reviewed_scope is not None and reviewed_scope != privacy_scope(playlist_id, public):
                     item["error_code"] = "review_changed"
@@ -241,7 +243,9 @@ class LiveMetadataService:
                             "metadata": {key: before.get(key) for key in ("name", "public", "description")}}
                 runtime.journal.ensure_details(playlist_id, expected_baseline=expected, public=public)
                 self.api.update_playlist_details(playlist_id, public=public)
-                after = self.playlists.validate_user_can_edit(playlist_id, user.spotify_id, skip_cache=True)
+                after = self.playlists.validate_user_can_edit(
+                    playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
+                )
                 if type(after.get("public")) is not bool or after["public"] is not public:
                     from shuffify.spotify.exceptions import SpotifyWriteUnverifiedError
 
@@ -286,7 +290,7 @@ class LiveMetadataService:
             return self._result(resource, error_code=code, retryable=rejected, http_status=status,
                 message="The visibility change could not be verified. Check the playlist before another change.")
 
-    def inspect_visibility(self, playlist_id, user, *, desired_public=None):
+    def inspect_visibility(self, playlist_id, workspace, *, desired_public=None):
         """Observe retained intent without replaying a write or claiming causation."""
         if desired_public is not None and type(desired_public) is not bool:
             result = direct_rejected_result(
@@ -296,7 +300,7 @@ class LiveMetadataService:
         else:
             try:
                 current = self.playlists.validate_user_can_edit(
-                    playlist_id, user.spotify_id, skip_cache=True
+                    playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
                 )
             except Exception as error:
                 self._propagate_control(error)

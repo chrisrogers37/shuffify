@@ -3,6 +3,7 @@
 import pytest
 import requests
 
+from config import HARNESS_FAKE_CLIENT_ID
 from harness.fake_spotify import tokens
 from tests.e2e.conftest import FAKE, App, pid
 from tests.paths import api_path
@@ -31,7 +32,8 @@ def interrupted_save(alice, fake):
 
 def edit_outside_shuffify(user, playlist_id, uris):
     """Reorder a playlist as its owner would in Spotify itself, without an operation in Shuffify."""
-    token = tokens.mint("access", 3600, user=user, scope="playlist-modify-public playlist-modify-private")
+    token = tokens.mint("access", 3600, user=user, scope="playlist-modify-public playlist-modify-private",
+                        client_id=HARNESS_FAKE_CLIENT_ID)
     response = requests.put(
         f"{FAKE}/v1/playlists/{playlist_id}/items",
         json={"uris": uris},

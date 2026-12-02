@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from shuffify.spotify.endpoints import SpotifyBaseURLError, local_origin
+from shuffify.loopback import local_origin
+from shuffify.spotify.endpoints import SpotifyBaseURLError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -83,8 +84,6 @@ def test_override_moves_every_url_to_the_local_origin():
         """
         import json, os
         import pytest  # noqa: F401 -- config.py skips load_dotenv() under pytest
-        os.environ.setdefault("SPOTIFY_CLIENT_ID", "probe")
-        os.environ.setdefault("SPOTIFY_CLIENT_SECRET", "probe")
         from shuffify import create_app
         from tests.test_spotify_endpoints import _spotify_urls
         csp = create_app("testing").test_client().get("/health").headers["Content-Security-Policy"]
@@ -115,7 +114,8 @@ def test_non_loopback_override_fails_at_import(monkeypatch):
     """A remote override must stop the process, not warn: the secret goes there.
 
     Loads a fresh, unregistered copy of the module (it imports only the
-    standard library), so nothing already imported is affected.
+    standard library and shuffify.loopback), so nothing already imported is
+    affected.
     """
     spec = importlib.util.spec_from_file_location("_endpoints_probe", REPO_ROOT / "shuffify/spotify/endpoints.py")
     monkeypatch.setenv("SPOTIFY_BASE_URL", "https://spotify-proxy.example.com")
@@ -144,8 +144,8 @@ def test_non_loopback_override_fails_at_import(monkeypatch):
     ],
 )
 def test_local_origin_refuses(value):
-    with pytest.raises(SpotifyBaseURLError):
-        local_origin(value)
+    with pytest.raises(SpotifyBaseURLError, match="SPOTIFY_BASE_URL"):
+        local_origin(value, "SPOTIFY_BASE_URL", SpotifyBaseURLError)
 
 
 @pytest.mark.parametrize(
@@ -161,14 +161,12 @@ def test_local_origin_refuses(value):
     ],
 )
 def test_local_origin_accepts_loopback(value, origin):
-    assert local_origin(value) == origin
+    assert local_origin(value, "SPOTIFY_BASE_URL", SpotifyBaseURLError) == origin
 
 
 def test_production_config_refuses_the_override(monkeypatch):
     from config import validate_required_env_vars
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "id")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "secret")
     monkeypatch.setenv("SECRET_KEY", "key")
     validate_required_env_vars("production")  # baseline: passes without it
 

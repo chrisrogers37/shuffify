@@ -95,6 +95,9 @@ The worker's public `GET /health` reports a running, non-stopping serving loop.
 A replacement may be healthy while the incumbent holds scheduler leadership.
 Authenticated private health and registration reads report actual leadership
 independently; only the scheduler lock holder installs and fires schedules.
+After an activation, pause or resume commits, the API asks the worker to
+refresh and waits up to two seconds for that refresh to be applied before it
+reads the registration its reply reports.
 
 ## History and local effects
 

@@ -145,7 +145,7 @@ def schedule_revision(schedule):
     return fingerprint({
         **stored_definition(schedule),
         "id": schedule.id,
-        "user_id": schedule.user_id,
+        "workspace_id": schedule.workspace_id,
         "is_enabled": schedule.is_enabled,
     })
 

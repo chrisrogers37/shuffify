@@ -48,24 +48,9 @@ const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
 const appStatuses = new Set<string>(spotifyAppStatuses);
 const reasons = new Set<string>(brokenReasons);
-const connectCodes = new Set<string>(connectNoticeCodes);
+const connectNotices = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
-const isSetup = (value: unknown): boolean =>
-  isRecord(value) &&
-  typeof value.spotify_app === "string" &&
-  appStatuses.has(value.spotify_app) &&
-  typeof value.spotify_connected === "boolean" &&
-  typeof value.redirect_url === "string" &&
-  value.redirect_url.length > 0 &&
-  (value.connect_notice === null ||
-    (typeof value.connect_notice === "string" &&
-      connectCodes.has(value.connect_notice))) &&
-  (value.spotify_app === "broken"
-    ? typeof value.broken_reason === "string" && reasons.has(value.broken_reason)
-    : value.broken_reason === null) &&
-  isCount(value.paused_schedules) &&
-  isNullableString(value.spotify_display_name);
 
 function assertApiPath(path: string): void {
   const pathname = path.split("?")[0] ?? "";
@@ -182,7 +167,8 @@ function assertSession(value: unknown): asserts value is SessionContext {
       (isRecord(value.notice) &&
         typeof value.notice.code === "string" &&
         noticeCodes.has(value.notice.code) &&
-        ["error", "success", "info"].includes(String(value.notice.category)) &&
+        typeof value.notice.category === "string" &&
+        ["error", "success", "info"].includes(value.notice.category) &&
         typeof value.notice.message === "string")
     )
   ) {
@@ -195,9 +181,26 @@ function assertSession(value: unknown): asserts value is SessionContext {
       value.user.id.length === 0 ||
       !isNullableString(value.user.display_name) ||
       !isNullableString(value.user.image_url) ||
+      !isRecord(value.workspace) ||
+      !isId(value.workspace.id) ||
+      typeof value.workspace.name !== "string" ||
+      !isRecord(value.setup) ||
+      typeof value.setup.spotify_app !== "string" ||
+      !appStatuses.has(value.setup.spotify_app) ||
+      typeof value.setup.spotify_connected !== "boolean" ||
+      !isNullableString(value.setup.redirect_url) ||
+      !(
+        value.setup.connect_notice === null ||
+        (typeof value.setup.connect_notice === "string" &&
+          connectNotices.has(value.setup.connect_notice))
+      ) ||
+      !(value.setup.spotify_app === "broken"
+        ? typeof value.setup.broken_reason === "string" &&
+          reasons.has(value.setup.broken_reason)
+        : value.setup.broken_reason === null) ||
+      !isCount(value.setup.enabled_schedule_count) ||
       typeof value.csrf_token !== "string" ||
-      value.csrf_token.length === 0 ||
-      (value.setup !== undefined && !isSetup(value.setup))
+      value.csrf_token.length === 0
     ) {
       throw new ProtocolError(
         "The signed-in session response is incomplete.",
@@ -206,8 +209,9 @@ function assertSession(value: unknown): asserts value is SessionContext {
     }
   } else if (
     value.user !== null ||
-    value.csrf_token !== undefined ||
-    value.setup !== undefined
+    value.workspace !== null ||
+    value.setup !== null ||
+    value.csrf_token !== undefined
   ) {
     throw new ProtocolError(
       "The signed-out session response is inconsistent.",

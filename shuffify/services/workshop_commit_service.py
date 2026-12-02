@@ -100,13 +100,13 @@ class WorkshopCommitService:
         self.api = api
         self.playlists = PlaylistService(api)
 
-    def read_current(self, playlist_id: str, user) -> WorkshopTargetResult:
+    def read_current(self, playlist_id: str, workspace) -> WorkshopTargetResult:
         """Read without resetting session state or mutating any playlist."""
         try:
             with playlist_lock(playlist_id, timeout_s=_LOCK_WAIT_SECONDS) as acquired:
                 if not acquired:
                     return self._busy()
-                observed, failure = self._fresh_read(playlist_id, user)
+                observed, failure = self._fresh_read(playlist_id, workspace)
                 return failure or WorkshopTargetResult(
                     "not_written",
                     "Current Spotify playlist loaded.",
@@ -126,7 +126,7 @@ class WorkshopCommitService:
     def commit(
         self,
         playlist_id: str,
-        user,
+        workspace,
         session,
         baseline_track_uris: list[str],
         track_uris: list[str],
@@ -135,8 +135,8 @@ class WorkshopCommitService:
             with playlist_lock(playlist_id, timeout_s=_LOCK_WAIT_SECONDS) as acquired:
                 if not acquired:
                     return self._busy()
-                prepared = self.prepare_commit(playlist_id, user, baseline_track_uris, track_uris)
-                return self.apply_prepared(prepared, user, session)
+                prepared = self.prepare_commit(playlist_id, workspace, baseline_track_uris, track_uris)
+                return self.apply_prepared(prepared, workspace, session)
         except SpotifyForbiddenError as error:
             raise PlaylistAccessError(
                 "Spotify refused access to this playlist."
@@ -156,7 +156,7 @@ class WorkshopCommitService:
                 retryable=True,
             )
 
-    def prepare_commit(self, playlist_id, user, baseline_track_uris, track_uris):
+    def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris):
         """Read and calculate a complete JSON action without performing any effects.
 
         The lock is owned by the caller. Each occurrence's track representation
@@ -165,7 +165,7 @@ class WorkshopCommitService:
         """
         baseline, desired = tuple(baseline_track_uris), tuple(track_uris)
         try:
-            observed, failure = self._fresh_read(playlist_id, user)
+            observed, failure = self._fresh_read(playlist_id, workspace)
         except SpotifyForbiddenError as error:
             raise PlaylistAccessError("Spotify refused access to this playlist.") from error
         prepared = {
@@ -195,7 +195,7 @@ class WorkshopCommitService:
             prepared["changed"] = True
         return prepared
 
-    def apply_prepared(self, prepared, user, session, *, execution=None):
+    def apply_prepared(self, prepared, workspace, session, *, execution=None):
         """Apply an immutable action, retaining its original before on recovery."""
         if prepared["initial_result"] is not None:
             return WorkshopTargetResult(**deepcopy(prepared["initial_result"]))
@@ -211,18 +211,18 @@ class WorkshopCommitService:
             if execution is not None:
                 execution.check_pending_control()
                 verified = self._verified_result("already_applied", desired, 0)
-                observed, failure = self._fresh_read(playlist_id, user)
+                observed, failure = self._fresh_read(playlist_id, workspace)
                 if failure:
                     return failure
                 if observed.track_uris != desired:
                     return self._unknown(0, 0, observed.response_fields())
                 execution.protect_verified("direct.publication.v1", verified)
             return self._confirmed(
-                "already_applied", playlist_id, user, session, before, observed, 0, execution=execution,
+                "already_applied", playlist_id, workspace, session, before, observed, 0, execution=execution,
             )
         plan_id, snapshot = None, None
         if execution is None:
-            self._snapshot(user.id, playlist_id, before)
+            self._snapshot(workspace.id, playlist_id, before)
         else:
             execution.check_pending_control()
             plan_id = execution.journal.ensure_replace(playlist_id, desired, expected_baseline={
@@ -234,7 +234,7 @@ class WorkshopCommitService:
                 "Before workshop commit", auto=True,
             ))
         result = self._write_and_verify(
-            playlist_id, user, session, before, desired, execution=execution, plan_id=plan_id,
+            playlist_id, workspace, session, before, desired, execution=execution, plan_id=plan_id,
         )
         if snapshot is not None:
             result = replace(result, extra={**result.extra, "bookkeeping": {
@@ -242,10 +242,10 @@ class WorkshopCommitService:
             }})
         return result
 
-    def _fresh_read(self, playlist_id, user):
+    def _fresh_read(self, playlist_id, workspace):
         """Return (observed, None), or (None, a not-written result) on failure."""
         try:
-            return self._read_current(playlist_id, user.spotify_id), None
+            return self._read_current(playlist_id, workspace.spotify_connection.spotify_id), None
         except UnsupportedPlaylistItems:
             return None, self._unsupported()
         except (SpotifyAuthError, PlaylistAccessError, SpotifyForbiddenError):
@@ -364,7 +364,7 @@ class WorkshopCommitService:
             "track_url": (track.get("external_urls") or {}).get("spotify", ""),
         }
 
-    def _write_and_verify(self, playlist_id, user, session, before, desired, *, execution=None, plan_id=None):
+    def _write_and_verify(self, playlist_id, workspace, session, before, desired, *, execution=None, plan_id=None):
         total = max(1, (len(desired) + _BATCH_SIZE - 1) // _BATCH_SIZE)
         if execution is not None:
             total = len(execution.journal.doc["plans"][plan_id]["batches"])
@@ -400,7 +400,7 @@ class WorkshopCommitService:
             return self._journal_partial(execution, plan_id) or self._first_write_failure(error, total)
 
         try:
-            observed = self._read_current(playlist_id, user.spotify_id)
+            observed = self._read_current(playlist_id, workspace.spotify_connection.spotify_id)
         except Exception as error:
             propagate_control(error)
             self._log_failure("verification", playlist_id, error)
@@ -410,7 +410,7 @@ class WorkshopCommitService:
         if execution is not None:
             execution.protect_verified("direct.publication.v1", verified)
         return self._confirmed(
-            "saved", playlist_id, user, session, before, observed, total, execution=execution,
+            "saved", playlist_id, workspace, session, before, observed, total, execution=execution,
         )
 
     @staticmethod
@@ -454,7 +454,7 @@ class WorkshopCommitService:
         return self._unknown(0, total)
 
     @staticmethod
-    def _confirmed(status, playlist_id, user, session, before, observed, batches, *, execution=None):
+    def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None):
         before_uris, saved_uris = list(before.track_uris), list(observed.track_uris)
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:
@@ -512,11 +512,11 @@ class WorkshopCommitService:
                     )
             extra["playlist_state"] = state.to_dict()
             TrackLockService.safe_reconcile_positions(
-                user.id, playlist_id, list(saved_uris)
+                workspace.id, playlist_id, list(saved_uris)
             )
             if status == "saved":
                 ActivityLogService.log(
-                    user_id=user.id,
+                    workspace_id=workspace.id,
                     activity_type=ActivityType.WORKSHOP_COMMIT,
                     description=f"Committed workshop changes to '{observed.name}'",
                     playlist_id=playlist_id,
@@ -543,7 +543,7 @@ class WorkshopCommitService:
         from shuffify.services.operations.bookkeeping import OperationBookkeeping
 
         def record(session):
-            bookkeeping = OperationBookkeeping(session, execution.user.id, execution.lease.operation_id)
+            bookkeeping = OperationBookkeeping(session, execution.workspace.id, execution.lease.operation_id)
 
             def effect():
                 value = callback(bookkeeping)
@@ -554,11 +554,11 @@ class WorkshopCommitService:
         return execution.local_step(f"workshop.{name}.v1", record)
 
     @staticmethod
-    def _snapshot(user_id, playlist_id, observed):
+    def _snapshot(workspace_id, playlist_id, observed):
         try:
-            if PlaylistSnapshotService.is_auto_snapshot_enabled(user_id):
+            if PlaylistSnapshotService.is_auto_snapshot_enabled(workspace_id):
                 PlaylistSnapshotService.create_snapshot(
-                    user_id=user_id,
+                    workspace_id=workspace_id,
                     playlist_id=playlist_id,
                     playlist_name=observed.name,
                     track_uris=list(observed.track_uris),

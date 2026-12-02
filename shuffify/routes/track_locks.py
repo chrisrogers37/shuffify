@@ -37,13 +37,13 @@ logger = logging.getLogger(__name__)
 )
 @require_auth_and_db
 def get_track_locks(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Get all active locks for a playlist."""
     try:
         locks = (
             TrackLockService.get_locks_for_playlist(
-                user.id, playlist_id
+                workspace.id, playlist_id
             )
         )
         return jsonify({
@@ -66,7 +66,7 @@ def get_track_locks(
 )
 @require_auth_and_db
 def toggle_track_lock(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Toggle lock tier for a track."""
     req, err = validate_json(TrackLockToggleRequest)
@@ -75,7 +75,7 @@ def toggle_track_lock(
 
     try:
         result = TrackLockService.toggle_lock(
-            user.id,
+            workspace.id,
             playlist_id,
             req.track_uri,
             req.position,
@@ -83,7 +83,7 @@ def toggle_track_lock(
 
         if result is None:
             log_activity(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 activity_type=ActivityType.TRACK_UNLOCK,
                 description=(
                     "Unlocked track in playlist"
@@ -100,7 +100,7 @@ def toggle_track_lock(
             )
 
         log_activity(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.TRACK_LOCK,
             description=(
                 f"Locked track "
@@ -141,15 +141,15 @@ def _bulk_unlock_body():
     methods=["POST"],
 )
 @require_auth_and_db(parse_body=_bulk_unlock_body)
-def unlock_all_tracks(playlist_id, api=None, user=None, body=None):
+def unlock_all_tracks(playlist_id, api=None, workspace=None, body=None):
     """Unlock all (or specific) tracks in a playlist."""
     try:
         count = TrackLockService.bulk_unlock(
-            user.id, playlist_id, body.track_uris
+            workspace.id, playlist_id, body.track_uris
         )
 
         log_activity(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.TRACK_UNLOCK,
             description=(
                 f"Unlocked {count} tracks in playlist"

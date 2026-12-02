@@ -11,7 +11,7 @@ from .collect_common import apply, validate
 
 @dataclass(frozen=True)
 class UnarchiveConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     archive_playlist_id: str
     track_uris: tuple[str, ...]

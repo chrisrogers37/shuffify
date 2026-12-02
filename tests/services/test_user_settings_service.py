@@ -6,38 +6,39 @@ Tests cover get-or-create, update, validation, and convenience methods.
 
 import pytest
 
-from shuffify.models.db import DEFAULT_SNAPSHOTS_LIMIT, User, UserSettings, db
+from shuffify.models.db import DEFAULT_SNAPSHOTS_LIMIT, WorkspaceSettings, db
 from shuffify.services.user_settings_service import (
     UserSettingsError,
     UserSettingsService,
 )
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
-def test_user(app_ctx):
+def workspace(app_ctx):
     """Create a test user in the database."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="settings_test_user",
         display_name="Settings Test User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 class TestGetOrCreate:
     """Tests for get_or_create."""
 
     def test_creates_default_settings(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create settings with defaults for new user."""
         settings = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
 
         assert settings is not None
-        assert settings.user_id == test_user.id
+        assert settings.workspace_id == workspace.id
         assert settings.theme == "system"
         assert settings.default_algorithm is None
         assert settings.notifications_enabled is False
@@ -49,30 +50,30 @@ class TestGetOrCreate:
         assert settings.extra is None
 
     def test_returns_existing_settings(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should return existing settings on second call."""
         first = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
         first_id = first.id
 
         second = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
 
         assert second.id == first_id
         # Only one record should exist
-        count = UserSettings.query.filter_by(
-            user_id=test_user.id
+        count = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace.id
         ).count()
         assert count == 1
 
     def test_different_users_get_separate_settings(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Each user gets their own settings record."""
-        user2 = User(
+        user2 = new_workspace(
             spotify_id="settings_test_user_2",
             display_name="User 2",
         )
@@ -80,31 +81,31 @@ class TestGetOrCreate:
         db.session.commit()
 
         s1 = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
         s2 = UserSettingsService.get_or_create(user2.id)
 
         assert s1.id != s2.id
-        assert s1.user_id == test_user.id
-        assert s2.user_id == user2.id
+        assert s1.workspace_id == workspace.id
+        assert s2.workspace_id == user2.id
 
 
 class TestUpdate:
     """Tests for update."""
 
-    def test_update_theme(self, app_ctx, test_user):
+    def test_update_theme(self, app_ctx, workspace):
         """Should update theme setting."""
         settings = UserSettingsService.update(
-            test_user.id, theme="dark"
+            workspace.id, theme="dark"
         )
         assert settings.theme == "dark"
 
     def test_update_default_algorithm(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should update default algorithm."""
         settings = UserSettingsService.update(
-            test_user.id,
+            workspace.id,
             default_algorithm="BalancedShuffle",
         )
         assert (
@@ -112,11 +113,11 @@ class TestUpdate:
         )
 
     def test_update_multiple_fields(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should update multiple fields at once."""
         settings = UserSettingsService.update(
-            test_user.id,
+            workspace.id,
             theme="light",
             notifications_enabled=True,
             max_snapshots_per_playlist=20,
@@ -126,35 +127,35 @@ class TestUpdate:
         assert settings.max_snapshots_per_playlist == 20
 
     def test_update_auto_creates_settings(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should create settings if they do not exist."""
         # No explicit get_or_create call first
         settings = UserSettingsService.update(
-            test_user.id, theme="dark"
+            workspace.id, theme="dark"
         )
         assert settings.theme == "dark"
-        assert settings.user_id == test_user.id
+        assert settings.workspace_id == workspace.id
 
     def test_update_clear_default_algorithm(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should allow clearing the default algorithm."""
         UserSettingsService.update(
-            test_user.id,
+            workspace.id,
             default_algorithm="BasicShuffle",
         )
         settings = UserSettingsService.update(
-            test_user.id, default_algorithm=None
+            workspace.id, default_algorithm=None
         )
         assert settings.default_algorithm is None
 
     def test_update_ignores_unknown_keys(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should silently ignore keys not in updatable set."""
         settings = UserSettingsService.update(
-            test_user.id,
+            workspace.id,
             theme="dark",
             nonexistent_field="value",
         )
@@ -162,30 +163,30 @@ class TestUpdate:
         assert not hasattr(settings, "nonexistent_field")
 
     def test_update_invalid_theme_raises(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise for invalid theme value."""
         with pytest.raises(
             UserSettingsError, match="Invalid theme"
         ):
             UserSettingsService.update(
-                test_user.id, theme="neon"
+                workspace.id, theme="neon"
             )
 
     def test_update_invalid_algorithm_raises(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise for invalid algorithm name."""
         with pytest.raises(
             UserSettingsError, match="Invalid algorithm"
         ):
             UserSettingsService.update(
-                test_user.id,
+                workspace.id,
                 default_algorithm="FakeAlgorithm",
             )
 
     def test_update_snapshots_too_high_raises(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise if max_snapshots exceeds limit."""
         with pytest.raises(
@@ -193,12 +194,12 @@ class TestUpdate:
             match="max_snapshots_per_playlist must be",
         ):
             UserSettingsService.update(
-                test_user.id,
+                workspace.id,
                 max_snapshots_per_playlist=999,
             )
 
     def test_update_snapshots_too_low_raises(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise if max_snapshots is below minimum."""
         with pytest.raises(
@@ -206,12 +207,12 @@ class TestUpdate:
             match="max_snapshots_per_playlist must be",
         ):
             UserSettingsService.update(
-                test_user.id,
+                workspace.id,
                 max_snapshots_per_playlist=0,
             )
 
     def test_update_snapshots_not_int_raises(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise if max_snapshots is not an integer."""
         with pytest.raises(
@@ -219,16 +220,16 @@ class TestUpdate:
             match="must be an integer",
         ):
             UserSettingsService.update(
-                test_user.id,
+                workspace.id,
                 max_snapshots_per_playlist="ten",
             )
 
     def test_update_boolean_fields(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should correctly update boolean fields."""
         settings = UserSettingsService.update(
-            test_user.id,
+            workspace.id,
             notifications_enabled=True,
             auto_snapshot_enabled=False,
             dashboard_show_recent_activity=False,
@@ -240,7 +241,7 @@ class TestUpdate:
         )
 
     def test_update_extra_json_field(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should store arbitrary JSON in extra field."""
         extra_data = {
@@ -248,22 +249,22 @@ class TestUpdate:
             "layout": "grid",
         }
         settings = UserSettingsService.update(
-            test_user.id, extra=extra_data
+            workspace.id, extra=extra_data
         )
         assert settings.extra == extra_data
 
 
 class TestUserSettingsModel:
-    """Tests for UserSettings model methods."""
+    """Tests for WorkspaceSettings model methods."""
 
-    def test_to_dict(self, app_ctx, test_user):
+    def test_to_dict(self, app_ctx, workspace):
         """Should serialize settings to dictionary."""
         settings = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
         d = settings.to_dict()
 
-        assert d["user_id"] == test_user.id
+        assert "workspace_id" not in d
         assert d["theme"] == "system"
         assert d["default_algorithm"] is None
         assert d["default_algorithm_params"] == {}
@@ -275,39 +276,39 @@ class TestUserSettingsModel:
         assert "created_at" in d
         assert "updated_at" in d
 
-    def test_repr(self, app_ctx, test_user):
+    def test_repr(self, app_ctx, workspace):
         """Should have readable repr."""
         settings = UserSettingsService.get_or_create(
-            test_user.id
+            workspace.id
         )
         repr_str = repr(settings)
-        assert "UserSettings" in repr_str
-        assert str(test_user.id) in repr_str
+        assert "WorkspaceSettings" in repr_str
+        assert str(workspace.id) in repr_str
 
-    def test_cascade_delete(self, app_ctx, test_user):
-        """Settings should be deleted when user is deleted."""
-        UserSettingsService.get_or_create(test_user.id)
+    def test_cascade_delete(self, app_ctx, workspace):
+        """Settings should be deleted when the workspace is deleted."""
+        UserSettingsService.get_or_create(workspace.id)
         assert (
-            UserSettings.query.filter_by(
-                user_id=test_user.id
+            WorkspaceSettings.query.filter_by(
+                workspace_id=workspace.id
             ).count()
             == 1
         )
 
-        db.session.delete(test_user)
+        db.session.delete(workspace)
         db.session.commit()
 
         assert (
-            UserSettings.query.filter_by(
-                user_id=test_user.id
+            WorkspaceSettings.query.filter_by(
+                workspace_id=workspace.id
             ).count()
             == 0
         )
 
-    def test_user_relationship(self, app_ctx, test_user):
-        """User.settings should return the UserSettings instance."""
-        UserSettingsService.get_or_create(test_user.id)
+    def test_user_relationship(self, app_ctx, workspace):
+        """Workspace.settings should return the settings row."""
+        UserSettingsService.get_or_create(workspace.id)
         # Refresh from DB
-        db.session.expire(test_user)
-        assert test_user.settings is not None
-        assert test_user.settings.theme == "system"
+        db.session.expire(workspace)
+        assert workspace.settings is not None
+        assert workspace.settings.theme == "system"

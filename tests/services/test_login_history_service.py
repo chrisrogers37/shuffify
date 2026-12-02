@@ -18,7 +18,7 @@ from shuffify.services import signed_digest
 from shuffify.services.login_history_service import (
     LoginHistoryService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 def keyed_digest(session_id):
@@ -32,13 +32,7 @@ def keyed_digest(session_id):
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify(
-            {
-                "id": "user123",
-                "display_name": "Test User",
-                "images": [],
-            }
-        )
+        result = saved_workspace("user123", "Test User")
         yield result.user
 
 

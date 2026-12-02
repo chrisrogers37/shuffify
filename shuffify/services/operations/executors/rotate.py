@@ -23,7 +23,7 @@ from shuffify.spotify.observation import current_observer
 class RotateConfig:
     """Server-captured values normalized by the existing rotation_settings helper."""
 
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     archive_playlist_id: str
     rotation_mode: str = "swap"
@@ -44,8 +44,8 @@ class RotateConfig:
 def _validate(runtime, config, prepare_key):
     if not isinstance(config, RotateConfig):
         raise JobExecutionError("Rotation requires captured configuration")
-    if type(config.user_id) is not int or config.user_id != runtime.user.id:
-        raise JobExecutionError("Rotation configuration belongs to another user")
+    if type(config.workspace_id) is not int or config.workspace_id != runtime.workspace.id:
+        raise JobExecutionError("Rotation configuration belongs to another workspace")
     targets = (config.target_playlist_id, config.archive_playlist_id)
     if any(not isinstance(value, str) or not value for value in targets) or targets[0] == targets[1]:
         raise JobExecutionError("The archive must be distinct from the target")

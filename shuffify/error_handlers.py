@@ -30,6 +30,8 @@ from shuffify.services import (
     ScheduleNotFoundError,
     ShuffleError,
     ShuffleExecutionError,
+    SpotifyAppBroken,
+    SpotifyNotConnected,
     StateError,
     TokenValidationError,
     UpstreamSourceError,
@@ -52,12 +54,14 @@ from shuffify.services.live_operation_service import (
 from shuffify.services.live_review_context import context_rejected
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
 from shuffify.spotify.exceptions import (
+    SPOTIFY_FAILURES,
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyRefreshUnavailable,
     SpotifyTokenExpiredError,
 )
 
@@ -142,6 +146,29 @@ def handle_authentication_error(error: AuthenticationError):
     """Handle authentication failures."""
     logger.warning(f"Authentication error: {error}")
     return json_error_response("Authentication failed. Please log in again.", 401)
+
+
+def handle_spotify_not_connected(error: SpotifyNotConnected):
+    """A signed-in workspace with no Spotify connection that can act.
+
+    Not retryable: the page reads the session again, which says what the
+    workspace still needs.
+    """
+    return json_error_response(
+        "Connect Spotify to continue.", 401, error_code="spotify_not_connected", retryable=False
+    )
+
+
+def handle_spotify_app_broken(error: Exception):
+    """A broken Spotify connection, or a refusal from Spotify that has just broken it.
+
+    The refusal marked the connection broken where the client raised it, so
+    this answers only: not retryable, and the page reads the session again,
+    which names the reason and its fix. Signing in again can't fix it.
+    """
+    return json_error_response(
+        "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
+    )
 
 
 def handle_token_validation_error(error: TokenValidationError):
@@ -347,6 +374,25 @@ def handle_spotify_rate_limit(
         429,
     )
     if hasattr(error, "retry_after") and error.retry_after:
+        response.headers["Retry-After"] = str(error.retry_after)
+    return response, status
+
+
+def handle_spotify_refresh_unavailable(
+    error: SpotifyRefreshUnavailable,
+):
+    """Handle a token refresh that couldn't reach the stored refresh token just now.
+
+    It is transient, not "log in again": 503, with Retry-After when the
+    refresh gave one, and the session is left as it is.
+    """
+    # The refresher has logged the database error's type and the row.
+    logger.warning("Spotify token refresh unavailable on %s", request.path)
+    response, status = json_error_response(
+        "Raccoon couldn't reach your Spotify sign-in just now. Please try again in a moment.",
+        503,
+    )
+    if error.retry_after:
         response.headers["Retry-After"] = str(error.retry_after)
     return response, status
 
@@ -616,6 +662,10 @@ def register_error_handlers(app):
         (CSRFError, handle_csrf_error),
         (ValidationError, handle_validation_error),
         (AuthenticationError, handle_authentication_error),
+        (SpotifyNotConnected, handle_spotify_not_connected),
+        # Each class is the most specific in its own hierarchy, so these win
+        # over the token-expired and the 403 handlers.
+        *((kind, handle_spotify_app_broken) for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)),
         (TokenValidationError, handle_token_validation_error),
         (PlaylistNotFoundError, handle_playlist_not_found),
         (NoHistoryError, handle_no_history_error),
@@ -641,6 +691,7 @@ def register_error_handlers(app):
         (SpotifyTokenExpiredError, handle_spotify_token_expired),
         (SpotifyQuotaExceededError, handle_spotify_quota_exceeded),
         (SpotifyRateLimitError, handle_spotify_rate_limit),
+        (SpotifyRefreshUnavailable, handle_spotify_refresh_unavailable),
         (SpotifyNotFoundError, handle_spotify_not_found),
         (SpotifyAuthError, handle_spotify_auth_error),
         (SpotifyAPIError, handle_spotify_api_error),

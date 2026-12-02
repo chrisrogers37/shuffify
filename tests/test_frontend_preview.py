@@ -50,7 +50,9 @@ def preview(tmp_path, request):
 
     api = ThreadingHTTPServer(("127.0.0.1", 0), Backend)
     api_url = f"http://127.0.0.1:{api.server_port}"
-    options = {"fake_origin": api_url} if getattr(request, "param", False) else {}
+    # Two fakes, as the harness runs them: Spotify's and Google's.
+    fakes = [api_url, f"http://127.0.0.1:{api.server_port + 1}"]
+    options = {"fake_origins": fakes} if getattr(request, "param", False) else {}
     server = module.make_server(tmp_path, 0, api_url, **options)
     threads = [threading.Thread(target=service.serve_forever, daemon=True) for service in (api, server)]
     for thread in threads:
@@ -85,7 +87,8 @@ def test_explicit_local_fake_is_allowed_only_for_form_navigation(preview):
     directives = {part.split()[0]: part.split()[1:] for part in policy.split(";")}
     assert directives["default-src"] == ["'self'"]
     assert directives["form-action"][:2] == ["'self'", "https://accounts.spotify.com"]
-    assert directives["form-action"][2].startswith("http://127.0.0.1:")
+    assert len(directives["form-action"]) == 4
+    assert all(fake.startswith("http://127.0.0.1:") for fake in directives["form-action"][2:])
 
 
 @pytest.mark.parametrize("url", [
@@ -95,7 +98,7 @@ def test_explicit_local_fake_is_allowed_only_for_form_navigation(preview):
 def test_fake_form_exception_rejects_any_nonlocal_or_nonorigin_url(tmp_path, url):
     module = importlib.import_module("tests.frontend_preview")
     with pytest.raises(ValueError):
-        module.make_server(tmp_path, 0, "http://127.0.0.1:8002", fake_origin=url)
+        module.make_server(tmp_path, 0, "http://127.0.0.1:8002", fake_origins=["http://127.0.0.1:8003", url])
 
 
 def test_api_json_status_cookie_csrf_and_one_post_are_preserved(preview):

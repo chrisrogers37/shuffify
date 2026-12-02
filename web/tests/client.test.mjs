@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createApiClient } from "../src/api/client.ts";
+import { brokenReasons } from "../src/api/contracts.ts";
 import {
   ApiRequestError,
   ConflictError,
@@ -74,6 +75,60 @@ test("session reads use same-origin credentials and validate signed-in/out data"
     new Headers(wire.requests[0].init.headers).has("Content-Type"),
     false,
   );
+});
+
+test("a signed-in session's Spotify app status is a listed one", async () => {
+  const app = (status) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, spotify_app: status },
+  });
+  const wire = scriptedTransport([response(app("ok")), response(app(["ok"]))]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), app("ok"));
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
+test("a signed-in session's connect notice is a listed code or null", async () => {
+  const noticed = (code) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, connect_notice: code },
+  });
+  const wire = scriptedTransport([
+    response(noticed("access_denied")),
+    response(noticed("query-text")),
+    response(noticed(["access_denied"])),
+  ]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), noticed("access_denied"));
+  await assert.rejects(client.getSession(), ProtocolError);
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
+test("a signed-in session's broken reason is a listed one while broken and null otherwise, beside a schedule count", async () => {
+  const setup = (changes) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, ...changes },
+  });
+  const broken = { spotify_app: "broken", spotify_connected: false };
+  const accepted = brokenReasons.map((reason) =>
+    setup({ ...broken, broken_reason: reason }),
+  );
+  const refused = [
+    setup({ ...broken, broken_reason: null }),
+    setup({ ...broken, broken_reason: "query-text" }),
+    setup({ ...broken, broken_reason: ["app_rejected"] }),
+    setup({ broken_reason: "app_rejected" }),
+    setup({ enabled_schedule_count: -1 }),
+    setup({ enabled_schedule_count: 1.5 }),
+  ];
+  const wire = scriptedTransport([...accepted, ...refused].map((value) => response(value)));
+  const client = createApiClient({ transport: wire.transport });
+  for (const value of accepted) {
+    assert.deepEqual(await client.getSession(), value);
+  }
+  for (const _ of refused) {
+    await assert.rejects(client.getSession(), ProtocolError);
+  }
 });
 
 test("unsafe requests attach current CSRF and preserve caller payload and request key", async () => {
@@ -768,50 +823,18 @@ test("session rejects an unknown auth notice code instead of displaying untyped 
   await assert.rejects(client.getSession(), ProtocolError);
 });
 
-const setup = (fields = {}) => ({
-  spotify_app: "unchecked",
-  spotify_connected: false,
-  redirect_url: "https://app.example.invalid/spotify/callback",
-  connect_notice: null,
-  broken_reason: null,
-  paused_schedules: 0,
-  spotify_display_name: null,
-  ...fields,
-});
-const readSession = (body) =>
-  createApiClient({ transport: async () => response(body) }).getSession();
-
-test("session accepts each setup state, and a signed-in session without setup fields", async () => {
-  for (const fields of [
-    { spotify_app: "none" },
-    {},
-    { spotify_app: "ok", spotify_connected: true, spotify_display_name: "Alice" },
-    { spotify_app: "broken", broken_reason: "access_revoked", paused_schedules: 2 },
-    { connect_notice: "wrong_spotify_account" },
-  ])
-    assert.deepEqual((await readSession({ ...signedIn, setup: setup(fields) })).setup, setup(fields));
-  assert.equal((await readSession(signedIn)).setup, undefined);
-});
-
-test("session rejects an unknown connect notice code, like an unknown sign-in code", async () => {
-  await assert.rejects(
-    readSession({ ...signedIn, setup: setup({ connect_notice: "raw_provider_error" }) }),
-    ProtocolError,
-  );
-});
-
-test("session rejects setup fields that contradict the app status or the sign-in", async () => {
-  for (const fields of [
-    { spotify_app: "pending" },
-    { spotify_app: "broken" },
-    { broken_reason: "app_rejected" },
-    { spotify_app: "broken", broken_reason: "unknown_reason" },
-    { paused_schedules: -1 },
-    { redirect_url: "" },
-    { spotify_display_name: 7 },
-  ])
-    await assert.rejects(readSession({ ...signedIn, setup: setup(fields) }), ProtocolError, JSON.stringify(fields));
-  await assert.rejects(readSession({ ...signedOut, setup: setup() }), ProtocolError);
+test("a session's auth notice category is a listed one", async () => {
+  const noticed = (category) => ({
+    ...signedOut,
+    notice: { code: "login_failed", category, message: "Sign-in failed." },
+  });
+  const wire = scriptedTransport([
+    response(noticed("error")),
+    response(noticed(["error"])),
+  ]);
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), noticed("error"));
+  await assert.rejects(client.getSession(), ProtocolError);
 });
 
 test("poll exhausts bounded transient read retries and leaves admission untouched", async () => {

@@ -116,8 +116,6 @@ function assertContext(value: unknown): asserts value is SettingsContext {
   if (
     !Number.isSafeInteger(s.id) ||
     Number(s.id) <= 0 ||
-    !Number.isSafeInteger(s.user_id) ||
-    Number(s.user_id) <= 0 ||
     !nullableString(s.default_algorithm) ||
     !record(s.default_algorithm_params) ||
     !jsonValue(s.default_algorithm_params) ||

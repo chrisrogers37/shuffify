@@ -8,7 +8,7 @@ raid source and schedule management operations.
 from contextlib import ExitStack, contextmanager
 
 from shuffify.enums import JobType, ScheduleType
-from shuffify.models.db import Schedule, User, db
+from shuffify.models.db import Schedule, Workspace, db
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE, RAID_COUNT_RANGE
 from shuffify.services.playlist_lock import (
     PlaylistBusyError,
@@ -47,7 +47,7 @@ class RaidSyncService:
 
     @staticmethod
     def watch_playlist(
-        spotify_id,
+        workspace_id,
         target_playlist_id,
         target_playlist_name,
         source_playlist_id,
@@ -57,7 +57,7 @@ class RaidSyncService:
         schedule_value="daily",
         schedule_time=None,
         source_type="own",
-        user=None,
+        workspace=None,
     ):
         """
         One-click watch: register source + optionally
@@ -72,17 +72,15 @@ class RaidSyncService:
             UpstreamSourceService,
         )
 
-        if user is None:
-            user = User.query.filter_by(
-                spotify_id=spotify_id
-            ).first()
-            if not user:
+        if workspace is None:
+            workspace = db.session.get(Workspace, workspace_id)
+            if not workspace:
                 raise RaidSyncError("User not found")
 
         with _source_schedule_mutation(target_playlist_id, edits_schedule=auto_schedule):
             # 1. Register source (idempotent)
             source = UpstreamSourceService.add_source(
-                spotify_id=spotify_id,
+                workspace_id=workspace_id,
                 target_playlist_id=target_playlist_id,
                 source_playlist_id=source_playlist_id,
                 source_type=source_type,
@@ -96,7 +94,7 @@ class RaidSyncService:
             schedule_written = False
             if auto_schedule:
                 schedule = RaidSyncService._find_raid_schedule(
-                    user.id, target_playlist_id
+                    workspace.id, target_playlist_id
                 )
                 if schedule:
                     # Add source to existing schedule if not present
@@ -107,7 +105,7 @@ class RaidSyncService:
                         ]
                         SchedulerService.update_schedule(
                             schedule.id,
-                            user.id,
+                            workspace.id,
                             source_playlist_ids=updated_ids,
                         )
                         schedule_written = True
@@ -119,7 +117,7 @@ class RaidSyncService:
                         )
                     )
                     schedule = SchedulerService.create_schedule(
-                        user_id=user.id,
+                        workspace_id=workspace.id,
                         job_type=JobType.RAID,
                         target_playlist_id=target_playlist_id,
                         target_playlist_name=(
@@ -145,8 +143,8 @@ class RaidSyncService:
 
     @staticmethod
     def unwatch_playlist(
-        spotify_id, source_id, target_playlist_id,
-        user=None,
+        workspace_id, source_id, target_playlist_id,
+        workspace=None,
     ):
         """
         Remove a source and update/delete the raid schedule.
@@ -163,26 +161,24 @@ class RaidSyncService:
             # playlist as well as the owner: unwatching through a different
             # playlist's route must not reach this source.
             source = UpstreamSourceService.get_source(
-                source_id, spotify_id, target_playlist_id
+                source_id, workspace_id, target_playlist_id
             )
             source_playlist_id = source.source_playlist_id
 
             # Delete the upstream source
             UpstreamSourceService.delete_source(
-                source_id, spotify_id, target_playlist_id, commit=False
+                source_id, workspace_id, target_playlist_id, commit=False
             )
 
-            if user is None:
-                user = User.query.filter_by(
-                    spotify_id=spotify_id
-                ).first()
-                if not user:
+            if workspace is None:
+                workspace = db.session.get(Workspace, workspace_id)
+                if not workspace:
                     db.session.commit()
                     return True
 
             # Update or delete the raid schedule
             schedule = RaidSyncService._find_raid_schedule(
-                user.id, target_playlist_id
+                workspace.id, target_playlist_id
             )
             if schedule:
                 current_ids = schedule.source_playlist_ids or []
@@ -194,12 +190,12 @@ class RaidSyncService:
                     # delete_schedule removes the APScheduler job after the DB
                     # delete commits.
                     SchedulerService.delete_schedule(
-                        schedule.id, user.id
+                        schedule.id, workspace.id
                     )
                 else:
                     SchedulerService.update_schedule(
                         schedule.id,
-                        user.id,
+                        workspace.id,
                         source_playlist_ids=remaining,
                     )
             else:
@@ -209,7 +205,7 @@ class RaidSyncService:
 
     @staticmethod
     def get_raid_status(
-        spotify_id, target_playlist_id, user=None,
+        workspace_id, target_playlist_id, workspace=None,
     ):
         """
         Get raid panel summary for a target playlist.
@@ -225,11 +221,9 @@ class RaidSyncService:
             UpstreamSourceService.MAX_SOURCES_PER_TARGET
         )
 
-        if user is None:
-            user = User.query.filter_by(
-                spotify_id=spotify_id
-            ).first()
-        if not user:
+        if workspace is None:
+            workspace = db.session.get(Workspace, workspace_id)
+        if not workspace:
             return {
                 "sources": [],
                 "schedule": None,
@@ -246,16 +240,16 @@ class RaidSyncService:
             }
 
         sources = UpstreamSourceService.list_sources(
-            spotify_id, target_playlist_id
+            workspace_id, target_playlist_id
         )
         schedule = RaidSyncService._find_raid_schedule(
-            user.id, target_playlist_id
+            workspace.id, target_playlist_id
         )
         raid_link = RaidLinkService.get_link_for_playlist(
-            user.id, target_playlist_id
+            workspace.id, target_playlist_id
         )
         drip_schedule = RaidSyncService._find_drip_schedule(
-            user.id, target_playlist_id
+            workspace.id, target_playlist_id
         )
 
         return {
@@ -290,10 +284,10 @@ class RaidSyncService:
         }
 
     @staticmethod
-    def _find_raid_schedule(user_id, target_playlist_id):
-        """Find a raid schedule for user + target playlist."""
+    def _find_raid_schedule(workspace_id, target_playlist_id):
+        """Find a raid schedule for workspace + target playlist."""
         return Schedule.query.filter(
-            Schedule.user_id == user_id,
+            Schedule.workspace_id == workspace_id,
             Schedule.target_playlist_id == target_playlist_id,
             Schedule.job_type.in_([
                 JobType.RAID,
@@ -303,10 +297,10 @@ class RaidSyncService:
         ).first()
 
     @staticmethod
-    def _find_drip_schedule(user_id, target_playlist_id):
-        """Find a drip schedule for user + target playlist."""
+    def _find_drip_schedule(workspace_id, target_playlist_id):
+        """Find a drip schedule for workspace + target playlist."""
         return Schedule.query.filter(
-            Schedule.user_id == user_id,
+            Schedule.workspace_id == workspace_id,
             Schedule.target_playlist_id
             == target_playlist_id,
             Schedule.job_type == JobType.DRIP,

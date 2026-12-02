@@ -33,6 +33,12 @@
         "user": {
           "type": "null"
         },
+        "workspace": {
+          "type": "null"
+        },
+        "setup": {
+          "type": "null"
+        },
         "notice": {
           "anyOf": [
             {
@@ -46,9 +52,11 @@
       },
       "required": [
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -111,6 +119,12 @@
         "user": {
           "$ref": "#/definitions/SessionUser"
         },
+        "workspace": {
+          "$ref": "#/definitions/SessionWorkspace"
+        },
+        "setup": {
+          "$ref": "#/definitions/WorkspaceSetup"
+        },
         "csrf_token": {
           "type": "string",
           "description": "Present only when signed in; never persisted in fixtures or logs from real sessions."
@@ -124,18 +138,16 @@
               "type": "null"
             }
           ]
-        },
-        "setup": {
-          "$ref": "#/definitions/SessionSetup",
-          "description": "Absent from a session that signed in through Spotify, whose account is already connected."
         }
       },
       "required": [
         "csrf_token",
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -165,7 +177,27 @@
       ],
       "additionalProperties": false
     },
-    "SessionSetup": {
+    "SessionWorkspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/DatabaseId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "WorkspaceSetup": {
       "type": "object",
       "properties": {
         "spotify_app": {
@@ -175,8 +207,10 @@
           "type": "boolean"
         },
         "redirect_url": {
-          "type": "string",
-          "description": "The URL to register as the app's redirect URI, from the site's configured origin."
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "connect_notice": {
           "anyOf": [
@@ -196,19 +230,10 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Set only while spotify_app is broken."
+          ]
         },
-        "paused_schedules": {
-          "$ref": "#/definitions/Count",
-          "description": "The workspace's enabled schedules while its app isn't ok, else 0."
-        },
-        "spotify_display_name": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The bound Spotify account's own name; null until an account is bound, or when it has none."
+        "enabled_schedule_count": {
+          "$ref": "#/definitions/Count"
         }
       },
       "required": [
@@ -217,8 +242,7 @@
         "redirect_url",
         "connect_notice",
         "broken_reason",
-        "paused_schedules",
-        "spotify_display_name"
+        "enabled_schedule_count"
       ],
       "additionalProperties": false
     },
@@ -238,11 +262,11 @@
         "invalid_state",
         "missing_code",
         "oauth_failed",
-        "spotify_user_not_allowed",
+        "spotify_error",
         "spotify_app_rejected",
+        "spotify_user_not_allowed",
         "wrong_spotify_account",
         "spotify_account_in_use_elsewhere",
-        "spotify_error",
         "authentication_failed"
       ]
     },

@@ -43,12 +43,12 @@ def _body(schema):
 @api_bp.route("/playlist/<playlist_id>/setup/context")
 @no_store
 @require_auth_and_db(on_preflight_error=_preflight)
-def playlist_setup_context(playlist_id, api=None, user=None):
+def playlist_setup_context(playlist_id, api=None, workspace=None):
     """The shared setup context and its configuration revision. Writes nothing."""
     return_target = request.args.get("return_target", request.args.get("return", "playlist"))
     if return_target not in RETURN_TARGETS:
         abort(404)
-    payload, status, *headers = PlaylistSetupService.context_reply(api, user, playlist_id)
+    payload, status, *headers = PlaylistSetupService.context_reply(api, workspace, playlist_id)
     if status < 400:
         payload = {**payload, "return_target": return_target}
     return json_reply((payload, status, *headers))
@@ -57,34 +57,34 @@ def playlist_setup_context(playlist_id, api=None, user=None):
 @api_bp.route("/playlist/<playlist_id>/setup/impact", methods=["POST"])
 @no_store
 @require_auth_and_db(on_preflight_error=_preflight)
-def playlist_setup_impact(playlist_id, api=None, user=None):
+def playlist_setup_impact(playlist_id, api=None, workspace=None):
     """Review typed changes: affected routines, notes and a signed acknowledgment. Writes nothing."""
     body, invalid = _body(SetupImpactRequest)
     if invalid:
         return json_reply(invalid)
-    return json_reply(PlaylistSetupService.impact(api, user, playlist_id, body))
+    return json_reply(PlaylistSetupService.impact(api, workspace, playlist_id, body))
 
 
 @api_bp.route("/playlist/<playlist_id>/setup/settings", methods=["PUT"])
 @require_auth_and_db(on_preflight_error=_preflight, parse_body=lambda: _body(SetupSaveRequest))
-def playlist_setup_settings(playlist_id, api=None, user=None, body=None):
+def playlist_setup_settings(playlist_id, api=None, workspace=None, body=None):
     """Save acknowledged shared settings. Never starts, pauses or schedules a routine."""
-    return json_reply(PlaylistSetupService.save(api, user, playlist_id, body))
+    return json_reply(PlaylistSetupService.save(api, workspace, playlist_id, body))
 
 
 @api_bp.route("/playlist/<playlist_id>/setup/spotify-playlists", methods=["POST"])
 @require_session_and_db(on_preflight_error=_preflight)
-def playlist_setup_create_playlist(playlist_id, api=None, user=None):
+def playlist_setup_create_playlist(playlist_id, api=None, workspace=None):
     """Accept a private creation; only a later settings Save can link it."""
     body, invalid = _body(CreateSetupPlaylistRequest)
     if invalid:
         return json_reply(invalid)
-    return admit_asset(user, playlist_id, "setup_playlist_create", body.model_dump())
+    return admit_asset(workspace, playlist_id, "setup_playlist_create", body.model_dump())
 
 
 @api_bp.route("/playlist/<playlist_id>/setup/playlists")
 @no_store
 @require_auth_and_db(on_preflight_error=_preflight)
-def playlist_setup_playlists(playlist_id, api=None, user=None):
+def playlist_setup_playlists(playlist_id, api=None, workspace=None):
     """The user's owned and collaborative playlists, hidden ones included; ``?refresh=1`` skips the cache."""
-    return json_reply(PlaylistSetupService.owned_playlists(api, user, refresh=request.args.get("refresh") == "1"))
+    return json_reply(PlaylistSetupService.owned_playlists(api, workspace, refresh=request.args.get("refresh") == "1"))

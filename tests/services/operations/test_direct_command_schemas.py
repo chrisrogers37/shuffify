@@ -47,7 +47,7 @@ def test_undo_selection_and_snapshot_orders_preserve_duplicate_occurrences():
     undo = UndoCommand(playlist_id='target', selection={'states': [[URI, URI], []], 'current_index': 1})
     assert undo.selection.desired_uris == [URI, URI]
     snapshot = SnapshotRestoreCommand(playlist_id='target', snapshot={
-        'id': 1, 'user_id': 9, 'playlist_id': 'target', 'track_uris': [URI, URI],
+        'id': 1, 'workspace_id': 9, 'playlist_id': 'target', 'track_uris': [URI, URI],
     })
     assert snapshot.snapshot.track_uris == [URI, URI]
     with pytest.raises(ValidationError):
@@ -61,7 +61,7 @@ def test_workshop_accepts_empty_arrays_but_rejects_invalid_uris_and_unknown_fiel
     with pytest.raises(ValidationError):
         WorkshopCommitCommand(playlist_id='target', baseline_track_uris=[], track_uris=['local:bad'])
     with pytest.raises(ValidationError):
-        WorkshopCommitCommand(playlist_id='target', baseline_track_uris=[], track_uris=[], user_id=42)
+        WorkshopCommitCommand(playlist_id='target', baseline_track_uris=[], track_uris=[], workspace_id=42)
 
 
 @pytest.mark.parametrize('field', ['baseline_track_uris', 'track_uris'])

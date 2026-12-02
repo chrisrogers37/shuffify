@@ -102,10 +102,10 @@ class WorkshopFinalizeService:
         self.api = api
         self.reader = WorkshopCommitService(api)
 
-    def source_context(self, target_id, user, *, raid=True, archive=True):
+    def source_context(self, target_id, workspace, *, raid=True, archive=True):
         """Resolve only requested sources with fresh authorized server names."""
         try:
-            target = self._read(target_id, user)
+            target = self._read(target_id, workspace)
             context = {
                 "success": True,
                 "target": {"id": target_id, "name": target.name},
@@ -115,11 +115,11 @@ class WorkshopFinalizeService:
             for kind, requested in (("raid", raid), ("archive", archive)):
                 if not requested:
                     continue
-                source_id = self._linked_source(kind, target_id, user)
+                source_id = self._linked_source(kind, target_id, workspace)
                 if source_id is None:
                     continue
                 self._distinct_source(target_id, source_id)
-                observed = self._read(source_id, user)
+                observed = self._read(source_id, workspace)
                 context[kind] = {"id": source_id, "name": observed.name}
                 if kind == "archive":
                     context[kind]["baseline_track_uris"] = list(observed.track_uris)
@@ -135,7 +135,7 @@ class WorkshopFinalizeService:
     def finalize_raids(
         self,
         target_id,
-        user,
+        workspace,
         *,
         source_playlist_id,
         target_track_uris,
@@ -144,10 +144,10 @@ class WorkshopFinalizeService:
     ):
         source_id, name = source_playlist_id, None
         try:
-            self._scope("raid", target_id, user, source_id)
+            self._scope("raid", target_id, workspace, source_id)
             try:
                 tracks = PendingRaidService.get_for_finalize(
-                    user.id, target_id, track_ids
+                    workspace.id, target_id, track_ids
                 )
             except PendingRaidSelectionError:
                 raise _PreflightFailure(
@@ -164,8 +164,8 @@ class WorkshopFinalizeService:
                 ) from None
             uris = tuple(t.track_uri for t in tracks)
             count = len(tracks)
-            self._target(target_id, user, target_track_uris, uris)
-            source = self._read(source_id, user) if source_id else None
+            self._target(target_id, workspace, target_track_uris, uris)
+            source = self._read(source_id, workspace) if source_id else None
             name = source.name if source else None
             # Count selected records whose source or database state still
             # needs work, rather than claiming every verified retry changed it.
@@ -187,7 +187,7 @@ class WorkshopFinalizeService:
             removal = self._remove(
                 source_id,
                 name,
-                user,
+                workspace,
                 source.track_uris,
                 uris,
                 "promoted_count",
@@ -220,7 +220,7 @@ class WorkshopFinalizeService:
     def finalize_restore(
         self,
         target_id,
-        user,
+        workspace,
         *,
         source_playlist_id,
         target_track_uris,
@@ -229,9 +229,9 @@ class WorkshopFinalizeService:
     ):
         source_id, name = source_playlist_id, None
         try:
-            self._scope("archive", target_id, user, source_id)
-            self._target(target_id, user, target_track_uris, track_uris)
-            source = self._read(source_id, user)
+            self._scope("archive", target_id, workspace, source_id)
+            self._target(target_id, workspace, target_track_uris, track_uris)
+            source = self._read(source_id, workspace)
             name = source.name
         except _PreflightFailure as error:
             return self._failed(
@@ -240,7 +240,7 @@ class WorkshopFinalizeService:
         return self._remove(
             source_id,
             name,
-            user,
+            workspace,
             source.track_uris,
             tuple(track_uris),
             "restored_count",
@@ -250,7 +250,7 @@ class WorkshopFinalizeService:
     def append_archive(
         self,
         target_id,
-        user,
+        workspace,
         *,
         source_playlist_id,
         target_track_uris,
@@ -262,9 +262,9 @@ class WorkshopFinalizeService:
         payload, baseline = tuple(track_uris), tuple(baseline_track_uris)
         expected = baseline + payload
         try:
-            self._scope("archive", target_id, user, source_id)
-            self._target(target_id, user, target_track_uris)
-            source = self._read(source_id, user)
+            self._scope("archive", target_id, workspace, source_id)
+            self._target(target_id, workspace, target_track_uris)
+            source = self._read(source_id, workspace)
             name = source.name
         except _PreflightFailure as error:
             return self._failed(
@@ -294,14 +294,14 @@ class WorkshopFinalizeService:
         except Exception as error:
             return self._write_failure(source_id, name, "archived_count", error)
         try:
-            after = self._read(source_id, user)
+            after = self._read(source_id, workspace)
         except _PreflightFailure:
             return self._unknown(source_id, name, "archived_count")
         if after.track_uris != expected:
             return self._unknown(source_id, name, "archived_count")
         return self._complete(source_id, name, "archived_count", len(payload))
 
-    def _remove(self, source_id, name, user, current, uris, count_key, inspect_only):
+    def _remove(self, source_id, name, workspace, current, uris, count_key, inspect_only):
         requested = set(uris)
         present = [uri for uri in current if uri in requested]
         if not present:
@@ -316,7 +316,7 @@ class WorkshopFinalizeService:
         except Exception as error:
             return self._write_failure(source_id, name, count_key, error)
         try:
-            after = self._read(source_id, user)
+            after = self._read(source_id, workspace)
         except _PreflightFailure:
             return self._unknown(source_id, name, count_key)
         if requested.intersection(after.track_uris):
@@ -325,8 +325,8 @@ class WorkshopFinalizeService:
             source_id, name, count_key, len(uris), affected=len(present)
         )
 
-    def _target(self, target_id, user, expected, membership=()):
-        target = self._read(target_id, user)
+    def _target(self, target_id, workspace, expected, membership=()):
+        target = self._read(target_id, workspace)
         if target.track_uris != tuple(expected):
             raise _PreflightFailure(
                 "target_changed",
@@ -338,8 +338,8 @@ class WorkshopFinalizeService:
                 "The saved playlist does not contain every selected track.",
             )
 
-    def _scope(self, kind, target_id, user, captured):
-        linked = self._linked_source(kind, target_id, user)
+    def _scope(self, kind, target_id, workspace, captured):
+        linked = self._linked_source(kind, target_id, workspace)
         if linked != captured or (kind == "archive" and linked is None):
             raise _PreflightFailure(
                 "source_changed",
@@ -355,12 +355,12 @@ class WorkshopFinalizeService:
                 "The source must be different from the saved playlist.",
             )
 
-    def _linked_source(self, kind, target_id, user):
+    def _linked_source(self, kind, target_id, workspace):
         try:
             if kind == "raid":
-                link = RaidLinkService.get_link_for_playlist(user.id, target_id)
+                link = RaidLinkService.get_link_for_playlist(workspace.id, target_id)
                 return link.raid_playlist_id if link else None
-            pair = PlaylistPairService.get_pair_for_playlist(user.id, target_id)
+            pair = PlaylistPairService.get_pair_for_playlist(workspace.id, target_id)
             return pair.archive_playlist_id if pair else None
         except Exception as error:
             self._log("database_read", error)
@@ -368,9 +368,9 @@ class WorkshopFinalizeService:
                 "database_read_failed", "Could not read the linked source.", 502, True
             ) from None
 
-    def _read(self, playlist_id, user):
+    def _read(self, playlist_id, workspace):
         try:
-            return self.reader.read_complete(playlist_id, user.spotify_id)
+            return self.reader.read_complete(playlist_id, workspace.spotify_connection.spotify_id)
         except (PlaylistAccessError, SpotifyForbiddenError, SpotifyNotFoundError):
             raise _PreflightFailure(
                 "playlist_access_denied",

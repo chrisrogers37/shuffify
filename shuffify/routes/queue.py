@@ -24,20 +24,20 @@ class AdmissionRejected(Exception):
         super().__init__("The command was not accepted")
 
 
-def capture_history(user, playlist_id, *, storage=None):
+def capture_history(workspace, playlist_id, *, storage=None):
     """Copy only this target's history and revision; never copy authentication."""
     store = HistoryStore(session=storage)
-    binding = store.capture(user.id, get_history_scope(session), [playlist_id],
+    binding = store.capture(workspace.id, get_history_scope(session), [playlist_id],
                             legacy=session.get(PLAYLIST_STATES_KEY))
-    mapping = store.session_for(user.id, binding["scope"], [playlist_id],
+    mapping = store.session_for(workspace.id, binding["scope"], [playlist_id],
                                 legacy=binding["imports"], expected_revisions=binding["revisions"])
     return binding, mapping
 
 
-def capture_direct_history(user, playlist_id, kind, *, storage=None):
+def capture_direct_history(workspace, playlist_id, kind, *, storage=None):
     """Preserve the direct action's authored rejection when its local history is unusable."""
     try:
-        return capture_history(user, playlist_id, storage=storage)
+        return capture_history(workspace, playlist_id, storage=storage)
     except StateError as error:
         status, code, message, retryable = LivePlaylistService.preflight_failure(error)
         payload, status = direct_response_payload(direct_rejected_result(
@@ -46,12 +46,12 @@ def capture_direct_history(user, playlist_id, kind, *, storage=None):
         raise AdmissionRejected((jsonify(payload), status)) from error
 
 
-def _blocking_operation(user, error):
+def _blocking_operation(workspace, error):
     """Name the blocking operation only to the user who owns it."""
-    return {"operation_id": error.operation_id} if error.owner_id == user.id else {}
+    return {"operation_id": error.operation_id} if error.owner_id == workspace.id else {}
 
 
-def enqueue_command(user, kind, intent, build, *, schedule_id=None):
+def enqueue_command(workspace, kind, intent, build, *, schedule_id=None):
     """Reply with one owned operation, replaying the same key before local capture.
 
     ``build`` returns a validated Pydantic command and its optional scoped
@@ -73,21 +73,21 @@ def enqueue_command(user, kind, intent, build, *, schedule_id=None):
 
     repository = OperationRepository()
     try:
-        accepted = repository.enqueue(kind=kind, user_id=user.id, intent=intent, command_factory=factory,
+        accepted = repository.enqueue(kind=kind, workspace_id=workspace.id, intent=intent, command_factory=factory,
                                       request_key=key, schedule_id=schedule_id)
     except AdmissionRejected as error:
         return error.response
     except PlaylistNeedsReview as error:
         message = "In Workshop, open Tools and select Review playlist hold."
-        if error.owner_id == user.id:
+        if error.owner_id == workspace.id:
             message = "An earlier operation needs review. Restore or resolve it first. " + message
         return jsonify(error_payload(
             message, 409,
             error_code="playlist_needs_review", retryable=False, reason="needs_attention",
-            **_blocking_operation(user, error))), 409
+            **_blocking_operation(workspace, error))), 409
     except BusyOperation as error:
         payload, status = busy_error("An operation is using this playlist. Try again.",
-                                     **_blocking_operation(user, error))
+                                     **_blocking_operation(workspace, error))
         return jsonify(payload), status
     except RequestKeyConflict:
         return jsonify(error_payload("This idempotency key belongs to different changes.", 409,
@@ -96,6 +96,6 @@ def enqueue_command(user, kind, intent, build, *, schedule_id=None):
         return jsonify(error_payload(str(error), 429, error_code=error.code, retryable=True)), 429
     location = url_for("api.operation_status", operation_id=accepted.id)
     return jsonify({"success": True, "category": "info", "message": "Operation accepted.",
-                    "operation_id": accepted.id, "operation": repository.get_owned(user.id, accepted.id)}), 202, {
+                    "operation_id": accepted.id, "operation": repository.get_owned(workspace.id, accepted.id)}), 202, {
         "Location": location,
     }

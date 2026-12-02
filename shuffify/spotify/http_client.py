@@ -28,13 +28,14 @@ from .exceptions import (
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
     SpotifyReadTransientError,
+    SpotifyRefreshUnavailable,
     SpotifyTokenExpiredError,
     SpotifyUserNotAllowed,
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
 )
 from .observation import current_observer
-from .transport import DeadlineHTTPAdapter
+from .transport import DeadlineHTTPAdapter, UnchangedAuth
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,8 @@ class SpotifyHTTPClient:
                 "Content-Type": "application/json",
             }
         )
+        # The Bearer header goes as set, whatever a .netrc file holds.
+        self._session.auth = UnchangedAuth()
         adapter = get_shared_adapter()
         self._session.mount("https://", adapter)
         self._session.mount("http://", adapter)
@@ -357,6 +360,7 @@ class SpotifyHTTPClient:
                             SpotifyDeadlineError,
                             SpotifyRateLimitError,
                             SpotifyReadTransientError,
+                            SpotifyRefreshUnavailable,
                             SpotifyAppRejected,
                             SpotifyGrantRevoked,
                         ):

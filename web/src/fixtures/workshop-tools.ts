@@ -130,7 +130,6 @@ export function createWorkshopToolsFixtures(
   const snapshots: Snapshot[] = [
     {
       id: 31,
-      user_id: 1,
       playlist_id: "target",
       playlist_name: "Evening Collection",
       track_uris: [workshopURI(1), workshopURI(1), workshopURI(2)],
@@ -141,7 +140,6 @@ export function createWorkshopToolsFixtures(
     },
     {
       id: 30,
-      user_id: 1,
       playlist_id: "target",
       playlist_name: "Evening Collection",
       track_uris: [workshopURI(2), workshopURI(9)],
@@ -152,7 +150,6 @@ export function createWorkshopToolsFixtures(
     },
     {
       id: 29,
-      user_id: 1,
       playlist_id: "target",
       playlist_name: "Evening Collection",
       track_uris: [],
@@ -381,7 +378,6 @@ export function createWorkshopToolsFixtures(
           ? null
           : {
               id: 1,
-              user_id: 1,
               spotify_playlist_id: "target",
               track_uri: uri,
               position: Number(b.position),
@@ -510,7 +506,6 @@ export function createWorkshopToolsFixtures(
           order = b.track_uris as string[];
         const s: Snapshot = {
           id: 31 + snapshotCreates,
-          user_id: 1,
           playlist_id: "target",
           playlist_name: String(b.playlist_name),
           track_uris: order,

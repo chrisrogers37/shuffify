@@ -14,10 +14,11 @@ Example:
     from shuffify.services import AuthService, PlaylistService
     from shuffify.spotify.credentials import credentials_for
 
-    # Authenticate
-    credentials = credentials_for(None)
-    token = AuthService.exchange_code_for_token(credentials, code)
-    client, user = AuthService.authenticate_and_get_user(credentials, token)
+    # A Spotify client for the workspace's connection
+    connection = workspace.spotify_connection
+    client = AuthService.get_authenticated_api(
+        credentials_for(connection), session.get("spotify_token"), connection=connection
+    )
 
     # Get playlists
     playlist_service = PlaylistService(client)
@@ -32,6 +33,8 @@ from shuffify.services.activity_log_service import (
 from shuffify.services.auth_service import (
     AuthenticationError,
     AuthService,
+    SpotifyAppBroken,
+    SpotifyNotConnected,
     TokenValidationError,
 )
 
@@ -138,7 +141,7 @@ from shuffify.services.upstream_source_service import (
 
 # User Service
 from shuffify.services.user_service import (
-    UpsertResult,
+    SignInResult,
     UserNotFoundError,
     UserService,
     UserServiceError,
@@ -166,6 +169,8 @@ __all__ = [
     "StateService",
     # Auth Exceptions
     "AuthenticationError",
+    "SpotifyAppBroken",
+    "SpotifyNotConnected",
     "TokenValidationError",
     # Playlist Exceptions
     "PlaylistError",
@@ -188,7 +193,7 @@ __all__ = [
     "UserService",
     "UserServiceError",
     "UserNotFoundError",
-    "UpsertResult",
+    "SignInResult",
     # Workshop Session Service
     "WorkshopSessionService",
     "WorkshopSessionError",

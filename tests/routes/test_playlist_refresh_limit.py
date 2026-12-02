@@ -5,8 +5,10 @@ from unittest.mock import call, create_autospec, patch
 
 import pytest
 
+from shuffify.models.db import db
 from shuffify.services import AuthService
 from shuffify.spotify.api import SpotifyAPI
+from tests.workspaces import make_workspace, session_values
 
 PATHS = ("/api/library", "/api/user-playlists")
 SHARED_IP = {"REMOTE_ADDR": "192.0.2.10"}
@@ -63,17 +65,36 @@ def test_shared_refresh_budget(signed_in_limiter_client, first_pair_method):
         spotify.get_user_playlists.assert_called_with(skip_cache=True)
 
 
-@pytest.mark.parametrize("profile_only", [False, True])
-def test_signed_out_refresh_keeps_auth_response(limiter_app, profile_only):
+@pytest.mark.parametrize("session", ["empty", "spotify-profile-only", "not-connected"])
+def test_signed_out_refresh_keeps_auth_response(limiter_app, session):
+    """A session that is signed out, or names only a Spotify account, is refused and never charged.
+
+    A signed-in person whose workspace has no Spotify connection that can act
+    is refused as not connected, and isn't charged either: never a 429.
+    """
     client = limiter_app.test_client()
-    if profile_only:
-        with client.session_transaction() as session:
-            session["user_data"] = {"id": "alice"}
+    if session == "spotify-profile-only":
+        with client.session_transaction() as stored:
+            stored["user_data"] = {"id": "alice"}
+    elif session == "not-connected":
+        with limiter_app.app_context():
+            workspace = make_workspace("alice", "Alice", encrypted_refresh_token=None)
+            db.session.commit()
+            signed_in = session_values(workspace)
+        with client.session_transaction() as stored:
+            stored.update(signed_in)
+    error_code, message = (
+        ("spotify_not_connected", "Connect Spotify to continue.")
+        if session == "not-connected"
+        else ("authentication_required", "Please log in first.")
+    )
 
     with patch.object(AuthService, "get_authenticated_api", autospec=True) as build_client:
         for path in PATHS * 6:
             response = client.get(path + "?refresh=1", environ_base=SHARED_IP)
             assert response.status_code == 401
-            assert response.json["error_code"] == "authentication_required"
-            assert response.json["message"] == "Please log in first."
+            assert response.json["error_code"] == error_code
+            assert response.json["message"] == message
+            if session == "not-connected":
+                assert response.json["retryable"] is False
         build_client.assert_not_called()

@@ -2,14 +2,18 @@
 
 ``scripts/harness.sh e2e`` runs these as a harness process (empty environment,
 network guard on, only the harness's own ports reachable), with
-SHUFFIFY_E2E_APP_URL and SHUFFIFY_E2E_FAKE_URL naming the harness app and
-fake. A plain ``pytest tests/`` has neither, so nothing here is collected.
+SHUFFIFY_E2E_APP_URL, SHUFFIFY_E2E_FAKE_URL and SHUFFIFY_E2E_FAKE_GOOGLE_URL
+naming the harness app, the fake Spotify and the fake Google. A plain
+``pytest tests/`` has none of them, so nothing here is collected.
 
-Each test logs in through the fake as a seeded user, acts through the app's
-own routes as the browser would, and checks Spotify's side of the outcome in
-the fake's own state (``/_fake/playlists/{id}``), not in what the app reports.
+Each test signs in through the fake Google as a seeded person, saves that
+person's own Spotify app and connects it through the fake Spotify, acts
+through the app's own routes as the browser would, and checks Spotify's side
+of the outcome in the fake's own state (``/_fake/playlists/{id}``), not in
+what the app reports.
 """
 
+import hashlib
 import os
 import re
 import socket
@@ -25,12 +29,15 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
+from harness.connection_check import unregistered_apps
 from harness.fake_spotify.store import spotify_id
+from shuffify.services.worker_control import WorkerControlClient
 
 APP = os.environ.get("SHUFFIFY_E2E_APP_URL", "")
 FAKE = os.environ.get("SHUFFIFY_E2E_FAKE_URL", "")
+FAKE_GOOGLE = os.environ.get("SHUFFIFY_E2E_FAKE_GOOGLE_URL", "")
 
-if not (APP and FAKE):
+if not (APP and FAKE and FAKE_GOOGLE):
     collect_ignore_glob = ["test_*.py"]
 
 
@@ -68,6 +75,10 @@ class Fake:
     def violations(self) -> list:
         return self._get("violations")
 
+    def calls(self) -> list:
+        """Each Web API call the fake let in since its reset, with the app its token was issued to."""
+        return self._get("calls")
+
     def arm(self, **spec) -> None:
         """Arm a fault (harness/fake_spotify/faults.py); the reset clears it."""
         resp = requests.post(f"{FAKE}/_fake/faults", json=spec, timeout=10)
@@ -92,13 +103,15 @@ RESET_ATTEMPTS = 5
 
 
 def reset_harness() -> None:
-    """Back to the seed: the app's tables emptied (Alembic's row aside), its
-    Spotify cache and rate-limit counters in Redis cleared, then the fake.
+    """Back to the seed: the app's tables emptied (Alembic's row aside), the
+    worker's routines refreshed from them, the app's Spotify cache and
+    rate-limit counters in Redis cleared, then the fakes.
 
     Only in a process the harness network guard is loaded into (as
     scripts/harness.sh e2e starts it), and only through the URLs
     HarnessConfig.assert_safe() has just checked; the database's is handed to
-    libpq exactly as that check read it.
+    libpq exactly as that check read it. First, every Spotify app the
+    database holds must be one the fake Spotify registered.
     """
     if not getattr(socket, "SHUFFIFY_NETGUARD_ACTIVE", False):
         raise RuntimeError("the harness is reset only with the network guard loaded: run scripts/harness.sh e2e")
@@ -106,6 +119,9 @@ def reset_harness() -> None:
 
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
+        with engine.connect() as conn:
+            unregistered = unregistered_apps(conn, FAKE)
+        assert unregistered == 0, f"{unregistered} Spotify connection(s) hold an app the fake has not registered"
         # A request the last test's page left in flight can hold a table the
         # TRUNCATE has yet to lock while it waits for one the TRUNCATE holds.
         # PostgreSQL then ends one of them as a deadlock; when it ends the
@@ -125,6 +141,11 @@ def reset_harness() -> None:
     finally:
         engine.dispose()
 
+    # The worker keeps the jobs it installed for the last test's routines until it refreshes from the emptied
+    # tables, and RESTART IDENTITY gives the next test's routines the same ids.
+    worker = WorkerControlClient(url=os.environ["WORKER_CONTROL_URL"], token=os.environ["WORKER_CONTROL_TOKEN"])
+    assert worker.refresh(), "the worker did not refresh its routines from the emptied tables"
+
     # Every test request comes from 127.0.0.1, so a fast suite would trip
     # per-minute limits meant for one person; the limiter itself stays on.
     cache = redis.Redis.from_url(HarnessConfig.REDIS_URL, socket_timeout=10)
@@ -133,14 +154,35 @@ def reset_harness() -> None:
         cache.delete(*keys)
 
     requests.post(f"{FAKE}/_fake/reset", timeout=10).raise_for_status()
+    requests.post(f"{FAKE_GOOGLE}/_fake/reset", timeout=10).raise_for_status()
+
+
+def person_app(user: str) -> str:
+    """The client ID of the fake Spotify app a seeded person saves: theirs alone, and the same every time."""
+    return hashlib.sha256(user.encode()).hexdigest()[:32]
 
 
 class App:
-    """A browser session with the harness app, logged in through the fake."""
+    """A browser session with the harness app: signed in through the fake Google, then the person's own
+    Spotify app saved and connected through the fake Spotify."""
 
-    def __init__(self, user: str, display_name: str):
+    def __init__(self, user: str, display_name: str, *, connect: bool = True):
+        """Sign in as ``user``; then, unless ``connect`` is False, save their app and connect through it."""
         self.http = requests.Session()
-        self._log_in(user, display_name)
+        self.user = user
+        self.client_id = person_app(user)
+        self._round_trip("/login?legal_consent=true", f"{FAKE_GOOGLE}/o/oauth2/v2/auth", user)
+        session = self._session()
+        assert session["signed_in"] is True
+        assert session["user"]["display_name"] == display_name
+        self._csrf(session)
+        # A person whose workspace is already connected (signed in again, elsewhere) keeps that connection.
+        if connect and not session["setup"]["spotify_connected"]:
+            saved = self.save_app(session["setup"]["redirect_url"])
+            assert saved.status_code == 200, saved.text
+            session = self.connect()
+        if connect:
+            assert session["setup"]["spotify_connected"] is True, session["setup"]
 
     def request(self, method: str, url: str, **kwargs) -> requests.Response:
         """A request to the app (a path) or anywhere the login goes (a URL)."""
@@ -148,23 +190,43 @@ class App:
             url = f"{APP}{url}"
         return self.http.request(method, url, timeout=120, **kwargs)
 
-    def _log_in(self, user: str, display_name: str) -> None:
-        consent = self.request("GET", "/login?legal_consent=true", allow_redirects=False)
+    def _round_trip(self, start: str, authorize_url: str, user: str) -> None:
+        """One OAuth hop: the app's start path, the fake's page as ``user``, the app's callback, then home."""
+        consent = self.request("GET", start, allow_redirects=False)
         authorize = consent.headers.get("Location", "")
-        assert authorize.startswith(f"{FAKE}/authorize?"), f"/login went to {authorize!r}, not the fake"
+        assert authorize.startswith(f"{authorize_url}?"), f"{start} went to {authorize!r}, not the fake"
         callback = self.request("GET", f"{authorize}&fake_user={user}", allow_redirects=False).headers.get("Location")
-        assert callback, "the fake's consent did not redirect back to the app"
+        assert callback, f"{authorize_url} did not redirect back to the app"
         landed = self.request("GET", callback, allow_redirects=False)
         home_url = urljoin(callback, landed.headers.get("Location", ""))
-        assert home_url == f"{APP}/", f"/callback sent the browser to {home_url!r}, not the frontend"
+        assert home_url == f"{APP}/", f"{callback} sent the browser to {home_url!r}, not the frontend"
+
+    def _session(self) -> dict:
         response = self.request("GET", "/api/session")
         assert response.status_code == 200, response.text
-        session = response.json()
-        assert session["signed_in"] is True and session["user"]["id"] == user
-        assert session["user"]["display_name"] == display_name
+        return response.json()
+
+    def _csrf(self, session: dict) -> None:
         token = session.get("csrf_token")
         assert isinstance(token, str) and token, "the signed-in JSON session carries no CSRF token"
         self.http.headers["X-CSRFToken"] = token
+
+    def save_app(self, redirect_url: str) -> requests.Response:
+        """Register the person's app with the fake at the app's redirect URL, as they would on Spotify's
+        dashboard, then save it as setup step 3 does."""
+        registered = requests.post(
+            f"{FAKE}/_fake/apps", json={"client_id": self.client_id, "redirect_uris": [redirect_url]}, timeout=10
+        )
+        assert registered.status_code == 201, registered.text
+        return self.request("PUT", "/api/workspace/spotify-app", json={"client_id": self.client_id})
+
+    def connect(self) -> dict:
+        """Connect Spotify as the person, through the app they saved; the JSON session after it."""
+        self._round_trip("/spotify/connect", f"{FAKE}/authorize", self.user)
+        session = self._session()
+        assert session["setup"]["spotify_app"] == "ok", session["setup"]
+        self._csrf(session)
+        return session
 
     def get(self, path: str, **kwargs) -> requests.Response:
         return self.request("GET", path, **kwargs)

@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import redis
-from flask import Flask, Request, current_app, request, session
+from flask import Flask, Request, current_app, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_migrate import Migrate
@@ -151,31 +151,40 @@ def _init_redis(app):
 
 
 def _user_or_address_key():
-    """Rate-limit key: "user:" and the signed-in user's id, else "ip:" and the client address.
+    """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the client address.
 
-    A signed-in user keeps one bucket whatever address a request comes
-    from, and users who share an address keep separate buckets.
+    A person keeps one bucket whatever address a request comes from, and
+    people who share an address keep separate buckets.
     """
-    user_id = (session.get("user_data") or {}).get("id")
-    return f"user:{user_id}" if user_id else f"ip:{get_remote_address()}"
+    from shuffify.routes import get_db_workspace
+
+    workspace = get_db_workspace()
+    return f"user:{workspace.user_id}" if workspace is not None else f"ip:{get_remote_address()}"
 
 
 def _signed_in_queue_request():
-    from shuffify.routes import is_authenticated
+    """What the queue routes admit: a signed-in person whose Spotify connection can act."""
+    from shuffify.routes import signed_in_and_connected
 
-    return bool((session.get("user_data") or {}).get("id")) and is_authenticated()
+    return signed_in_and_connected()
 
 
-# Per-address guards on public endpoints. The four queue routes historically
-# also throttled signed-out traffic. Signed-in submissions share a budget at
-# command capture so a route guard cannot intercept a replay or key conflict.
+# Route guards: each row is the limit, when a request is exempt, and the
+# function that keys its bucket. Public endpoints are guarded per address; a
+# workspace's Spotify app save is guarded per person. The four queue routes
+# historically also throttled signed-out traffic. Signed-in submissions share
+# a budget at command capture so a route guard cannot intercept a replay or
+# key conflict.
 RATE_LIMITS = {
-    "auth.login": ("10/minute", None),
-    "auth.callback": ("10/minute", None),
-    "api.shuffle": ("5/minute", _signed_in_queue_request),
-    "api.workshop_commit": ("10/minute", _signed_in_queue_request),
-    "api.run_schedule_now": ("5/minute", _signed_in_queue_request),
-    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request),
+    "auth.login": ("10/minute", None, get_remote_address),
+    "auth.google_callback": ("10/minute", None, get_remote_address),
+    "auth.spotify_connect": ("10/minute", None, get_remote_address),
+    "auth.spotify_callback": ("10/minute", None, get_remote_address),
+    "api.shuffle": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.workshop_commit": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.run_schedule_now": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.save_spotify_app": ("10/minute", None, _user_or_address_key),
 }
 
 
@@ -224,7 +233,7 @@ def _init_limiter(app, redis_client):
 
 
 def _apply_rate_limits(app, limiter):
-    """Bind the shared queue budget and the per-address route guards.
+    """Bind the shared queue budget and the route guards, each keyed by its own function.
 
     An endpoint that is not registered, such as a renamed route, stops the
     boot rather than go without its limit.
@@ -238,12 +247,14 @@ def _apply_rate_limits(app, limiter):
     if limiter is None:
         return
     app.extensions["spotify_read_limit"] = limiter.shared_limit("200/minute", scope="interactive-spotify-resource")
-    for endpoint, (limit, exempt_when) in RATE_LIMITS.items():
-        guard = limiter.limit(limit, key_func=get_remote_address, exempt_when=exempt_when)
+    for endpoint, (limit, exempt_when, key_func) in RATE_LIMITS.items():
+        guard = limiter.limit(limit, key_func=key_func, exempt_when=exempt_when)
         app.view_functions[endpoint] = guard(app.view_functions[endpoint])
     logger.info(
-        "Per-address route guards: %s",
-        ", ".join(f"{endpoint}={limit}" for endpoint, (limit, _) in RATE_LIMITS.items()),
+        "Route guards: %s",
+        ", ".join(
+            f"{endpoint}={limit} by {key_func.__name__}" for endpoint, (limit, _, key_func) in RATE_LIMITS.items()
+        ),
     )
 
 
@@ -515,6 +526,10 @@ _SENTRY_PII_DENYLIST = (
     "session",
     "token_data",
     "token_info",
+    # An OpenID Connect ID token names the person who signed in.
+    "id_token",
+    # A PKCE code verifier: no shape tells it from a state value.
+    "verifier",
 )
 
 # Keys redacted on an exact match rather than a substring match. An OAuth
@@ -526,6 +541,7 @@ _SENTRY_PII_EXACT_KEYS = (
     "password",
     "token",
     "secret",
+    "client_id",
 )
 
 
@@ -548,7 +564,7 @@ _SENTRY_REDACTED = "[Filtered]"
 # only covers what the process knows at startup. Per-user OAuth material is not
 # knowable here and is matched by shape instead.
 _SENTRY_SECRET_CONFIG_ATTRS = (
-    "SPOTIFY_CLIENT_SECRET",
+    "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
@@ -630,6 +646,14 @@ _SENTRY_LABELLED_SUB = r"\g<key>\g<pre>\g<quote>" + _SENTRY_REDACTED
 # diagnostic content Sentry exists to show.
 _SENTRY_OAUTH_TOKEN_RE = re.compile(r"\b(?:BQ|AQ)[A-Za-z0-9_-]{38,}")
 _SENTRY_FERNET_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_=-]{20,}")
+# A JSON Web Token, such as a Google ID token: a header and claims that each
+# open with '{"' (eyJ in base64url), then a signature, which an unsigned
+# token leaves empty. Google access tokens open with ya29.
+# A token starts only where the character before it can't belong to one, the
+# key pattern's guard. With \b, every eyJ after a hyphen in one long run would
+# open a scan to the end of that run, which is quadratic in the run's length.
+_SENTRY_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+_SENTRY_GOOGLE_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}")
 
 
 def _register_sentry_secret_values(config_class):
@@ -672,8 +696,9 @@ def _scrub_text(text):
 
     Only the matched span is replaced, never the whole string, so the
     surrounding diagnostic survives. Four locators run: exact known secrets,
-    Bearer values, values under a sensitive label, and Spotify OAuth material
-    matched by prefix and length.
+    Bearer values, values under a sensitive label, and OAuth material matched
+    by shape (Spotify's tokens and codes, Fernet ciphertext, JSON Web Tokens
+    and Google access tokens).
 
     One adjacency is load-bearing: Bearer must precede the label locator. On
     "Authorization: Bearer <token>" the label locator's value stops at
@@ -691,8 +716,9 @@ def _scrub_text(text):
     # Only the value is dropped. The closing quote sits outside the match --
     # the value class excludes it -- so the opening one is all that is re-emitted.
     text = _SENTRY_LABELLED_RE.sub(_SENTRY_LABELLED_SUB, text)
-    text = _SENTRY_OAUTH_TOKEN_RE.sub(_SENTRY_REDACTED, text)
-    return _SENTRY_FERNET_RE.sub(_SENTRY_REDACTED, text)
+    for shape in (_SENTRY_OAUTH_TOKEN_RE, _SENTRY_FERNET_RE, _SENTRY_JWT_RE, _SENTRY_GOOGLE_TOKEN_RE):
+        text = shape.sub(_SENTRY_REDACTED, text)
+    return text
 
 
 def _strip_pii(event, hint):
@@ -720,7 +746,7 @@ def _strip_pii(event, hint):
     sensitive key escapes. Value matching is best-effort -- it recognises the
     secrets this process holds (including the password inside a configured
     connection string), Bearer values, values under a sensitive label, and
-    Spotify OAuth material by shape. It is a backstop for the credential
+    OAuth material by shape. It is a backstop for the credential
     someone interpolates into a message, not a licence to do so; prefer
     ``extra={"token": token}``, which the exact pass covers.
 
@@ -965,19 +991,20 @@ def create_app(config_name=None):
     app.request_class = BoundedRequest
     app.config.from_object(config[config_name])
 
+    from shuffify.csrf_origin import CanonicalCsrfOrigin, is_local_http_origin
+
     # Trust one level of proxy so request.remote_addr reflects the real client IP.
     public_origin = app.config.get("PUBLIC_ORIGIN", "")
-    if public_origin:
-        from shuffify.csrf_origin import CanonicalCsrfOrigin
-
+    # A local http origin, outside production, is the site the test harness
+    # serves: the browser and the app see the same host, so there is nothing
+    # to canonicalize. Any other origin must pass CanonicalCsrfOrigin's checks.
+    if public_origin and not (config_name != "production" and is_local_http_origin(public_origin)):
         app.wsgi_app = CanonicalCsrfOrigin(
             app.wsgi_app, public_origin,
             app.config.get("WTF_CSRF_METHODS", {"POST", "PUT", "PATCH", "DELETE"}),
         )
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-    # Log important config values
-    logger.info("SPOTIFY_REDIRECT_URI: %s", app.config.get("SPOTIFY_REDIRECT_URI"))
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
 
     # Initialize extensions

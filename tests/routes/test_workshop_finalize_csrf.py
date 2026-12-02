@@ -6,6 +6,7 @@ import pytest
 
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 A = "spotify:track:" + "a" * 22
 FINALIZERS = [
@@ -98,9 +99,8 @@ def test_valid_csrf_allows_readonly_finalizer_inspection(
         "source123", "Source", "not_required", "Already verified", extra={count_key: 1}
     )
     with (
-        patch("shuffify.routes.is_authenticated", return_value=True),
         patch("shuffify.routes.require_auth", return_value=Mock()),
-        patch("shuffify.routes.get_db_user", return_value=Mock(id=1)),
+        patch("shuffify.routes.get_db_workspace", return_value=connected_workspace_stub(id=1)),
         patch(f"shuffify.routes.{module}.WorkshopFinalizeService") as service,
     ):
         finalize = getattr(service.return_value, method)

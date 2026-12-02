@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import update
 
-from shuffify.models.db import ActivityLog, JobExecution, User, db
+from shuffify.models.db import ActivityLog, JobExecution, db
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.operations.repository import OperationRepository
@@ -15,6 +15,7 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_worker_journal_integration import PLAYLIST, ProcessStopped, SpotifyWorld
+from tests.workspaces import new_workspace
 
 BEFORE = "spotify:track:" + "0" * 22
 COLLECTED = "spotify:track:" + "1" * 22
@@ -23,11 +24,11 @@ DRIPPED = "spotify:track:" + "2" * 22
 
 @pytest.fixture
 def composite(db_app, monkeypatch, sample_token):
-    user = User(spotify_id="alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
-    row = repository.enqueue(kind="example", user_id=user.id, targets=[PLAYLIST], payload={"version": 1})
+    row = repository.enqueue(kind="example", workspace_id=workspace.id, targets=[PLAYLIST], payload={"version": 1})
     world = SpotifyWorld([BEFORE])
     monkeypatch.setattr(OperationRuntime, "read_resource", lambda self, target: world.observe(target))
     monkeypatch.setattr(OperationRuntime, "read_snapshot", lambda self, target: world.observe(target)["snapshot_id"])
@@ -57,7 +58,8 @@ def collect(runtime):
         })
 
     def commit(storage, result):
-        activity = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id).activity("raid", "Collected")
+        bookkeeping = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
+        activity = bookkeeping.activity("raid", "Collected")
         return {**result, "activity_id": activity["id"], "collected": [COLLECTED]}
 
     return runtime.composite_step("collect", apply, commit)
@@ -137,7 +139,7 @@ def test_accepted_child_history_is_published_after_a_later_failure(
     store, scope = HistoryStore(), get_history_scope({})
     with repository.engine.begin() as connection:
         connection.execute(update(JobExecution).where(JobExecution.id == operation_id).values(payload={
-            "version": 1, "history": store.capture(row.user_id, scope, [PLAYLIST]),
+            "version": 1, "history": store.capture(row.workspace_id, scope, [PLAYLIST]),
         }))
     if crash_after_accept:
         original = repository.local_step
@@ -179,12 +181,12 @@ def test_accepted_child_history_is_published_after_a_later_failure(
     if crash_after_accept:
         with pytest.raises(ProcessStopped):
             build(handler).run_once(operation_id)
-        assert store.load(row.user_id, scope, PLAYLIST) == (None, None)
+        assert store.load(row.workspace_id, scope, PLAYLIST) == (None, None)
         expire()
     assert build(handler).run_once(operation_id) is True
     assert repository.get(operation_id).state == ("rolled_back" if later_write else "failed")
     assert world.uris == [BEFORE, COLLECTED]
-    history, revision = store.load(row.user_id, scope, PLAYLIST)
+    history, revision = store.load(row.workspace_id, scope, PLAYLIST)
     assert history == ({"states": [[BEFORE], [BEFORE, COLLECTED]], "current_index": 1}
                        if record_collect_history else None)
     assert revision == (operation_id if record_collect_history or later_write else None)

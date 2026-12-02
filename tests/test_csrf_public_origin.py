@@ -13,8 +13,6 @@ def origin_app(monkeypatch):
     from config import TestConfig
     from shuffify import create_app
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fictional-client")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "fictional-secret")
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", FRONTEND, raising=False)
     monkeypatch.setattr(TestConfig, "WTF_CSRF_ENABLED", True)
     monkeypatch.setattr(TestConfig, "REDIS_URL", "")
@@ -121,8 +119,6 @@ def test_invalid_configured_public_origin_refuses_startup(monkeypatch, origin):
     from config import TestConfig
     from shuffify import create_app
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fictional-client")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "fictional-secret")
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", origin, raising=False)
     with pytest.raises(ValueError, match="PUBLIC_ORIGIN"):
         create_app("testing")
@@ -164,3 +160,18 @@ def test_read_redirect_and_native_logout_location_are_preserved(origin_app):
     )
     assert reply.status_code == 302
     assert reply.headers["Location"] == "/"
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8000", "http://localhost:5173", "http://[::1]:8000"])
+def test_a_local_http_origin_needs_no_canonical_host_outside_production(monkeypatch, origin):
+    """The test harness serves the site on a local http origin, where the
+    browser and the app see the same host."""
+    from config import TestConfig
+    from shuffify import create_app
+    from shuffify.csrf_origin import CanonicalCsrfOrigin
+
+    monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", origin, raising=False)
+    monkeypatch.setattr(TestConfig, "REDIS_URL", "")
+    app = create_app("testing")
+    # ProxyFix wraps whatever create_app installed beneath it.
+    assert not isinstance(app.wsgi_app.app, CanonicalCsrfOrigin)

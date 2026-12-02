@@ -23,6 +23,7 @@ import pytest
 import requests
 from werkzeug.serving import make_server
 
+from config import HARNESS_FAKE_CLIENT_ID
 from harness.fake_spotify import create_app, spotify_id, tokens
 from shuffify.routes.playlist_pairs import PLAYLIST_ITEM_FIELDS
 from shuffify.services.base import ensure_private
@@ -31,7 +32,7 @@ from shuffify.services.source_resolver import public_scraper_pathway
 from shuffify.services.source_resolver.public_scraper_pathway import PublicScraperPathway
 from shuffify.spotify import http_client
 from shuffify.spotify.api import SpotifyAPI
-from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo
+from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo, code_challenge, new_code_verifier
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
@@ -40,6 +41,7 @@ from shuffify.spotify.exceptions import (
     SpotifyPartialBatchError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyTokenError,
     SpotifyWriteUnverifiedError,
 )
 from tests import spotify_urls
@@ -54,7 +56,10 @@ def pid(key):
 
 @pytest.fixture(scope="module")
 def server():
-    app = create_app(redirect_uris=[REDIRECT])
+    app = create_app()
+    registered = app.test_client().post(
+        "/_fake/apps", json={"client_id": HARNESS_FAKE_CLIENT_ID, "redirect_uris": [REDIRECT]})
+    assert registered.status_code == 201, registered.get_json()
     srv = make_server("127.0.0.1", 0, app, threaded=True)
     app.config["ORIGIN"] = f"http://127.0.0.1:{srv.server_port}"
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -118,19 +123,23 @@ def store(server, monkeypatch, backoffs):
 
 @pytest.fixture
 def auth(store):
-    return SpotifyAuthManager(SpotifyCredentials(
-        client_id="harness-fake-client-id",
-        client_secret="harness-fake-client-secret",
-        redirect_uri=REDIRECT,
-    ))
+    return SpotifyAuthManager(SpotifyCredentials(client_id=HARNESS_FAKE_CLIENT_ID))
+
+
+def authorize(auth, user="alice"):
+    """The browser's part of the OAuth dance: the code, and the verifier its challenge was made from."""
+    verifier = new_code_verifier()
+    url = auth.get_auth_url(state="st", code_challenge=code_challenge(verifier), redirect_uri=REDIRECT)
+    consent = requests.get(url + f"&fake_user={user}", allow_redirects=False)
+    query = parse_qs(urlsplit(consent.headers["Location"]).query)
+    assert query["state"] == ["st"]
+    return query["code"][0], verifier
 
 
 def log_in(auth, user="alice") -> TokenInfo:
     """The browser's part of the OAuth dance, then the client's own exchange."""
-    consent = requests.get(auth.get_auth_url(state="st") + f"&fake_user={user}", allow_redirects=False)
-    query = parse_qs(urlsplit(consent.headers["Location"]).query)
-    assert query["state"] == ["st"]
-    return auth.exchange_code(query["code"][0])
+    code, verifier = authorize(auth, user)
+    return auth.exchange_code(code, code_verifier=verifier, redirect_uri=REDIRECT)
 
 
 @pytest.fixture
@@ -155,6 +164,20 @@ def test_login_exchange_and_refresh(auth):
 
 def test_revoke_is_unsupported_and_tolerated(auth):
     assert auth.revoke_token(log_in(auth).access_token) is False
+
+
+def test_a_redirect_from_the_token_endpoint_ends_the_exchange_and_the_refresh_unfollowed(server, auth):
+    token = log_in(auth)
+    code, verifier = authorize(auth)
+    armed = server.test_client().post("/_fake/faults",
+                                      json={"operation": "POST /api/token", "kind": "redirect", "times": 2})
+    assert armed.status_code == 201
+    with pytest.raises(SpotifyTokenError) as exchanged:
+        auth.exchange_code(code, code_verifier=verifier, redirect_uri=REDIRECT)
+    with pytest.raises(SpotifyTokenError) as refreshed:
+        auth.refresh_token(token)
+    assert (type(exchanged.value), type(refreshed.value)) == (SpotifyTokenError, SpotifyTokenError)
+    assert server.config["STORE"].redirected == []
 
 
 def test_401_mid_session_refreshes_and_retries(auth):
@@ -448,32 +471,30 @@ def playlist_client(monkeypatch, request):
     # A loopback contract test permits only the fake Spotify server. Use the
     # testing app's filesystem session fallback without probing a Redis server.
     monkeypatch.setattr("config.TestConfig.REDIS_URL", None)
-    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_ID", "harness-fake-client-id")
-    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_SECRET", "harness-fake-client-secret")
     return request.getfixturevalue("auth_client")
 
 
 @pytest.mark.parametrize("actor", ["bob", "alice", "carol"])
 def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, auth, playlist_client,
                                                                         monkeypatch, actor):
-    from shuffify.models.db import User, db
+    from shuffify.models.db import db
     from shuffify.services.operations.repository import OperationRepository
+    from tests.workspaces import new_workspace, session_values
 
     auth_client = playlist_client
     playlist = store.playlists[pid("bob-road-trip")]
     playlist.public = True  # All three accounts can see the flag and snapshot.
     playlist.followers.add("carol")
     path = f"/api/playlist/{playlist.id}/operation-review"
-    editor, author = User(spotify_id=actor), User(spotify_id="original-writer")
+    editor, author = new_workspace(actor), new_workspace("original-writer")
     db.session.add_all([editor, author])
     db.session.commit()
     with auth_client.session_transaction() as session:
-        session["user_data"] = {"id": actor}
-        session.pop("_db_user_id", None)
+        session.update(session_values(editor))
     client = SpotifyAPI(log_in(auth, actor), auth)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: client)
     repo = OperationRepository()
-    parent = repo.enqueue(kind="example", user_id=author.id, targets=[playlist.id], payload={})
+    parent = repo.enqueue(kind="example", workspace_id=author.id, targets=[playlist.id], payload={})
     lease = repo.claim(operation_id=parent.id)
     plans = [{"resource": playlist.id, "batches": [{"last_http_status": 201}]}]
     repo.checkpoint(lease, {"plans": plans})
@@ -503,20 +524,22 @@ def test_acknowledging_a_playlist_hold_checks_the_editor_at_confirmation(store, 
     assert auth_client.get(path).json["review"] is None
     assert auth_client.get(f"/api/operations/{parent.id}").status_code == 404
     assert playlist.version == initial_version + 1
-    assert repo.enqueue(kind="example", user_id=editor.id, targets=[playlist.id], payload={}).state == "queued"
+    assert repo.enqueue(kind="example", workspace_id=editor.id, targets=[playlist.id], payload={}).state == "queued"
 
 
 def sign_in_to_raid(client, auth, actor):
-    from shuffify.models.db import User, db
+    from shuffify.models.db import db
+    from shuffify.services.auth_service import session_token, token_binding
+    from tests.workspaces import new_workspace, session_values
 
-    user = User(spotify_id=actor)
-    db.session.add(user)
+    workspace = new_workspace(actor, client_id=HARNESS_FAKE_CLIENT_ID)
+    db.session.add(workspace)
     db.session.commit()
+    signed_in = session_values(workspace)
+    signed_in["spotify_token"] = session_token(log_in(auth, actor), token_binding(workspace.spotify_connection))
     with client.session_transaction() as session:
-        session["spotify_token"] = log_in(auth, actor).to_dict()
-        session["user_data"] = {"id": actor}
-        session.pop("_db_user_id", None)
-    return user
+        session.update(signed_in)
+    return workspace
 
 
 def add_raid_source(client, target, source, auto_schedule):
@@ -529,8 +552,9 @@ def raid_rows():
     from shuffify.models.db import Schedule, UpstreamSource, db
 
     db.session.expire_all()
-    return ([row.to_dict() for row in UpstreamSource.query.order_by(UpstreamSource.id)],
-            [row.to_dict() for row in Schedule.query.order_by(Schedule.id)])
+    return ([{**row.to_dict(), "workspace_id": row.workspace_id}
+             for row in UpstreamSource.query.order_by(UpstreamSource.id)],
+            [{**row.to_dict(), "workspace_id": row.workspace_id} for row in Schedule.query.order_by(Schedule.id)])
 
 
 @pytest.mark.parametrize("auto_schedule", [False, True])
@@ -540,7 +564,7 @@ def test_raid_add_url_checks_target_editor(store, auth, playlist_client, actor, 
     target.public = True
     target.followers.add("carol")
     target.entries.clear()  # An editor can read the protected items endpoint even when total is zero.
-    user = sign_in_to_raid(playlist_client, auth, actor)
+    workspace = sign_in_to_raid(playlist_client, auth, actor)
     source = pid("erin-workout")
     response = add_raid_source(playlist_client, target.id, source, auto_schedule)
     sources, schedules = raid_rows()
@@ -548,10 +572,10 @@ def test_raid_add_url_checks_target_editor(store, auth, playlist_client, actor, 
         assert (response.status_code, len(sources), len(schedules)) == (403, 0, 0)
         return
     assert response.status_code == 200, response.json
-    assert [(s["user_id"], s["target_playlist_id"], s["source_playlist_id"], s["source_type"])
-            for s in sources] == [(user.id, target.id, source, "external")]
-    assert [(s["user_id"], s["target_playlist_id"], s["source_playlist_ids"], s["is_enabled"])
-            for s in schedules] == ([(user.id, target.id, [source], True)] if auto_schedule else [])
+    assert [(s["workspace_id"], s["target_playlist_id"], s["source_playlist_id"], s["source_type"])
+            for s in sources] == [(workspace.id, target.id, source, "external")]
+    assert [(s["workspace_id"], s["target_playlist_id"], s["source_playlist_ids"], s["is_enabled"])
+            for s in schedules] == ([(workspace.id, target.id, [source], True)] if auto_schedule else [])
 
 
 @pytest.mark.parametrize("auto_schedule", [False, True])
@@ -590,16 +614,21 @@ def test_raid_add_url_rechecks_access_before_changing_existing_rows(
 
 
 def test_raid_add_url_rejects_a_stale_cached_account(store, auth, playlist_client):
-    from shuffify.models.db import User
+    from shuffify.models.db import db
+    from tests.workspaces import new_workspace
 
+    owner = new_workspace("bob")
+    db.session.add(owner)
+    db.session.commit()
     sign_in_to_raid(playlist_client, auth, "carol")
     target = store.playlists[pid("bob-road-trip")]
     target.public = True
-    # The signed-in token and profile belong to Carol. An old database PK must
-    # never let the owner shortcut authorize a write to another account's rows.
+    target.followers.add("carol")
+    # The session signed in as Carol, with her token. A session that names the
+    # owner's workspace is not hers: it is signed out, and never authorizes her
+    # write on the owner's workspace.
     with playlist_client.session_transaction() as session:
-        session["_db_user_id"] = User.query.filter_by(spotify_id="user123").one().id
-    target.owner = "user123"
+        session["workspace_id"] = owner.id
     response = add_raid_source(playlist_client, target.id, pid("erin-workout"), True)
     assert response.status_code == 401
     assert raid_rows() == ([], [])

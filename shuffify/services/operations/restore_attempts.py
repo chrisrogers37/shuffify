@@ -48,9 +48,9 @@ def conclusively_no_dispatch(row):
         return False
 
 
-def blocking_attempt(storage, user_id, parent_id, *, exclude_operation_id=None):
+def blocking_attempt(storage, workspace_id, parent_id, *, exclude_operation_id=None):
     statement = select(JobExecution).where(
-        JobExecution.user_id == user_id,
+        JobExecution.workspace_id == workspace_id,
         JobExecution.kind == "operation_restore",
         JobExecution.payload["command"]["capture"]["operation_id"].as_integer() == parent_id,
     )
@@ -62,8 +62,8 @@ def blocking_attempt(storage, user_id, parent_id, *, exclude_operation_id=None):
     return None
 
 
-def require_no_attempt(storage, user_id, parent_id, *, exclude_operation_id=None):
-    child = blocking_attempt(storage, user_id, parent_id, exclude_operation_id=exclude_operation_id)
+def require_no_attempt(storage, workspace_id, parent_id, *, exclude_operation_id=None):
+    child = blocking_attempt(storage, workspace_id, parent_id, exclude_operation_id=exclude_operation_id)
     if child is not None:
         raise RestoreUnavailable(
             "restoration_attempt_unresolved",

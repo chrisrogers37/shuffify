@@ -15,7 +15,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
-from tests.e2e.conftest import pid
+from tests.e2e.conftest import pid, wait_for_queued_operations
+from tests.paths import api_path
 from tests.routine_flow import create_routine
 
 LONG_HAUL = pid("alice-long-haul")  # 250 tracks: a PUT of 100, then two POSTs
@@ -30,17 +31,19 @@ def _last_run(alice, schedule_id) -> dict:
 
 
 @pytest.mark.parametrize(
-    "fault, code",
+    "fault, code, reason",
     [
-        ({"operation": "POST /api/token", "kind": "app_rejected"}, "spotify_app_rejected"),
-        ({"operation": "POST /api/token", "kind": "grant_revoked"}, "spotify_grant_revoked"),
+        ({"operation": "POST /api/token", "kind": "app_rejected"}, "spotify_app_rejected", "app_rejected"),
+        ({"operation": "POST /api/token", "kind": "grant_revoked"}, "spotify_grant_revoked", "access_revoked"),
         ({"operation": "PUT /playlists/{playlist_id}/items", "kind": "user_not_allowed", "playlist_id": LONG_HAUL},
-         "spotify_user_not_allowed"),
+         "spotify_user_not_allowed", "user_not_allowed"),
     ],
     ids=["app-rejected", "grant-revoked", "user-not-allowed"],
 )
-def test_a_scheduled_shuffle_that_spotify_refuses_says_why(alice, fake, fault, code):
-    """Each refusal ends the run before any write, with its own error code.
+def test_a_scheduled_shuffle_that_spotify_refuses_says_why_and_breaks_the_app(alice, fake, fault, code, reason):
+    """Each refusal ends the run before any write, with its own error code, and
+    marks the workspace's Spotify connection broken for its reason, so the
+    person's next request is refused. The run is followed in the database.
 
     The job's client refreshes the stored refresh token before its first
     call, so a token refusal stops it there; the 403 refuses its first write.
@@ -49,11 +52,26 @@ def test_a_scheduled_shuffle_that_spotify_refuses_says_why(alice, fake, fault, c
     schedule_id = _daily_shuffle(alice)
     fake.arm(**fault)
 
-    operation = alice.queued(f"/schedules/{schedule_id}/run")
+    accepted = alice.post(api_path(f"/schedules/{schedule_id}/run"))
+    assert accepted.status_code == 202, accepted.text
+    wait_for_queued_operations()
 
-    assert operation["state"] == "failed", operation
-    assert operation["result"]["operation"]["error_code"] == code
-    assert _last_run(alice, schedule_id)["status"] == "failed"
+    HarnessConfig.assert_safe()
+    engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            run = connection.execute(text("SELECT state, status, journal FROM job_executions WHERE id = :id"),
+                                     {"id": accepted.json()["operation_id"]}).one()
+            health = connection.execute(text(
+                "SELECT status, broken_reason FROM spotify_connections WHERE client_id = :client_id"
+            ), {"client_id": alice.client_id}).one()
+    finally:
+        engine.dispose()
+    assert (run.state, run.status) == ("failed", "failed")
+    assert run.journal["result"]["operation"]["error_code"] == code
+    assert tuple(health) == ("broken", reason)
+    refused = alice.get(api_path("/library"))
+    assert (refused.status_code, refused.json()["error_code"]) == (401, "spotify_app_broken")
     assert fake.uris(LONG_HAUL) == before
     assert [f["fired"] for f in fake.faults()] == [1]
 

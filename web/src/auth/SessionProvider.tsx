@@ -11,7 +11,7 @@ import { Navigate, useLocation } from "react-router";
 import type { ApiClient } from "../api/client";
 import { resolveSetupRoute, setupState } from "../app/setup-routing";
 import type { AuthNotice } from "../api/contracts";
-import type { SessionStore } from "./session-store";
+import type { SessionState, SessionStore } from "./session-store";
 import { State } from "../components/ui/States";
 import { Button, ConsentCheckbox } from "../components/ui/controls";
 import { Toast } from "../components/ui/Toast";
@@ -66,12 +66,22 @@ export function useSession() {
     session.getSnapshot,
   );
 }
+/** Every page reads Spotify, so the app opens once the person is signed in
+ * and their workspace's Spotify connection can act. */
+export function isConnected(snapshot: SessionState): boolean {
+  return (
+    snapshot.status === "ready" &&
+    snapshot.session.signed_in &&
+    snapshot.session.setup.spotify_connected
+  );
+}
 /** Renders a page only where the routing table lets this session use it; elsewhere it redirects. */
 export function AuthGuard({ children }: { children: ReactNode }) {
   const snapshot = useSession(),
     { session } = useServices(),
     { pathname } = useLocation(),
-    signed = snapshot.status === "ready" && snapshot.session.signed_in;
+    signedIn = snapshot.status === "ready" && snapshot.session.signed_in,
+    signed = isConnected(snapshot);
   const mounted = useRef(false);
   const target =
     snapshot.status === "ready"
@@ -102,9 +112,21 @@ export function AuthGuard({ children }: { children: ReactNode }) {
             >
               Please try again.
             </State>
+          ) : signedIn ? (
+            <State heading="h1" kind="empty" title="Connect Spotify">
+              <p>Connect your Spotify account to use your playlists.</p>
+              <form
+                className="sh-reconnect-form"
+                action="/spotify/connect"
+                method="get"
+                data-navigation
+              >
+                <Button type="submit">Connect Spotify</Button>
+              </form>
+            </State>
           ) : (
-            <State heading="h1" kind="empty" title="Connect to Spotify">
-              <p>Your session has ended. Connect to continue.</p>
+            <State heading="h1" kind="empty" title="Sign in to continue">
+              <p>Your session has ended. Sign in to continue.</p>
               <form
                 className="sh-reconnect-form"
                 action="/login"
@@ -112,7 +134,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
                 data-navigation
               >
                 <ConsentCheckbox id="reconnect-consent" />
-                <Button type="submit">Connect with Spotify</Button>
+                <Button type="submit">Continue with Google</Button>
               </form>
             </State>
           )}

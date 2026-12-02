@@ -29,7 +29,7 @@ class FinalizerRejected(JobExecutionError):
 @dataclass(frozen=True)
 class FinalizeRow:
     id: int
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     track_uri: str
     status: str
@@ -37,7 +37,7 @@ class FinalizeRow:
 
 @dataclass(frozen=True)
 class _FinalizerConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     source_playlist_id: str | None
     linked_source_playlist_id: str | None
@@ -100,8 +100,8 @@ def _validate(runtime, config, expected_type, prepare_key):
                 type(row) is not FinalizeRow
                 or type(row.id) is not int
                 or row.id < 1
-                or type(row.user_id) is not int
-                or row.user_id != config.user_id
+                or type(row.workspace_id) is not int
+                or row.workspace_id != config.workspace_id
                 or row.target_playlist_id != config.target_playlist_id
                 or row.status not in {"pending", "promoted"}
                 or not _uris((row.track_uri,))

@@ -4,12 +4,13 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, User, db
+from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.spotify.api import SpotifyAPI
 from tests.test_scheduler_registration import snapshot
+from tests.workspaces import make_workspace, workspace_of
 
 
 @pytest.fixture
@@ -29,32 +30,128 @@ def raw_playlist(playlist_id, *, name=None, count=3):
 
 def test_session_is_public_and_consumes_only_authored_notices(client):
     with client.session_transaction() as session:
-        session["auth_notice"] = "access_denied"
+        session["auth_notice"] = {"code": "access_denied", "flow": "google"}
     response = client.get("/api/session")
     assert response.status_code == 200
     assert response.json["signed_in"] is False
+    assert (response.json["user"], response.json["workspace"], response.json["setup"]) == (None, None, None)
     assert "csrf_token" not in response.json
     assert response.json["notice"]["code"] == "access_denied"
     assert client.get("/api/session").json["notice"] is None
-    with client.session_transaction() as session:
-        session["auth_notice"] = "<script>untrusted</script>"
-    assert client.get("/api/session").json["notice"] is None
+    for stored in (
+        "<script>untrusted</script>",
+        {"code": "<script>untrusted</script>", "flow": "google"},
+        {"code": "access_denied", "flow": "<script>untrusted</script>"},
+        {"code": "consent_required", "flow": "spotify"},
+        ["access_denied", "google"],
+    ):
+        with client.session_transaction() as session:
+            session["auth_notice"] = stored
+        assert client.get("/api/session").json["notice"] is None
 
 
 def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
-    with auth_client.session_transaction() as session:
-        session["user_data"].update(email="private@example.invalid", images=[{"url": "https://example.com/user.png"}])
+    workspace = workspace_of("user123")
+    workspace.user.email = "private@example.invalid"
+    workspace.user.profile_image_url = "https://example.com/user.png"
+    db.session.commit()
     response = auth_client.get("/api/session")
     assert response.status_code == 200
     assert response.json["signed_in"] is True
-    assert response.json["user"] == {"id": "user123", "display_name": "Test User",
+    assert response.json["user"] == {"id": str(workspace.user_id), "display_name": "Test User",
                                      "image_url": "https://example.com/user.png"}
+    assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
+    assert response.json["setup"] == {
+        "spotify_app": "ok", "spotify_connected": True, "redirect_url": None, "connect_notice": None,
+        "broken_reason": None, "enabled_schedule_count": 0,
+    }
     assert response.json["csrf_token"]
     assert "private@example.invalid" not in response.get_data(as_text=True)
 
 
+def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_client):
+    with auth_client.session_transaction() as session:
+        session["connect_notice"] = "access_denied"
+    assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
+    assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
+    for stored in ("<script>untrusted</script>", "login_failed", {"code": "access_denied"}, ["access_denied"]):
+        with auth_client.session_transaction() as session:
+            session["connect_notice"] = stored
+        assert auth_client.get("/api/session").json["setup"]["connect_notice"] is None
+
+
+@pytest.mark.parametrize(
+    "connection, spotify_app",
+    [
+        ({"status": "unchecked", "encrypted_refresh_token": None}, "unchecked"),
+        ({"status": "unchecked", "encrypted_refresh_token": None, "spotify_id": None}, "unchecked"),
+        ({"status": "broken", "broken_reason": "access_revoked"}, "broken"),
+        (None, "none"),
+    ],
+    ids=["app-replaced", "app-saved", "broken", "no-app"],
+)
+def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_connected(
+    auth_client, connection, spotify_app
+):
+    workspace = workspace_of("user123")
+    if connection is None:
+        db.session.delete(workspace.spotify_connection)
+    else:
+        for field, value in connection.items():
+            setattr(workspace.spotify_connection, field, value)
+    db.session.commit()
+
+    response = auth_client.get("/api/session")
+
+    assert response.json["signed_in"] is True
+    assert response.json["setup"]["spotify_app"] == spotify_app
+    assert response.json["setup"]["spotify_connected"] is False
+    assert response.json["csrf_token"]
+
+
+@pytest.mark.parametrize(
+    "connection, reason",
+    [
+        ({"status": "broken", "broken_reason": "access_revoked"}, "access_revoked"),
+        ({"status": "unchecked", "encrypted_refresh_token": None}, None),
+    ],
+    ids=["broken", "app-replaced"],
+)
+def test_the_session_says_why_the_app_broke_and_counts_only_the_workspaces_enabled_schedules(
+    auth_client, connection, reason
+):
+    workspace, other = workspace_of("user123"), make_workspace("someone-else")
+    for number, (owner, enabled) in enumerate(
+        [(workspace, True), (workspace, True), (workspace, False), (other, True)]
+    ):
+        db.session.add(Schedule(
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id=f"target-{number}",
+            algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily", is_enabled=enabled,
+        ))
+    for field, value in connection.items():
+        setattr(workspace.spotify_connection, field, value)
+    db.session.commit()
+
+    setup = auth_client.get("/api/session").json["setup"]
+
+    assert (setup["broken_reason"], setup["enabled_schedule_count"]) == (reason, 2)
+
+
+@pytest.mark.parametrize(
+    "origin, redirect_url",
+    [
+        ("https://raccoon.example", "https://raccoon.example/spotify/callback"),
+        ("https://raccoon.example/", "https://raccoon.example/spotify/callback"),
+        ("http://127.0.0.1:8000", "http://127.0.0.1:8000/spotify/callback"),
+    ],
+)
+def test_the_redirect_url_is_the_public_origin_plus_the_spotify_callback(auth_client, origin, redirect_url):
+    auth_client.application.config["PUBLIC_ORIGIN"] = origin
+    assert auth_client.get("/api/session").json["setup"]["redirect_url"] == redirect_url
+
+
 def test_oauth_callback_exposes_safe_notice_to_signed_out_session(client):
-    client.get("/callback?error=access_denied&error_description=untrusted-description")
+    client.get("/auth/google/callback?error=access_denied&error_description=untrusted-description")
     response = client.get("/api/session")
     assert response.json["notice"]["code"] == "access_denied"
     assert "untrusted-description" not in response.get_data(as_text=True)
@@ -76,10 +173,10 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
     context_api.get_user_playlists.return_value = [raw_playlist("regular"), raw_playlist("favorite"),
                                                   raw_playlist("hidden")]
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
+        workspace = workspace_of("user123")
         db.session.add_all([
-            PlaylistPreference(user_id=user.id, spotify_playlist_id="favorite", is_pinned=True, sort_order=0),
-            PlaylistPreference(user_id=user.id, spotify_playlist_id="hidden", is_hidden=True, sort_order=1),
+            PlaylistPreference(workspace_id=workspace.id, spotify_playlist_id="favorite", is_pinned=True, sort_order=0),
+            PlaylistPreference(workspace_id=workspace.id, spotify_playlist_id="hidden", is_hidden=True, sort_order=1),
         ])
         db.session.commit()
     history = {"regular": {"states": [["spotify:track:a"], ["spotify:track:b"]], "current_index": 1}}
@@ -103,8 +200,8 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
 
 def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_api, db_app):
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
-        db.session.add(ActivityLog(user_id=user.id, activity_type="shuffle", description="Example action",
+        workspace = workspace_of("user123")
+        db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="Example action",
                                   metadata_json={"triggered_by": "manual", "counts": {"tracks": 4}}))
         db.session.commit()
     response = auth_client.get("/api/activity")
@@ -118,8 +215,8 @@ def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_a
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):
     context_api.get_user_playlists.return_value = [raw_playlist("target")]
     with db_app.app_context():
-        user = User.query.filter_by(spotify_id="user123").one()
-        active, paused = [Schedule(user_id=user.id, job_type="shuffle", target_playlist_id="target",
+        workspace = workspace_of("user123")
+        active, paused = [Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id="target",
                                    target_playlist_name="Example", algorithm_name="BasicShuffle",
                                    schedule_type="interval", schedule_value="daily", is_enabled=enabled)
                           for enabled in (True, False)]

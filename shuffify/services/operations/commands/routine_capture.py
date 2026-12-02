@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import or_, select
 
-from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, User
+from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, Workspace
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.live_review_scope import (
     InvalidSettings,
@@ -39,8 +39,8 @@ class CaptureChanged(CaptureRejected):
         super().__init__("configuration_changed", "The captured executor configuration changed before this step ran.")
 
 
-def _owner_id(user_id):
-    if type(user_id) is not int or user_id < 1:
+def _owner_id(workspace_id):
+    if type(workspace_id) is not int or workspace_id < 1:
         raise CaptureNotFound("User not found")
 
 
@@ -55,14 +55,14 @@ def _fields(row, names):
     return {name: deepcopy(row[name]) for name in names}
 
 
-def _config(storage, user_id, target, now):
-    links = _read(storage, RaidPlaylistLink, RaidPlaylistLink.user_id == user_id,
+def _config(storage, workspace_id, target, now):
+    links = _read(storage, RaidPlaylistLink, RaidPlaylistLink.workspace_id == workspace_id,
                   RaidPlaylistLink.target_playlist_id == target)
-    pairs = _read(storage, PlaylistPair, PlaylistPair.user_id == user_id,
+    pairs = _read(storage, PlaylistPair, PlaylistPair.workspace_id == workspace_id,
                   PlaylistPair.production_playlist_id == target)
-    sources = _read(storage, UpstreamSource, UpstreamSource.user_id == user_id,
+    sources = _read(storage, UpstreamSource, UpstreamSource.workspace_id == workspace_id,
                     UpstreamSource.target_playlist_id == target)
-    locks = _read(storage, TrackLock, TrackLock.user_id == user_id, TrackLock.spotify_playlist_id == target,
+    locks = _read(storage, TrackLock, TrackLock.workspace_id == workspace_id, TrackLock.spotify_playlist_id == target,
                   or_(TrackLock.expires_at.is_(None), TrackLock.expires_at > now))
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))
@@ -82,34 +82,34 @@ def _now(value):
     return value
 
 
-def capture_schedule(storage, user_id, schedule_id, *, reviewed=None, triggered_by="manual", now=None):
+def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, triggered_by="manual", now=None):
     """Capture one owned saved definition, including paused manual runs and raw JSON."""
-    _owner_id(user_id)
+    _owner_id(workspace_id)
     if type(schedule_id) is not int or schedule_id < 1:
         raise CaptureNotFound("Schedule not found")
     with storage.no_autoflush:
-        rows = _read(storage, Schedule, Schedule.id == schedule_id, Schedule.user_id == user_id)
+        rows = _read(storage, Schedule, Schedule.id == schedule_id, Schedule.workspace_id == workspace_id)
         if not rows:
             raise CaptureNotFound("Schedule not found")
         row = rows[0]
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",
                                     "algorithm_params", "source_playlist_ids"))
         definition["schedule_id"] = row["id"]
-        config, _ = _config(storage, user_id, row["target_playlist_id"], _now(now))
+        config, _ = _config(storage, workspace_id, row["target_playlist_id"], _now(now))
     return ScheduleRunCommand(playlist_id=row["target_playlist_id"], definition=definition, config=config,
                               reviewed=reviewed, triggered_by=triggered_by)
 
 
-def _direct(storage, user_id, playlist_id, kind, source_playlist_ids, reviewed, now, *, admission):
-    _owner_id(user_id)
+def _direct(storage, workspace_id, playlist_id, kind, source_playlist_ids, reviewed, now, *, admission):
+    _owner_id(workspace_id)
     if kind not in DIRECT_MODELS:
         raise CaptureRejected("invalid_action", "Choose a supported explicit executor action.")
     if not isinstance(playlist_id, str) or not playlist_id:
         raise CaptureRejected("invalid_target", "Choose a valid target playlist.")
     with storage.no_autoflush:
-        if storage.scalar(select(User.id).where(User.id == user_id)) is None:
+        if storage.scalar(select(Workspace.id).where(Workspace.id == workspace_id)) is None:
             raise CaptureNotFound("User not found")
-        config, linked_name = _config(storage, user_id, playlist_id, _now(now))
+        config, linked_name = _config(storage, workspace_id, playlist_id, _now(now))
     if admission and reviewed is None:
         if "raid" in kind and not (config["sources"] if source_playlist_ids is None else source_playlist_ids):
             raise CaptureRejected("no_sources", "No sources configured. Watch a playlist first.")
@@ -126,9 +126,9 @@ def _direct(storage, user_id, playlist_id, kind, source_playlist_ids, reviewed, 
     return DIRECT_MODELS[kind](playlist_id=playlist_id, definition=definition, config=config, reviewed=reviewed)
 
 
-def capture_direct(storage, user_id, playlist_id, kind, *, source_playlist_ids=None, reviewed=None, now=None):
+def capture_direct(storage, workspace_id, playlist_id, kind, *, source_playlist_ids=None, reviewed=None, now=None):
     """Capture explicit Collect/Drip intent; source IDs never grant write access."""
-    return _direct(storage, user_id, playlist_id, kind, source_playlist_ids, reviewed, now, admission=True)
+    return _direct(storage, workspace_id, playlist_id, kind, source_playlist_ids, reviewed, now, admission=True)
 
 
 def _inputs(command):
@@ -228,12 +228,12 @@ def assert_revalidated(captured, current, steps=None):
     return current
 
 
-def recapture(storage, user_id, captured, *, steps=None, now=None):
+def recapture(storage, workspace_id, captured, *, steps=None, now=None):
     """Fresh owned DB reads under worker locks, before the first/dependent preparation."""
     if isinstance(captured, ScheduleRunCommand):
-        current = capture_schedule(storage, user_id, captured.definition.schedule_id, reviewed=captured.reviewed,
+        current = capture_schedule(storage, workspace_id, captured.definition.schedule_id, reviewed=captured.reviewed,
                                    triggered_by=captured.triggered_by, now=now)
     else:
-        current = _direct(storage, user_id, captured.playlist_id, captured.review_kind,
+        current = _direct(storage, workspace_id, captured.playlist_id, captured.review_kind,
                           captured.definition.source_playlist_ids, captured.reviewed, now, admission=False)
     return assert_revalidated(captured, current, steps)

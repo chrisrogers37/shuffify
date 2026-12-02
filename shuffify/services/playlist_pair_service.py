@@ -37,7 +37,7 @@ class PlaylistPairService:
     @staticmethod
     @locked_commit_target("production_playlist_id")
     def create_pair(
-        user_id,
+        workspace_id,
         production_playlist_id,
         archive_playlist_id,
         production_playlist_name=None,
@@ -51,7 +51,7 @@ class PlaylistPairService:
         Raises PlaylistPairExistsError if pair already exists.
         """
         existing = PlaylistPair.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             production_playlist_id=production_playlist_id,
         ).first()
         if existing:
@@ -60,7 +60,7 @@ class PlaylistPairService:
             )
 
         pair = PlaylistPair(
-            user_id=user_id,
+            workspace_id=workspace_id,
             production_playlist_id=production_playlist_id,
             archive_playlist_id=archive_playlist_id,
             production_playlist_name=production_playlist_name,
@@ -72,35 +72,35 @@ class PlaylistPairService:
             commit,
             f"create playlist pair "
             f"{production_playlist_id} -> "
-            f"{archive_playlist_id} for user {user_id}",
+            f"{archive_playlist_id} for workspace {workspace_id}",
             PlaylistPairError,
         )
         return pair
 
     @staticmethod
-    def get_pair_for_playlist(user_id, production_playlist_id):
+    def get_pair_for_playlist(workspace_id, production_playlist_id):
         """Get the pair for a production playlist, or None."""
         return PlaylistPair.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             production_playlist_id=production_playlist_id,
         ).first()
 
     @staticmethod
-    def get_pairs_for_user(user_id):
-        """Get all pairs for a user."""
+    def get_pairs_for_workspace(workspace_id):
+        """Get all pairs for a workspace."""
         return PlaylistPair.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
         ).order_by(PlaylistPair.created_at.desc()).all()
 
     @staticmethod
     @locked_commit_target("production_playlist_id")
-    def update_pair(user_id, production_playlist_id, *, commit=True, **kwargs):
+    def update_pair(workspace_id, production_playlist_id, *, commit=True, **kwargs):
         """Update a playlist pair's settings.
 
         Raises PlaylistPairNotFoundError if not found.
         """
         pair = PlaylistPair.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             production_playlist_id=production_playlist_id,
         ).first()
         if not pair:
@@ -115,20 +115,20 @@ class PlaylistPairService:
         commit_or_stage(
             commit,
             f"update playlist pair for "
-            f"{production_playlist_id} (user {user_id})",
+            f"{production_playlist_id} (workspace {workspace_id})",
             PlaylistPairError,
         )
         return pair
 
     @staticmethod
     @locked_commit_target("production_playlist_id")
-    def delete_pair(user_id, production_playlist_id, *, commit=True):
+    def delete_pair(workspace_id, production_playlist_id, *, commit=True):
         """Delete a playlist pair.
 
         Raises PlaylistPairNotFoundError if not found.
         """
         pair = PlaylistPair.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             production_playlist_id=production_playlist_id,
         ).first()
         if not pair:
@@ -139,6 +139,6 @@ class PlaylistPairService:
         commit_or_stage(
             commit,
             f"delete playlist pair for "
-            f"{production_playlist_id} (user {user_id})",
+            f"{production_playlist_id} (workspace {workspace_id})",
             PlaylistPairError,
         )

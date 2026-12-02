@@ -73,26 +73,19 @@ class UTCDateTime(types.TypeDecorator):
 
 class User(db.Model):
     """
-    Spotify user record.
+    A person: the one who signs in.
 
-    Created or updated on each OAuth login via the upsert pattern.
-    Links to all user-specific data (workshop sessions, upstream sources,
-    playlist snapshots).
-    One row per Spotify user, with login tracking and extended
-    Spotify profile fields.
+    Holds the person's own profile and login tracking. The person's
+    workspaces own the product data, and each workspace's Spotify
+    connection holds the Spotify account.
     """
 
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    spotify_id = db.Column(db.String(255), unique=True, nullable=False, index=True)
     display_name = db.Column(db.String(255), nullable=True)
     email = db.Column(db.String(255), nullable=True)
     profile_image_url = db.Column(db.String(1024), nullable=True)
-    # Encrypted Spotify refresh token for background job execution.
-    # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
-    # Set during OAuth callback, updated on token refresh.
-    encrypted_refresh_token = db.Column(db.Text, nullable=True)
 
     # Login tracking
     last_login_at = db.Column(UTCDateTime, nullable=True)
@@ -101,14 +94,9 @@ class User(db.Model):
     # Account status
     is_active = db.Column(db.Boolean, nullable=False, default=True)
 
-    # Extended Spotify profile fields
-    country = db.Column(db.String(10), nullable=True)
-    spotify_product = db.Column(db.String(50), nullable=True)
-    spotify_uri = db.Column(db.String(255), nullable=True)
-
-    # Google's stable subject identifier; null for a person who has not
-    # signed in with Google.
-    google_sub = db.Column(db.String(255), nullable=True)
+    # Google's stable subject identifier: the person's identity. Sign-in finds
+    # the person by it, never by the email address.
+    google_sub = db.Column(db.String(255), nullable=False)
     # Whether Google has verified `email`.
     email_verified = db.Column(
         db.Boolean, nullable=False, default=False, server_default=db.false()
@@ -129,13 +117,8 @@ class User(db.Model):
     __table_args__ = (db.UniqueConstraint("google_sub", name="uq_users_google_sub"),)
 
     # Relationships
-    workshop_sessions = db.relationship(
-        "WorkshopSession",
-        back_populates="user",
-        cascade="all, delete-orphan",
-    )
-    upstream_sources = db.relationship(
-        "UpstreamSource",
+    workspaces = db.relationship(
+        "Workspace",
         back_populates="user",
         cascade="all, delete-orphan",
     )
@@ -145,28 +128,11 @@ class User(db.Model):
         cascade="all, delete-orphan",
         order_by="LoginHistory.logged_in_at.desc()",
     )
-    settings = db.relationship(
-        "UserSettings",
-        back_populates="user",
-        uselist=False,
-        cascade="all, delete-orphan",
-    )
-    playlist_pairs = db.relationship(
-        "PlaylistPair",
-        back_populates="user",
-        cascade="all, delete-orphan",
-    )
-    raid_playlist_links = db.relationship(
-        "RaidPlaylistLink",
-        back_populates="user",
-        cascade="all, delete-orphan",
-    )
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the User to a dictionary."""
         return {
             "id": self.id,
-            "spotify_id": self.spotify_id,
             "display_name": self.display_name,
             "email": self.email,
             "profile_image_url": self.profile_image_url,
@@ -175,35 +141,36 @@ class User(db.Model):
             ),
             "login_count": self.login_count,
             "is_active": self.is_active,
-            "country": self.country,
-            "spotify_product": self.spotify_product,
-            "spotify_uri": self.spotify_uri,
             "created_at": (self.created_at.isoformat() if self.created_at else None),
             "updated_at": (self.updated_at.isoformat() if self.updated_at else None),
         }
 
     def __repr__(self) -> str:
-        return f"<User {self.spotify_id} ({self.display_name})>"
+        return f"<User {self.id} ({self.display_name})>"
 
 
 # The snapshot limit a new settings row starts with.
 DEFAULT_SNAPSHOTS_LIMIT = 10
 
 
-class UserSettings(db.Model):
+class WorkspaceSettings(db.Model):
     """
-    User preferences and configuration.
+    A workspace's preferences and configuration.
 
-    One-to-one relationship with User. Created automatically on
-    first login via UserService.upsert_from_spotify().
+    One-to-one with Workspace. Created with the workspace at its first
+    sign-in.
     """
 
-    __tablename__ = "user_settings"
+    __tablename__ = "workspace_settings"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_workspace_settings_workspace_id",
+        ),
         unique=True,
         nullable=False,
         index=True,
@@ -241,7 +208,7 @@ class UserSettings(db.Model):
     )
 
     # Relationships
-    user = db.relationship("User", back_populates="settings")
+    workspace = db.relationship("Workspace", back_populates="settings")
 
     # Valid theme choices (used by service layer for validation)
     VALID_THEMES = {"light", "dark", "system"}
@@ -249,19 +216,18 @@ class UserSettings(db.Model):
     __table_args__ = (
         db.CheckConstraint(
             "theme IN ('light', 'dark', 'system')",
-            name="ck_user_settings_theme",
+            name="ck_workspace_settings_theme",
         ),
         db.CheckConstraint(
             "max_snapshots_per_playlist >= 1 AND max_snapshots_per_playlist <= 50",
-            name="ck_user_settings_max_snapshots",
+            name="ck_workspace_settings_max_snapshots",
         ),
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize the UserSettings to a dictionary."""
+        """Serialize the WorkspaceSettings to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "default_algorithm": self.default_algorithm,
             "default_algorithm_params": (self.default_algorithm_params or {}),
             "theme": self.theme,
@@ -275,12 +241,13 @@ class UserSettings(db.Model):
         }
 
     def __repr__(self) -> str:
-        return f"<UserSettings user_id={self.user_id} theme={self.theme}>"
+        return f"<WorkspaceSettings workspace_id={self.workspace_id} theme={self.theme}>"
 
 
 class Workspace(db.Model):
     """
-    A person's workspace, which holds at most one Spotify connection.
+    A person's workspace: it owns the product data and holds at most one
+    Spotify connection.
 
     A person may have many workspaces.
     """
@@ -307,6 +274,41 @@ class Workspace(db.Model):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
+    # Relationships
+    user = db.relationship("User", back_populates="workspaces")
+    spotify_connection = db.relationship(
+        "SpotifyConnection",
+        back_populates="workspace",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    settings = db.relationship(
+        "WorkspaceSettings",
+        back_populates="workspace",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    workshop_sessions = db.relationship(
+        "WorkshopSession",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    upstream_sources = db.relationship(
+        "UpstreamSource",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    playlist_pairs = db.relationship(
+        "PlaylistPair",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    raid_playlist_links = db.relationship(
+        "RaidPlaylistLink",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+
     def __repr__(self) -> str:
         return f"<Workspace {self.id}: user_id={self.user_id} name={self.name}>"
 
@@ -315,8 +317,9 @@ class SpotifyConnection(db.Model):
     """
     A workspace's Spotify app and the Spotify account connected through it.
 
-    One per workspace. `client_id` identifies the Spotify app; the account
-    columns are null until the account first connects. `status` is
+    One per workspace. `client_id` identifies the Spotify app the workspace
+    saved, and no two workspaces share one; the account columns are null
+    until the account first connects. `status` is
     'broken' exactly when `broken_reason` is set. `credential_generation`
     increases whenever the credentials are replaced, so a failure from a
     client built under an older generation can be told from a current one.
@@ -336,14 +339,17 @@ class SpotifyConnection(db.Model):
     )
     client_id = db.Column(db.String(255), nullable=False)
 
-    # The connected Spotify account; the same shapes as the Spotify columns
-    # on User.
+    # The connected Spotify account.
     spotify_id = db.Column(db.String(255), nullable=True)
     spotify_display_name = db.Column(db.String(255), nullable=True)
     country = db.Column(db.String(10), nullable=True)
     spotify_product = db.Column(db.String(50), nullable=True)
     spotify_uri = db.Column(db.String(255), nullable=True)
+    # The Spotify refresh token's only home, for the web and the worker alike.
     # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
+    # Set when the account connects, and cleared when the app is replaced;
+    # every refresh reads it under a row lock, and stores a new one when
+    # Spotify sends one (CredentialRefresher).
     encrypted_refresh_token = db.Column(db.Text, nullable=True)
 
     status = db.Column(
@@ -378,6 +384,7 @@ class SpotifyConnection(db.Model):
     __table_args__ = (
         db.UniqueConstraint("workspace_id", name="uq_spotify_connections_workspace_id"),
         db.UniqueConstraint("spotify_id", name="uq_spotify_connections_spotify_id"),
+        db.UniqueConstraint("client_id", name="uq_spotify_connections_client_id"),
         db.CheckConstraint(
             "status IN ('unchecked', 'ok', 'broken')",
             name="ck_spotify_connections_status",
@@ -391,6 +398,9 @@ class SpotifyConnection(db.Model):
             name="ck_spotify_connections_broken_has_reason",
         ),
     )
+
+    # Relationships
+    workspace = db.relationship("Workspace", back_populates="spotify_connection")
 
     def __repr__(self) -> str:
         return (
@@ -410,9 +420,13 @@ class WorkshopSession(db.Model):
     __tablename__ = "workshop_sessions"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_workshop_sessions_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -432,10 +446,10 @@ class WorkshopSession(db.Model):
     )
 
     # Relationships
-    user = db.relationship("User", back_populates="workshop_sessions")
+    workspace = db.relationship("Workspace", back_populates="workshop_sessions")
 
     # Composite index for efficient lookup
-    __table_args__ = (db.Index("ix_workshop_user_playlist", "user_id", "playlist_id"),)
+    __table_args__ = (db.Index("ix_workshop_workspace_playlist", "workspace_id", "playlist_id"),)
 
     @property
     def track_uris(self) -> List[str]:
@@ -459,7 +473,6 @@ class WorkshopSession(db.Model):
         """Serialize the WorkshopSession to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "playlist_id": self.playlist_id,
             "session_name": self.session_name,
             "track_uris": self.track_uris,
@@ -479,15 +492,19 @@ class UpstreamSource(db.Model):
     """
     Persistent record of an external playlist source configuration.
 
-    Links a source playlist to a target playlist for a specific user.
+    Links a source playlist to a target playlist for a specific workspace.
     """
 
     __tablename__ = "upstream_sources"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_upstream_sources_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -513,12 +530,12 @@ class UpstreamSource(db.Model):
     )
 
     # Relationships
-    user = db.relationship("User", back_populates="upstream_sources")
+    workspace = db.relationship("Workspace", back_populates="upstream_sources")
 
     __table_args__ = (
         db.Index(
-            "ix_upstream_user_target",
-            "user_id",
+            "ix_upstream_workspace_target",
+            "workspace_id",
             "target_playlist_id",
         ),
         db.CheckConstraint(
@@ -535,7 +552,6 @@ class UpstreamSource(db.Model):
         """Serialize the UpstreamSource to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "target_playlist_id": self.target_playlist_id,
             "source_playlist_id": self.source_playlist_id,
             "source_url": self.source_url,
@@ -562,7 +578,7 @@ class UpstreamSource(db.Model):
 
 class Schedule(db.Model):
     """
-    A configured scheduled operation for a user.
+    A configured scheduled operation for a workspace.
 
     Each schedule defines a recurring job that runs automatically:
     - raid: Pull new tracks from upstream sources into a target
@@ -573,9 +589,13 @@ class Schedule(db.Model):
     __tablename__ = "schedules"
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_schedules_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -622,8 +642,8 @@ class Schedule(db.Model):
     timezone = db.Column(db.String(128), nullable=True)
 
     # Relationships
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref("schedules", lazy="dynamic"),
     )
 
@@ -631,7 +651,6 @@ class Schedule(db.Model):
         """Serialize the Schedule to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "job_type": self.job_type,
             "target_playlist_id": self.target_playlist_id,
             "target_playlist_name": self.target_playlist_name,
@@ -652,8 +671,8 @@ class Schedule(db.Model):
 
     __table_args__ = (
         db.Index(
-            "ix_schedules_user_target_type",
-            "user_id",
+            "ix_schedules_workspace_target_type",
+            "workspace_id",
             "target_playlist_id",
             "job_type",
         ),
@@ -687,7 +706,15 @@ class RoutineActivationReceipt(db.Model):
     __tablename__ = "routine_activation_receipts"
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    workspace_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_routine_activation_receipts_workspace_id",
+        ),
+        nullable=False,
+    )
     request_key = db.Column(db.String(128), nullable=False)
     payload_hash = db.Column(db.String(64), nullable=False)
     accepted_at = db.Column(
@@ -698,7 +725,7 @@ class RoutineActivationReceipt(db.Model):
     schedule_created_at = db.Column(UTCDateTime, nullable=False)
 
     __table_args__ = (
-        db.UniqueConstraint("user_id", "request_key", name="uq_routine_receipt_user_key"),
+        db.UniqueConstraint("workspace_id", "request_key", name="uq_routine_receipt_workspace_key"),
         db.Index("ix_routine_receipts_accepted_at", "accepted_at"),
     )
 
@@ -739,9 +766,19 @@ class JobExecution(db.Model):
     error_message = db.Column(db.Text, nullable=True)
     result_json = db.Column(db.JSON, nullable=True)
 
-    # Queue fields are optional so existing execution writers retain their schema contract.
+    # Queue fields are optional so existing execution writers retain their
+    # schema contract, all but the owner: every execution belongs to a
+    # workspace, the queue's operations and the scheduler's skipped fires alike.
     kind = db.Column(db.String(80), nullable=True)
-    user_id = db.Column(db.Integer, nullable=True)
+    workspace_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_job_executions_workspace_id",
+        ),
+        nullable=False,
+    )
     targets = db.Column(db.JSON, nullable=True)
     payload = db.Column(db.JSON, nullable=True)
     state = db.Column(db.String(32), nullable=True)
@@ -763,8 +800,8 @@ class JobExecution(db.Model):
         db.Index("ix_job_executions_status", "status"),
         db.Index("ix_job_executions_started_at", "started_at"),
         db.Index("uq_job_executions_schedule_fire", "schedule_id", "scheduled_for", unique=True),
-        db.Index("uq_job_executions_user_request", "user_id", "request_key", unique=True),
-        db.Index("ix_job_executions_owner_turn", "user_id", "last_claimed_at",
+        db.Index("uq_job_executions_workspace_request", "workspace_id", "request_key", unique=True),
+        db.Index("ix_job_executions_owner_turn", "workspace_id", "last_claimed_at",
                  postgresql_where=last_claimed_at.is_not(None), sqlite_where=last_claimed_at.is_not(None)),
         db.Index("ix_job_executions_queue_lease", "state", "lease_expires_at"),
         db.Index(
@@ -886,9 +923,13 @@ class PlaylistSnapshot(db.Model):
     __tablename__ = "playlist_snapshots"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_playlist_snapshots_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -920,15 +961,15 @@ class PlaylistSnapshot(db.Model):
     )
 
     # Relationships
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref("playlist_snapshots", lazy="dynamic"),
     )
 
     __table_args__ = (
         db.Index(
-            "ix_snapshot_user_playlist_created",
-            "user_id",
+            "ix_snapshot_workspace_playlist_created",
+            "workspace_id",
             "playlist_id",
             "created_at",
         ),
@@ -964,7 +1005,6 @@ class PlaylistSnapshot(db.Model):
         """Serialize the PlaylistSnapshot to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "playlist_id": self.playlist_id,
             "playlist_name": self.playlist_name,
             "track_uris": self.track_uris,
@@ -996,9 +1036,13 @@ class ActivityLog(db.Model):
     __tablename__ = "activity_log"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_activity_log_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1015,8 +1059,8 @@ class ActivityLog(db.Model):
     )
 
     # Relationships
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref(
             "activities",
             lazy="dynamic",
@@ -1027,8 +1071,8 @@ class ActivityLog(db.Model):
     # Composite index for efficient recent activity queries
     __table_args__ = (
         db.Index(
-            "ix_activity_user_created",
-            "user_id",
+            "ix_activity_workspace_created",
+            "workspace_id",
             "created_at",
         ),
     )
@@ -1037,7 +1081,6 @@ class ActivityLog(db.Model):
         """Serialize the ActivityLog to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "activity_type": self.activity_type,
             "description": self.description,
             "playlist_id": self.playlist_id,
@@ -1047,7 +1090,7 @@ class ActivityLog(db.Model):
         }
 
     def __repr__(self) -> str:
-        return f"<ActivityLog {self.id}: {self.activity_type} by user {self.user_id}>"
+        return f"<ActivityLog {self.id}: {self.activity_type} in workspace {self.workspace_id}>"
 
 
 class PlaylistPair(db.Model):
@@ -1061,9 +1104,13 @@ class PlaylistPair(db.Model):
     __tablename__ = "playlist_pairs"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_playlist_pairs_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1085,14 +1132,14 @@ class PlaylistPair(db.Model):
     )
 
     # Relationships
-    user = db.relationship("User", back_populates="playlist_pairs")
+    workspace = db.relationship("Workspace", back_populates="playlist_pairs")
 
-    # Unique constraint: one pair per user per production playlist
+    # Unique constraint: one pair per workspace per production playlist
     __table_args__ = (
         db.UniqueConstraint(
-            "user_id",
+            "workspace_id",
             "production_playlist_id",
-            name="uq_user_production_playlist",
+            name="uq_workspace_production_playlist",
         ),
     )
 
@@ -1100,7 +1147,6 @@ class PlaylistPair(db.Model):
         """Serialize the PlaylistPair to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "production_playlist_id": (self.production_playlist_id),
             "production_playlist_name": (self.production_playlist_name),
             "archive_playlist_id": self.archive_playlist_id,
@@ -1130,9 +1176,13 @@ class RaidPlaylistLink(db.Model):
     __tablename__ = "raid_playlist_links"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_raid_playlist_links_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1159,13 +1209,13 @@ class RaidPlaylistLink(db.Model):
     )
 
     # Relationships
-    user = db.relationship("User", back_populates="raid_playlist_links")
+    workspace = db.relationship("Workspace", back_populates="raid_playlist_links")
 
     __table_args__ = (
         db.UniqueConstraint(
-            "user_id",
+            "workspace_id",
             "target_playlist_id",
-            name="uq_raid_link_user_target",
+            name="uq_raid_link_workspace_target",
         ),
         db.CheckConstraint(
             "drip_count >= 1 AND drip_count <= 50",
@@ -1177,7 +1227,6 @@ class RaidPlaylistLink(db.Model):
         """Serialize the RaidPlaylistLink to a dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "target_playlist_id": (self.target_playlist_id),
             "target_playlist_name": (self.target_playlist_name),
             "raid_playlist_id": self.raid_playlist_id,
@@ -1198,7 +1247,7 @@ class RaidPlaylistLink(db.Model):
 
 class PlaylistPreference(db.Model):
     """
-    Per-user playlist display preferences.
+    Per-workspace playlist display preferences.
 
     Controls the ordering, visibility, and pinning of playlists
     on the dashboard. Created on-demand when a user customizes
@@ -1208,9 +1257,13 @@ class PlaylistPreference(db.Model):
     __tablename__ = "playlist_preferences"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_playlist_preferences_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1230,8 +1283,8 @@ class PlaylistPreference(db.Model):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref(
             "playlist_preferences",
             lazy="dynamic",
@@ -1241,9 +1294,9 @@ class PlaylistPreference(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint(
-            "user_id",
+            "workspace_id",
             "spotify_playlist_id",
-            name="uq_user_spotify_playlist",
+            name="uq_workspace_spotify_playlist",
         ),
         db.Index(
             "ix_playlist_preferences_spotify_playlist_id",
@@ -1255,7 +1308,6 @@ class PlaylistPreference(db.Model):
         """Serialize to dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "spotify_playlist_id": self.spotify_playlist_id,
             "sort_order": self.sort_order,
             "is_hidden": self.is_hidden,
@@ -1292,9 +1344,13 @@ class TrackLock(db.Model):
     STANDARD_EXPIRY_DAYS = 30
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_track_locks_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1313,8 +1369,8 @@ class TrackLock(db.Model):
     )
     expires_at = db.Column(UTCDateTime, nullable=True)
 
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref(
             "track_locks",
             lazy="dynamic",
@@ -1324,14 +1380,14 @@ class TrackLock(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint(
-            "user_id",
+            "workspace_id",
             "spotify_playlist_id",
             "track_uri",
-            name="uq_track_lock_user_playlist_track",
+            name="uq_track_lock_workspace_playlist_track",
         ),
         db.Index(
             "ix_track_lock_playlist",
-            "user_id",
+            "workspace_id",
             "spotify_playlist_id",
         ),
     )
@@ -1352,7 +1408,6 @@ class TrackLock(db.Model):
         """Serialize to dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "spotify_playlist_id": self.spotify_playlist_id,
             "track_uri": self.track_uri,
             "position": self.position,
@@ -1383,9 +1438,13 @@ class PendingRaidTrack(db.Model):
     __tablename__ = "pending_raid_tracks"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    user_id = db.Column(
+    workspace_id = db.Column(
         db.Integer,
-        db.ForeignKey("users.id"),
+        db.ForeignKey(
+            "workspaces.id",
+            ondelete="CASCADE",
+            name="fk_pending_raid_tracks_workspace_id",
+        ),
         nullable=False,
         index=True,
     )
@@ -1411,8 +1470,8 @@ class PendingRaidTrack(db.Model):
     resolved_at = db.Column(UTCDateTime, nullable=True)
 
     # Relationships
-    user = db.relationship(
-        "User",
+    workspace = db.relationship(
+        "Workspace",
         backref=db.backref(
             "pending_raid_tracks",
             lazy="dynamic",
@@ -1422,14 +1481,14 @@ class PendingRaidTrack(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint(
-            "user_id",
+            "workspace_id",
             "target_playlist_id",
             "track_uri",
             name="uq_pending_raid_track",
         ),
         db.Index(
-            "ix_pending_raid_user_playlist_status",
-            "user_id",
+            "ix_pending_raid_workspace_playlist_status",
+            "workspace_id",
             "target_playlist_id",
             "status",
         ),
@@ -1443,7 +1502,6 @@ class PendingRaidTrack(db.Model):
         """Serialize to dictionary."""
         return {
             "id": self.id,
-            "user_id": self.user_id,
             "target_playlist_id": self.target_playlist_id,
             "track_uri": self.track_uri,
             "track_name": self.track_name,
@@ -1472,7 +1530,7 @@ class ScrapedPlaylistCache(db.Model):
     Database-backed cache for tracks scraped from public
     Spotify playlist pages.
 
-    Shared across users (no user_id FK) since scrape results
+    Shared across workspaces (no owner FK) since scrape results
     are playlist-level. Persists across app restarts.
     """
 

@@ -93,13 +93,13 @@ class MutableSpotify:
 def live_raid(raid_target):
     api = MutableSpotify()
     with serving(api):
-        yield raid_target.client, api, raid_target.user, raid_target.link
+        yield raid_target.client, api, raid_target.workspace, raid_target.link
 
 
 def test_collect_keeps_saved_composite_paused_and_target_untouched(live_raid):
-    client, api, user, _link = live_raid
+    client, api, workspace, _link = live_raid
     routine = Schedule(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Target",
         job_type=JobType.RAID_AND_DRIP, is_enabled=False,
         schedule_type="interval", schedule_value="daily", source_playlist_ids=["persisted"],
     )
@@ -130,10 +130,10 @@ def test_collect_keeps_saved_composite_paused_and_target_untouched(live_raid):
 
 
 def test_combined_retains_collection_when_drip_first_write_rejected(live_raid):
-    client, api, user, link = live_raid
+    client, api, workspace, link = live_raid
     # An existing enabled composite must not add an undeclared extra Drip.
     db.session.add(Schedule(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Target",
         job_type=JobType.RAID_AND_DRIP, is_enabled=True,
         schedule_type="interval", schedule_value="daily", source_playlist_ids=["persisted"],
     ))
@@ -259,10 +259,10 @@ def test_combined_lost_collect_response_restores_unaccepted_collect_without_drip
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_direct_drip_runs_once_without_changing_saved_routine(live_raid, enabled):
-    client, api, user, link = live_raid
+    client, api, workspace, link = live_raid
     api.playlists["collection"] = [uri(2)]
     routine = Schedule(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Target",
         job_type=JobType.DRIP, is_enabled=enabled,
         schedule_type="interval", schedule_value="daily", algorithm_params={"drip_count": 1},
     )
@@ -287,7 +287,7 @@ def test_direct_drip_runs_once_without_changing_saved_routine(live_raid, enabled
 
 
 def test_schedule_run_returns_exact_failed_child_in_legacy_envelope(live_raid):
-    client, api, user, link = live_raid
+    client, api, workspace, link = live_raid
     from datetime import datetime, timedelta, timezone
 
     api.playlists["collection"] = [uri(2)]
@@ -295,7 +295,7 @@ def test_schedule_run_returns_exact_failed_child_in_legacy_envelope(live_raid):
     # A saved routine honors this gate; the test intentionally runs Drip.
     link.drip_enabled = True
     routine = Schedule(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Target",
         job_type=JobType.DRIP, is_enabled=False,
         schedule_type="interval", schedule_value="daily", algorithm_params={"drip_count": 1},
     )
@@ -304,7 +304,7 @@ def test_schedule_run_returns_exact_failed_child_in_legacy_envelope(live_raid):
     # This unrelated row sorts later than our current invocation. A route must
     # forward the runner's identity rather than query latest history.
     unrelated = JobExecution(
-        schedule_id=routine.id, status="success", tracks_added=99,
+        workspace_id=workspace.id, schedule_id=routine.id, status="success", tracks_added=99,
         started_at=datetime.now(timezone.utc) + timedelta(days=1),
     )
     db.session.add(unrelated)
@@ -371,7 +371,7 @@ def test_contradictory_legacy_label_cannot_report_success_or_start_drip(
 
     if action == "schedule":
         routine = Schedule(
-            user_id=_user.id, target_playlist_id="target", job_type=JobType.RAID,
+            workspace_id=_user.id, target_playlist_id="target", job_type=JobType.RAID,
             schedule_type="interval", schedule_value="daily", source_playlist_ids=["persisted"],
         )
         db.session.add(routine)

@@ -47,9 +47,6 @@
         "id": {
           "$ref": "#/definitions/DatabaseId"
         },
-        "user_id": {
-          "$ref": "#/definitions/DatabaseId"
-        },
         "default_algorithm": {
           "type": [
             "string",
@@ -101,7 +98,6 @@
       },
       "required": [
         "id",
-        "user_id",
         "default_algorithm",
         "default_algorithm_params",
         "theme",

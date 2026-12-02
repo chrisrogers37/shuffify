@@ -43,8 +43,8 @@ def get_history_scope(session):
     return scope
 
 
-def _identity(user_id, scope):
-    if type(user_id) is not int or user_id <= 0:
+def _identity(workspace_id, scope):
+    if type(workspace_id) is not int or workspace_id <= 0:
         raise HistoryError("History requires an authenticated user.")
     if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
         raise HistoryError("The saved history scope is unavailable.")
@@ -109,10 +109,10 @@ def _assert_confirmed_writes(journal, state):
 class HistorySession(dict):
     """A credentials-free StateService mapping with frozen identity and before-state."""
 
-    def __init__(self, user_id, scope, entries, revisions):
+    def __init__(self, workspace_id, scope, entries, revisions):
         super().__init__({PLAYLIST_STATES_KEY: {key: deepcopy(value) for key, value in entries.items()
                                               if value is not None}})
-        self.user_id = user_id
+        self.workspace_id = workspace_id
         self.scope = scope
         self.modified = False
         self._before = deepcopy(entries)
@@ -153,7 +153,7 @@ class HistoryStore:
             receipt = row.history_receipt
         if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int or receipt["version"] != 1
                 or receipt.get("confirmed") is not True or receipt.get("state") != row.state
-                or type(receipt.get("user_id")) is not int or receipt["user_id"] != row.user_id
+                or type(receipt.get("workspace_id")) is not int or receipt["workspace_id"] != row.workspace_id
                 or not isinstance(receipt.get("scope"), str) or not _SCOPE.fullmatch(receipt["scope"])
                 or not isinstance(receipt.get("entries"), dict)):
             return None
@@ -164,17 +164,17 @@ class HistoryStore:
         return receipt
 
     @staticmethod
-    def _receipt_query(*, user_id=None, scope=None):
+    def _receipt_query(*, workspace_id=None, scope=None):
         receipt = JobExecution.journal["history"]
         query = select(
-            JobExecution.id, JobExecution.user_id, JobExecution.state, JobExecution.completed_at,
+            JobExecution.id, JobExecution.workspace_id, JobExecution.state, JobExecution.completed_at,
             receipt.label("history_receipt"),
         ).where(
             JobExecution.kind.is_not(None), JobExecution.state.in_(_CONFIRMED_STATES),
-            JobExecution.completed_at.is_not(None), JobExecution.user_id.is_not(None),
+            JobExecution.completed_at.is_not(None),
         ).order_by(JobExecution.completed_at.desc(), JobExecution.id.desc())
-        if user_id is not None:
-            query = query.where(JobExecution.user_id == user_id)
+        if workspace_id is not None:
+            query = query.where(JobExecution.workspace_id == workspace_id)
         if scope is not None:
             query = query.where(receipt["scope"].as_string() == scope)
         return query
@@ -198,7 +198,7 @@ class HistoryStore:
             return False
         receipt = JobExecution.journal["history"]
         for playlist_id in entries:
-            newer = cls._receipt_query(user_id=row.user_id, scope=history["scope"]).where(
+            newer = cls._receipt_query(workspace_id=row.workspace_id, scope=history["scope"]).where(
                 (JobExecution.completed_at > row.completed_at)
                 | ((JobExecution.completed_at == row.completed_at) & (JobExecution.id > row.id)),
                 receipt["entries"][playlist_id].as_string().is_not(None),
@@ -217,7 +217,8 @@ class HistoryStore:
             captured = JobExecution.payload["history"]["revisions"][playlist_id]
             staged = receipt["entries"][playlist_id]["parent_revision"]
             pending = select(JobExecution.id).where(
-                JobExecution.user_id == row.user_id, JobExecution.state.in_((*ACTIVE_STATES, "needs_attention")),
+                JobExecution.workspace_id == row.workspace_id,
+                JobExecution.state.in_((*ACTIVE_STATES, "needs_attention")),
                 or_(cast(captured.as_string(), String) == str(row.id),
                     cast(staged.as_string(), String) == str(row.id)),
             ).limit(1)
@@ -225,16 +226,16 @@ class HistoryStore:
                 return False
         return True
 
-    def _load_many(self, user_id, scope, playlist_ids, legacy=None):
+    def _load_many(self, workspace_id, scope, playlist_ids, legacy=None):
         """Resolve all requested targets from one scoped receipt projection."""
-        _identity(user_id, scope)
+        _identity(workspace_id, scope)
         targets = _targets(playlist_ids)
         remaining = set(targets)
         entries, revisions = {}, {}
         legacy = legacy if isinstance(legacy, dict) else {}
         if remaining:
             with (nullcontext(self.session) if self.session is not None else Session(self.engine)) as session:
-                for row in self._rows(session, user_id=user_id, scope=scope):
+                for row in self._rows(session, workspace_id=workspace_id, scope=scope):
                     receipt = self._receipt(row)
                     if receipt is None or receipt["scope"] != scope:
                         continue
@@ -250,32 +251,32 @@ class HistoryStore:
             entries[playlist_id], revisions[playlist_id] = _entry(legacy.get(playlist_id)), None
         return entries, revisions
 
-    def load(self, user_id, scope, playlist_id, legacy=None):
+    def load(self, workspace_id, scope, playlist_id, legacy=None):
         """Return the latest confirmed entry and receipt ID, with a one-time legacy fallback.
 
         An explicit null entry is a durable clear: its nonnull revision prevents
         an older Flask-session entry from being imported again.
         """
-        entries, revisions = self._load_many(user_id, scope, [playlist_id], {playlist_id: legacy})
+        entries, revisions = self._load_many(workspace_id, scope, [playlist_id], {playlist_id: legacy})
         return entries[playlist_id], revisions[playlist_id]
 
-    def capture(self, user_id, scope, playlist_ids, legacy=None):
+    def capture(self, workspace_id, scope, playlist_ids, legacy=None):
         """Freeze revisions plus relevant legacy imports for an accepted command payload."""
-        entries, revisions = self._load_many(user_id, scope, playlist_ids, legacy)
+        entries, revisions = self._load_many(workspace_id, scope, playlist_ids, legacy)
         imports = {key: value for key, value in entries.items() if revisions[key] is None and value is not None}
         return {"scope": scope, "imports": imports, "revisions": revisions}
 
-    def assert_revision(self, user_id, scope, playlist_id, expected_revision):
+    def assert_revision(self, workspace_id, scope, playlist_id, expected_revision):
         """Reject a stale Undo selection before dispatch, even when its URIs happen to match."""
         if expected_revision is not None and (type(expected_revision) is not int or expected_revision <= 0):
             raise HistoryError("The selected history revision is unavailable.")
-        _saved, current_revision = self.load(user_id, scope, playlist_id)
+        _saved, current_revision = self.load(workspace_id, scope, playlist_id)
         if current_revision != expected_revision:
             raise StaleHistoryError("The selected saved version changed. Review the current history.")
 
-    def session_for(self, user_id, scope, playlist_ids, legacy=None, expected_revisions=None):
+    def session_for(self, workspace_id, scope, playlist_ids, legacy=None, expected_revisions=None):
         """Construct a detached mapping compatible with all existing StateService methods."""
-        entries, revisions = self._load_many(user_id, scope, playlist_ids, legacy)
+        entries, revisions = self._load_many(workspace_id, scope, playlist_ids, legacy)
         for playlist_id in entries:
             if expected_revisions is not None:
                 if playlist_id not in expected_revisions:
@@ -285,7 +286,7 @@ class HistoryStore:
                     raise HistoryError("The selected history revision is unavailable.")
                 if expected != revisions[playlist_id]:
                     raise StaleHistoryError("The selected saved version changed. Review the current history.")
-        return HistorySession(user_id, scope, entries, revisions)
+        return HistorySession(workspace_id, scope, entries, revisions)
 
     def stage(self, journal, session, *, state, confirmed):
         """Stage a receipt for repository.finish; never independently commit history.
@@ -299,7 +300,7 @@ class HistoryStore:
         if not isinstance(session, HistorySession) or not isinstance(journal, dict):
             raise HistoryError("History must be staged from its detached worker mapping.")
         _assert_confirmed_writes(journal, state)
-        _identity(session.user_id, session.scope)
+        _identity(session.workspace_id, session.scope)
         current = session.get(PLAYLIST_STATES_KEY)
         if not isinstance(current, dict) or set(current) - set(session._before):
             raise HistoryError("History includes a playlist outside the command's target set.")
@@ -307,7 +308,9 @@ class HistoryStore:
         publication = current
         if state in {"rolled_back", "failed"}:
             if retained:
-                accepted_session = HistorySession(session.user_id, session.scope, session.before, session.revisions)
+                accepted_session = HistorySession(
+                    session.workspace_id, session.scope, session.before, session.revisions
+                )
                 accepted_session.restore(journal.get("runtime", {}).get("accepted_history_working"))
                 publication = accepted_session[PLAYLIST_STATES_KEY]
             elif state == "failed":
@@ -316,7 +319,7 @@ class HistoryStore:
                 publication = session.before
         changes = {}
         for playlist_id, before in session._before.items():
-            self.assert_revision(session.user_id, session.scope, playlist_id, session._revisions[playlist_id])
+            self.assert_revision(session.workspace_id, session.scope, playlist_id, session._revisions[playlist_id])
             after = _entry(publication.get(playlist_id))
             # Record an actual change, a first legacy import, or the deliberate
             # before-state of a command whose later step required compensation.
@@ -328,7 +331,7 @@ class HistoryStore:
                 }
         result = deepcopy(journal)
         if changes:
-            result["history"] = {"version": 1, "user_id": session.user_id, "scope": session.scope,
+            result["history"] = {"version": 1, "workspace_id": session.workspace_id, "scope": session.scope,
                                  "state": state, "confirmed": True, "entries": changes}
             if retained:
                 result["history"]["retained_steps"] = [step["name"] for step in retained]
@@ -345,7 +348,7 @@ class HistoryStore:
                 if receipt is None:
                     continue
                 for playlist_id in receipt["entries"]:
-                    key = (row.user_id, receipt["scope"], playlist_id)
+                    key = (row.workspace_id, receipt["scope"], playlist_id)
                     if key not in seen:
                         protected.add(row.id)
                         seen.add(key)
@@ -377,7 +380,7 @@ class HistoryStore:
                 if type(parent_id) is not int or parent_id <= 0 or conclusively_no_dispatch(child):
                     continue
                 parent = session.get(JobExecution, parent_id)
-                if parent is None or parent.user_id != child.user_id:
+                if parent is None or parent.workspace_id != child.workspace_id:
                     continue
                 document = parent.journal if isinstance(parent.journal, dict) else {}
                 runtime = document.get("runtime", {})

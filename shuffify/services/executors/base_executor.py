@@ -1,28 +1,20 @@
 """Spotify credentials for background work, and the errors the durable operations raise.
 
-``JobExecutorService._get_spotify_api`` builds the Spotify client the worker uses for a user's stored
-refresh token. ``JobExecutionError`` and ``PlaylistVerificationError`` are what the operation executors
-and live actions raise.
+``JobExecutorService._get_spotify_api`` builds the Spotify client the worker uses for a workspace's
+stored refresh token. ``JobExecutionError`` and ``PlaylistVerificationError`` are what the operation
+executors and live actions raise.
 """
 
 from collections import Counter
 from typing import List
 
-from shuffify.models.db import User
-from shuffify.services.base import safe_commit
-from shuffify.services.token_service import (
-    TokenEncryptionError,
-    TokenService,
-)
+from shuffify.models.db import Workspace
+from shuffify.services.credential_refresher import CredentialRefresher, expired_token
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.spotify.api import SpotifyAPI
-from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
+from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import credentials_for
 from shuffify.spotify.exceptions import SpotifyTokenError
-
-# Sentinel token used when constructing a SpotifyAPI with only a
-# refresh token. The access_token is intentionally invalid so the
-# client triggers an auto-refresh on the first API call.
-_EXPIRED_ACCESS_TOKEN = "expired_placeholder"
 
 
 class JobExecutionError(Exception):
@@ -76,65 +68,48 @@ class JobExecutorService:
     """Builds the Spotify client that background work uses."""
 
     @staticmethod
-    def _get_spotify_api(user: User) -> SpotifyAPI:
+    def _get_spotify_api(workspace: Workspace) -> SpotifyAPI:
         """
-        Create a SpotifyAPI client using the user's stored
+        Create a SpotifyAPI client that refreshes from the workspace's stored
         refresh token.
 
+        The client starts with an expired access token, so it refreshes
+        before its first call. Every refresh, the first included, goes through
+        ``CredentialRefresher``, which reads the token stored on the
+        workspace's Spotify connection and stores a rotated one. A refusal
+        from Spotify marks the connection broken where the client raises it
+        (``SpotifyConnectionHealth.failure_hook``).
+
         Raises:
-            JobExecutionError: If token decryption or refresh
+            JobExecutionError: If there is no stored token, or the refresh
                 fails.
+            SpotifyRefreshUnavailable: If the stored token can't be reached
+                just now. It is transient, so the run is deferred.
         """
-        if not user.encrypted_refresh_token:
+        connection = workspace.spotify_connection
+        if connection is None or not connection.encrypted_refresh_token:
             raise JobExecutionError(
-                f"User {user.id} has no stored "
+                f"Workspace {workspace.id} has no stored "
                 f"refresh token. User must log in to enable "
                 f"scheduled operations."
             )
 
         try:
-            refresh_token = TokenService.decrypt_token(user.encrypted_refresh_token)
-        except TokenEncryptionError as e:
-            raise JobExecutionError("Failed to decrypt the stored refresh token.") from e
-
-        try:
-            auth_manager = SpotifyAuthManager(credentials_for(user))
-
-            # Create a token_info with an expired access token
-            # and valid refresh token. SpotifyAPI will
-            # auto-refresh on first call.
-            token_info = TokenInfo(
-                access_token=_EXPIRED_ACCESS_TOKEN,
-                token_type="Bearer",
-                expires_at=0,
-                refresh_token=refresh_token,
+            hook = SpotifyConnectionHealth.failure_hook(connection)
+            refresher = CredentialRefresher(
+                SpotifyAuthManager(credentials_for(connection)), connection.id, on_typed_failure=hook
             )
 
             # Inject the Redis cache (None when Redis is unavailable) so
             # background jobs share the cached playlist/user data.
             from shuffify import get_spotify_cache
 
-            def store_rotated_refresh_token(new_token: TokenInfo) -> None:
-                # Spotify may issue a new refresh token on any refresh -- the
-                # one at construction, a 401 retry, an expiry mid-job -- and
-                # the old one can stop working. Store each the moment it
-                # arrives, or the user's next job fails until they log in.
-                nonlocal refresh_token
-                if not new_token.refresh_token or new_token.refresh_token == refresh_token:
-                    return
-                user.encrypted_refresh_token = TokenService.encrypt_token(new_token.refresh_token)
-                # On failure safe_commit rolls back, logs and raises. SpotifyAPI
-                # swallows that, so the job runs on, and the next refresh,
-                # still differing from the stored token, retries the store.
-                safe_commit(f"store the rotated refresh token for user {user.id}")
-                refresh_token = new_token.refresh_token
-
             return SpotifyAPI(
-                token_info,
-                auth_manager,
+                expired_token(),
+                refresher,
                 auto_refresh=True,
                 cache=get_spotify_cache(),
-                on_token_refresh=store_rotated_refresh_token,
+                on_typed_failure=hook,
             )
 
         except SpotifyTokenError as e:

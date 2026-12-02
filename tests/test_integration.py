@@ -22,6 +22,8 @@ from shuffify.spotify import (
     TokenInfo,
 )
 
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
+
 # =============================================================================
 # Fixtures
 # =============================================================================
@@ -32,8 +34,6 @@ def credentials():
     """Test credentials."""
     return SpotifyCredentials(
         client_id='test_client_id',
-        client_secret='test_client_secret',
-        redirect_uri='http://localhost:5000/callback'
     )
 
 
@@ -117,7 +117,7 @@ class TestAuthFlowIntegration:
         """Should generate a valid Spotify auth URL."""
         auth_manager = SpotifyAuthManager(credentials)
 
-        url = auth_manager.get_auth_url()
+        url = auth_manager.get_auth_url(state='state', code_challenge='challenge', redirect_uri=REDIRECT)
 
         assert url.startswith('https://accounts.spotify.com/authorize')
 
@@ -131,7 +131,7 @@ class TestAuthFlowIntegration:
             mock_response.json.return_value = valid_token_data
             mock_post.return_value = mock_response
 
-            token_info = auth_manager.exchange_code('test_code')
+            token_info = auth_manager.exchange_code('test_code', code_verifier='verifier', redirect_uri=REDIRECT)
 
             assert isinstance(token_info, TokenInfo)
             assert token_info.access_token == valid_token_data['access_token']
@@ -142,9 +142,9 @@ class TestAuthFlowIntegration:
             mock_http.get.return_value = sample_user
 
             api = SpotifyAPI(token_info, auth_manager)
-            user = api.get_current_user()
+            workspace = api.get_current_user()
 
-            assert user['id'] == 'user123'
+            assert workspace['id'] == 'user123'
 
 
 # =============================================================================
@@ -166,8 +166,6 @@ class TestPlaylistServiceIntegration:
             # Build the API client the way AuthService does
             credentials = SpotifyCredentials(
                 client_id='test_id',
-                client_secret='test_secret',
-                redirect_uri='http://localhost/callback',
             )
             api = SpotifyAPI(
                 TokenInfo.from_dict(valid_token_data),
@@ -348,14 +346,9 @@ class TestFullFlowIntegration:
             mock_http.put.return_value = None
 
             # 1. Create authenticated client
-            credentials_dict = {
-                'client_id': 'test_id',
-                'client_secret': 'test_secret',
-                'redirect_uri': 'http://localhost/callback'
-            }
             api = SpotifyAPI(
                 TokenInfo.from_dict(valid_token_data),
-                SpotifyAuthManager(SpotifyCredentials(**credentials_dict)),
+                SpotifyAuthManager(SpotifyCredentials(client_id='test_id')),
             )
 
             # 2. Get playlist
@@ -414,7 +407,7 @@ class TestSpotifyModuleIntegration:
             mock_response.json.return_value = valid_token_data
             mock_post.return_value = mock_response
 
-            token_info = auth_manager.exchange_code('test_code')
+            token_info = auth_manager.exchange_code('test_code', code_verifier='verifier', redirect_uri=REDIRECT)
 
         with patch('shuffify.spotify.api.SpotifyHTTPClient') as MockHTTP:
             mock_http = MockHTTP.return_value
@@ -422,5 +415,5 @@ class TestSpotifyModuleIntegration:
 
             api = SpotifyAPI(token_info, auth_manager)
 
-            user = api.get_current_user()
-            assert user['display_name'] == 'Test User'
+            workspace = api.get_current_user()
+            assert workspace['display_name'] == 'Test User'

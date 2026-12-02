@@ -2,7 +2,8 @@
 
 Only OperationWorker constructs a scheduler. Web processes send bounded refresh
 hints and read authenticated worker-memory snapshots; PostgreSQL notifications
-cover lost hints.
+cover lost hints. A routine reply waits, bounded, for the worker to apply its
+refresh before reading the registration it reports.
 """
 
 from datetime import datetime
@@ -59,11 +60,11 @@ def get_schedule_registration(schedule):
 
 
 def sync_schedule_registration(schedule):
-    """Poke after commit, then report observed memory without claiming synchronization."""
-    if schedule.is_enabled:
-        add_job_for_schedule(schedule)
-    else:
-        remove_job_for_schedule(schedule.id)
+    """After a commit, ask the worker to refresh and wait, bounded, until it has, then report its memory.
+
+    When the worker does not apply the refresh in time, the memory read reports what it holds then.
+    """
+    WorkerControlClient().refresh()
     return get_schedule_registration(schedule)
 
 

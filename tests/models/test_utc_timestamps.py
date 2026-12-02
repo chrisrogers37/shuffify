@@ -15,18 +15,18 @@ from shuffify.models.db import (
     LoginHistory,
     Schedule,
     TrackLock,
-    User,
     UTCDateTime,
     db,
 )
+from tests.workspaces import new_workspace
 
 EASTERN = timezone(timedelta(hours=-5))
 
 
 @pytest.fixture
-def user(db_app):
+def workspace(db_app):
     with db_app.app_context():
-        u = User(spotify_id="tz_user", display_name="TZ")
+        u = new_workspace("tz_user", "TZ")
         db.session.add(u)
         db.session.commit()
         yield u
@@ -35,11 +35,11 @@ def user(db_app):
 class TestRoundTrip:
     """A written instant comes back aware, in UTC, and unshifted."""
 
-    def test_aware_value_survives_a_round_trip(self, db_app, user):
+    def test_aware_value_survives_a_round_trip(self, db_app, workspace):
         with db_app.app_context():
             written = datetime.now(timezone.utc) + timedelta(hours=1)
             lock = TrackLock(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 spotify_playlist_id="p1",
                 track_uri="spotify:track:1",
                 position=0,
@@ -55,7 +55,7 @@ class TestRoundTrip:
             assert read.utcoffset() == timedelta(0)
             assert read == written
 
-    def test_read_value_compares_against_an_aware_now(self, db_app, user):
+    def test_read_value_compares_against_an_aware_now(self, db_app, workspace):
         """A value read back compares directly against an aware now.
 
         Call sites need no re-tagging: a naive value would raise
@@ -63,7 +63,7 @@ class TestRoundTrip:
         """
         with db_app.app_context():
             lock = TrackLock(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 spotify_playlist_id="p1",
                 track_uri="spotify:track:1",
                 position=0,
@@ -77,7 +77,7 @@ class TestRoundTrip:
             assert read.expires_at > datetime.now(timezone.utc)
             assert read.is_expired is False
 
-    def test_non_utc_input_is_normalized_not_truncated(self, db_app, user):
+    def test_non_utc_input_is_normalized_not_truncated(self, db_app, workspace):
         """An aware value in another zone converts; it does not lose its offset.
 
         Truncating the tzinfo instead of converting would shift the instant by
@@ -86,7 +86,7 @@ class TestRoundTrip:
         with db_app.app_context():
             written = datetime(2026, 6, 1, 12, 0, 0, tzinfo=EASTERN)
             lock = TrackLock(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 spotify_playlist_id="p1",
                 track_uri="spotify:track:1",
                 position=0,
@@ -102,11 +102,11 @@ class TestRoundTrip:
             assert read.utcoffset() == timedelta(0)  # expressed in UTC
             assert read.hour == 17  # 12:00-05:00 is 17:00Z
 
-    def test_server_defaults_are_aware(self, db_app, user):
+    def test_server_defaults_are_aware(self, db_app, workspace):
         """Columns filled by the model default, not by the caller."""
         with db_app.app_context():
             entry = ActivityLog(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 activity_type="login",
                 description="in",
             )
@@ -118,9 +118,9 @@ class TestRoundTrip:
             assert created.tzinfo is not None
             assert created <= datetime.now(timezone.utc)
 
-    def test_nullable_column_stays_none(self, db_app, user):
+    def test_nullable_column_stays_none(self, db_app, workspace):
         with db_app.app_context():
-            execution = JobExecution(schedule_id=None, status="running")
+            execution = JobExecution(workspace_id=workspace.id, schedule_id=None, status="running")
             db.session.add(execution)
             db.session.commit()
             db.session.expire_all()
@@ -165,13 +165,13 @@ class TestSchemaWideCoverage:
 class TestOrderingUnaffected:
     """Normalizing on write must not disturb ordering or comparison in SQL."""
 
-    def test_desc_ordering_still_correct(self, db_app, user):
+    def test_desc_ordering_still_correct(self, db_app, workspace):
         with db_app.app_context():
             base = datetime.now(timezone.utc)
             for offset in (0, 5, 10):
                 db.session.add(
                     LoginHistory(
-                        user_id=user.id,
+                        user_id=workspace.user_id,
                         login_type="oauth_initial",
                         logged_in_at=base + timedelta(minutes=offset),
                     )
@@ -186,12 +186,12 @@ class TestOrderingUnaffected:
             times = [r.logged_in_at for r in rows]
             assert times == sorted(times, reverse=True)
 
-    def test_filtering_by_an_aware_bound_works(self, db_app, user):
+    def test_filtering_by_an_aware_bound_works(self, db_app, workspace):
         with db_app.app_context():
             base = datetime.now(timezone.utc)
             db.session.add(
                 Schedule(
-                    user_id=user.id,
+                    workspace_id=workspace.id,
                     target_playlist_id="p1",
                     target_playlist_name="P1",
                     job_type="shuffle",
@@ -202,7 +202,7 @@ class TestOrderingUnaffected:
             )
             db.session.add(
                 Schedule(
-                    user_id=user.id,
+                    workspace_id=workspace.id,
                     target_playlist_id="p2",
                     target_playlist_name="P2",
                     job_type="shuffle",

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.db import JobExecution
 from shuffify.services.operations.bookkeeping import OperationBookkeeping
-from shuffify.services.operations.control import propagate_control
+from shuffify.services.operations.control import propagate_control, propagate_refused_refresh
 from shuffify.services.operations.executors.resources import expected_baseline
 from shuffify.services.operations.restoration import RestoreCapture, RestoreUnavailable, capture_restore
 from shuffify.services.operations.restore_attempts import require_no_attempt
@@ -39,27 +39,27 @@ class OperationRestoreCommand(BaseModel):
         return self.capture.reserved_targets
 
 
-def capture_command(storage, user_id, operation_id, reviewed):
+def capture_command(storage, workspace_id, operation_id, reviewed):
     with storage.no_autoflush:
         parent = storage.scalar(
             select(JobExecution)
-            .where(JobExecution.id == operation_id, JobExecution.user_id == user_id)
+            .where(JobExecution.id == operation_id, JobExecution.workspace_id == workspace_id)
             .with_for_update()
         )
-        captured = capture_restore(parent, user_id)
-        require_no_attempt(storage, user_id, operation_id)
+        captured = capture_restore(parent, workspace_id)
+        require_no_attempt(storage, workspace_id, operation_id)
     return OperationRestoreCommand(capture=captured, reviewed=assert_reviewed(captured, reviewed))
 
 
-def recapture(storage, user_id, command, *, lock=False, child_id=None):
+def recapture(storage, workspace_id, command, *, lock=False, child_id=None):
     statement = select(JobExecution).where(
-        JobExecution.id == command.capture.operation_id, JobExecution.user_id == user_id
+        JobExecution.id == command.capture.operation_id, JobExecution.workspace_id == workspace_id
     )
     if lock:
         statement = statement.with_for_update()
     with storage.no_autoflush:
-        current = capture_restore(storage.scalar(statement), user_id)
-        require_no_attempt(storage, user_id, command.capture.operation_id, exclude_operation_id=child_id)
+        current = capture_restore(storage.scalar(statement), workspace_id)
+        require_no_attempt(storage, workspace_id, command.capture.operation_id, exclude_operation_id=child_id)
     if current != command.capture:
         raise RestoreUnavailable("restore_scope_changed", "The operation's restorable scope changed. Review it again.")
     assert_reviewed(current, command.reviewed)
@@ -79,7 +79,7 @@ def _control(error):
 
 def _prepare(runtime, command):
     with Session(runtime.repository.engine) as storage:
-        recapture(storage, runtime.user.id, command, child_id=runtime.operation.id)
+        recapture(storage, runtime.workspace.id, command, child_id=runtime.operation.id)
     before = read_all(command.capture, runtime.read_resource, runtime.read_metadata_resource)
     assert_reviewed(command.capture, command.reviewed, before)
     desired = deepcopy(before)
@@ -137,7 +137,7 @@ def _prepare(runtime, command):
 
 def _apply(runtime, command):
     with Session(runtime.repository.engine) as storage:
-        recapture(storage, runtime.user.id, command, child_id=runtime.operation.id)
+        recapture(storage, runtime.workspace.id, command, child_id=runtime.operation.id)
     prepared = runtime.prepare(PLAN_KEY, lambda: _prepare(runtime, command))
     for item in command.capture.observations:
         runtime.journal.observe_resource(
@@ -166,8 +166,8 @@ def _apply(runtime, command):
 
 
 def _commit(runtime, command, storage, applied):
-    recapture(storage, runtime.user.id, command, lock=True, child_id=runtime.operation.id)
-    book = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id)
+    recapture(storage, runtime.workspace.id, command, lock=True, child_id=runtime.operation.id)
+    book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
     locks = {
         resource.playlist_id: book.reconcile_locks(
             resource.playlist_id, applied["after"][resource.playlist_id]["track_uris"]
@@ -271,6 +271,7 @@ class RestoreHandler:
             }
             error.result = result
             _control(error)
+            propagate_refused_refresh(error, runtime.journal)
             return OperationResult("failed", result)
 
     def finalize(self, runtime, state, result):

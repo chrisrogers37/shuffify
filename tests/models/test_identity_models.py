@@ -1,4 +1,4 @@
-"""Workspaces and Spotify connections: constraints, defaults and the unchanged users table."""
+"""Workspaces and Spotify connections: constraints and defaults."""
 
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -16,10 +16,11 @@ IDENTITY_TABLES = [User.__table__, Workspace.__table__, SpotifyConnection.__tabl
 
 @pytest.fixture
 def user(db_app):
-    return add_user(spotify_id="spotify-user-1", display_name="Test User")
+    return add_user(display_name="Test User")
 
 
 def add_user(**values):
+    values.setdefault("google_sub", f"google-{uuid4().hex}")
     person = User(**values)
     db.session.add(person)
     db.session.commit()
@@ -34,7 +35,7 @@ def add_workspace(user, **values):
 
 
 def add_connection(workspace, **values):
-    values.setdefault("client_id", "test-client-id")
+    values.setdefault("client_id", uuid4().hex)
     connection = SpotifyConnection(workspace_id=workspace.id, **values)
     db.session.add(connection)
     db.session.commit()
@@ -51,17 +52,16 @@ def refused(add):
 
 class TestUniqueness:
     def test_google_sub_is_unique(self, db_app):
-        add_user(spotify_id="spotify-user-1", google_sub="google-sub-1")
+        add_user(google_sub="google-sub-1")
 
-        message = refused(lambda: add_user(spotify_id="spotify-user-2", google_sub="google-sub-1"))
+        message = refused(lambda: add_user(google_sub="google-sub-1"))
 
         assert "google_sub" in message
 
-    def test_users_without_google_sub_coexist(self, db_app):
-        db.session.add_all([User(spotify_id="spotify-user-1"), User(spotify_id="spotify-user-2")])
-        db.session.commit()
+    def test_a_person_needs_a_google_subject(self, db_app):
+        message = refused(lambda: add_user(google_sub=None))
 
-        assert User.query.filter(User.google_sub.is_(None)).count() == 2
+        assert "google_sub" in message
 
     def test_a_workspace_has_one_connection(self, user):
         workspace = add_workspace(user)
@@ -92,12 +92,13 @@ class TestUniqueness:
 
         assert Workspace.query.filter_by(user_id=user.id).count() == 2
 
-    def test_connections_in_different_workspaces_may_share_a_client_id(self, user):
+    def test_a_client_id_is_unique_across_connections(self, user):
         first, second = add_workspace(user), add_workspace(user)
         add_connection(first, client_id="test-client-id")
-        add_connection(second, client_id="test-client-id")
 
-        assert SpotifyConnection.query.filter_by(client_id="test-client-id").count() == 2
+        message = refused(lambda: add_connection(second, client_id="test-client-id"))
+
+        assert "client_id" in message
 
 
 class TestChecks:
@@ -161,25 +162,6 @@ class TestDefaults:
         assert "SpotifyConnection" in repr(connection)
 
 
-class TestUsersAreUnchanged:
-    def test_a_spotify_user_inserts_and_loads_as_before(self, db_app):
-        db.session.add(User(spotify_id="spotify-user-1", encrypted_refresh_token=REFRESH_TOKEN))
-        db.session.commit()
-        db.session.expire_all()
-
-        saved = User.query.filter_by(spotify_id="spotify-user-1").one()
-
-        assert saved.encrypted_refresh_token == REFRESH_TOKEN
-        assert saved.google_sub is None
-        assert saved.email_verified is False
-
-    def test_users_keep_their_spotify_columns(self):
-        names = set(User.__table__.columns.keys())
-
-        assert {"spotify_id", "country", "spotify_product", "spotify_uri", "encrypted_refresh_token"} <= names
-        assert not User.__table__.columns["spotify_id"].nullable
-
-
 def exercise_cascade(connection):
     """Deleting a person removes their workspaces, and a workspace takes its connection with it."""
     db.metadata.create_all(connection, tables=IDENTITY_TABLES)
@@ -188,12 +170,12 @@ def exercise_cascade(connection):
     stamps = {"created_at": now, "updated_at": now}
     for user_id in (1, 2):
         connection.execute(users.insert().values(
-            id=user_id, spotify_id=f"spotify-user-{user_id}", login_count=0, is_active=True,
+            id=user_id, google_sub=f"google-sub-{user_id}", login_count=0, is_active=True,
             email_verified=False, **stamps,
         ))
         connection.execute(workspaces.insert().values(id=user_id, user_id=user_id, name="My workspace", **stamps))
         connection.execute(connections.insert().values(
-            id=user_id, workspace_id=user_id, client_id="test-client-id", status="unchecked",
+            id=user_id, workspace_id=user_id, client_id=f"test-client-id-{user_id}", status="unchecked",
             status_changed_at=now, credential_generation=0, **stamps,
         ))
 

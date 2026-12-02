@@ -119,8 +119,8 @@ def test_already_private_created_playlist_is_freshly_verified_without_redundant_
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("user_id", True),
-        ("user_id", 2),
+        ("workspace_id", True),
+        ("workspace_id", 2),
         ("target_playlist_id", "unreserved"),
         ("name", ""),
         ("name", "  "),

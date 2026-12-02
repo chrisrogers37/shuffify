@@ -10,7 +10,7 @@ export const securityHeaders = {
     "object-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
-    "form-action 'self' https://accounts.spotify.com",
+    "form-action 'self' https://accounts.spotify.com https://accounts.google.com",
   ].join("; "),
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",

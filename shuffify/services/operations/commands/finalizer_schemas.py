@@ -1,7 +1,7 @@
 """Closed private commands for cleanup after a separately saved Workshop target.
 
 The surrounding operation payload owns the exact integer version-1 envelope.
-User identity stays on its JobExecution row; captured associations and selected
+Workspace identity stays on its JobExecution row; captured associations and selected
 inbox identities grant no authority beyond that authenticated owner.
 """
 

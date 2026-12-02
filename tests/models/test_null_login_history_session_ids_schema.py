@@ -28,7 +28,7 @@ def migration():
 def test_new_revision_extends_the_deployed_head_without_a_fork():
     assert MIGRATION.is_file()
     script = ScriptDirectory(str(ROOT / "migrations"))
-    assert script.get_heads() == ["2dbd3eab76c1"]
+    assert script.get_heads() == ["a088c6ae8a9a"]
     assert script.get_revision(REVISION).down_revision == "d0e1f2a3b4c5"
 
 

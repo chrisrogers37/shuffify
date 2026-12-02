@@ -134,9 +134,9 @@ def _validate_plans(plans, targets, *, compensation=False):
                 raise _refuse()
 
 
-def capture_restore(operation, user_id):
+def capture_restore(operation, workspace_id):
     """Derive authority and desired fields from private persisted state, never client contents."""
-    if operation is None or type(user_id) is not int or operation.user_id != user_id:
+    if operation is None or type(workspace_id) is not int or operation.workspace_id != workspace_id:
         raise RestoreUnavailable("operation_not_found", "Operation not found.", 404)
     if getattr(operation, "kind", None) == "operation_restore":
         raise RestoreUnavailable(

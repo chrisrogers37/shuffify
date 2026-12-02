@@ -4,13 +4,14 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PendingRaidTrack, RaidPlaylistLink, User
+from shuffify.models.db import ActivityLog, PendingRaidTrack, RaidPlaylistLink
 from shuffify.services.operations.commands.dismiss_capture import capture_dismiss_all
 from shuffify.services.operations.commands.dismissal import pending_dismiss
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_dismiss_commands import inbox as inbox
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
@@ -20,13 +21,15 @@ def test_required_dismissal_activity_and_acceptance_share_one_fenced_commit(
 ):
     repository = postgres_repository
     with Session(repository.engine) as storage, storage.begin():
-        storage.add(User(id=inbox.user.id, spotify_id=inbox.user.spotify_id))
+        storage.add(new_workspace(id=inbox.workspace.id, spotify_id=inbox.workspace.spotify_connection.spotify_id))
         storage.flush()
-        storage.add(RaidPlaylistLink(user_id=inbox.user.id, target_playlist_id="target", raid_playlist_id="collection"))
+        storage.add(RaidPlaylistLink(
+            workspace_id=inbox.workspace.id, target_playlist_id="target", raid_playlist_id="collection",
+        ))
         storage.add_all(
             [
                 PendingRaidTrack(
-                    user_id=inbox.user.id,
+                    workspace_id=inbox.workspace.id,
                     target_playlist_id="target",
                     track_uri=value,
                     track_name="Example",
@@ -36,10 +39,10 @@ def test_required_dismissal_activity_and_acceptance_share_one_fenced_commit(
             ]
         )
     with Session(repository.engine) as storage:
-        command = capture_dismiss_all(storage, inbox.user.id, "target")
+        command = capture_dismiss_all(storage, inbox.workspace.id, "target")
     row = repository.enqueue(
         kind=command.kind,
-        user_id=inbox.user.id,
+        workspace_id=inbox.workspace.id,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
     )
@@ -66,12 +69,12 @@ def test_required_dismissal_activity_and_acceptance_share_one_fenced_commit(
 
     monkeypatch.setattr(repository, "local_step", local)
 
-    def factory(user):
+    def factory(workspace):
         with Session(repository.engine) as storage:
             assert list(storage.scalars(select(PendingRaidTrack.status))) == ["dismissed", "dismissed"]
             assert storage.scalar(select(func.count()).select_from(ActivityLog)) == 1
         assert [step["name"] for step in repository.get(row.id).journal["boundaries"]["accepted"]] == ["dismiss"]
-        return inbox.factory(user)
+        return inbox.factory(workspace)
 
     worker = OperationWorker(
         inbox.app,

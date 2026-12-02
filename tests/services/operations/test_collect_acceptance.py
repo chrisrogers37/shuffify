@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 from sqlalchemy import update
 
-from shuffify.models.db import JobExecution, PendingRaidTrack, ScrapedPlaylistCache, User, db
+from shuffify.models.db import JobExecution, PendingRaidTrack, ScrapedPlaylistCache, db
 from shuffify.services.operations.executors.collect_storage import apply_raid_local
 from shuffify.services.operations.executors.raid import RaidConfig, RaidSource, execute_raid, prepare_raid
 from shuffify.services.operations.repository import OperationRepository
@@ -20,18 +20,21 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.exceptions import SpotifyForbiddenError
 from tests.services.operations.test_collect_drip_executors import Runtime
 from tests.services.operations.test_crash_recovery import Crash, World, uri
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def accepted_runtime(db_app, sample_token, monkeypatch):
-    user = User(spotify_id='collector')
-    db.session.add(user)
+    workspace = new_workspace(spotify_id='collector')
+    db.session.add(workspace)
     db.session.commit()
     world = World([uri(1)])
     world.playlists['collection'] = deepcopy(world.playlists['target'])
     world.playlists['collection']['track_uris'] = []
     repository = OperationRepository()
-    row = repository.enqueue(kind='test', user_id=user.id, targets=['target', 'collection'], payload={'version': 1})
+    row = repository.enqueue(
+        kind='test', workspace_id=workspace.id, targets=['target', 'collection'], payload={'version': 1},
+    )
     source_calls = []
 
     class Resolver:
@@ -60,13 +63,13 @@ def accepted_runtime(db_app, sample_token, monkeypatch):
         runtime.read_snapshot = lambda resource: world.read(resource)["snapshot_id"]
         return runtime
 
-    config = RaidConfig(user.id, 'target', 'collection', sources=(RaidSource(None, 'external', 'upstream'),))
+    config = RaidConfig(workspace.id, 'target', 'collection', sources=(RaidSource(None, 'external', 'upstream'),))
     return repository, row.id, world, build, config, source_calls
 
 
 def collect(runtime, config):
     def commit(storage, applied):
-        receipt = apply_raid_local(storage, runtime.user.id, config.target_playlist_id, applied['local_actions'])
+        receipt = apply_raid_local(storage, runtime.workspace.id, config.target_playlist_id, applied['local_actions'])
         return {**applied, 'receipt': receipt}
 
     return runtime.composite_step('raid', lambda: execute_raid(runtime, config, prepare_key='raid.v1'), commit)
@@ -188,11 +191,11 @@ def test_required_promotion_failure_keeps_both_verified_drip_orders(accepted_run
 
     repository, operation_id, world, build, config, _source_calls = accepted_runtime
     world.playlists['collection']['track_uris'] = [uri(2), uri(2)]
-    pending = PendingRaidTrack(user_id=config.user_id, target_playlist_id='target',
+    pending = PendingRaidTrack(workspace_id=config.workspace_id, target_playlist_id='target',
                                track_uri=uri(2), track_name='Track')
     db.session.add(pending)
     db.session.commit()
-    captured = DripConfig(config.user_id, 'target', 'collection', force=True,
+    captured = DripConfig(config.workspace_id, 'target', 'collection', force=True,
                           pending_rows=(PendingRow(pending.id, uri(2)),))
 
     def fail(*args, **kwargs):
@@ -203,7 +206,7 @@ def test_required_promotion_failure_keeps_both_verified_drip_orders(accepted_run
     with runtime.journal.observe(), pytest.raises(VerifiedStepError) as caught:
         runtime.composite_step(
             'drip', lambda: execute_drip(runtime, captured, prepare_key='drip.v1'),
-            lambda storage, applied: apply_drip_local(storage, config.user_id, 'target', applied['local_actions']),
+            lambda storage, applied: apply_drip_local(storage, config.workspace_id, 'target', applied['local_actions']),
         )
     assert isinstance(caught.value.__cause__, ValueError)
     assert str(caught.value.__cause__) == 'mandatory promotion unavailable'
@@ -216,12 +219,12 @@ def test_required_promotion_failure_keeps_both_verified_drip_orders(accepted_run
 
 
 def test_scraper_preparation_returns_cache_receipt_without_database_mutation(db_app, monkeypatch):
-    user = User(spotify_id='collector')
-    db.session.add(user)
+    workspace = new_workspace(spotify_id='collector')
+    db.session.add(workspace)
     db.session.commit()
     world = World([uri(1)])
     runtime = Runtime(world)
-    runtime.user.id = user.id
+    runtime.workspace.id = workspace.id
     runtime.repository = SimpleNamespace(engine=db.engine)
 
     def forbidden(*args, **kwargs):
@@ -230,7 +233,7 @@ def test_scraper_preparation_returns_cache_receipt_without_database_mutation(db_
     runtime.api.get_playlist_tracks = forbidden
     monkeypatch.setattr('shuffify.services.source_resolver.public_scraper_pathway.PublicScraperPathway._scrape_embed',
                         lambda *args: ScrapeOutcome([uri(2)], True))
-    config = RaidConfig(user.id, 'target', sources=(RaidSource(None, 'external', 'upstream'),))
+    config = RaidConfig(workspace.id, 'target', sources=(RaidSource(None, 'external', 'upstream'),))
     prepared = prepare_raid(runtime, config, prepare_key='raid.v1')
     assert ScrapedPlaylistCache.query.count() == 0
     assert PendingRaidTrack.query.count() == 0
@@ -240,6 +243,6 @@ def test_scraper_preparation_returns_cache_receipt_without_database_mutation(db_
     assert result['local_actions']['scraper_cache'] == prepared['local_actions']['scraper_cache']
     assert ScrapedPlaylistCache.query.count() == 0
     with db.session.begin_nested():
-        receipt = apply_raid_local(db.session, user.id, 'target', result['local_actions'])
+        receipt = apply_raid_local(db.session, workspace.id, 'target', result['local_actions'])
     assert receipt['scraper_cache'][0]['status'] == 'complete'
     assert ScrapedPlaylistCache.query.one().track_uris == [uri(2)]

@@ -11,7 +11,6 @@ from shuffify.services.operations.executors.collect_storage import stage_pending
 from shuffify.services.pending_raid_service import PendingRaidService
 from shuffify.services.playlist_pair_service import PlaylistPairService
 from shuffify.services.raid_link_service import RaidLinkService
-from shuffify.services.user_service import UserService
 from shuffify.services.workshop_finalize_service import (
     WorkshopFinalizeResult,
     WorkshopFinalizeService,
@@ -25,6 +24,7 @@ from shuffify.spotify.exceptions import (
 )
 from tests.paths import api_path
 from tests.queued_operations import post_and_run
+from tests.workspaces import saved_workspace
 
 A, B, C = ["spotify:track:" + char * 22 for char in "abc"]
 MODULE = "shuffify.services.workshop_finalize_service"
@@ -84,23 +84,23 @@ class SourceAPI:
             ]
 
 
-def stage(user, tracks):
+def stage(workspace, tracks):
     """Put ``tracks`` in ``user``'s inbox for "target" as a Collect does, and commit them."""
-    stage_pending(db.session, user.id, "target", tracks)
+    stage_pending(db.session, workspace.id, "target", tracks)
     db.session.commit()
 
 
 @pytest.fixture
 def ctx(db_app):
     with db_app.app_context():
-        user = UserService.upsert_from_spotify({"id": "alice", "images": []}).user
+        workspace = saved_workspace("alice")
         api = SourceAPI()
-        RaidLinkService.create_link(user.id, "target", "raid")
-        PlaylistPairService.create_pair(user.id, "target", "archive")
-        stage(user, [{"uri": A, "name": "Track", "source_playlist_id": "discovery"}])
-        record = PendingRaidService.list_pending(user.id, "target")[0]
+        RaidLinkService.create_link(workspace.id, "target", "raid")
+        PlaylistPairService.create_pair(workspace.id, "target", "archive")
+        stage(workspace, [{"uri": A, "name": "Track", "source_playlist_id": "discovery"}])
+        record = PendingRaidService.list_pending(workspace.id, "target")[0]
         yield SimpleNamespace(
-            api=api, user=user, record=record, service=WorkshopFinalizeService(api)
+            api=api, workspace=workspace, record=record, service=WorkshopFinalizeService(api)
         )
 
 
@@ -109,7 +109,7 @@ def raid(ctx, **overrides):
         source_playlist_id="raid", target_track_uris=[A, B], track_ids=[ctx.record.id]
     )
     params.update(overrides)
-    return ctx.service.finalize_raids("target", ctx.user, **params)
+    return ctx.service.finalize_raids("target", ctx.workspace, **params)
 
 
 def restore(ctx, **overrides):
@@ -117,7 +117,7 @@ def restore(ctx, **overrides):
         source_playlist_id="archive", target_track_uris=[A, B], track_uris=[A]
     )
     params.update(overrides)
-    return ctx.service.finalize_restore("target", ctx.user, **params)
+    return ctx.service.finalize_restore("target", ctx.workspace, **params)
 
 
 def append(ctx, **overrides):
@@ -128,12 +128,12 @@ def append(ctx, **overrides):
         track_uris=[A, A, C],
     )
     params.update(overrides)
-    return ctx.service.append_archive("target", ctx.user, **params)
+    return ctx.service.append_archive("target", ctx.workspace, **params)
 
 
 def test_context_reads_requested_resources_with_authorized_server_names(ctx):
     with patch(f"{MODULE}.PlaylistPairService.get_pair_for_playlist") as pair:
-        body, code = ctx.service.source_context("target", ctx.user, archive=False)
+        body, code = ctx.service.source_context("target", ctx.workspace, archive=False)
     assert code == 200
     assert body == {
         "success": True,
@@ -148,7 +148,7 @@ def test_context_reads_requested_resources_with_authorized_server_names(ctx):
 
 def test_context_captures_duplicate_archive_baseline_without_locks(ctx):
     with patch("shuffify.services.workshop_commit_service.playlist_lock") as lock:
-        body, code = ctx.service.source_context("target", ctx.user)
+        body, code = ctx.service.source_context("target", ctx.workspace)
     assert code == 200
     assert body["archive"]["baseline_track_uris"] == [C, C]
     lock.assert_not_called()
@@ -157,7 +157,7 @@ def test_context_captures_duplicate_archive_baseline_without_locks(ctx):
 @pytest.mark.parametrize("resource", ["target", "raid", "archive"])
 def test_context_rejects_uneditable_resources(ctx, resource):
     ctx.api.owners[resource] = "other"
-    body, code = ctx.service.source_context("target", ctx.user)
+    body, code = ctx.service.source_context("target", ctx.workspace)
     assert code == 409
     assert body["error_code"] == "playlist_access_denied"
     assert ctx.api.writes == []
@@ -168,7 +168,7 @@ def test_context_reports_database_read_provenance(ctx):
         f"{MODULE}.RaidLinkService.get_link_for_playlist",
         side_effect=RuntimeError("secret"),
     ):
-        body, code = ctx.service.source_context("target", ctx.user)
+        body, code = ctx.service.source_context("target", ctx.workspace)
     assert code == 502
     assert body["error_code"] == "database_read_failed"
     assert "secret" not in str(body)
@@ -199,7 +199,7 @@ def test_raid_retry_accepts_promoted_records_and_skips_absent_removal(ctx):
 
 
 def test_raid_no_link_transitions_db_only(ctx):
-    RaidLinkService.delete_link(ctx.user.id, "target")
+    RaidLinkService.delete_link(ctx.workspace.id, "target")
     result = raid(ctx, source_playlist_id=None)
     assert result.status == "complete"
     assert result.to_dict()["source_status"] == "not_required"
@@ -210,8 +210,8 @@ def test_raid_no_link_transitions_db_only(ctx):
 @pytest.mark.parametrize("invalid", ["unowned", "dismissed", "wrong_target", "missing"])
 def test_raid_rejects_entire_invalid_captured_selection(ctx, invalid):
     if invalid == "unowned":
-        other = UserService.upsert_from_spotify({"id": "bob", "images": []}).user
-        ctx.record.user_id = other.id
+        other = saved_workspace("bob")
+        ctx.record.workspace_id = other.id
     elif invalid == "dismissed":
         ctx.record.status = PendingRaidStatus.DISMISSED
     elif invalid == "wrong_target":
@@ -227,10 +227,10 @@ def test_raid_rejects_entire_invalid_captured_selection(ctx, invalid):
 @pytest.mark.parametrize("finalize", [raid, restore, append])
 def test_relinked_source_never_follows_new_link(ctx, finalize):
     if finalize is raid:
-        RaidLinkService.update_link(ctx.user.id, "target", raid_playlist_id="new")
+        RaidLinkService.update_link(ctx.workspace.id, "target", raid_playlist_id="new")
     else:
         PlaylistPairService.update_pair(
-            ctx.user.id, "target", archive_playlist_id="new"
+            ctx.workspace.id, "target", archive_playlist_id="new"
         )
     result = finalize(ctx)
     assert result.http_status == 409
@@ -462,18 +462,18 @@ def test_real_finalizer_route_handles_201_captured_records_without_target_rewrit
     ctx, db_app, sample_token, endpoint
 ):
     uris = [f"spotify:track:{index:022d}" for index in range(200)] + [A]
-    stage(ctx.user, [{"uri": uri, "name": "Captured track"} for uri in uris])
-    records = PendingRaidService.list_pending(ctx.user.id, "target")
+    stage(ctx.workspace, [{"uri": uri, "name": "Captured track"} for uri in uris])
+    records = PendingRaidService.list_pending(ctx.workspace.id, "target")
     assert len(records) == 201
     ctx.api.playlists["target"] = list(uris)
     ctx.api.playlists["raid"] = list(uris)
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_user", return_value=ctx.user),
+        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.user.spotify_id})
+            session.update(spotify_token=sample_token)
         response = post_and_run(client, ctx.api,
             api_path(f"/playlist/target/pending-raids/{endpoint}"),
             json={
@@ -530,10 +530,10 @@ def test_rejected_inspection_scope_never_claims_no_prior_effect(
         ctx.api.playlists["target"] = [B, A]
     elif scenario == "relink":
         if finalize is raid:
-            RaidLinkService.update_link(ctx.user.id, "target", raid_playlist_id="new")
+            RaidLinkService.update_link(ctx.workspace.id, "target", raid_playlist_id="new")
         else:
             PlaylistPairService.update_pair(
-                ctx.user.id, "target", archive_playlist_id="new"
+                ctx.workspace.id, "target", archive_playlist_id="new"
             )
     else:
 
@@ -573,13 +573,11 @@ def test_real_route_rejection_respects_inspection_and_immutable_payload(
     inspect_only,
 ):
     with (
-        patch(
-            "shuffify.routes.require_auth",
-            return_value=None if gate == "auth" else ctx.api,
-        ),
         patch("shuffify.is_db_available", return_value=gate != "database"),
-        patch("shuffify.routes.is_authenticated", return_value=gate != "auth"),
-        patch("shuffify.routes.get_db_user", return_value=ctx.user),
+        patch(
+            "shuffify.routes.get_db_workspace",
+            return_value=None if gate == "auth" else ctx.workspace,
+        ),
         db_app.test_client() as client,
     ):
         response = client.post(
@@ -622,15 +620,15 @@ def test_verified_noop_retry_does_not_duplicate_actual_activity(
         ctx.api.playlists["archive"] = [A, C, A]
     if kind == "append":
         payload["baseline_track_uris"] = [C, C]
-    activities = ActivityLog.query.filter_by(user_id=ctx.user.id, playlist_id="target")
+    activities = ActivityLog.query.filter_by(workspace_id=ctx.workspace.id, playlist_id="target")
     before = activities.count()
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_user", return_value=ctx.user),
+        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.user.spotify_id})
+            session.update(spotify_token=sample_token)
         initial = post_and_run(client, ctx.api, api_path(f"/playlist/target/{path}"), json=payload)
         assert initial.status_code == 200
         assert initial.get_json()["status"] == "complete"
@@ -658,15 +656,15 @@ def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app, s
         "target_track_uris": [A, B],
         "track_ids": [ctx.record.id],
     }
-    activities = ActivityLog.query.filter_by(user_id=ctx.user.id, playlist_id="target")
+    activities = ActivityLog.query.filter_by(workspace_id=ctx.workspace.id, playlist_id="target")
     before = activities.count()
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_user", return_value=ctx.user),
+        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token, user_data={"id": ctx.user.spotify_id})
+            session.update(spotify_token=sample_token)
         completed = post_and_run(client, ctx.api, api_path("/playlist/target/pending-raids/finalize"), json=payload)
         assert completed.get_json()["status"] == "complete"
         assert completed.get_json()["affected_count"] == 1
@@ -682,8 +680,8 @@ def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app, s
 
 def test_raid_affected_count_excludes_already_completed_selected_rows(ctx):
     PendingRaidService.complete_finalize([ctx.record])
-    stage(ctx.user, [{"uri": B, "name": "Pending"}])
-    pending = PendingRaidService.list_pending(ctx.user.id, "target")[0]
+    stage(ctx.workspace, [{"uri": B, "name": "Pending"}])
+    pending = PendingRaidService.list_pending(ctx.workspace.id, "target")[0]
     ctx.api.playlists["raid"] = []
     result = raid(ctx, track_ids=[ctx.record.id, pending.id])
     assert result.status == "complete"

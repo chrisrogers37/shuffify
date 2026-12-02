@@ -5,16 +5,21 @@ from pydantic import TypeAdapter, ValidationError
 
 from shuffify.routes import json_error
 from shuffify.schemas.workshop_finalize_requests import PlaylistID
+from shuffify.services.auth_service import bound_session_token
 from shuffify.spotify.exceptions import SpotifyForbiddenError, SpotifyNotFoundError
 
 
-def playlist_editor_request_error(playlist_id, user):
-    """Bind the provider path and the database user to this signed-in request."""
+def playlist_editor_request_error(playlist_id, workspace):
+    """Bind the provider path and the database workspace to this signed-in request.
+
+    The session's access token must have been issued for the workspace's
+    Spotify account and its current credentials.
+    """
     try:
         TypeAdapter(PlaylistID).validate_python(playlist_id)
     except ValidationError:
         return json_error("Invalid playlist ID.", 400)
-    if user.spotify_id != (session.get("user_data") or {}).get("id"):
+    if bound_session_token(session.get("spotify_token"), workspace.spotify_connection) is None:
         return json_error("Please log in again.", 401)
 
 

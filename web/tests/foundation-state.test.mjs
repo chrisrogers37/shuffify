@@ -8,6 +8,8 @@ test("session bootstrap is single flight and never consumes a notice twice", asy
     success: true,
     signed_in: false,
     user: null,
+    workspace: null,
+    setup: null,
     notice: {
       code: "login_failed",
       category: "error",

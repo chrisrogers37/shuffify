@@ -52,44 +52,50 @@ export interface AuthNotice {
   message: string;
 }
 export interface SessionUser { id: string; display_name: string | null; image_url: string | null }
-/** The workspace's Spotify app: none before a client ID is saved, then its connection's status. */
+export interface SessionWorkspace { id: DatabaseId; name: string }
+// The workspace's Spotify app: none until one is saved, then its connection's status.
 export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
 export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+// Why a broken connection broke: Spotify refused its app, its access, or its account.
 export const brokenReasons = ['app_rejected', 'access_revoked', 'user_not_allowed'] as const;
 export type BrokenReason = (typeof brokenReasons)[number];
-/** A Spotify connect attempt's outcome, kept until the next attempt; the setup pages word each one. */
+// How a Spotify connect ended short of connecting. The session keeps it until
+// the next connect starts, a connect succeeds, an app is saved, or the person
+// signs in or out.
 export const connectNoticeCodes = [
-  'access_denied', 'invalid_state', 'missing_code', 'oauth_failed',
-  'spotify_user_not_allowed', 'spotify_app_rejected', 'wrong_spotify_account',
-  'spotify_account_in_use_elsewhere', 'spotify_error', 'authentication_failed',
+  'access_denied', 'invalid_state', 'missing_code', 'oauth_failed', 'spotify_error',
+  'spotify_app_rejected', 'spotify_user_not_allowed', 'wrong_spotify_account',
+  'spotify_account_in_use_elsewhere', 'authentication_failed',
 ] as const;
 export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
-export interface SessionSetup {
+export interface WorkspaceSetup {
   spotify_app: SpotifyAppStatus;
+  // Whether the workspace's Spotify connection can act: an account connected,
+  // its refresh token stored, and not broken.
   spotify_connected: boolean;
-  /** The URL to register as the app's redirect URI, from the site's configured origin. */
-  redirect_url: string;
+  // The site's public origin plus /spotify/callback; null when none is configured.
+  redirect_url: string | null;
   connect_notice: ConnectNoticeCode | null;
-  /** Set only while spotify_app is broken. */
+  // Why the connection broke while spotify_app is broken; null otherwise.
   broken_reason: BrokenReason | null;
-  /** The workspace's enabled schedules while its app isn't ok, else 0. */
-  paused_schedules: Count;
-  /** The bound Spotify account's own name; null until an account is bound, or when it has none. */
-  spotify_display_name: string | null;
+  // How many of the workspace's schedules are enabled: all of them paused while its app can't act.
+  enabled_schedule_count: Count;
 }
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;
   user: null;
+  workspace: null;
+  setup: null;
   notice: AuthNotice | null;
 }
 export interface SignedInSession extends SuccessEnvelope {
   signed_in: true;
   user: SessionUser;
+  workspace: SessionWorkspace;
+  setup: WorkspaceSetup;
   /** Present only when signed in; never persisted in fixtures or logs from real sessions. */
   csrf_token: string;
   notice: AuthNotice | null;
-  /** Absent from a session that signed in through Spotify, whose account is already connected. */
-  setup?: SessionSetup;
 }
 export interface SpotifyAppUpdateRequest { client_id: string }
 export interface SpotifyAppContext extends SuccessEnvelope {
@@ -138,7 +144,6 @@ export interface AlgorithmOption { value: string; label: string }
 export type Theme = 'light' | 'dark' | 'system';
 export interface UserSettings {
   id: DatabaseId;
-  user_id: DatabaseId;
   default_algorithm: string | null;
   /** Stored preferences retain parameters from custom or unavailable algorithms. */
   default_algorithm_params: JsonRecord;
@@ -249,7 +254,6 @@ export interface ActivityExecution extends JobExecution {
 }
 export interface Activity {
   id: DatabaseId;
-  user_id: DatabaseId;
   activity_type: string;
   description: string;
   playlist_id: string | null;
@@ -310,7 +314,6 @@ export interface RoutineDefinition {
 }
 export interface Schedule extends RoutineDefinition {
   id: DatabaseId;
-  user_id: DatabaseId;
   is_enabled: boolean;
   last_run_at: Timestamp | null;
   last_status: string | null;
@@ -399,7 +402,6 @@ export interface WorkshopTrack {
 }
 export interface UpstreamSource {
   id: DatabaseId;
-  user_id: DatabaseId;
   target_playlist_id: string;
   source_playlist_id: string | null;
   source_url: string | null;

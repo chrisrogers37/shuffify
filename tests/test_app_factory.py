@@ -18,8 +18,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -35,8 +33,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "APP_CONFIG": "development",
                 "REDIS_URL": "",
             },
@@ -58,8 +54,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -76,8 +70,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -98,10 +90,7 @@ class TestCreateApp:
         """Should use filesystem sessions when REDIS_URL not set."""
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=True,
         ):
             # Force no REDIS_URL
@@ -120,8 +109,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -141,8 +128,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -306,10 +291,7 @@ class TestSecretKeyValidation:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=False,
         ):
             # Remove SECRET_KEY if present
@@ -326,8 +308,6 @@ class TestSecretKeyValidation:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "SECRET_KEY": "a-real-secret-from-env",
             },
         ):
@@ -339,10 +319,7 @@ class TestSecretKeyValidation:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=False,
         ):
             import os
@@ -413,8 +390,6 @@ class TestRedisProductionRequirement:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -455,7 +430,7 @@ class TestLimiterProductionRequirement:
         production_redis.ping.assert_called_once()
 
     def test_development_boots_without_a_limiter_when_it_fails(self):
-        env = {"SPOTIFY_CLIENT_ID": "test_id", "SPOTIFY_CLIENT_SECRET": "test_secret", "REDIS_URL": ""}
+        env = {"REDIS_URL": ""}
         with patch.dict("os.environ", env):
             with patch("shuffify.Limiter", autospec=True, side_effect=RuntimeError("storage unavailable")):
                 from shuffify import create_app
@@ -493,10 +468,7 @@ class TestSecurityHeaders:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
         ):
             from shuffify import create_app
 

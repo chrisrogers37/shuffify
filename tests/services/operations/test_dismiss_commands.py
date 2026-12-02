@@ -17,7 +17,7 @@ from tests.services.operations.test_routine_commands import routine as routine  
 def inbox(routine):  # noqa: F811
     rows = [
         PendingRaidTrack(
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             target_playlist_id="target",
             track_uri=uri(value),
             track_name="Example track",
@@ -32,18 +32,18 @@ def inbox(routine):  # noqa: F811
     def enqueue(*, all_pending=False, ids=None):
         with Session(db.engine) as storage:
             command = (
-                capture_dismiss_all(storage, routine.user.id, "target")
+                capture_dismiss_all(storage, routine.workspace.id, "target")
                 if all_pending
                 else capture_dismiss(
                     storage,
-                    routine.user.id,
+                    routine.workspace.id,
                     "target",
                     track_ids=routine.pending_ids if ids is None else ids,
                 )
             )
         return routine.repository.enqueue(
             kind=command.kind,
-            user_id=routine.user.id,
+            workspace_id=routine.workspace.id,
             targets=command.reserved_targets,
             payload={"version": 1, "command": command.model_dump(mode="json")},
         )
@@ -69,13 +69,13 @@ def test_required_dismissal_receipt_exists_before_provider_authentication(inbox,
     row = inbox.enqueue_dismiss(all_pending=all_pending)
     factories = []
 
-    def factory(user):
+    def factory(workspace):
         assert PendingRaidTrack.query.filter_by(status="dismissed").count() == 2
         assert ActivityLog.query.count() == 1
         accepted = inbox.repository.get(row.id).journal["boundaries"]["accepted"]
         assert [child["name"] for child in accepted] == ["dismiss"]
-        factories.append(user.id)
-        return inbox.factory(user)
+        factories.append(workspace.id)
+        return inbox.factory(workspace)
 
     completed = inbox.run_dismiss(row, factory)
     result = completed.journal["result"]
@@ -88,13 +88,13 @@ def test_required_dismissal_receipt_exists_before_provider_authentication(inbox,
     assert inbox.world.playlists["collection"]["track_uris"] == []
     assert inbox.world.playlists["target"] == target
     assert [method for method, _, _ in inbox.world.writes] == ["DELETE"]
-    assert factories == [inbox.user.id]
+    assert factories == [inbox.workspace.id]
 
 
 def test_dismiss_all_never_expands_its_admitted_selection(inbox):
     row = inbox.enqueue_dismiss(all_pending=True)
     later = PendingRaidTrack(
-        user_id=inbox.user.id,
+        workspace_id=inbox.workspace.id,
         target_playlist_id="target",
         track_uri=uri(7),
         track_name="Later example",

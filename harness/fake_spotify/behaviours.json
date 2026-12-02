@@ -115,7 +115,26 @@
       "id": "oauth.refresh-may-keep-token",
       "summary": "A refresh may answer without a new refresh token; the client keeps the old one.",
       "source": "https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens",
-      "label": "docs-only",
+      "label": "checked-live",
+      "checked": "By hand against real Spotify, with PKCE and a client ID only: two refreshes of one refresh token each answered 200 with no refresh_token.",
+      "scenario": null,
+      "why": "Token exchange happens before a replay starts, outside the Web API."
+    },
+    {
+      "id": "oauth.unknown-refresh-token",
+      "summary": "A refresh with a refresh token Spotify did not issue is a 400 with the OAuth error invalid_grant, \"Invalid refresh token\".",
+      "source": "https://www.rfc-editor.org/rfc/rfc6749#section-5.2",
+      "label": "checked-live",
+      "checked": "By hand against real Spotify: a made-up refresh token got exactly this answer.",
+      "scenario": null,
+      "why": "Token exchange happens before a replay starts, outside the Web API."
+    },
+    {
+      "id": "oauth.unknown-client",
+      "summary": "A token request with a client ID Spotify does not know is a 400 with the OAuth error invalid_client, \"Invalid client\".",
+      "source": "https://www.rfc-editor.org/rfc/rfc6749#section-5.2",
+      "label": "checked-live",
+      "checked": "By hand against real Spotify: a refresh with a made-up client ID and a real refresh token got exactly this answer.",
       "scenario": null,
       "why": "Token exchange happens before a replay starts, outside the Web API."
     },
@@ -190,7 +209,7 @@
       "source": "https://developer.spotify.com/documentation/web-api/tutorials/refreshing-tokens",
       "label": "docs-only",
       "scenario": null,
-      "why": "Token exchange happens before a replay starts, outside the Web API; the fake rotates only while a rotate_refresh fault is armed (faults.py)."
+      "why": "Token exchange happens before a replay starts, outside the Web API, and the refreshes checked by hand against real Spotify returned no new refresh token; the fake rotates only while a rotate_refresh fault is armed (faults.py)."
     }
   ]
 }

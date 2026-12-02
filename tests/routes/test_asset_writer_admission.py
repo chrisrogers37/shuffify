@@ -2,7 +2,8 @@
 
 import pytest
 
-from shuffify.models.db import JobExecution, PlaylistPair, User, db
+from shuffify.models.db import JobExecution, PlaylistPair, db
+from tests.workspaces import workspace_of
 
 CASES = [
     ("/api/playlist/target/pair", {"create_new": True, "production_playlist_name": "Mix"}, "pair_create"),
@@ -45,8 +46,10 @@ def test_asset_key_replays_before_changed_local_binding(auth_client, monkeypatch
     path, body, _ = CASES[0]
     first = auth_client.post(path, json=body, headers={"Idempotency-Key": "one-asset"})
     assert first.status_code == 202
-    user = User.query.filter_by(spotify_id="user123").one()
-    db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="other"))
+    workspace = workspace_of("user123")
+    db.session.add(
+        PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="other"),
+    )
     db.session.commit()
     replay = auth_client.post(path, json=body, headers={"Idempotency-Key": "one-asset"})
     assert replay.status_code == 202 and replay.json["operation_id"] == first.json["operation_id"]

@@ -140,7 +140,7 @@ def test_only_exact_request_variants_are_accepted(body, kind, code):
     with pytest.raises(ContextRequestError) as raised:
         parse_context_request(body)
     assert (raised.value.kind, raised.value.code) == (kind, code)
-    api = MutableSpotify(OWNER, target=[uri(1)])
+    api = MutableSpotify(OWNER.spotify_connection, target=[uri(1)])
     payload, status = resolve(api, body)
     assert status == 400
     assert payload["success"] is False
@@ -154,7 +154,7 @@ def test_only_exact_request_variants_are_accepted(body, kind, code):
 
 def test_shuffle_context_reads_fresh_complete_tracks_and_changes_nothing():
     tracks = [uri(i) for i in range(101)] + [uri(3)]
-    api = MutableSpotify(OWNER, target=tracks)
+    api = MutableSpotify(OWNER.spotify_connection, target=tracks)
     session = seeded([[uri(9)], [uri(8)]])
     before = deepcopy(dict(session))
     payload, status = resolve(api, shuffle_body(keep_first="1", section_count="3", jitter="9"), session)
@@ -187,7 +187,7 @@ def test_shuffle_context_reads_fresh_complete_tracks_and_changes_nothing():
 
 
 def test_shuffle_context_rejects_an_empty_playlist():
-    payload, status = resolve(MutableSpotify(OWNER, target=[]), shuffle_body())
+    payload, status = resolve(MutableSpotify(OWNER.spotify_connection, target=[]), shuffle_body())
     assert status == 400
     assert payload["operation"]["kind"] == "shuffle"
     assert payload["operation"]["error_code"] == "empty_playlist"
@@ -197,7 +197,7 @@ def test_shuffle_context_rejects_an_empty_playlist():
 def test_undo_context_reviews_the_actual_session_selection_with_duplicates():
     states = [[uri(1), uri(2), uri(2), uri(3)], [uri(3), uri(2), uri(1), uri(2)], [uri(2), uri(1)]]
     current = [uri(2), uri(1), uri(4)]  # changed outside this session since the last save
-    api = MutableSpotify(OWNER, target=current)
+    api = MutableSpotify(OWNER.spotify_connection, target=current)
     session = seeded(states)
     before = deepcopy(dict(session))
     payload, status = resolve(api, {"kind": "undo"}, session)
@@ -226,7 +226,7 @@ def test_undo_context_reviews_the_actual_session_selection_with_duplicates():
 
 
 def test_undo_context_is_track_order_when_occurrences_agree():
-    api = MutableSpotify(OWNER, target=[uri(1), uri(1), uri(2)])
+    api = MutableSpotify(OWNER.spotify_connection, target=[uri(1), uri(1), uri(2)])
     payload, _ = resolve(api, {"kind": "undo"}, seeded([[uri(1), uri(2), uri(1)], [uri(1), uri(1), uri(2)]]))
     assert payload["context"]["resources"][0]["mutation_type"] == "track_order"
     assert payload["context"]["action"]["summary"] == {"added_count": 0, "removed_count": 0, "order_changed": True}
@@ -240,7 +240,7 @@ def test_undo_context_is_track_order_when_occurrences_agree():
     ([["spotify:track:short"], [uri(2)]], 1, "invalid_track_order"),
 ])
 def test_undo_context_without_a_usable_selection_is_a_safe_400(states, index, code):
-    api = MutableSpotify(OWNER, target=[uri(2)])
+    api = MutableSpotify(OWNER.spotify_connection, target=[uri(2)])
     session = SecureCookieSession() if states is None else seeded(states, index)
     before = deepcopy(dict(session))
     payload, status = resolve(api, {"kind": "undo"}, session)
@@ -300,7 +300,7 @@ def test_privacy_context_requires_a_strict_current_boolean(current):
 ])
 def test_review_requires_fresh_authorization_and_reports_read_failures(body, failure, status, retryable):
     privacy = body["kind"] == "privacy"
-    api = MetadataSpotify(False) if privacy else MutableSpotify(OWNER, target=[uri(1), uri(2)])
+    api = MetadataSpotify(False) if privacy else MutableSpotify(OWNER.spotify_connection, target=[uri(1), uri(2)])
     session = seeded([[uri(2), uri(1)], [uri(1), uri(2)]])
     if failure == "not_editable":
         api.owner = "someone-else"
