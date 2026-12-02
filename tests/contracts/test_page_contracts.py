@@ -15,6 +15,7 @@ from shuffify.services import PlaylistNotFoundError, PlaylistService
 from shuffify.services.auth_notice import AUTH_NOTICE_CODES, CONNECT_NOTICE, CONNECT_NOTICE_CODES
 from shuffify.services.operations.repository import ACTIVE_STATES, TERMINAL_STATES
 from tests.paths import api_path
+from tests.routes.test_core_routes import set_flow
 from tests.workspaces import workspace_of
 
 WEB = Path(__file__).resolve().parents[2] / "web"
@@ -106,8 +107,7 @@ def test_signed_in_session_projects_only_public_profile_fields(auth_client):
 
 @pytest.mark.parametrize("code", sorted(CONNECT_NOTICE_CODES))
 def test_the_session_reports_each_connect_notice_within_its_schema(auth_client, code):
-    with auth_client.session_transaction() as saved:
-        saved[CONNECT_NOTICE] = code
+    set_flow(auth_client, {CONNECT_NOTICE: code})
     payload = check_response(auth_client.get(api_path("/session")), "session-context")
     assert payload["setup"]["connect_notice"] == code
 
