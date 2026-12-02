@@ -139,7 +139,7 @@ def _mark_broken(connection, failure, generation, store, version):
         return False
 
 
-def _connect_notice(store, version, code, status):
+def _connect_notice(store, version, code, status, *, allow_pending=False):
     """Publish an outcome only while its flow is still current."""
     if code not in CONNECT_NOTICE_CODES:
         raise ValueError(f"{code!r} is not a connect notice")
@@ -147,7 +147,7 @@ def _connect_notice(store, version, code, status):
         with store.locked() as flow:
             if (
                 flow.get("version") == version
-                and "attempt" not in flow
+                and (allow_pending or "attempt" not in flow)
                 and (code != "invalid_state" or CONNECT_NOTICE not in flow)
             ):
                 flow[CONNECT_NOTICE] = code
@@ -398,7 +398,7 @@ def spotify_connect():
             store.write(flow)
     except Exception as error:
         logger.warning("Spotify connect could not start (%s)", type(error).__name__)
-        return _connect_notice(store, version, "authentication_failed", None)
+        return _connect_notice(store, version, "authentication_failed", None, allow_pending=True)
     logger.debug("Redirecting to Spotify")
     return redirect(auth_url)
 

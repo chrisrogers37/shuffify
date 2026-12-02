@@ -918,7 +918,9 @@ class TestNoSpotifyAppToConnect:
         assert "spotify_token" not in sess
         mock_auth_svc.exchange_code_for_account.assert_not_called()
 
-    def test_missing_public_origin_returns_to_setup_with_a_connect_notice(self, db_app, monkeypatch, connecting):
+    @pytest.mark.parametrize("retry", [False, True])
+    def test_missing_public_origin_returns_to_setup_with_a_connect_notice(self, db_app, monkeypatch, connecting, retry):
+        pending = start_connect(connecting) if retry else None
         monkeypatch.setitem(db_app.config, "PUBLIC_ORIGIN", "")
         before = session_of(connecting)
         resp = connecting.get("/spotify/connect")
@@ -926,6 +928,7 @@ class TestNoSpotifyAppToConnect:
         assert session_of(connecting) == before
         assert "Set-Cookie" not in resp.headers
         assert connect_notice_of(connecting) == "authentication_failed"
+        assert flow_of(connecting).get("attempt") == pending
 
     @patch("shuffify.routes.core.AuthService", autospec=True)
     def test_a_callback_without_a_public_origin_gets_the_authentication_failed_notice(
