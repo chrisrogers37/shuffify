@@ -120,7 +120,7 @@ test("split API requires the owner-supplied browser origin", () => {
 });
 
 test("only the API, which signs people in, gets the Google sign-in settings", () => {
-  for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"]) {
+  for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"]) {
     assert.deepEqual(api.variables[name], { type: "sharedReference", name });
     assert.equal(worker.variables[name], undefined);
   }
@@ -203,7 +203,7 @@ test("an injected shared-reference context is preserved", async () => {
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"];
+  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"];
   for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {

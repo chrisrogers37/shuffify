@@ -1,8 +1,11 @@
 """Split production API configuration requires its browser-facing origin."""
 
+import runpy
+
 import pytest
 from cryptography.fernet import Fernet
 
+import config
 from config import validate_required_env_vars
 
 
@@ -83,6 +86,20 @@ def test_production_migration_does_not_require_token_encryption_key(monkeypatch)
 
 
 GOOGLE_SIGN_IN = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI")
+
+
+@pytest.mark.parametrize("setting, expected", [
+    (None, set()),
+    (",  ,", set()),
+    (" subject-A , subject-b,subject-A ,,", {"subject-A", "subject-b"}),
+])
+def test_production_google_invitation_list_parses_exact_subjects(monkeypatch, setting, expected):
+    if setting is None:
+        monkeypatch.delenv("GOOGLE_SIGNUP_SUBJECTS", raising=False)
+    else:
+        monkeypatch.setenv("GOOGLE_SIGNUP_SUBJECTS", setting)
+    production = runpy.run_path(config.__file__)["ProdConfig"]
+    assert production.GOOGLE_SIGNUP_SUBJECTS == expected
 
 
 def set_google_sign_in(monkeypatch):

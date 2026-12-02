@@ -21,6 +21,7 @@ AUTH_NOTICE_MESSAGES = {
         "missing_code": "Google didn't finish signing you in. Try again.",
         "oauth_failed": "Google sign-in did not complete. Try again.",
         "authentication_failed": "We couldn't sign you in. Try again.",
+        "invitation_required": "Creating a Raccoon account requires an invitation. Contact the site owner.",
         "consent_required": "You must agree to the Terms of Service and Privacy Policy to use Raccoon.",
         "login_failed": _LOGIN_FAILED,
     },
@@ -49,6 +50,7 @@ CONNECT_NOTICE_CODES = frozenset(
         "spotify_user_not_allowed",
         "wrong_spotify_account",
         "spotify_account_in_use_elsewhere",
+        "app_in_use_elsewhere",
         "authentication_failed",
     }
 )

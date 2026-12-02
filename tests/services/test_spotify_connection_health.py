@@ -143,7 +143,8 @@ def test_a_refusal_from_a_client_built_before_a_reconnect_leaves_the_connection_
     before_reconnect = web_client(workspace_of(alice))
     generation = connection_of(alice).credential_generation
     UserService.connect_spotify(
-        workspace_of(alice), {"id": "alice"}, None, client_id=FAKE_CLIENT_ID, credential_generation=generation
+        workspace_of(alice), {"id": "alice"}, None,
+        client_id=FAKE_CLIENT_ID, expected_version=(FAKE_CLIENT_ID, generation)
     )
     after_reconnect = web_client(workspace_of(alice))
 

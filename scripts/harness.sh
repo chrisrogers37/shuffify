@@ -583,7 +583,7 @@ assert value["setup"]["spotify_app"] == "none" and value["setup"]["redirect_url"
 print(value["csrf_token"])
 ' "${SPOTIFY_CALLBACK_URL}")" || die "the JSON session did not confirm the seeded person, CSRF token and callback URL"
   curl --noproxy '*' -fsS -o /dev/null -b "${JAR}" -X PUT -H 'Content-Type: application/json' \
-    -H "X-CSRFToken: ${csrf}" --data "{\"client_id\": \"${HARNESS_FAKE_CLIENT_ID}\"}" \
+    -H "X-CSRFToken: ${csrf}" --data "{\"dashboard_url\": \"https://developer.spotify.com/dashboard/${HARNESS_FAKE_CLIENT_ID}\"}" \
     "${APP_URL}/api/workspace/spotify-app" || die "PUT /api/workspace/spotify-app failed"
   oauth_round_trip "/spotify/connect" "${FAKE_SPOTIFY_URL}/authorize" "${SPOTIFY_CALLBACK_URL}"
   session="$(curl --noproxy '*' -fsS -b "${JAR}" "${APP_URL}/api/session")" || die "GET /api/session failed"

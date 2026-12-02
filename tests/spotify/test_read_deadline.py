@@ -561,14 +561,16 @@ def test_oauth_callback_rate_limit_redirects_with_the_connect_notice(db_app, man
     with db_app.test_client() as web_client:
         with web_client.session_transaction() as saved_session:
             saved_session.update(signed_in)
-            saved_session['spotify_connect'] = {
-                'state': 'fixture-state', 'workspace_id': workspace.id, 'verifier': 'fixture-verifier',
-                'client_id': connection.client_id, 'credential_generation': connection.credential_generation,
-            }
+        web_client.put("/api/workspace/spotify-app", json={
+            "dashboard_url": f"https://developer.spotify.com/dashboard/{connection.client_id}"
+        })
+        web_client.get('/spotify/connect')
+        with web_client.session_transaction() as saved_session:
+            state = saved_session['spotify_connect']['state']
         with patch.object(AuthService, '_auth_manager', return_value=manager):
             with patch.object(manager, 'exchange_code',
                               side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)) as exchange:
-                reply = web_client.get('/spotify/callback?code=fixture-code&state=fixture-state')
+                reply = web_client.get('/spotify/callback', query_string={'code': 'fixture-code', 'state': state})
         exchange.assert_called_once()
         assert reply.status_code == 302
         assert reply.headers['Location'] == '/setup/4'

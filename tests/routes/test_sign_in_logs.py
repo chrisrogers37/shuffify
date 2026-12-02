@@ -66,15 +66,13 @@ def _sign_in(client):
 
 
 def _connect_spotify(client):
-    saved = client.put("/api/workspace/spotify-app", json={"client_id": APP}, environ_base={"REMOTE_ADDR": CLIENT_IP})
+    saved = client.put("/api/workspace/spotify-app", json={"dashboard_url": f"https://developer.spotify.com/dashboard/{APP}"})
     assert saved.status_code == 200
+    client.get("/spotify/connect")
     with client.session_transaction() as sess:
-        sess["spotify_connect"] = {
-            "state": "connect-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
-            "client_id": APP, "credential_generation": 0,
-        }
+        state = sess["spotify_connect"]["state"]
     return client.get(
-        "/spotify/callback?code=code-5d41&state=connect-5d41",
+        "/spotify/callback", query_string={"code": "code-5d41", "state": state},
         environ_base={"REMOTE_ADDR": CLIENT_IP},
     )
 
@@ -96,7 +94,7 @@ def test_a_sign_in_logs_no_ip_address_email_google_subject_or_display_name(
         "Success: record login for user_id=",
         "authenticated successfully",
         "Retrieved user",
-        "Saved the Spotify app of connection",
+        "Staged a Spotify app for workspace",
         "Stored encrypted refresh token for connection",
         "Connected Spotify to workspace",
     ):

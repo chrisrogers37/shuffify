@@ -70,7 +70,8 @@ def test_a_broken_app_pauses_the_workspace_until_the_fix_for_its_reason(alice, f
         alice.client_id = person_app("alice-second-app")
         assert alice.save_app(redirect_url).json()["status"] == "unchecked"
         setup = alice.ok("get", "/session")["setup"]
-        assert (setup["spotify_app"], setup["enabled_schedule_count"]) == ("unchecked", 1)
+        assert setup["spotify_app_pending"] is True
+        assert (setup["spotify_app"], setup["enabled_schedule_count"]) == ("broken", 1)
     elif reason == "user_not_allowed":
         register(alice.client_id, redirect_url)
     session = alice.connect()

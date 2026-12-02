@@ -9,6 +9,16 @@ tags: [enhancement, auth, workspaces]
 repos: chrisrogers37/shuffify
 ---
 
+## Current app setup contract
+
+The setup form accepts the app page URL copied from the Spotify Developer
+Dashboard. Send it to PUT /api/workspace/spotify-app in the dashboard_url
+field. The response carries status unchecked. The signed-in session exposes
+spotify_app_pending until the candidate expires or connects. A successful
+PKCE connection binds the app to the workspace and completes a replacement.
+Use this contract for step 3 wherever this draft mentions pasting or saving a
+client ID.
+
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (integration). Size: XL.
@@ -381,7 +391,8 @@ Spotify dashboard and raccoon.fm's DNS.
       login); confirm in a private window;
    4. the Spotify redirect URI on the owner's existing app (the
       `/spotify/callback` URL), and a Google client for staging in its own
-      Google Cloud project (Testing mode is fine there);
+      Google Cloud project. Put the owner's Google subject in staging's
+      `GOOGLE_SIGNUP_SUBJECTS` for first sign-in;
    5. confirm the link with `railway status`, check that the plan proposes
       only creations in the staging environment, and apply. The apply
       creates the api and the worker, so their first deploys run without

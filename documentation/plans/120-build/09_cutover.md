@@ -20,8 +20,8 @@ owner deletes their old Spotify app, signs up as the first user, creates a new
 Spotify app from the in-product guide alone (timed: under 15 minutes from
 step 1 to their own playlists, with notes on where the copy differs from
 Spotify's live dashboard) and rebuilds their routines. That is the acceptance
-test. Sign-up does not open at the cutover: the consent screen stays in
-Testing mode until #123, and the owner adds people by hand.
+test. Until #123, the API admits first-time users from the owner's
+`GOOGLE_SIGNUP_SUBJECTS` list.
 
 The domain moved in phase 01b, and the pre-deploy script learned to build a
 new database in phase 06 (while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set,
@@ -134,20 +134,19 @@ depends on 01b.
      phase waits on it.
 
 **Before cutover day**
-2. **The owner creates production's Google OAuth client.** Sign-up does not
-   open at the cutover: the consent screen stays in Testing mode until #123,
-   and the owner adds people by hand.
+2. **The owner creates production's Google OAuth client and obtains their
+   Google subject.** [Invitation setup](../../guides/production.md#inviting-a-google-account)
    - authorized origin `https://raccoon.fm`;
    - redirect `https://raccoon.fm/auth/google/callback`;
    - scopes `openid email profile`, which are basic scopes with no
      sensitive-scope review;
-   - the owner, and anyone added, as the consent screen's test users;
+   - the owner's Google subject in production's API enrollment list;
    - brand verification, and the privacy copy that describes Google
      sign-in, wait until #123.
 3. **Give production's services the new variables, as a superset of the old
    ones.** Do it now, not on the day.
-   1. Set the shared variables `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and
-      `GOOGLE_REDIRECT_URI`. A variable edit is a staged change: deploy it.
+   1. Set the shared variables `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+      `GOOGLE_REDIRECT_URI` and `GOOGLE_SIGNUP_SUBJECTS`. Deploy the staged change.
    2. Land a small PR on main that adds the `GOOGLE_*` references to
       `.railway/railway.ts` and keeps the `SPOTIFY_*` ones. A service sees a
       shared variable only through such a reference, and Railway reads the
@@ -243,7 +242,8 @@ depends on 01b.
      client from step 2, `GOOGLE_REDIRECT_URI` is exactly
      `https://raccoon.fm/auth/google/callback`, `PUBLIC_ORIGIN` is exactly
      `https://raccoon.fm`, `GOOGLE_CLIENT_SECRET` is set (compare it with
-     the secret Google issued, without printing it into a shared log), and
+     the secret Google issued, without printing it into a shared log),
+     `GOOGLE_SIGNUP_SUBJECTS` contains the owner's exact Google subject, and
      `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is the endpoint id Neon's metadata
      gives for production's database, not one read from `DATABASE_URL`
      (step 3): without it the new pre-deploy can't build the wiped database.
@@ -318,7 +318,7 @@ wipe and one build. The dress rehearsal's timings say how long that is.
     2. Sign in with Google, then follow the in-product guide alone: create a
        new Spotify app (step 1), add the redirect URL
        `https://raccoon.fm/spotify/callback` and the account (step 2), paste
-       the client ID (step 3) and connect (step 4).
+       the app page URL from the Spotify Developer Dashboard (step 3) and connect (step 4).
     3. Record the time from step 1 to the person's own playlists. **The
        threshold is 15 minutes.** If it is longer, the copy follow-up PR also
        fixes the slowest step. Write down every place the copy or screenshots
@@ -364,8 +364,7 @@ away, so this part isn't one sitting.
        feature bullet (README.md:34) and Getting Started step 1
        (README.md:38) still describe signing in with Spotify. They become:
        sign in with Google, create your own Spotify app, connect it. Sign-up
-       does not open at the cutover: the consent screen stays in Testing mode
-       until #123, and the owner adds people by hand.
+       remains invitation-only through the API's `GOOGLE_SIGNUP_SUBJECTS` until #123.
 
 **Fix forward**
 
@@ -390,13 +389,14 @@ rehearsal and the run of setup step 1 from scratch included.
       staging (step 1).
 - [ ] The `GOOGLE_*` references were applied to production, and what the api
       resolves for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
-      `GOOGLE_REDIRECT_URI`, `PUBLIC_ORIGIN` and
+      `GOOGLE_REDIRECT_URI`, `GOOGLE_SIGNUP_SUBJECTS`, `PUBLIC_ORIGIN` and
       `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` was read back before the wipe
       (steps 3 and 6).
 - [ ] Main took no merge from step 5 through step 11 except the cutover's
       own, and the freeze was announced before step 5.
-- [ ] The Google consent screen is in Testing mode, with the owner and anyone
-      added as test users, and sign-in works for them.
+- [ ] On staging, an invited Google account can enroll and an uninvited account
+      gets the invitation notice without a user or workspace being created.
+      Production's API has the owner's subject before the post-wipe sign-in.
 - [ ] The regression tests carried over with the security fixes pass at the
       merge SHA.
 - [ ] `curl -s https://raccoon.fm/health` returns 200.

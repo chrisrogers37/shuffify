@@ -88,6 +88,7 @@ class TestVerifyIdToken:
         "over, reason",
         [
             ({"iss": "https://evil.example"}, "issuer"),
+            ({"iss": []}, "issuer"),
             # The override moves the hosts, never the issuers.
             ({"iss": "http://127.0.0.1:8901"}, "issuer"),
             ({"aud": "someone-else"}, "audience"),
@@ -106,6 +107,8 @@ class TestVerifyIdToken:
             ({"sub": ""}, "subject"),
             ({"sub": None}, "subject"),
             ({"sub": 12345}, "subject"),
+            ({"sub": "a" * 256}, "subject"),
+            ({"sub": "\u0000"}, "subject"),
         ],
     )
     def test_each_claim_is_refused_by_name(self, over, reason):
@@ -115,6 +118,27 @@ class TestVerifyIdToken:
         with pytest.raises(oidc.GoogleSignInRefused) as refused:
             _verify(**over)
         assert refused.value.reason == reason
+
+    @pytest.mark.parametrize("claim, reason", [("exp", "expired"), ("iat", "issued_at")])
+    @pytest.mark.parametrize("value", [None, True, False, "500", [], {}, float("nan"), float("inf"), -float("inf")])
+    def test_numeric_dates_must_be_finite_numbers(self, claim, reason, value):
+        claims = _claims(exp=500.25, iat=0.25)
+        claims[claim] = value
+        with pytest.raises(oidc.GoogleSignInRefused) as refused:
+            oidc.verify_id_token(claims, client_id=CLIENT_ID, nonce=oidc.nonce_for(STATE), now=0)
+        assert refused.value.reason == reason
+
+    @pytest.mark.parametrize("claim", ["exp", "iat"])
+    def test_both_numeric_dates_are_required(self, claim):
+        claims = _claims()
+        del claims[claim]
+        with pytest.raises(oidc.GoogleSignInRefused):
+            oidc.verify_id_token(claims, client_id=CLIENT_ID, nonce=oidc.nonce_for(STATE))
+
+    def test_finite_fractional_seconds_are_valid(self):
+        assert oidc.verify_id_token(
+            _claims(exp=500.25, iat=100.25), client_id=CLIENT_ID, nonce=oidc.nonce_for(STATE), now=200
+        ).sub == "google-sub-1"
 
     def test_the_skew_tolerance_is_bounded(self):
         now = 1_000_000

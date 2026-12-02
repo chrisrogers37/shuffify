@@ -9,6 +9,16 @@ tags: [enhancement, web]
 repos: chrisrogers37/shuffify
 ---
 
+## Current app setup contract
+
+The setup form accepts the app page URL copied from the Spotify Developer
+Dashboard. Send it to PUT /api/workspace/spotify-app in the dashboard_url
+field. The response carries status unchecked. The signed-in session exposes
+spotify_app_pending until the candidate expires or connects. A successful
+PKCE connection binds the app to the workspace and completes a replacement.
+Use this contract for step 3 wherever this draft mentions pasting or saving a
+client ID.
+
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (integration). Size: M.

@@ -318,7 +318,7 @@ class TestStripPiiFreeText:
 
         message = cleaned["logentry"]["message"]
         assert "AQDfakeauthcode" not in message
-        assert "state=xyz" in message
+        assert "state=xyz" not in message
 
     # The labelled and Bearer tests below use secrets that do NOT match the
     # BQ/AQ shape rule, so each isolates one locator; the shape rule alone
@@ -440,7 +440,7 @@ class TestStripPiiFreeText:
         cleaned = json.dumps(_strip_pii(event, hint=None))
 
         assert self.ACCESS_TOKEN not in cleaned
-        assert "state=xyz" in cleaned
+        assert "state=xyz" not in cleaned
 
     def test_diagnostic_identifiers_survive(self):
         """Redaction must not gut the payload Sentry exists to show."""

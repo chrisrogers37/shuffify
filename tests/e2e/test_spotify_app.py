@@ -17,7 +17,9 @@ def test_a_new_workspace_saves_its_app_then_connects_and_reads_its_playlists(fak
 
     saved = alice.save_app(setup["redirect_url"])
     assert saved.status_code == 200, saved.text
-    assert (saved.json()["client_id"], saved.json()["status"]) == (alice.client_id, "unchecked")
+    assert saved.json()["status"] == "unchecked"
+    assert "client_id" not in saved.json()
+    assert alice.ok("get", "/session")["setup"]["spotify_app_pending"] is True
     assert alice.ok("get", "/session")["setup"]["spotify_connected"] is False
 
     assert alice.connect()["setup"]["spotify_connected"] is True
