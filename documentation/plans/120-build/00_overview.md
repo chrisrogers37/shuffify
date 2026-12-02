@@ -685,6 +685,7 @@ here.
 
 ### Fork F10: Whether there's a staging run before the wipe
 - **Context:** The cutover wipes production and deletes the owner's only Spotify app in one sitting. Nothing else in the plan runs against real Spotify and Google before it.
+- **Reversed 2026-12-02 by the owner: (b). There is no staging environment, and the cutover fixes forward.**
 - **Options:**
   - **(a) Staging on real Spotify and Google from phase 06.** More setup,
     but real-service problems surface before the irreversible step.
