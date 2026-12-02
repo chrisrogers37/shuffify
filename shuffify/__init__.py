@@ -470,12 +470,25 @@ def _init_database(app):
         _migrate = Migrate(app, db)
 
         with app.app_context():
-            if _env_is_true(MIGRATION_STEP_VAR):
+            migration_step = _env_is_true(MIGRATION_STEP_VAR)
+            creates_tables = app.config.get("TESTING")
+            if not migration_step and (creates_tables or db.engine.dialect.name == "sqlite"):
+                from sqlalchemy.exc import SQLAlchemyError
+
+                from shuffify.identity_schema import startup_problem
+
+                try:
+                    with db.engine.connect() as connection:
+                        problem = startup_problem(connection, creates_tables=creates_tables)
+                except SQLAlchemyError as exc:
+                    raise SchemaOutOfDateError("Unable to verify the workspace identity schema.") from exc
+                if problem:
+                    raise SchemaOutOfDateError(problem)
+            if migration_step:
                 logger.info(
                     "Schema check skipped -- this process is the migration step"
                 )
-            elif app.config.get("TESTING"):
-                # Tests use in-memory SQLite -- create tables directly
+            elif creates_tables:
                 db.create_all()
             else:
                 migrations_dir = os.path.join(
@@ -542,6 +555,8 @@ _SENTRY_PII_EXACT_KEYS = (
     "token",
     "secret",
     "client_id",
+    "previous_client_id",
+    "dashboard_url",
 )
 
 
@@ -691,6 +706,9 @@ def _register_sentry_secret_values(config_class):
     return _sentry_known_secrets
 
 
+_CALLBACK_QUERY_RE = re.compile(r"""(/(?:auth/google/|spotify/)?callback/?)\?[^\s"'<>]*""")
+
+
 def _scrub_text(text):
     """Redact secret-shaped spans from free text.
 
@@ -708,6 +726,7 @@ def _scrub_text(text):
     if not isinstance(text, str) or not text:
         return text
 
+    text = _CALLBACK_QUERY_RE.sub(r"\1", text)
     for secret in _sentry_known_secrets:
         text = text.replace(secret, _SENTRY_REDACTED)
 
@@ -755,10 +774,13 @@ def _strip_pii(event, hint):
     logging handlers, which this hook is not in the path of.
     """
 
+    def _sensitive(key):
+        return str(key).lower() in {"query_string", "url.query", "http.query"} or _sentry_key_is_sensitive(key)
+
     def _redact(obj):
         if isinstance(obj, dict):
             return {
-                k: (_SENTRY_REDACTED if _sentry_key_is_sensitive(k) else _redact(v))
+                k: (_SENTRY_REDACTED if _sensitive(k) else _redact(v))
                 for k, v in obj.items()
             }
         if isinstance(obj, (list, tuple)):
@@ -787,6 +809,8 @@ def _strip_pii(event, hint):
         event["request"] = _redact(event["request"])
     if "extra" in event:
         event["extra"] = _redact(event["extra"])
+    if "spans" in event:
+        event["spans"] = _redact(event["spans"])
     if "contexts" in event:
         event["contexts"] = _redact(event["contexts"])
     if "breadcrumbs" in event:
@@ -868,6 +892,7 @@ def _init_sentry(config_class):
             ),
         ],
         before_send=_strip_pii,
+        before_send_transaction=_strip_pii,
     )
     logger.info(
         "Sentry initialized (environment=%s)",

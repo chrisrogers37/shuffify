@@ -162,6 +162,32 @@ def _flush_and_read(server):
 class TestSentryEgress:
     """What actually leaves the process on a token-path exception."""
 
+    @pytest.mark.parametrize("path,flow", [("/spotify/callback", "Spotify"), ("/auth/google/callback", "Google")])
+    def test_callback_query_is_absent_from_logs_and_reports(
+        self, path, flow, sentry_sink, sentry_client_teardown, caplog
+    ):
+        from flask import Flask, request
+
+        from shuffify.routes.core import _log_oauth_error
+
+        config = _sink_config(sentry_sink)
+        config.SENTRY_TRACES_SAMPLE_RATE = 1.0
+        assert _init_sentry(config)
+        app = Flask(__name__)
+
+        @app.get(path)
+        def callback():
+            _log_oauth_error(flow, request.args["error"])
+            return "", 204
+
+        query = {name: f"sample-{name}-value" for name in ("code", "state", "error", "error_description")}
+        assert app.test_client().get(path, query_string=query).status_code == 204
+        payload = _flush_and_read(sentry_sink)
+        assert "returned an authorization error" in payload
+        assert '"transaction"' in payload
+        assert f"{flow} returned an authorization error: other" in caplog.text
+        assert all(value not in payload and value not in caplog.text for value in query.values())
+
     def test_token_exchange_error_sends_no_secrets(
         self, sentry_sink, sentry_client_teardown
     ):
@@ -421,8 +447,11 @@ class TestSpotifyConnectEgress:
         kept = {
             "state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7,
             "client_id": "fedcba9876543210fedcba9876543210", "credential_generation": 3,
+            "previous_client_id": "beef" * 8,
         }
-        _emit_error("spotify connect failed", extra={"refresh_token": REFRESH_TOKEN, "spotify_connect": kept})
+        _emit_error("spotify connect failed", extra={
+            "refresh_token": REFRESH_TOKEN, "spotify_connect": kept, "dashboard_url": "cafe" * 8,
+        })
         payload = _flush_and_read(sentry_sink)
 
         assert "spotify connect failed" in payload
@@ -430,6 +459,8 @@ class TestSpotifyConnectEgress:
         assert REFRESH_TOKEN not in payload
         assert SPOTIFY_VERIFIER not in payload
         assert "fedcba9876543210fedcba9876543210" not in payload
+        assert "beef" * 8 not in payload
+        assert "cafe" * 8 not in payload
 
     @pytest.mark.parametrize("prefix, length", list(TestIssuedTokenShapes.SHAPES.values()),
                              ids=list(TestIssuedTokenShapes.SHAPES))

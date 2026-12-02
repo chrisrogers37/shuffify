@@ -106,6 +106,7 @@
       "setup": {
         "spotify_app": "ok",
         "spotify_connected": true,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": null,
@@ -153,6 +154,7 @@
       "setup": {
         "spotify_app": "ok",
         "spotify_connected": true,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": null,
@@ -203,6 +205,7 @@
       "setup": {
         "spotify_app": "gone",
         "spotify_connected": true,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": null,
@@ -232,6 +235,7 @@
       "setup": {
         "spotify_app": "unchecked",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": "access_denied",
         "broken_reason": null,
@@ -261,6 +265,7 @@
       "setup": {
         "spotify_app": "unchecked",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": "query-text",
         "broken_reason": null,
@@ -283,6 +288,7 @@
       "setup": {
         "spotify_app": "none",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": null,
         "connect_notice": "access_denied",
         "broken_reason": null,
@@ -311,6 +317,7 @@
       "setup": {
         "spotify_app": "broken",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": "user_not_allowed",
@@ -340,6 +347,7 @@
       "setup": {
         "spotify_app": "broken",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": "query-text",
@@ -369,6 +377,7 @@
       "setup": {
         "spotify_app": "broken",
         "spotify_connected": false,
+        "spotify_app_pending": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
         "connect_notice": null,
         "broken_reason": "access_revoked",

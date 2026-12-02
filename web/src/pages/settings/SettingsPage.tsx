@@ -443,6 +443,7 @@ export function SettingsPage() {
                   </strong>
                   .
                 </p>
+                <p><a href="/setup/3">Change Spotify app</a></p>
                 <dl className="sh-settings-unavailable">
                   <div>
                     <dt className="sh-field-label">Appearance</dt>

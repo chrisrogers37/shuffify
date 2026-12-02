@@ -257,8 +257,8 @@ larger moves since b65d2d9, at dc4ec8b:
 - **If 02b is reverted on main after the branch is cut,** the revert reaches
   the branch with the next merge of main and removes the refresher that phases
   04 on build on. Revert that revert on the branch when merging main.
-- **Sign-up does not open at the cutover:** the consent screen stays in
-  Testing mode until #123, and the owner adds people by hand. Brand
+- **Sign-up stays invitation-only at cutover.** The owner sets the API's
+  `GOOGLE_SIGNUP_SUBJECTS` list until #123. Brand
   verification, and the privacy copy that describes Google sign-in, wait
   until #123.
 
@@ -522,8 +522,8 @@ served is done, and phase 09 does.
     every slot. After any such drill, sign in again on production and watch
     its next scheduled run.
 - **Google:** an OAuth client with the staging redirect URI, **in its own
-  Google Cloud project**, in Testing mode with the owner listed as a test
-  user.
+  Google Cloud project**. Staging's API needs the owner's Google subject in
+  `GOOGLE_SIGNUP_SUBJECTS` for first sign-in.
 - **Tear-down (phase 09 step 14, after acceptance):** delete the `staging`
   environment in Railway, staging's Neon branch or project, the Vercel branch
   variable and the Deployment Protection Exception, the `staging` DNS record
@@ -800,7 +800,7 @@ here.
 | Staging hides a real-service problem until phase 06 | A late Google or Spotify surprise | Staging stands up in phase 06, as soon as real Spotify is involved; phase 05's fake-Google tests run against Google's documented behaviour, and the first real Google sign-in is the first staging check |
 | Staging can't be deployed as the repo stands, or reaches production | A stalled phase 06, or staging signing people in against production | `staging.raccoon.fm` (a custom domain with a Deployment Protection Exception, checked as soon as the domain is bought), its own Railway environment created empty with its own `DATABASE_URL`, its own Neon database on the pooled host, like production, and a branch-scoped Vercel variable checked against the staging API |
 | Staging is left running after it has served | Cost, a second place secrets live, and a dead app that shows `app_rejected` | Phase 09 deletes the `staging` environment once acceptance has finished (step 14) |
-| The Google consent screen is published and sign-up has no gate, so anyone can sign up before #123's safeguards | Unwanted accounts, load | Sign-up does not open at the cutover: the consent screen stays in Testing mode until #123, and the owner adds people by hand |
+| Anyone can authorize the basic Google sign-in scopes, including in Testing mode | Unwanted accounts, load | Production's API checks the owner's `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace |
 | The domain move changes the origin the CSRF check accepts | Writes on the old domain are refused for a moment | Phase 01b flips the variables and the redirect together on a quiet moment |
 | A refresh token reaches its long lifetime and stops working | A workspace's schedules pause with no warning | It surfaces through phase 08 as the access-removed case with a reconnect fix. #141 (the reminder) stays a separate issue, not built now: the owner is the only user |
 | A broken app pauses a workspace and nobody is told | Schedules stop until the person's next visit | Accepted for now (phase 08): the owner finds it on their next visit, and an email notice comes once there are users to tell (Google sign-in gives a verified address) |
@@ -904,8 +904,8 @@ check, as soon as raccoon.fm is bought (Staging).
 - Don't detect a broken app by a failure reaching a Flask handler; detect it
   at the client boundary.
 - Don't build launch safeguards here (abuse limits, account deletion, legal
-  pages); #123 owns them. Sign-up does not open at the cutover: the consent
-  screen stays in Testing mode until #123, and the owner adds people by hand.
+  pages); #123 owns them. At cutover the API admits first-time users only
+  from the owner's `GOOGLE_SIGNUP_SUBJECTS` list.
 - Don't roll back at any step: every failure is fixed forward (phase 09, Fix
   forward).
 

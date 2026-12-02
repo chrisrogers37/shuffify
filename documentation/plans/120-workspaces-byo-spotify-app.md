@@ -72,11 +72,9 @@ screenshots are drafts.
   belong to account deletion in #123. Until then a person swaps to another
   app (see Decisions) and the owner fixes anything else by hand.
 - Launch safeguards for strangers: abuse limits, account deletion and legal
-  pages (#123). Sign-up has no gate in #120 and the production Google consent
-  screen is published at cutover, so anyone with a Google account can sign
-  up. The owner is the only user at first. Until #123 ships, the only
-  sign-up safeguard is #139's per-address limit of 10 requests a minute on
-  the sign-in views. Google may require brand verification for the consent
+  pages (#123). Until public launch, first sign-in in production requires a
+  Google subject on the API's invitation list. The sign-in views also have
+  #139's per-address limit of 10 requests a minute. Google may require brand verification for the consent
   screen; the basic `openid`, `email` and `profile` scopes need no
   sensitive-scope review.
 - Migrating today's accounts (see Cutover).
@@ -132,11 +130,8 @@ These would make the project a failure even if it technically works:
   allow-list and reconnect.
 - **Paused schedules resume on their own once the app works again.** They run
   at their next scheduled time. Runs missed while paused are not made up.
-- **No sign-up gate.** Sign-up is open when this ships and the Google consent
-  screen is published, but the owner is the only user. The launch safeguards
-  wait for #123.
-- **Update, 2026-11-25:** sign-up does not open at the cutover. The consent
-  screen stays in Testing mode until #123, and the owner adds people by hand.
+- **Updated cutover decision.** Sign-up stays invitation-only at the cutover.
+  The owner adds each new person's Google subject to the API's `GOOGLE_SIGNUP_SUBJECTS`.
   The build plan in documentation/plans/120-build/ governs ship, and #123
   reopens sign-up.
 

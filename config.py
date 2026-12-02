@@ -252,6 +252,10 @@ class ProdConfig(Config):
     """Production configuration."""
 
     CONFIG_NAME = "production"
+    # Only a new person needs an invitation. An empty list closes enrollment.
+    GOOGLE_SIGNUP_SUBJECTS = frozenset(
+        subject.strip() for subject in os.getenv("GOOGLE_SIGNUP_SUBJECTS", "").split(",") if subject.strip()
+    )
     SECRET_KEY = os.environ.get("SECRET_KEY")  # No fallback — validated on startup
     DEBUG = False
     TESTING = False

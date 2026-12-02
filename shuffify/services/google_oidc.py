@@ -12,7 +12,7 @@ endpoint, over TLS. OpenID Connect Core 3.1.3.7, step 6, covers exactly this
 case: a token received directly from the token endpoint may rely on the TLS
 server validation in place of checking the token signature. What must still be
 checked is checked here, each refused by name: ``iss``, ``aud`` (this client
-alone), ``azp`` when present, ``exp`` (and an ``iat`` in the future), the nonce,
+alone), ``azp`` when present, ``exp`` and ``iat``, the nonce,
 and the presence of ``sub``. Identity keys on ``sub``, never on the email
 address, which is kept with whether Google verified it.
 
@@ -33,6 +33,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -67,7 +68,7 @@ class GoogleSignInRefused(Exception):
 
     ``reason`` is one of a closed set, so a route maps it without parsing the
     text: exchange_failed, no_id_token, malformed_id_token, issuer, audience,
-    authorized_party, expired, future, nonce or subject. Neither the reason nor
+    authorized_party, expired, issued_at, future, nonce or subject. Neither the reason nor
     the message ever carries a token or a code.
     """
 
@@ -180,14 +181,21 @@ def decode_id_token(id_token: str) -> Dict[str, Any]:
     return payload
 
 
+def _finite_numeric_date(value: Any) -> bool:
+    # JSON booleans are Python integers. Large JSON integers are finite but
+    # may overflow when converted to a float by math.isfinite.
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
+
+
 def verify_id_token(
     payload: Dict[str, Any], *, client_id: str, nonce: str, now: Optional[float] = None
 ) -> GoogleIdentity:
     """OpenID Connect Core 3.1.3.7's claim checks, each refused by name."""
     now = time.time() if now is None else now
 
-    if payload.get("iss") not in ISSUERS:
-        raise GoogleSignInRefused("issuer", repr(payload.get("iss")))
+    issuer = payload.get("iss")
+    if not isinstance(issuer, str) or issuer not in ISSUERS:
+        raise GoogleSignInRefused("issuer")
 
     # Every audience must be this client: a token that also names another one
     # is refused, and so is one authorized for another party.
@@ -199,20 +207,21 @@ def verify_id_token(
         raise GoogleSignInRefused("authorized_party")
 
     exp = payload.get("exp")
-    if not isinstance(exp, (int, float)) or now > exp + CLOCK_SKEW_SECONDS:
+    if not _finite_numeric_date(exp) or exp < now - CLOCK_SKEW_SECONDS:
         raise GoogleSignInRefused("expired")
     iat = payload.get("iat")
-    if isinstance(iat, (int, float)) and iat > now + CLOCK_SKEW_SECONDS:
+    if not _finite_numeric_date(iat):
+        raise GoogleSignInRefused("issued_at")
+    if iat > now + CLOCK_SKEW_SECONDS:
         raise GoogleSignInRefused("future", "issued-at is ahead of this clock")
 
-    # Compared as bytes: compare_digest raises TypeError for a str that is not
-    # ASCII, and that must be a refusal, not a 500.
+    # The expected nonce is a hexadecimal digest.
     presented = payload.get("nonce")
-    if not isinstance(presented, str) or not hmac.compare_digest(presented.encode(), nonce.encode()):
+    if not isinstance(presented, str) or not presented.isascii() or not hmac.compare_digest(presented, nonce):
         raise GoogleSignInRefused("nonce")
 
     sub = payload.get("sub")
-    if not isinstance(sub, str) or not sub:
+    if not isinstance(sub, str) or not 1 <= len(sub) <= 255 or not sub.isascii() or not sub.isprintable():
         raise GoogleSignInRefused("subject")
 
     email = payload.get("email")

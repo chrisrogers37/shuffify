@@ -16,13 +16,13 @@ from tests.postgres_server import LOCAL_HOSTS
 SCRIPT = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
 REVISION = "2dbd3eab76c1"
 # Of the revisions after this one, those that change the new tables.
-LATER_REVISIONS = ("a088c6ae8a9a",)
+LATER_REVISIONS = ("a088c6ae8a9a", "b2c8a94e17f6")
 NEW_TABLES = ("workspaces", "spotify_connections")
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
 def test_new_revision_extends_the_deployed_head_without_a_fork():
-    assert SCRIPT.get_heads() == ["a088c6ae8a9a"]
+    assert SCRIPT.get_heads() == ["b2c8a94e17f6"]
     assert SCRIPT.get_revision(REVISION).down_revision == "41b97c86ad20"
 
 

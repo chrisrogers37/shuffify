@@ -2,7 +2,7 @@
 Spotify credentials management.
 
 Provides a dataclass for the Spotify app a call acts through, which does not
-depend on Flask, and ``credentials_for``, the one place any code gets it.
+depend on Flask, and ``credentials_for`` for calls through a stored connection.
 """
 
 from dataclasses import dataclass
@@ -36,7 +36,7 @@ class SpotifyCredentials:
 
 
 def credentials_for(connection) -> SpotifyCredentials:
-    """The credentials to act through ``connection``: the only way any code gets them.
+    """The credentials to act through ``connection``: as stored after a successful connect.
 
     ``connection`` is the workspace's ``SpotifyConnection``, and its client ID
     is the app the workspace saved. Its status is not looked at: connecting is

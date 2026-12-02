@@ -68,7 +68,7 @@ def reconnect(schedule):
     connection = connection_of(schedule)
     UserService.connect_spotify(
         db.session.get(Workspace, schedule.workspace_id), {"id": "owner"}, "new-refresh",
-        client_id=connection.client_id, credential_generation=connection.credential_generation,
+        client_id=connection.client_id, expected_version=(connection.client_id, connection.credential_generation),
     )
 
 
@@ -80,7 +80,8 @@ def set_enabled(schedule, enabled):
 @pytest.mark.parametrize("state", [*REASONS, "unchecked"])
 def test_a_fire_for_a_workspace_whose_app_isnt_ok_is_skipped_with_app_broken(schedule, state):
     if state == "unchecked":
-        UserService.save_spotify_app(db.session.get(Workspace, schedule.workspace_id), "f" * 32)
+        connection_of(schedule).status = "unchecked"
+        db.session.commit()
     else:
         break_app(schedule, state)
 

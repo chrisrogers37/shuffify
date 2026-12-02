@@ -95,6 +95,7 @@
         "invalid_state",
         "authentication_failed",
         "consent_required",
+        "invitation_required",
         "login_failed"
       ]
     },
@@ -206,6 +207,9 @@
         "spotify_connected": {
           "type": "boolean"
         },
+        "spotify_app_pending": {
+          "type": "boolean"
+        },
         "redirect_url": {
           "type": [
             "string",
@@ -239,6 +243,7 @@
       "required": [
         "spotify_app",
         "spotify_connected",
+        "spotify_app_pending",
         "redirect_url",
         "connect_notice",
         "broken_reason",
@@ -267,6 +272,7 @@
         "spotify_user_not_allowed",
         "wrong_spotify_account",
         "spotify_account_in_use_elsewhere",
+        "app_in_use_elsewhere",
         "authentication_failed"
       ]
     },

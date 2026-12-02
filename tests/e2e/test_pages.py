@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
-from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, greets, person_app, pid
+from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, App, greets, person_app, pid
 from tests.routine_flow import create_routine
 
 SCREENSHOTS = Path(__file__).resolve().parents[2] / ".harness" / "screenshots"
@@ -141,8 +141,8 @@ class Visit:
         library.or_(connect).wait_for()
         # A workspace another session already connected opens the Library at once.
         if connect.is_visible():
-            self.save_app(user)
             connect.click()
+            self.save_app(user)
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")
             self.page.wait_for_url(f"{APP}/library")
@@ -159,12 +159,15 @@ class Visit:
             f"{FAKE}/_fake/apps", data={"client_id": client_id, "redirect_uris": [session["setup"]["redirect_url"]]}
         )
         assert registered.status == 201, registered.text()
-        saved = self.page.request.put(
-            f"{APP}/api/workspace/spotify-app",
-            data={"client_id": client_id},
-            headers={"X-CSRFToken": session["csrf_token"]},
-        )
-        assert saved.ok, saved.text()
+        self.page.wait_for_url(f"{APP}/setup/3")
+        field = self.page.get_by_label("Dashboard app URL")
+        field.fill("sample-only")
+        self.page.get_by_role("button", name="Continue to Spotify").click()
+        self.page.get_by_role("alert").wait_for()
+        assert field.input_value() == ""
+        self.check({"spotify-setup": "/setup/3"})
+        field.fill(f"https://developer.spotify.com/dashboard/{client_id}")
+        self.page.get_by_role("button", name="Continue to Spotify").click()
 
     def check(self, pages: dict) -> None:
         for name, path in pages.items():
@@ -206,8 +209,9 @@ def test_logged_out_pages(visit):
     assert visit.problems == []
 
 
-def test_logged_in_pages(visit, alice):
+def test_logged_in_pages(visit, fake):
     visit.log_in()
+    alice = App("alice", fake.display_name("alice"))
     visit.check(BEFORE)
     # Populate Activity and Routines with a shuffle and a saved routine.
     alice.write(f"/shuffle/{pid('alice-morning-mix')}", data={"algorithm": "BasicShuffle"})

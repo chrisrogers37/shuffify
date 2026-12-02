@@ -1,11 +1,4 @@
-"""Requiring a Google subject deletes the people without one and keeps everyone else.
-
-The schema is built as the workspace revision leaves it, then two people are
-added, each with a workspace, a product row and login history: one signed in
-with Google, one without a Google subject. The upgrade deletes the second,
-login history first, and leaves the first whole. On PostgreSQL the second
-person's workspace and product row go with them, by cascade.
-"""
+"""SQLite preserves ambiguous identity data and PostgreSQL removes users by cascade."""
 
 from datetime import datetime, timezone
 
@@ -13,6 +6,7 @@ import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.util import CommandError
 
 from tests.models.test_rekey_to_workspace_schema import REVISION as WORKSPACE_REVISION
 from tests.models.test_rekey_to_workspace_schema import SCRIPT, build_before, in_scratch_schemas, upgrade
@@ -23,11 +17,11 @@ KEPT, DELETED = 1, 2
 
 
 def test_the_revision_extends_the_workspace_revision_without_a_fork():
-    assert SCRIPT.get_heads() == ["a088c6ae8a9a"]
+    assert SCRIPT.get_heads() == ["b2c8a94e17f6"]
     assert SCRIPT.get_revision(REVISION).down_revision == WORKSPACE_REVISION
 
 
-def seeded(connection, schema=None):
+def seeded(connection, schema=None, *, second_subject=None):
     """The schema at the workspace revision, with the two people in it."""
     build_before(connection)
     upgrade(connection, WORKSPACE_REVISION)
@@ -36,7 +30,7 @@ def seeded(connection, schema=None):
         name: sa.Table(name, metadata, autoload_with=connection, schema=schema)
         for name in ("users", "workspaces", "activity_log", "login_history")
     }
-    for person, google_sub in ((KEPT, "google-sub-kept"), (DELETED, None)):
+    for person, google_sub in ((KEPT, "google-sub-kept"), (DELETED, second_subject)):
         connection.execute(tables["users"].insert(), [{
             "id": person, "google_sub": google_sub, "login_count": 1, "is_active": True,
             "created_at": NOW, "updated_at": NOW,
@@ -57,28 +51,42 @@ def owners(connection, table, column):
     return sorted(connection.scalars(sa.select(table.c[column])))
 
 
-def assert_upgraded(connection, tables, *, cascades):
-    upgrade(connection, REVISION)
-
-    assert owners(connection, tables["users"], "id") == [KEPT]
-    assert owners(connection, tables["login_history"], "user_id") == [KEPT]
-    if cascades:
-        assert owners(connection, tables["workspaces"], "user_id") == [KEPT]
-        assert owners(connection, tables["activity_log"], "workspace_id") == [KEPT]
-    else:
-        # Without enforced foreign keys the kept person's rows are all still there.
-        assert KEPT in owners(connection, tables["workspaces"], "user_id")
-        assert KEPT in owners(connection, tables["activity_log"], "workspace_id")
-    inspector = sa.inspect(connection)
-    columns = {column["name"]: column for column in inspector.get_columns("users", schema=tables["users"].schema)}
-    assert columns["google_sub"]["nullable"] is False
+def sqlite_data(connection, tables):
+    return {name: connection.execute(sa.select(table).order_by(table.c.id)).all() for name, table in tables.items()}
 
 
-def test_the_upgrade_deletes_the_people_without_a_google_subject_on_sqlite():
+def test_sqlite_refuses_before_deleting_any_login_history_users_or_owned_rows():
     engine = sa.create_engine("sqlite://")
     try:
         with engine.begin() as connection:
-            assert_upgraded(connection, seeded(connection), cascades=False)
+            tables = seeded(connection)
+            before = sqlite_data(connection, tables)
+            with pytest.raises(CommandError, match="no Google subject.*new, empty SQLite file.*flask create-schema"):
+                upgrade(connection, REVISION)
+            assert sqlite_data(connection, tables) == before
+            columns = {column["name"]: column for column in sa.inspect(connection).get_columns("users")}
+            assert columns["google_sub"]["nullable"] is True
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("enforce_keys", [False, True])
+def test_sqlite_keeps_all_rows_with_a_google_subject(enforce_keys):
+    engine = sa.create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            tables = seeded(connection, second_subject="google-second")
+            before = sqlite_data(connection, tables)
+        with engine.begin() as connection:
+            if enforce_keys:
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                with pytest.raises(CommandError, match="cannot safely rebuild the referenced users"):
+                    upgrade(connection, REVISION)
+            else:
+                upgrade(connection, REVISION)
+            assert sqlite_data(connection, tables) == before
+            columns = {column["name"]: column for column in sa.inspect(connection).get_columns("users")}
+            assert columns["google_sub"]["nullable"] == enforce_keys
     finally:
         engine.dispose()
 
@@ -86,7 +94,14 @@ def test_the_upgrade_deletes_the_people_without_a_google_subject_on_sqlite():
 @pytest.mark.integration
 def test_the_upgrade_deletes_the_people_without_a_google_subject_on_postgres(postgres_url):
     def upgraded(connection, schema):
-        assert_upgraded(connection, seeded(connection, schema), cascades=True)
+        tables = seeded(connection, schema)
+        upgrade(connection, REVISION)
+        assert owners(connection, tables["users"], "id") == [KEPT]
+        assert owners(connection, tables["login_history"], "user_id") == [KEPT]
+        assert owners(connection, tables["workspaces"], "user_id") == [KEPT]
+        assert owners(connection, tables["activity_log"], "workspace_id") == [KEPT]
+        columns = {column["name"]: column for column in sa.inspect(connection).get_columns("users", schema=schema)}
+        assert columns["google_sub"]["nullable"] is False
 
     in_scratch_schemas(postgres_url, upgraded)
 
@@ -95,7 +110,7 @@ def test_the_downgrade_lets_the_subject_be_null_again():
     engine = sa.create_engine("sqlite://")
     try:
         with engine.begin() as connection:
-            seeded(connection)
+            seeded(connection, second_subject="google-second")
             upgrade(connection, REVISION)
             with Operations.context(MigrationContext.configure(connection)):
                 SCRIPT.get_revision(REVISION).module.downgrade()
