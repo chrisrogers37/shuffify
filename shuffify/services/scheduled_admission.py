@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule, SpotifyConnection
 from shuffify.scheduler import InvalidSchedule, _parse_schedule
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.operations.commands.routine_capture import CaptureNotFound, CaptureRejected, capture_schedule
@@ -159,6 +160,13 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         return "schedule_missing"
     if not current.is_enabled:
         return "schedule_disabled"
+    # A schedule runs only while its workspace's Spotify connection can act:
+    # that is the whole of being paused, so it is never stored.
+    status = storage.scalar(
+        select(SpotifyConnection.status).where(SpotifyConnection.workspace_id == current.workspace_id)
+    )
+    if status != ConnectionStatus.OK:
+        return "app_broken"
     try:
         if build_cadence(current, default_timezone).fingerprint != expected_cadence:
             return "cadence_changed"

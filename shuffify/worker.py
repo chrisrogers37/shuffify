@@ -13,6 +13,7 @@ from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.enums import ConnectionStatus
 from shuffify.services.operations.control import propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
@@ -117,9 +118,12 @@ class OperationWorker:
                 # every refresh locks the connection row in its own short transaction, so a web
                 # refresh never waits for a run.
                 locks = set(lease.targets)
-                connection_id = self.repository.connection_id(row.workspace_id)
-                if connection_id is not None:
-                    locks.add(f"credential:{connection_id}")
+                connection = self.repository.connection(row.workspace_id)
+                if connection is not None:
+                    locks.add(f"credential:{connection.id}")
+                # A run that hasn't started needs a connection that can act; a recovering one
+                # holds its journal and recovers as before.
+                app_broken = not lease.recovering and (connection is None or connection.status != ConnectionStatus.OK)
                 acquired = stack.enter_context(self.repository.target_locks(sorted(locks)))
                 conflict = self.repository.begin_execution(lease, row) if acquired else "busy"
             except LeaseLost:
@@ -134,20 +138,26 @@ class OperationWorker:
                     self.repository.defer(lease)
                 return False, True
             with self._heartbeat(lease) as lost, spotify_deadline(self.operation_timeout):
-                return self._execute(lease, lost, needs_review=(conflict == "needs_attention")), True
+                return self._execute(
+                    lease, lost, needs_review=(conflict == "needs_attention"), app_broken=app_broken
+                ), True
 
-    def _execute(self, lease, lost, *, needs_review=False):
+    def _execute(self, lease, lost, *, needs_review=False, app_broken=False):
         runtime = None
         try:
             runtime = OperationRuntime(self.repository, lease, api_factory=self.api_factory, lease_lost=lost)
+            if app_broken:
+                logger.warning(
+                    "Operation %s for workspace %s did not run: its Spotify connection can't act",
+                    lease.operation_id, runtime.operation.workspace_id,
+                )
+                return self._refuse(
+                    lease, runtime, "app_broken", "This didn't run because the workspace's Spotify app needs fixing."
+                )
             if needs_review:
-                self._finish(lease, runtime, "failed", result={
-                    "success": False, "error_code": "playlist_needs_review", "category": "error",
-                    "target_status": "not_written", "confirmed_batches": 0, "total_batches": 0,
-                    "message": "In Workshop, open Tools and select Review playlist hold.",
-                    "retryable": False,
-                })
-                return True
+                return self._refuse(
+                    lease, runtime, "playlist_needs_review", "In Workshop, open Tools and select Review playlist hold."
+                )
             handler = self.handlers.get(runtime.operation.kind)
             if handler is None:
                 self._finish(lease, runtime, "failed", result={
@@ -280,6 +290,15 @@ class OperationWorker:
         finally:
             if runtime is not None:
                 runtime.close()
+
+    def _refuse(self, lease, runtime, code, message):
+        """Finish a run refused before its handler: failed, with nothing written."""
+        self._finish(lease, runtime, "failed", result={
+            "success": False, "error_code": code, "category": "error",
+            "target_status": "not_written", "confirmed_batches": 0, "total_batches": 0,
+            "message": message, "retryable": False,
+        })
+        return True
 
     def _record_failure(self, lease, runtime, *, result=None, verified_abort=False, verified_attention=False):
         if runtime is not None and runtime.verified_step_failure is not None and not verified_abort:

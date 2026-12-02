@@ -134,3 +134,4 @@ class ActivityType(StrEnum):
     SETTINGS_CHANGE = "settings_change"
     LOGIN = "login"
     LOGOUT = "logout"
+    SPOTIFY_APP_BROKEN = "spotify_app_broken"

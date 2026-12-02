@@ -10,6 +10,7 @@ from typing import List
 
 from shuffify.models.db import Workspace
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import credentials_for
@@ -75,7 +76,9 @@ class JobExecutorService:
         The client starts with an expired access token, so it refreshes
         before its first call. Every refresh, the first included, goes through
         ``CredentialRefresher``, which reads the token stored on the
-        workspace's Spotify connection and stores a rotated one.
+        workspace's Spotify connection and stores a rotated one. A refusal
+        from Spotify marks the connection broken where the client raises it
+        (``SpotifyConnectionHealth.failure_hook``).
 
         Raises:
             JobExecutionError: If there is no stored token, or the refresh
@@ -92,7 +95,10 @@ class JobExecutorService:
             )
 
         try:
-            refresher = CredentialRefresher(SpotifyAuthManager(credentials_for(connection)), connection.id)
+            hook = SpotifyConnectionHealth.failure_hook(connection)
+            refresher = CredentialRefresher(
+                SpotifyAuthManager(credentials_for(connection)), connection.id, on_typed_failure=hook
+            )
 
             # Inject the Redis cache (None when Redis is unavailable) so
             # background jobs share the cached playlist/user data.
@@ -103,6 +109,7 @@ class JobExecutorService:
                 refresher,
                 auto_refresh=True,
                 cache=get_spotify_cache(),
+                on_typed_failure=hook,
             )
 
         except SpotifyTokenError as e:

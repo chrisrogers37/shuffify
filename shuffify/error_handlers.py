@@ -30,6 +30,7 @@ from shuffify.services import (
     ScheduleNotFoundError,
     ShuffleError,
     ShuffleExecutionError,
+    SpotifyAppBroken,
     SpotifyNotConnected,
     StateError,
     TokenValidationError,
@@ -53,6 +54,7 @@ from shuffify.services.live_operation_service import (
 from shuffify.services.live_review_context import context_rejected
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
 from shuffify.spotify.exceptions import (
+    SPOTIFY_FAILURES,
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
@@ -154,6 +156,18 @@ def handle_spotify_not_connected(error: SpotifyNotConnected):
     """
     return json_error_response(
         "Connect Spotify to continue.", 401, error_code="spotify_not_connected", retryable=False
+    )
+
+
+def handle_spotify_app_broken(error: Exception):
+    """A broken Spotify connection, or a refusal from Spotify that has just broken it.
+
+    The refusal marked the connection broken where the client raised it, so
+    this answers only: not retryable, and the page reads the session again,
+    which names the reason and its fix. Signing in again can't fix it.
+    """
+    return json_error_response(
+        "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
     )
 
 
@@ -649,6 +663,9 @@ def register_error_handlers(app):
         (ValidationError, handle_validation_error),
         (AuthenticationError, handle_authentication_error),
         (SpotifyNotConnected, handle_spotify_not_connected),
+        # Each class is the most specific in its own hierarchy, so these win
+        # over the token-expired and the 403 handlers.
+        *((kind, handle_spotify_app_broken) for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)),
         (TokenValidationError, handle_token_validation_error),
         (PlaylistNotFoundError, handle_playlist_not_found),
         (NoHistoryError, handle_no_history_error),

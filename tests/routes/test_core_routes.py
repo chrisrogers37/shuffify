@@ -670,6 +670,33 @@ class TestSpotifyConnect:
         assert connection_state(client) == before
 
     @pytest.mark.parametrize(
+        "status, failure, notice, reason",
+        [
+            ("ok", SpotifyAppRejected("refused", error="invalid_client"), "spotify_app_rejected", "app_rejected"),
+            ("ok", SpotifyUserNotAllowed("not registered"), "spotify_user_not_allowed", "user_not_allowed"),
+            ("broken", SpotifyUserNotAllowed("not registered"), "spotify_user_not_allowed", "user_not_allowed"),
+            ("new-app", SpotifyAppRejected("refused", error="invalid_client"), "spotify_app_rejected", "app_rejected"),
+        ],
+        ids=["app-rejected-ok", "user-not-allowed-ok", "user-not-allowed-broken", "app-rejected-new-app"],
+    )
+    def test_a_connect_refused_for_its_app_or_account_marks_a_connection_that_connected_before_broken(
+        self, public_origin, auth_client, status, failure, notice, reason
+    ):
+        if status == "broken":
+            with auth_client.application.app_context():
+                SpotifyConnection.query.update({"status": "broken", "broken_reason": "access_revoked"})
+                db.session.commit()
+        if status == "new-app":
+            saved = auth_client.put(api_path("/workspace/spotify-app"), json={"client_id": OTHER_APP_ID})
+            assert saved.get_json()["status"] == "unchecked"
+        spotify_id, _, _, token, generation = connection_state(auth_client)
+
+        resp = spotify_callback(auth_client, failure=failure)
+
+        assert (resp.headers["Location"], session_of(auth_client)["connect_notice"]) == ("/setup/problem", notice)
+        assert connection_state(auth_client) == (spotify_id, "broken", reason, token, generation)
+
+    @pytest.mark.parametrize(
         "returned, notice, logged",
         [
             ({"error": "access_denied"}, "access_denied", "access_denied"),

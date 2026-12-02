@@ -11,7 +11,8 @@ def playlist_refresh_requested():
 
 def _exempt_from_refresh_limit():
     """Only a refresh that can reach Spotify is charged: a person whose
-    connection can't act gets spotify_not_connected, never a 429."""
+    connection can't act gets spotify_not_connected or spotify_app_broken,
+    never a 429."""
     return not (playlist_refresh_requested() and signed_in_and_connected())
 
 

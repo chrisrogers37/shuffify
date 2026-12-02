@@ -10,6 +10,7 @@ from config import TestConfig
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.auth_service import token_binding
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 
 # A refresh token stored as the test app stores one, under its key.
 STORED_REFRESH_TOKEN = Fernet(TestConfig.TOKEN_ENCRYPTION_KEY.encode()).encrypt(b"test-refresh-token").decode()
@@ -69,6 +70,11 @@ def saved_workspace(spotify_id="user123", display_name="Test User", **fields):
     workspace = make_workspace(spotify_id, display_name, **fields)
     db.session.commit()
     return workspace
+
+
+def break_connection(connection, reason):
+    """Mark ``connection`` broken for ``reason``, as a refusal through a client built now would."""
+    assert SpotifyConnectionHealth.mark_broken(connection, reason, connection.credential_generation)
 
 
 def connected_workspace_stub(**attributes):
