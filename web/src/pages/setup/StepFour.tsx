@@ -25,7 +25,7 @@ export function StepFour() {
         <ConnectForm />
         <SignedInAs />
         <p>
-          <Link to="/setup/3">Change the client ID (step 3)</Link>
+          <Link to="/setup/3">Change the app (step 3)</Link>
         </p>
       </section>
       <Panel title="If Spotify stops on its own page">
@@ -45,8 +45,8 @@ export function StepFour() {
           <div>
             <dt>“INVALID_CLIENT: Invalid client”</dt>
             <dd>
-              Spotify doesn't know this client ID. Go to{" "}
-              <Link to="/setup/3">step 3</Link> and check it.
+              Spotify doesn't know this app. Go to{" "}
+              <Link to="/setup/3">step 3</Link> and check its URL.
             </dd>
           </div>
         </dl>

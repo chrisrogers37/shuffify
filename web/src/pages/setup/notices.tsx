@@ -51,7 +51,7 @@ function copy(code: ConnectNoticeCode) {
     case "spotify_app_rejected":
       return (
         <Notice title="Spotify didn't recognise this app.">
-          Check the client ID (<Link to="/setup/3">step 3</Link>). If the app
+          Check the app's URL (<Link to="/setup/3">step 3</Link>). If the app
           was deleted, create a new one (<Link to="/setup/1">step 1</Link>).
         </Notice>
       );

@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
-  clientId,
+  dashboardUrl,
   expectRouted,
   expectSetupShell,
   expectSound,
@@ -11,7 +11,7 @@ import {
 const steps = [
   ["/setup/1", "Create a Spotify app", "Create an app"],
   ["/setup/2", "Tell Spotify where to send you back", "Redirect URL"],
-  ["/setup/3", "Paste your app's client ID", "Client ID"],
+  ["/setup/3", "Paste your app's URL", "App URL"],
   ["/setup/4", "Connect your Spotify account", "Connect"],
 ] as const;
 const problem = "Uh oh, Spotify stopped accepting your app";
@@ -40,7 +40,7 @@ const rows = [
   ["setup-unchecked", "/setup/4", "/setup/4", "render", "/setup/4", "/setup/4"],
   ["setup-replacing", "/setup/4", "/setup/4", "render", "/setup/4", "/setup/4"],
   ["setup-broken-app-rejected", "/setup/problem", "/setup/problem", "render", "render", "/setup/problem"],
-  ["setup-ok", "render", "/library", "/library", "/library", "/library"],
+  ["setup-ok", "render", "/library", "render", "/library", "/library"],
 ] as const;
 for (const [scenario, app, index, step, problemPage, landing] of rows) {
   test(`the ${scenario} session lands where the routing table says`, async ({ page }) => {
@@ -197,7 +197,7 @@ test("step 2 shows the whole redirect URL, the allow-list, and gates Continue on
   await expectRouted(page, steps[2][1]);
 });
 
-test("step 3 checks the client ID on paste, blur and submit, announcing the error once", async ({ page, context }) => {
+test("step 3 checks the app URL on paste, blur and submit, announcing the error once", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   // Document loads only: frame navigations also fire for same-document history updates.
   const navigations: string[] = [];
@@ -205,12 +205,13 @@ test("step 3 checks the client ID on paste, blur and submit, announcing the erro
     if (request.isNavigationRequest()) navigations.push(request.url());
   });
   await page.goto("/setup/3?scenario=setup-none");
-  const field = page.getByRole("textbox", { name: "Client ID" });
+  const field = page.getByRole("textbox", { name: "App URL" });
   await expect(field).not.toHaveAttribute("name");
   await expect(page.locator("input[type=password]")).toHaveCount(0);
-  const error = "A client ID is 32 characters: the digits 0 to 9 and the letters a to f.";
+  const error =
+    "Copy the address of your app's page on Spotify's dashboard. It starts with https://developer.spotify.com/dashboard/.";
   await field.pressSequentially("not a client");
-  await expect(page.locator("#client-id-error")).toHaveCount(0);
+  await expect(page.locator("#dashboard-url-error")).toHaveCount(0);
   await field.fill("");
   await page.evaluate(() => {
     const region = document.querySelector('[aria-live="assertive"]')!;
@@ -223,57 +224,54 @@ test("step 3 checks the client ID on paste, blur and submit, announcing the erro
   await field.focus();
   await page.keyboard.press("ControlOrMeta+V");
   await expect(field).toHaveValue("not a client id");
-  await expect(page.locator("#client-id-error")).toHaveText(error);
+  await expect(page.locator("#dashboard-url-error")).toHaveText(error);
   await expect(field).toHaveAttribute("aria-invalid", "true");
   await expect(page.locator('[aria-live="assertive"]')).toHaveText(error);
   await field.blur();
-  await page.getByRole("button", { name: "Save client ID" }).click();
+  await page.getByRole("button", { name: "Save app" }).click();
   await expect(field).toBeFocused();
   expect(await page.evaluate(() => (window as unknown as { announcements: string[] }).announcements)).toEqual([error]);
-  await field.fill(clientId);
+  await field.fill(dashboardUrl);
   await field.blur();
-  await expect(page.locator("#client-id-error")).toHaveCount(0);
-  await field.fill("0123");
-  await expect(page.locator("#client-id-error")).toHaveCount(0);
+  await expect(page.locator("#dashboard-url-error")).toHaveCount(0);
+  await field.fill("https://developer.spotify.com/dashboard");
+  await expect(page.locator("#dashboard-url-error")).toHaveCount(0);
   await field.press("Enter");
-  await expect(page.locator("#client-id-error")).toHaveText(error);
+  await expect(page.locator("#dashboard-url-error")).toHaveText(error);
   await keepScreen(page, "step-3-format-error");
   expect(navigations).toHaveLength(1);
 });
 
-test("step 3 saves the client ID and continues to connecting", async ({ page }) => {
+test("step 3 saves the app and continues to connecting", async ({ page }) => {
   await page.goto("/setup/3?scenario=setup-none");
   await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveCount(0);
-  await page.getByRole("textbox", { name: "Client ID" }).fill(clientId);
-  await page.getByRole("button", { name: "Save client ID" }).click();
-  await expect(page.getByRole("status")).toContainText("Client ID saved. Connecting is what checks it.");
+  await page.getByRole("textbox", { name: "App URL" }).fill(dashboardUrl);
+  await page.getByRole("button", { name: "Save app" }).click();
+  await expect(page.getByRole("status")).toContainText("App saved. Connecting is what checks it.");
   await expect(page.getByText(/INVALID_CLIENT: Invalid client/u).first()).toBeVisible();
   await keepScreen(page, "step-3-saved");
   await page.getByRole("link", { name: "Continue", exact: true }).click();
   await expectRouted(page, steps[3][1]);
 });
 
-for (const [scenario, text, serverText, link] of [
-  ["setup-save-invalid", "A client ID is 32 characters: the digits 0 to 9 and the letters a to f.", "That isn't a client ID.", null],
-  ["setup-save-in-use", "This app is already used by another workspace.", "This app belongs to another workspace.", "step 1"],
-  ["setup-save-rate-limit", "Too many saves in a minute.", "Wait before saving again.", null],
-  ["setup-save-unavailable", "Raccoon couldn't save the client ID just now.", "Saving is unavailable.", null],
+for (const [scenario, text, serverText] of [
+  [
+    "setup-save-invalid",
+    "Copy the address of your app's page on Spotify's dashboard. It starts with https://developer.spotify.com/dashboard/.",
+    "That isn't a dashboard URL.",
+  ],
+  ["setup-save-rate-limit", "Too many saves in a minute.", "Wait before saving again."],
+  ["setup-save-unavailable", "Raccoon couldn't save the app just now.", "Saving is unavailable."],
 ] as const) {
   test(`step 3 words the ${scenario} answer itself`, async ({ page }) => {
     await page.goto(`/setup/3?scenario=${scenario}`);
-    await page.getByRole("textbox", { name: "Client ID" }).fill(clientId);
-    await page.getByRole("button", { name: "Save client ID" }).click();
+    await page.getByRole("textbox", { name: "App URL" }).fill(dashboardUrl);
+    await page.getByRole("button", { name: "Save app" }).click();
     await expect(page.getByText(text).first()).toBeVisible();
     await expect(page.getByText(serverText)).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveCount(0);
     await page.reload();
     await expect(page.getByText(text)).toHaveCount(0);
-    if (link) {
-      await page.getByRole("textbox", { name: "Client ID" }).fill(clientId);
-      await page.getByRole("button", { name: "Save client ID" }).click();
-      await page.getByRole("alert").getByRole("link", { name: link }).click();
-      await expectRouted(page, steps[0][1]);
-    }
   });
 }
 
@@ -294,7 +292,7 @@ test("step 4 connects in the same tab and quotes both of Spotify's dead ends wit
   await deadEnds.getByRole("link", { name: "step 3" }).click();
   await expectRouted(page, steps[2][1]);
   await page.goBack();
-  await page.getByRole("link", { name: "Change the client ID (step 3)" }).click();
+  await page.getByRole("link", { name: "Change the app (step 3)" }).click();
   await expectRouted(page, steps[2][1]);
 });
 
@@ -363,7 +361,7 @@ for (const [reason, badge, fix, connects] of reasons) {
     await keepScreen(page, `problem-${reason}`);
   });
 
-  test(`a ${reason} workspace starts setup again and saves a new client ID`, async ({ page }) => {
+  test(`a ${reason} workspace starts setup again and saves a new app`, async ({ page }) => {
     await page.goto(`/setup/problem?scenario=setup-broken-${reason}`);
     await page.getByRole("link", { name: "Start setup again" }).click();
     await expectRouted(page, steps[0][1]);
@@ -371,17 +369,18 @@ for (const [reason, badge, fix, connects] of reasons) {
     await page.getByRole("checkbox", { name: "I've done both" }).check();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expectRouted(page, steps[2][1]);
-    await page.getByRole("textbox", { name: "Client ID" }).fill(clientId);
-    await page.getByRole("button", { name: "Save client ID" }).click();
-    await expect(page.getByRole("status").filter({ hasText: "Client ID saved." })).toBeVisible();
+    await page.getByRole("textbox", { name: "App URL" }).fill(dashboardUrl);
+    await page.getByRole("button", { name: "Save app" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "App saved." })).toBeVisible();
     await page.getByRole("link", { name: "Continue", exact: true }).click();
     await expectRouted(page, steps[3][1]);
-    // The save moved the workspace from broken to unchecked: /setup now resumes at step 4.
+    // A saved app waits for a connect, so the workspace stays broken until one
+    // succeeds: /setup still resumes at the problem page.
     await page.evaluate(() => {
       history.pushState(null, "", "/setup");
       dispatchEvent(new PopStateEvent("popstate"));
     });
-    await expect(page).toHaveURL((url) => url.pathname === "/setup/4");
+    await expect(page).toHaveURL((url) => url.pathname === "/setup/problem");
   });
 }
 
@@ -414,7 +413,7 @@ test("no setup page asks for the client secret, and only step 3 mentions it", as
       await page.locator("main input:not([type=hidden])").evaluateAll((inputs) =>
         inputs.map((input) => (input as HTMLInputElement).id || (input as HTMLInputElement).type),
       ),
-    ).toEqual(url === "/setup/3" ? ["client-id"] : url === "/setup/2" ? ["checkbox"] : []);
+    ).toEqual(url === "/setup/3" ? ["dashboard-url"] : url === "/setup/2" ? ["checkbox"] : []);
     const mentions = (await page.locator("main").innerText()).match(/secret/giu) ?? [];
     if (url === "/setup/3") expect(mentions.length).toBeGreaterThan(0);
     else expect(mentions, url).toEqual([]);

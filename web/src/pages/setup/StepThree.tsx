@@ -3,13 +3,13 @@ import { Link } from "react-router";
 import { useAnnouncer } from "../../a11y/Announcer";
 import { useServices } from "../../auth/SessionProvider";
 import { Button, Field, Input } from "../../components/ui/controls";
-import { AppInUseNotice, Notice } from "./notices";
+import { Notice } from "./notices";
 import { Panel, SignedInAs, StepPage, useSetupSession } from "./parts";
-import { isClientId, saveClientId } from "./spotify-app";
+import { isDashboardUrl, saveDashboardUrl } from "./spotify-app";
 import type { SaveOutcome } from "./spotify-app";
 
 const formatError =
-  "A client ID is 32 characters: the digits 0 to 9 and the letters a to f.";
+  "Copy the address of your app's page on Spotify's dashboard. It starts with https://developer.spotify.com/dashboard/.";
 
 function Outcome({ outcome }: { outcome: SaveOutcome | null }) {
   switch (outcome?.kind) {
@@ -20,12 +20,10 @@ function Outcome({ outcome }: { outcome: SaveOutcome | null }) {
           role="status"
         >
           <p>
-            <strong>Client ID saved.</strong> Connecting is what checks it.
+            <strong>App saved.</strong> Connecting is what checks it.
           </p>
         </div>
       );
-    case "in_use":
-      return <AppInUseNotice />;
     case "rate_limited":
       return (
         <Notice title="Too many saves in a minute.">
@@ -34,12 +32,12 @@ function Outcome({ outcome }: { outcome: SaveOutcome | null }) {
       );
     case "unavailable":
       return (
-        <Notice title="Raccoon couldn't save the client ID just now.">
+        <Notice title="Raccoon couldn't save the app just now.">
           Try again.
         </Notice>
       );
     case "failed":
-      return <Notice title="The client ID wasn't saved.">Try again.</Notice>;
+      return <Notice title="The app wasn't saved.">Try again.</Notice>;
     default:
       return null;
   }
@@ -64,18 +62,17 @@ export function StepThree() {
     setInvalid(next);
   };
   const check = (candidate: string) => {
-    const valid = isClientId(candidate);
+    const valid = isDashboardUrl(candidate.trim());
     mark(!valid);
     return valid;
   };
-  const saved =
-    outcome?.kind === "saved" || session.setup.spotify_app === "unchecked";
+  const saved = outcome?.kind === "saved" || session.setup.spotify_app_pending;
   return (
     <StepPage
       step={3}
       eyebrow="Step 3 · Your Spotify app"
-      title="Paste your app's client ID"
-      lead="Your app's Settings page on Spotify's dashboard shows it in full."
+      title="Paste your app's URL"
+      lead="Open your app on Spotify's dashboard and copy the address from your browser's address bar."
     >
       <section className="sh-surface sh-spotify-setup-panel">
         <form
@@ -89,7 +86,7 @@ export function StepThree() {
             }
             setSaving(true);
             setOutcome(null);
-            void saveClientId(services.api, value).then(async (result) => {
+            void saveDashboardUrl(services.api, value.trim()).then(async (result) => {
               if (result.kind === "saved") await services.session.revalidate();
               if (result.kind === "invalid") mark(true);
               setOutcome(result);
@@ -98,17 +95,17 @@ export function StepThree() {
           }}
         >
           <Field
-            id="client-id"
-            label="Client ID"
-            help="Copy only the client ID, never the client secret. Don't open “View client secret”."
+            id="dashboard-url"
+            label="App URL"
+            help="Copy the page's address, never the client secret. Don't open “View client secret”."
             {...(invalid ? { error: formatError } : {})}
           >
             {(props) => (
               <Input
                 {...props}
                 ref={input}
-                className="sh-spotify-setup-client-id"
                 value={value}
+                inputMode="url"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -124,7 +121,7 @@ export function StepThree() {
             )}
           </Field>
           <Button type="submit" busy={saving}>
-            Save client ID
+            Save app
           </Button>
         </form>
         <SignedInAs />
@@ -132,14 +129,14 @@ export function StepThree() {
       </section>
       <Panel title="If Spotify says “INVALID_CLIENT: Invalid client”">
         <p>
-          A client ID can look right and still be wrong. Then Spotify stops on
+          An app's URL can look right and still be wrong. Then Spotify stops on
           its own page, which reads “INVALID_CLIENT: Invalid client”, and
           doesn't send you back to Raccoon. Use your browser's Back button,
-          fix the client ID here and save it again.
+          fix the URL here and save it again.
         </p>
         <p>
           If what you pasted was the client secret, reset the secret in your
-          app's settings on Spotify's dashboard, then paste the client ID.
+          app's settings on Spotify's dashboard, then paste the app's URL.
         </p>
       </Panel>
       <div className="sh-spotify-setup-footer">

@@ -29,13 +29,10 @@ export const setupScenarios = [
   "setup-notice-spotify-error",
   "setup-notice-authentication-failed",
   "setup-save-invalid",
-  "setup-save-in-use",
   "setup-save-rate-limit",
   "setup-save-unavailable",
 ] as const;
 export type SetupScenario = (typeof setupScenarios)[number];
-/** The client ID the setup fixtures treat as the person's app. */
-export const fixtureClientId = "0123456789abcdef0123456789abcdef";
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(body), {
     status,
@@ -75,7 +72,6 @@ function initial(scenario: SetupScenario): WorkspaceSetup {
     case "setup-none":
     case "setup-unnamed":
     case "setup-save-invalid":
-    case "setup-save-in-use":
     case "setup-save-rate-limit":
     case "setup-save-unavailable":
       return base;
@@ -131,7 +127,7 @@ function initial(scenario: SetupScenario): WorkspaceSetup {
       return notice("authentication_failed");
   }
 }
-/** Fixture-only setup sessions and the client-ID save. Other requests are delegated. */
+/** Fixture-only setup sessions and the app's save. Other requests are delegated. */
 export function createSetupFixtures(scenario: string) {
   const known = (setupScenarios as readonly string[]).includes(scenario);
   const name = scenario as SetupScenario;
@@ -156,13 +152,9 @@ export function createSetupFixtures(scenario: string) {
       return json(failure("Method not allowed.", "method_not_allowed", false), 405);
     if (new Headers(init?.headers).get("X-CSRFToken") !== signedIn.csrf_token)
       return json(failure("Missing fixture CSRF.", "csrf_failed", false), 400);
-    if (name === "setup-save-invalid")
-      return json(failure("That isn't a client ID.", "invalid_client_id", false), 400);
-    if (name === "setup-save-in-use")
-      return json(
-        failure("This app belongs to another workspace.", "app_in_use_elsewhere", false),
-        409,
-      );
+    const body = JSON.parse(String(init?.body)) as { dashboard_url?: unknown };
+    if (name === "setup-save-invalid" || typeof body.dashboard_url !== "string")
+      return json(failure("That isn't a dashboard URL.", "invalid_dashboard_url", false), 400);
     if (name === "setup-save-rate-limit")
       return json(
         { ...failure("Wait before saving again.", "rate_limited", true), retry_after: 60 },
@@ -170,19 +162,18 @@ export function createSetupFixtures(scenario: string) {
         { "Retry-After": "60" },
       );
     if (name === "setup-save-unavailable")
-      return json(failure("Saving is unavailable.", "lock_timeout", true), 503);
-    const body = JSON.parse(String(init?.body)) as { client_id: string };
+      return json(failure("Saving is unavailable.", "service_unavailable", true), 503);
+    // The app waits in the session until a connect checks it: a connected or
+    // broken app keeps its status meanwhile, and a first app is unchecked.
     setup = {
       ...setup,
-      spotify_app: "unchecked",
-      spotify_connected: false,
-      broken_reason: null,
+      spotify_app:
+        setup.spotify_app === "ok" || setup.spotify_app === "broken"
+          ? setup.spotify_app
+          : "unchecked",
+      spotify_app_pending: true,
       connect_notice: null,
     };
-    return json({
-      success: true,
-      client_id: body.client_id.toLowerCase(),
-      status: setup.spotify_app,
-    });
+    return json({ success: true, message: "Spotify app ready to connect.", status: "unchecked" });
   };
 }

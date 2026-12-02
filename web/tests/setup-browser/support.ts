@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 export const clientId = "0123456789abcdef0123456789abcdef";
+/** The app's page on Spotify's Developer Dashboard, which step 3 saves. */
+export const dashboardUrl = `https://developer.spotify.com/dashboard/${clientId}`;
 
 /** The heading has focus and names the document, as on every routed page. */
 export async function expectRouted(page: Page, heading: string) {

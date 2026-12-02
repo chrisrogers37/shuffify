@@ -17,7 +17,7 @@ export function useSetupSession(): {
   return { user: snapshot.session.user, setup: snapshot.session.setup };
 }
 
-const stepNames = ["Create an app", "Redirect URL", "Client ID", "Connect"];
+const stepNames = ["Create an app", "Redirect URL", "App URL", "Connect"];
 
 export function StepPage({
   step,

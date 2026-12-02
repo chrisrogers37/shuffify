@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import library from "../../fixtures/valid/library-context.json" with { type: "json" };
 import { clientId, expectRouted, keepScreen } from "./support";
 
 const setup = (fields: Record<string, unknown> = {}) => ({
@@ -82,7 +83,7 @@ test("step 2 has no redirect URL to copy while the site has none", async ({ page
   await expect(page.getByRole("button", { name: "Copy the redirect URL" })).toHaveCount(0);
 });
 
-test("saving sends only the typed client ID with the CSRF token, and the page never submits itself", async ({ page }) => {
+test("saving sends only the typed app URL, trimmed, with the CSRF token, and the page never submits itself", async ({ page }) => {
   const state = await serveSession(page, setup());
   const saves: { body: unknown; csrf: string | undefined; method: string }[] = [];
   await page.route("**/api/workspace/spotify-app", (route) => {
@@ -91,24 +92,42 @@ test("saving sends only the typed client ID with the CSRF token, and the page ne
       csrf: route.request().headers()["x-csrftoken"],
       method: route.request().method(),
     });
-    state.session = setup({ spotify_app: "unchecked" });
-    return route.fulfill({ json: { success: true, client_id: clientId, status: "unchecked" } });
+    state.session = setup({ spotify_app: "unchecked", spotify_app_pending: true });
+    return route.fulfill({ json: { success: true, message: "Spotify app ready to connect.", status: "unchecked" } });
   });
   const documents: string[] = [];
   page.on("request", (request) => {
     if (request.isNavigationRequest()) documents.push(request.url());
   });
   await page.goto("/setup/3");
-  const field = page.getByRole("textbox", { name: "Client ID" });
+  const field = page.getByRole("textbox", { name: "App URL" });
   await expect(field).not.toHaveAttribute("name");
-  await field.fill(clientId.toUpperCase());
+  const typed = `https://developer.spotify.com/dashboard/${clientId.toUpperCase()}/settings`;
+  await field.fill(`  ${typed} `);
   await field.press("Enter");
-  await expect(page.getByRole("status")).toContainText("Client ID saved.");
-  expect(saves).toEqual([
-    { body: { client_id: clientId.toUpperCase() }, csrf: signedIn.csrf_token, method: "PUT" },
-  ]);
+  await expect(page.getByRole("status")).toContainText("App saved.");
+  expect(saves).toEqual([{ body: { dashboard_url: typed }, csrf: signedIn.csrf_token, method: "PUT" }]);
   expect(documents).toHaveLength(1);
   expect(state.reads).toBe(2);
+});
+
+test("a connected workspace can open each setup step to change its app, but not /setup or the problem page", async ({ page }) => {
+  await serveSession(page, setup({ spotify_app: "ok", spotify_connected: true }));
+  await page.route("**/api/library", (route) => route.fulfill({ json: library }));
+  for (const [path, heading] of [
+    ["/setup/1", "Create a Spotify app"],
+    ["/setup/2", "Tell Spotify where to send you back"],
+    ["/setup/3", "Paste your app's URL"],
+    ["/setup/4", "Connect your Spotify account"],
+  ] as const) {
+    await page.goto(path);
+    await expectRouted(page, heading);
+    await expect(page).toHaveURL((url) => url.pathname === path);
+  }
+  for (const from of ["/setup", "/setup/problem"]) {
+    await page.goto(from);
+    await expect(page).toHaveURL((url) => url.pathname === "/library");
+  }
 });
 
 test("Connect Spotify is a same-tab GET to the connect start, with nothing in its query", async ({ page }) => {

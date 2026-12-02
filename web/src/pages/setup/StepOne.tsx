@@ -48,7 +48,7 @@ export function StepOne() {
         <p>
           If your one app serves something else, Raccoon can use it too. Add
           Raccoon's redirect URL and your account to it in step 2, then paste
-          its client ID in step 3. An app takes several redirect URLs, so
+          its URL in step 3. An app takes several redirect URLs, so
           nothing has to be deleted.
         </p>
         <Link className="sh-button-secondary" to="/setup/2">

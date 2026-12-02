@@ -99,9 +99,10 @@ export interface SignedInSession extends SuccessEnvelope {
   csrf_token: string;
   notice: AuthNotice | null;
 }
-export interface SpotifyAppUpdateRequest { client_id: string }
+/** The app to connect through, as its page on Spotify's Developer Dashboard. */
+export interface SpotifyAppUpdateRequest { dashboard_url: string }
+/** The app waits in the session for a connect, which is what checks it. */
 export interface SpotifyAppContext extends SuccessEnvelope {
-  client_id: string;
   status: SpotifyAppStatus;
 }
 export type SessionContext = SignedOutSession | SignedInSession;
