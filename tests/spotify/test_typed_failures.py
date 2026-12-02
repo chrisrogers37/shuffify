@@ -128,7 +128,9 @@ def test_a_refresh_that_cannot_succeed_is_still_an_expired_token_to_its_catchers
         (SpotifyUserNotAllowed(f"API error 403: {NOT_REGISTERED}"), SpotifyForbiddenError("API error 403: Forbidden")),
     ],
 )
-def test_a_typed_failure_reaching_flask_gets_the_answer_its_base_class_gets(app, typed, plain):
+def test_a_typed_failure_reaching_flask_is_spotify_app_broken_while_its_base_class_keeps_its_answer(
+    app, typed, plain
+):
     current = {}
 
     def fail():
@@ -140,10 +142,10 @@ def test_a_typed_failure_reaching_flask_gets_the_answer_its_base_class_gets(app,
     for error in (plain, typed):
         current["error"] = error
         response = client.get("/raise-for-test")
-        answers.append((response.status_code, response.get_json()["message"]))
-    assert answers[1] == answers[0]
-    if isinstance(typed, SpotifyTokenExpiredError):
-        assert answers[1] == (401, "Session expired. Please log in again.")
+        body = response.get_json()
+        answers.append((response.status_code, body.get("error_code"), body.get("retryable")))
+    assert answers[1] == (401, "spotify_app_broken", False)
+    assert answers[0][1] != "spotify_app_broken"
 
 
 # ---------------------------------------------------------------------------

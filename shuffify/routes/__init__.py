@@ -33,12 +33,14 @@ from shuffify.routes.spotify_reads import run_with_read_limit
 from shuffify.services import (
     AuthenticationError,
     AuthService,
+    SpotifyAppBroken,
     SpotifyNotConnected,
 )
 from shuffify.services.credential_refresher import refresh_unavailable
 from shuffify.services.live_operation_service import preflight_error_code
 from shuffify.services.live_review_context import context_rejected
 from shuffify.spotify.credentials import credentials_for
+from shuffify.spotify.exceptions import spotify_failure_of
 
 logger = logging.getLogger(__name__)
 api_bp = Blueprint("api", __name__, url_prefix="/api")
@@ -131,10 +133,14 @@ def connected_workspace():
 
     None when nobody is signed in. A signed-in person whose workspace has no
     usable connection gets ``SpotifyNotConnected``: a 401 whose error_code is
-    spotify_not_connected, so an open page reads the session again.
+    spotify_not_connected, or spotify_app_broken (``SpotifyAppBroken``) while
+    the connection is broken, so an open page reads the session again.
     """
     workspace = get_db_workspace()
     if workspace is not None and usable_connection(workspace) is None:
+        connection = workspace.spotify_connection
+        if connection is not None and connection.status == ConnectionStatus.BROKEN:
+            raise SpotifyAppBroken()
         raise SpotifyNotConnected()
     return workspace
 
@@ -156,7 +162,9 @@ def require_auth():
     was issued for this connection's current credentials; without one the
     client gets a new one from the stored refresh token. When the stored token
     can't be reached just now, ``SpotifyRefreshUnavailable`` passes through:
-    it is not "signed out".
+    it is not "signed out". A refresh Spotify refuses raises its typed failure
+    (``spotify_failure_of``), which has marked the connection broken and is
+    answered as spotify_app_broken.
 
     Returns:
         SpotifyAPI if authenticated, None otherwise.
@@ -169,7 +177,10 @@ def require_auth():
         return AuthService.get_authenticated_api(
             credentials_for(connection), session.get("spotify_token"), connection=connection
         )
-    except AuthenticationError:
+    except AuthenticationError as error:
+        failure = spotify_failure_of(error)
+        if failure is not None:
+            raise failure
         return None
 
 
@@ -254,8 +265,9 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
     Checks performed in order:
     1. is_db_available() -- returns 503 if DB is down
     2. connected_workspace() -- returns 401 if nobody is signed in, and
-       raises SpotifyNotConnected (401 spotify_not_connected) if the
-       workspace's Spotify connection can't act
+       raises SpotifyNotConnected (401 spotify_not_connected, or
+       spotify_app_broken while it is broken) if the workspace's Spotify
+       connection can't act
     3. parse_body(), when given -- returns its error response
     4. require_auth() -- returns 401 if no client can be built
 

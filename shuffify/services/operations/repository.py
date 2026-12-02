@@ -465,12 +465,14 @@ class OperationRepository:
         with self._transaction() as session:
             return self._detach(session, session.get(JobExecution, operation_id))
 
-    def connection_id(self, workspace_id):
-        """The workspace's Spotify connection row id, or None before it has one."""
+    def connection(self, workspace_id):
+        """The workspace's Spotify connection row id and status, or None before it has one."""
         with self._transaction() as session:
-            return session.scalar(
-                select(SpotifyConnection.id).where(SpotifyConnection.workspace_id == workspace_id)
-            )
+            return session.execute(
+                select(SpotifyConnection.id, SpotifyConnection.status).where(
+                    SpotifyConnection.workspace_id == workspace_id
+                )
+            ).one_or_none()
 
     def get_owned(self, workspace_id, operation_id):
         """Return a sanitized operation DTO only to its persisted owner."""

@@ -14,6 +14,7 @@ from flask import (
     request,
     session,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ActivityType, ConnectionStatus
 from shuffify.routes import (
@@ -39,6 +40,10 @@ from shuffify.services.auth_notice import (
     stored_notice,
 )
 from shuffify.services.auth_service import session_token, token_binding
+from shuffify.services.spotify_connection_health import (
+    SpotifyConnectionHealth,
+    broken_reason_of,
+)
 from shuffify.services.user_service import (
     SpotifyAccountInUse,
     SpotifyConnectionChanged,
@@ -102,15 +107,42 @@ def _state_matches(stored, returned):
     )
 
 
+def _mark_broken(connection, failure, generation):
+    """Mark a connection that has connected before broken, when Spotify refused its app or its account.
+
+    ``invalid_client`` at the code exchange and "not registered" at the
+    profile read mean what they mean on any other call. ``invalid_grant`` at
+    the exchange is a code that expired or was used, never access removed,
+    so it marks nothing. ``generation`` is the one the connect started from.
+
+    Returns:
+        Whether the connection is now broken.
+    """
+    if isinstance(failure, SpotifyGrantRevoked):
+        return False
+    reason = broken_reason_of(failure)
+    if reason is None:
+        return False
+    try:
+        return SpotifyConnectionHealth.mark_broken(connection, reason, generation)
+    except SQLAlchemyError as error:
+        logger.warning(
+            "The Spotify connection of workspace %s could not be marked broken (%s)",
+            connection.workspace_id,
+            type(error).__name__,
+        )
+        return False
+
+
 def _connect_notice(code, status):
     """Keep a connect notice for the setup pages, and send the browser to the
     page that shows it: setup step 4, or the problem page while the
     connection is broken.
 
-    Nothing short of a connect changes the status, so ``status`` is the
-    connection's as the callback loaded it, or None without one. A code off
-    the connect notices' list is a mistake here, never a notice the session
-    would report as none.
+    ``status`` is the connection's as the callback loaded it, or broken when
+    the callback has just marked it so, or None without one. A code off the
+    connect notices' list is a mistake here, never a notice the session would
+    report as none.
     """
     if code not in CONNECT_NOTICE_CODES:
         raise ValueError(f"{code!r} is not a connect notice")
@@ -367,10 +399,14 @@ def spotify_callback():
       made again (``UserService.connect_spotify``).
 
     Every way it ends short of connecting is a connect notice, kept for the
-    setup pages, and none marks the connection or changes its status, its
-    refresh token or its generation. On success the session's access token is
-    bound to the connection and any connect notice is removed. The session is
-    never cleared: a signed-in person stays signed in.
+    setup pages, and none changes the connection's refresh token or its
+    generation. Spotify refusing the app at the exchange or the account at
+    the profile read also marks a connection that has connected before (one
+    with a bound account) broken, through the generation the connect started
+    from; a first connect only gets the notice, and no other ending changes
+    the status. On success the session's access token is bound to the
+    connection and any connect notice is removed. The session is never
+    cleared: a signed-in person stays signed in.
     """
     pending = session.pop("spotify_connect", None)
     session.modified = True
@@ -379,6 +415,9 @@ def spotify_callback():
         return redirect("/")
     connection = workspace.spotify_connection
     status = connection.status if connection is not None else None
+    # A connection that has connected before has a bound account, kept when
+    # its app is replaced.
+    bound = connection is not None and connection.spotify_id is not None
     if not (
         connection is not None
         and isinstance(pending, dict)
@@ -441,6 +480,8 @@ def spotify_callback():
             notice,
             type(failure).__name__,
         )
+        if bound and _mark_broken(connection, failure, generation):
+            status = ConnectionStatus.BROKEN
         return _connect_notice(notice, status)
 
     session.pop(CONNECT_NOTICE, None)
