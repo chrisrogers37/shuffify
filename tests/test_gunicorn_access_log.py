@@ -73,3 +73,18 @@ def test_access_log_keeps_path_and_timing_without_query_or_headers(method, path,
     ):
         assert sensitive not in line
     assert line == f'"{method} {path} {protocol}" {status.split()[0]} 19 0.123456'
+
+
+@pytest.mark.parametrize("path", ["/auth/google/callback", "/spotify/callback"])
+def test_development_access_log_keeps_only_the_path(path):
+    from unittest.mock import Mock, patch
+
+    with patch("shuffify.create_app"):
+        entry = runpy.run_path(str(ROOT / "run.py"))
+    handler = object.__new__(entry["DevelopmentRequestHandler"])
+    handler.command, handler.request_version = "GET", "HTTP/1.1"
+    handler.path = path + "?state=sample-field"
+    handler.log = Mock()
+    handler.log_request(302, 32)
+    _, template, *fields = handler.log.call_args.args
+    assert template % tuple(fields) == f'"GET {path} HTTP/1.1" 302 32'

@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ReactNode } from "react";
+import { Link } from "react-router";
 import type { ApiClient } from "../api/client";
 import type { AuthNotice } from "../api/contracts";
 import type { SessionState, SessionStore } from "./session-store";
@@ -114,6 +115,9 @@ export function AuthGuard({ children }: { children: ReactNode }) {
               >
                 <Button type="submit">Connect Spotify</Button>
               </form>
+              {snapshot.session.setup?.spotify_app === "broken" && (
+                <p><Link to="/setup/problem">Review Spotify app settings</Link></p>
+              )}
             </State>
           ) : (
             <State heading="h1" kind="empty" title="Sign in to continue">

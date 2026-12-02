@@ -218,7 +218,7 @@ class App:
             f"{FAKE}/_fake/apps", json={"client_id": self.client_id, "redirect_uris": [redirect_url]}, timeout=10
         )
         assert registered.status_code == 201, registered.text
-        return self.request("PUT", "/api/workspace/spotify-app", json={"client_id": self.client_id})
+        return self.request("PUT", "/api/workspace/spotify-app", json={"dashboard_url": f"https://developer.spotify.com/dashboard/{self.client_id}"})
 
     def connect(self) -> dict:
         """Connect Spotify as the person, through the app they saved; the JSON session after it."""

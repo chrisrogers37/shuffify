@@ -318,8 +318,8 @@ class SpotifyConnection(db.Model):
     A workspace's Spotify app and the Spotify account connected through it.
 
     One per workspace. `client_id` identifies the Spotify app the workspace
-    saved, and no two workspaces share one; the account columns are null
-    until the account first connects. `status` is
+    verified, and no two workspaces share one. A legacy account binding can
+    remain without a client ID until the person verifies their app. `status` is
     'broken' exactly when `broken_reason` is set. `credential_generation`
     increases whenever the credentials are replaced, so a failure from a
     client built under an older generation can be told from a current one.
@@ -337,7 +337,7 @@ class SpotifyConnection(db.Model):
         ),
         nullable=False,
     )
-    client_id = db.Column(db.String(255), nullable=False)
+    client_id = db.Column(db.String(255), nullable=True)
 
     # The connected Spotify account.
     spotify_id = db.Column(db.String(255), nullable=True)
@@ -347,7 +347,7 @@ class SpotifyConnection(db.Model):
     spotify_uri = db.Column(db.String(255), nullable=True)
     # The Spotify refresh token's only home, for the web and the worker alike.
     # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
-    # Set when the account connects, and cleared when the app is replaced;
+    # Set when the account connects, including through a replacement app;
     # every refresh reads it under a row lock, and stores a new one when
     # Spotify sends one (CredentialRefresher).
     encrypted_refresh_token = db.Column(db.Text, nullable=True)

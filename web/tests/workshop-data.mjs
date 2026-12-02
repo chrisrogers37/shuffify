@@ -37,6 +37,7 @@ export const signed = (actor) => ({
   setup: {
     spotify_app: "ok",
     spotify_connected: true,
+    spotify_app_pending: false,
     redirect_url: null,
     connect_notice: null,
     broken_reason: null,

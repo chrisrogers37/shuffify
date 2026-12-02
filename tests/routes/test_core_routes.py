@@ -58,7 +58,8 @@ def pending_connect(state, workspace_id, **changes):
     ``APP_ID`` and hasn't connected."""
     return {
         "state": state, "workspace_id": workspace_id, "verifier": VERIFIER,
-        "client_id": APP_ID, "credential_generation": 0, **changes,
+        "client_id": APP_ID, "previous_client_id": None, "credential_generation": None,
+        "expires_at": time.time() + 900, **changes,
     }
 
 
@@ -88,6 +89,8 @@ def connection_state(client):
     workspace_id = session_of(client)["workspace_id"]
     with client.application.app_context():
         connection = db.session.get(Workspace, workspace_id).spotify_connection
+        if connection is None:
+            return None
         return (
             connection.spotify_id,
             connection.status,
@@ -114,7 +117,10 @@ def public_origin(db_app, monkeypatch):
 @pytest.fixture
 def connecting(public_origin, new_person):
     """``new_person`` once their workspace has saved its Spotify app."""
-    assert new_person.put(api_path("/workspace/spotify-app"), json={"client_id": APP_ID}).status_code == 200
+    response = new_person.put(api_path("/workspace/spotify-app"), json={
+        "dashboard_url": f"https://developer.spotify.com/dashboard/{APP_ID}"
+    })
+    assert response.status_code == 200
     return new_person
 
 
@@ -195,6 +201,49 @@ class TestLoginRoute:
 
 class TestGoogleCallback:
     """Tests for GET /auth/google/callback."""
+
+    @pytest.mark.parametrize("invited", [frozenset(), frozenset({"google-sub-12", "person@example.com"}), None])
+    def test_production_refuses_uninvited_first_sign_in_before_any_write(self, db_app, invited):
+        db_app.config["CONFIG_NAME"] = "production"
+        if invited is None:
+            db_app.config.pop("GOOGLE_SIGNUP_SUBJECTS", None)
+        else:
+            db_app.config["GOOGLE_SIGNUP_SUBJECTS"] = invited
+        with db_app.test_client() as client, patch.object(UserService, "_create", wraps=UserService._create) as create:
+            google_callback(client)
+            context = client.get(api_path("/session")).get_json()
+        create.assert_not_called()
+        assert context["signed_in"] is False
+        assert context["notice"]["code"] == "invitation_required"
+        assert (User.query.count(), Workspace.query.count(), ActivityLog.query.count()) == (0, 0, 0)
+
+    def test_an_invited_subject_can_enroll_then_return_after_invitation_removal(self, db_app):
+        db_app.config.update(CONFIG_NAME="production", GOOGLE_SIGNUP_SUBJECTS=frozenset({"google-sub-1"}))
+        with db_app.test_client() as client:
+            google_callback(client)
+            first = session_of(client)
+        db_app.config["GOOGLE_SIGNUP_SUBJECTS"] = frozenset()
+        with db_app.test_client() as client:
+            google_callback(client, email="changed@example.com")
+            second = session_of(client)
+        assert first["is_new_user"] and second["is_new_user"] is False
+        assert first["workspace_id"] == second["workspace_id"] == Workspace.query.one().id
+        assert User.query.one().login_count == 2
+
+    def test_a_state_only_session_rotates_before_it_receives_an_identity(self, db_app):
+        with db_app.test_client() as client:
+            client.get("/login?legal_consent=1")
+            with client.session_transaction() as sess:
+                assert set(sess) - {"_permanent"} == {"google_state"}
+                state, old_sid = sess["google_state"], sess.sid
+            with patch("shuffify.services.google_oidc.exchange_code", return_value=unsigned_id_token(state)):
+                resp = client.get(GOOGLE_CALLBACK, query_string={"code": "google-code", "state": state})
+            assert resp.status_code == 302
+            with client.session_transaction() as sess:
+                assert sess.sid != old_sid
+                assert sess["google_sub"] == "google-sub-1"
+            interface = db_app.session_interface
+            assert interface._retrieve_session_data(interface._get_store_id(old_sid)) is None
 
     def test_oauth_error_redirects(self, db_app):
         """OAuth error parameter should redirect to index."""
@@ -444,22 +493,24 @@ class TestSpotifyConnect:
         # With the app and the credential generation the callback must find again.
         assert sess["spotify_connect"] == {
             "state": query["state"][0], "verifier": verifier, "workspace_id": sess["workspace_id"],
-            "client_id": APP_ID, "credential_generation": 0,
+            "client_id": APP_ID, "previous_client_id": None, "credential_generation": None,
+            "expires_at": sess["spotify_app_candidate"]["expires_at"],
         }
         # Only the verifier's S256 challenge leaves the server, with the account dialog asked for.
         assert (query["code_challenge_method"], query["code_challenge"]) == (["S256"], [code_challenge(verifier)])
         assert query["show_dialog"] == ["true"]
         assert verifier not in resp.headers["Location"]
 
-    def test_connect_works_while_the_saved_app_is_broken(self, db_app, connecting):
+    def test_connect_works_while_the_saved_app_is_broken(self, db_app, public_origin, auth_client):
         with db_app.app_context():
             SpotifyConnection.query.update({"status": "broken", "broken_reason": "app_rejected"})
             db.session.commit()
+            client_id = SpotifyConnection.query.one().client_id
 
-        location = urlsplit(connecting.get("/spotify/connect").headers["Location"])
+        location = urlsplit(auth_client.get("/spotify/connect").headers["Location"])
 
         assert (location.netloc, location.path) == ("accounts.spotify.com", "/authorize")
-        assert parse_qs(location.query)["client_id"] == [APP_ID]
+        assert parse_qs(location.query)["client_id"] == [client_id]
 
     def test_each_connect_makes_a_new_verifier(self, connecting):
         verifiers = set()
@@ -515,7 +566,9 @@ class TestSpotifyConnect:
 
         after = session_of(connecting)
         assert after.pop("spotify_token")
-        assert after == {key: value for key, value in before.items() if key != "connect_notice"}
+        for consumed in ("connect_notice", "spotify_app_candidate"):
+            before.pop(consumed)
+        assert after == before
 
     def test_a_spotify_callback_leaves_a_pending_google_state_alone(self, connecting):
         with connecting.session_transaction() as sess:
@@ -586,7 +639,10 @@ class TestSpotifyConnect:
         client = request.getfixturevalue("connecting" if person == "connecting" else "auth_client")
         state = start_connect(client)["state"]
         for client_id in saves:
-            assert client.put(api_path("/workspace/spotify-app"), json={"client_id": client_id}).status_code == 200
+            response = client.put(api_path("/workspace/spotify-app"), json={
+                "dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}"
+            })
+            assert response.status_code == 200
         before = connection_state(client)
 
         with patch(EXCHANGE, autospec=True, return_value=exchanged()) as exchange:
@@ -596,12 +652,15 @@ class TestSpotifyConnect:
         assert (resp.headers["Location"], session_of(client)["connect_notice"]) == ("/setup/4", "invalid_state")
         assert connection_state(client) == before
 
-    def test_an_app_saved_while_the_code_is_exchanged_gets_the_invalid_state_notice_and_no_token(self, connecting):
+    def test_an_app_verified_while_the_code_is_exchanged_gets_the_invalid_state_notice_and_no_token(self, connecting):
         state = start_connect(connecting)["state"]
         workspace_id = session_of(connecting)["workspace_id"]
 
         def exchange_while_another_app_is_saved(*args, **kwargs):
-            UserService.save_spotify_app(db.session.get(Workspace, workspace_id), OTHER_APP_ID)
+            UserService.connect_spotify(
+                db.session.get(Workspace, workspace_id), PROFILE, "other-grant",
+                client_id=OTHER_APP_ID, expected_version=(None, None),
+            )
             return exchanged()
 
         with patch(EXCHANGE, autospec=True, side_effect=exchange_while_another_app_is_saved):
@@ -612,8 +671,10 @@ class TestSpotifyConnect:
         assert "spotify_token" not in sess
         with connecting.application.app_context():
             connection = SpotifyConnection.query.one()
-            assert (connection.client_id, connection.status, connection.spotify_id) == (OTHER_APP_ID, "unchecked", None)
-            assert (connection.encrypted_refresh_token, connection.credential_generation) == (None, 1)
+            assert (connection.client_id, connection.status) == (OTHER_APP_ID, "ok")
+            assert connection.spotify_id == PROFILE["id"]
+            assert TokenService.decrypt_token(connection.encrypted_refresh_token) == "other-grant"
+            assert connection.credential_generation == 1
 
     def test_a_connect_refuses_an_account_another_workspace_holds(self, db_app, connecting):
         with db_app.app_context():
@@ -687,14 +748,18 @@ class TestSpotifyConnect:
                 SpotifyConnection.query.update({"status": "broken", "broken_reason": "access_revoked"})
                 db.session.commit()
         if status == "new-app":
-            saved = auth_client.put(api_path("/workspace/spotify-app"), json={"client_id": OTHER_APP_ID})
+            saved = auth_client.put(api_path("/workspace/spotify-app"), json={"dashboard_url": f"https://developer.spotify.com/dashboard/{OTHER_APP_ID}"})
             assert saved.get_json()["status"] == "unchecked"
         spotify_id, _, _, token, generation = connection_state(auth_client)
 
         resp = spotify_callback(auth_client, failure=failure)
 
-        assert (resp.headers["Location"], session_of(auth_client)["connect_notice"]) == ("/setup/problem", notice)
-        assert connection_state(auth_client) == (spotify_id, "broken", reason, token, generation)
+        if status == "new-app":
+            assert (resp.location, session_of(auth_client)["connect_notice"]) == ("/setup/4", notice)
+            assert connection_state(auth_client) == (spotify_id, "ok", None, token, generation)
+        else:
+            assert (resp.location, session_of(auth_client)["connect_notice"]) == ("/setup/problem", notice)
+            assert connection_state(auth_client) == (spotify_id, "broken", reason, token, generation)
 
     @pytest.mark.parametrize(
         "returned, notice, logged",
@@ -746,6 +811,23 @@ class TestSpotifyConnect:
             assert connection.credential_generation == old_token["credential_generation"] + 1
             assert bound_session_token(old_token, connection) is None
             assert bound_session_token(session_of(auth_client)["spotify_token"], connection) is not None
+
+    def test_an_earlier_callbacks_token_cannot_take_a_later_grants_generation(self, connecting):
+        connect = UserService.connect_spotify
+
+        def finish_another_connect(workspace, profile, refresh_token, **kwargs):
+            first = connect(workspace, profile, refresh_token, **kwargs)
+            connect(workspace, profile, "newer-grant", client_id=OTHER_APP_ID,
+                    expected_version=(APP_ID, first["credential_generation"]))
+            return first
+
+        with patch.object(UserService, "connect_spotify", side_effect=finish_another_connect):
+            assert spotify_callback(connecting).location == "/"
+        with connecting.application.app_context():
+            latest = SpotifyConnection.query.one()
+            old_token = session_of(connecting)["spotify_token"]
+            assert old_token["credential_generation"] < latest.credential_generation
+            assert bound_session_token(old_token, latest) is None
 
     def test_a_connect_whose_profile_request_is_refused_keeps_the_session(self, connecting, monkeypatch):
         """The profile request answers 401. The connect's client has nothing to refresh with, so it sends

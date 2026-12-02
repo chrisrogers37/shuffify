@@ -13,6 +13,13 @@ from shuffify.models.db import Workspace, db
 logger = logging.getLogger(__name__)
 
 
+def begin_sqlite_write(storage) -> None:
+    """Reserve SQLite's writer before checking values used by the write."""
+    connection = storage.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
     """Serialize writes to one workspace's inventory through commit on PostgreSQL.
 

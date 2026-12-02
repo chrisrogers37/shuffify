@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from shuffify.models.db import PlaylistSnapshot, WorkshopSession
-from shuffify.services.base import lock_workspace_inventory
+from shuffify.services.base import begin_sqlite_write, lock_workspace_inventory
 
 MAX_WORKSPACE_SNAPSHOTS = 200
 MAX_WORKSPACE_SESSIONS = 50
@@ -17,9 +17,7 @@ class StorageLimitReached(Exception):
 def lock_storage_inventory(storage, workspace_id):
     """Start SQLite's writer transaction or hold the PostgreSQL owner lock through commit."""
     if storage.get_bind().dialect.name == "sqlite":
-        connection = storage.connection()
-        if not connection.connection.driver_connection.in_transaction:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        begin_sqlite_write(storage)
     else:
         lock_workspace_inventory(workspace_id, session=storage)
 

@@ -99,13 +99,11 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     db.session.commit()
     client_id = workspace.spotify_connection.client_id
     client = signed_in(spotify_app, workspace)
+    client.put("/api/workspace/spotify-app", json={"dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}"})
+    client.get("/spotify/connect")
     with client.session_transaction() as sess:
-        sess["spotify_connect"] = {
-            "state": "state-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
-            "client_id": client_id, "credential_generation": 0,
-        }
-
-    response = client.get("/spotify/callback?code=code-5d41&state=state-5d41")
+        state = sess["spotify_connect"]["state"]
+    response = client.get("/spotify/callback", query_string={"code": "code-5d41", "state": state})
 
     assert response.status_code == 302 and spotify.grants == ["authorization_code"]
     token = session_of(client)["spotify_token"]
