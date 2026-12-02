@@ -107,7 +107,9 @@
         "spotify_app": "ok",
         "spotify_connected": true,
         "redirect_url": "https://raccoon.example/spotify/callback",
-        "connect_notice": null
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
       "notice": null
     }
@@ -152,7 +154,9 @@
         "spotify_app": "ok",
         "spotify_connected": true,
         "redirect_url": "https://raccoon.example/spotify/callback",
-        "connect_notice": null
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
@@ -200,7 +204,9 @@
         "spotify_app": "gone",
         "spotify_connected": true,
         "redirect_url": "https://raccoon.example/spotify/callback",
-        "connect_notice": null
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
@@ -227,7 +233,9 @@
         "spotify_app": "unchecked",
         "spotify_connected": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
-        "connect_notice": "access_denied"
+        "connect_notice": "access_denied",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
@@ -254,7 +262,9 @@
         "spotify_app": "unchecked",
         "spotify_connected": false,
         "redirect_url": "https://raccoon.example/spotify/callback",
-        "connect_notice": "query-text"
+        "connect_notice": "query-text",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
@@ -274,8 +284,97 @@
         "spotify_app": "none",
         "spotify_connected": false,
         "redirect_url": null,
-        "connect_notice": "access_denied"
+        "connect_notice": "access_denied",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
       },
+      "notice": null
+    }
+  },
+  {
+    "name": "broken-reason-is-a-listed-reason",
+    "schema": "session-context",
+    "valid": true,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "user_not_allowed",
+        "enabled_schedule_count": 3
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "broken-reason-must-be-listed",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "query-text",
+        "enabled_schedule_count": 3
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "enabled-schedule-count-is-not-negative",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "access_revoked",
+        "enabled_schedule_count": -1
+      },
+      "csrf_token": "fixture-only-csrf-token",
       "notice": null
     }
   },

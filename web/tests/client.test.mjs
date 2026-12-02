@@ -90,6 +90,28 @@ test("a signed-in session's connect notice is a listed code or null", async () =
   await assert.rejects(client.getSession(), ProtocolError);
 });
 
+test("a signed-in session's broken reason is a listed one while broken and null otherwise, beside a schedule count", async () => {
+  const setup = (changes) => ({
+    ...signedIn,
+    setup: { ...signedIn.setup, ...changes },
+  });
+  const broken = { spotify_app: "broken", spotify_connected: false };
+  const accepted = setup({ ...broken, broken_reason: "user_not_allowed" });
+  const refused = [
+    setup({ ...broken, broken_reason: null }),
+    setup({ ...broken, broken_reason: "query-text" }),
+    setup({ broken_reason: "app_rejected" }),
+    setup({ enabled_schedule_count: -1 }),
+    setup({ enabled_schedule_count: 1.5 }),
+  ];
+  const wire = scriptedTransport([accepted, ...refused].map((value) => response(value)));
+  const client = createApiClient({ transport: wire.transport });
+  assert.deepEqual(await client.getSession(), accepted);
+  for (const _ of refused) {
+    await assert.rejects(client.getSession(), ProtocolError);
+  }
+});
+
 test("unsafe requests attach current CSRF and preserve caller payload and request key", async () => {
   const wire = scriptedTransport([response(accepted(), 202)]);
   const client = createApiClient({

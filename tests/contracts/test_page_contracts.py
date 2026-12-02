@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
+from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistNotFoundError, PlaylistService
@@ -96,7 +97,9 @@ def test_signed_in_session_projects_only_public_profile_fields(auth_client):
     assert payload["signed_in"] is True
     assert set(payload["user"]) == {"id", "display_name", "image_url"}
     assert set(payload["workspace"]) == {"id", "name"}
-    assert set(payload["setup"]) == {"spotify_app", "spotify_connected", "redirect_url", "connect_notice"}
+    assert set(payload["setup"]) == {
+        "spotify_app", "spotify_connected", "redirect_url", "connect_notice", "broken_reason", "enabled_schedule_count",
+    }
     assert payload["csrf_token"]
 
 
@@ -106,6 +109,15 @@ def test_the_session_reports_each_connect_notice_within_its_schema(auth_client, 
         saved[CONNECT_NOTICE] = code
     payload = check_response(auth_client.get(api_path("/session")), "session-context")
     assert payload["setup"]["connect_notice"] == code
+
+
+@pytest.mark.parametrize("reason", sorted(BrokenReason))
+def test_the_session_reports_each_broken_reason_within_its_schema(auth_client, reason):
+    connection = workspace_of("user123").spotify_connection
+    connection.status, connection.broken_reason = ConnectionStatus.BROKEN, reason
+    db.session.commit()
+    payload = check_response(auth_client.get(api_path("/session")), "session-context")
+    assert (payload["setup"]["spotify_app"], payload["setup"]["broken_reason"]) == ("broken", reason)
 
 
 def test_signed_out_callback_notice_is_consumed_once(client):
@@ -123,6 +135,7 @@ def test_schema_enums_match_the_python_notice_codes_and_operation_states():
     operation = json.loads((WEB / "schemas" / "operation-context.schema.json").read_text())
     assert set(session["definitions"]["AuthNoticeCode"]["enum"]) == AUTH_NOTICE_CODES
     assert set(session["definitions"]["ConnectNoticeCode"]["enum"]) == CONNECT_NOTICE_CODES
+    assert set(session["definitions"]["BrokenReason"]["enum"]) == set(BrokenReason)
     assert set(operation["definitions"]["OperationState"]["enum"]) == ACTIVE_STATES | TERMINAL_STATES
 
 

@@ -56,6 +56,9 @@ export interface SessionWorkspace { id: DatabaseId; name: string }
 // The workspace's Spotify app: none until one is saved, then its connection's status.
 export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
 export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+// Why a broken connection broke: Spotify refused its app, its access, or its account.
+export const brokenReasons = ['app_rejected', 'access_revoked', 'user_not_allowed'] as const;
+export type BrokenReason = (typeof brokenReasons)[number];
 // How a Spotify connect ended short of connecting. The session keeps it until
 // the next connect starts, a connect succeeds, an app is saved, or the person
 // signs in or out.
@@ -73,6 +76,10 @@ export interface WorkspaceSetup {
   // The site's public origin plus /spotify/callback; null when none is configured.
   redirect_url: string | null;
   connect_notice: ConnectNoticeCode | null;
+  // Why the connection broke while spotify_app is broken; null otherwise.
+  broken_reason: BrokenReason | null;
+  // How many of the workspace's schedules are enabled: all of them paused while its app can't act.
+  enabled_schedule_count: Count;
 }
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;

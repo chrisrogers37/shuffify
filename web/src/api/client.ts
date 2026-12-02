@@ -1,5 +1,6 @@
 import {
   authNoticeCodes,
+  brokenReasons,
   connectNoticeCodes,
   operationStates,
   spotifyAppStatuses,
@@ -46,6 +47,7 @@ type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
 const appStatuses = new Set<string>(spotifyAppStatuses);
+const reasons = new Set<string>(brokenReasons);
 const connectNotices = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
@@ -189,6 +191,10 @@ function assertSession(value: unknown): asserts value is SessionContext {
         value.setup.connect_notice === null ||
         connectNotices.has(String(value.setup.connect_notice))
       ) ||
+      !(value.setup.spotify_app === "broken"
+        ? reasons.has(String(value.setup.broken_reason))
+        : value.setup.broken_reason === null) ||
+      !isCount(value.setup.enabled_schedule_count) ||
       typeof value.csrf_token !== "string" ||
       value.csrf_token.length === 0
     ) {

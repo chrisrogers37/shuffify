@@ -88,6 +88,11 @@ class SchedulerService:
         return schedules
 
     @staticmethod
+    def count_enabled_schedules(workspace_id: int) -> int:
+        """How many of the workspace's schedules are enabled: all of them paused while its Spotify app can't act."""
+        return Schedule.query.filter_by(workspace_id=workspace_id, is_enabled=True).count()
+
+    @staticmethod
     def get_schedule(
         schedule_id: int, workspace_id: int
     ) -> Schedule:
