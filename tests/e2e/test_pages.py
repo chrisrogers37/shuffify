@@ -129,7 +129,7 @@ class Visit:
                 and (response.url, response.status) not in self.allowed):
             self._problem(f"{response.status} for {response.url}")
 
-    def log_in(self, user: str = "alice") -> None:
+    def log_in(self, user: str = "alice", *, review_setup: bool = False) -> None:
         self.page.goto(f"{APP}/")
         self.page.check("#legal-consent")
         self.page.click("#login-button")
@@ -142,7 +142,7 @@ class Visit:
         # A workspace another session already connected opens the Library at once.
         if connect.is_visible():
             connect.click()
-            self.save_app(user)
+            self.save_app(user, review_setup)
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")
             self.page.wait_for_url(f"{APP}/library")
@@ -150,7 +150,7 @@ class Visit:
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
 
-    def save_app(self, user: str) -> None:
+    def save_app(self, user: str, review_setup: bool) -> None:
         """Register the person's app with the fake and save it in this browser's session, as setup step 3
         does, so Connect goes through it."""
         session = self.page.request.get(f"{APP}/api/session").json()
@@ -161,11 +161,12 @@ class Visit:
         assert registered.status == 201, registered.text()
         self.page.wait_for_url(f"{APP}/setup/3")
         field = self.page.get_by_label("Dashboard app URL")
-        field.fill("sample-only")
-        self.page.get_by_role("button", name="Continue to Spotify").click()
-        self.page.get_by_role("alert").wait_for()
-        assert field.input_value() == ""
-        self.check({"spotify-setup": "/setup/3"})
+        if review_setup:
+            field.fill("sample-only")
+            self.page.get_by_role("button", name="Continue to Spotify").click()
+            self.page.get_by_role("alert").wait_for()
+            assert field.input_value() == ""
+            self.check({"spotify-setup": "/setup/3"})
         field.fill(f"https://developer.spotify.com/dashboard/{client_id}")
         self.page.get_by_role("button", name="Continue to Spotify").click()
 
@@ -210,7 +211,7 @@ def test_logged_out_pages(visit):
 
 
 def test_logged_in_pages(visit, fake):
-    visit.log_in()
+    visit.log_in(review_setup=True)
     alice = App("alice", fake.display_name("alice"))
     visit.check(BEFORE)
     # Populate Activity and Routines with a shuffle and a saved routine.
