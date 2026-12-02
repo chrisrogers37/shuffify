@@ -8,8 +8,9 @@ previous platform is gone.
 
 | Piece | Where | Details |
 | --- | --- | --- |
-| Domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel. The zone has no MX, TXT or `www` records. |
-| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domains `shuffify.app` and `shuffify.vercel.app` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
+| Domain | Namecheap DNS, zone `raccoon.fm` | The apex `A` record (TTL 300) points at Vercel. The zone's MX and SPF `TXT` records are Namecheap's email forwarding; it has no `www` record. |
+| Previous domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel, which redirects the domain, and `shuffify.vercel.app` with it, to `raccoon.fm`. The zone has no MX, TXT or `www` records. |
+| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domain `raccoon.fm` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at `https://api-production-391dd.up.railway.app`. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
 | Redis | Same environment, service `redis` | Sessions, rate-limit counters, Spotify caching and worker coordination. |
@@ -21,8 +22,8 @@ The `production` environment's shared variables hold every value that
 `.railway/railway.ts` reads:
 
 - `DATABASE_URL` (the Neon URL above)
-- `PUBLIC_ORIGIN` (`https://shuffify.app`)
-- `SPOTIFY_REDIRECT_URI` (`https://shuffify.app/callback`)
+- `PUBLIC_ORIGIN` (`https://raccoon.fm`)
+- `SPOTIFY_REDIRECT_URI` (`https://raccoon.fm/callback`)
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
 - `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
 - `WORKER_CONTROL_TOKEN`
@@ -31,7 +32,7 @@ The services reference these shared variables, so `railway config plan` proposes
 variable changes. Change a value in the shared variable, not on a service.
 
 Vercel preview deployments also forward to the production API. They can render
-pages. Sign-in still returns to `https://shuffify.app`, and the API accepts
+pages. Sign-in still returns to `https://raccoon.fm`, and the API accepts
 unsafe requests only from that origin.
 
 ## Interactive Spotify reads
