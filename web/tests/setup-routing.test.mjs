@@ -21,7 +21,7 @@ const table = {
   none: ["/setup/1", "/setup/1", render, "/setup/1", "/setup/1"],
   unchecked: ["/setup/4", "/setup/4", render, "/setup/4", "/setup/4"],
   broken: ["/setup/problem", "/setup/problem", render, render, "/setup/problem"],
-  ok: [render, "/library", "/library", "/library", "/library"],
+  ok: [render, "/library", render, "/library", "/library"],
 };
 
 for (const [state, [app, index, step, problem, landing]] of Object.entries(table)) {

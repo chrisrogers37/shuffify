@@ -52,6 +52,7 @@ function column(pathname: string): Column {
 /**
  * The path a guarded page redirects to, or null when it renders. Signed out,
  * every page renders: the landing at /, the sign-in panel everywhere else.
+ * The steps render in every state, so a connected workspace can change its app.
  */
 export function resolveSetupRoute(
   state: SetupState,
@@ -62,7 +63,7 @@ export function resolveSetupRoute(
     case "app":
       return state === "ok" ? null : resume[state];
     case "step":
-      return state === "ok" ? resume.ok : null;
+      return null;
     case "problem":
       return state === "broken" ? null : resume[state];
     default:
