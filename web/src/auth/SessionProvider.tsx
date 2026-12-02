@@ -75,13 +75,16 @@ export function isConnected(snapshot: SessionState): boolean {
     snapshot.session.setup.spotify_connected
   );
 }
-/** Renders a page only where the routing table lets this session use it; elsewhere it redirects. */
+/**
+ * Renders a page only where the routing table lets this session use it, and
+ * redirects elsewhere. The table renders an app page only while the
+ * workspace's Spotify app is ok, which is when its connection can act.
+ */
 export function AuthGuard({ children }: { children: ReactNode }) {
   const snapshot = useSession(),
     { session } = useServices(),
     { pathname } = useLocation(),
-    signedIn = snapshot.status === "ready" && snapshot.session.signed_in,
-    signed = isConnected(snapshot);
+    signed = snapshot.status === "ready" && snapshot.session.signed_in;
   const mounted = useRef(false);
   const target =
     snapshot.status === "ready"
@@ -111,18 +114,6 @@ export function AuthGuard({ children }: { children: ReactNode }) {
               }
             >
               Please try again.
-            </State>
-          ) : signedIn ? (
-            <State heading="h1" kind="empty" title="Connect Spotify">
-              <p>Connect your Spotify account to use your playlists.</p>
-              <form
-                className="sh-reconnect-form"
-                action="/spotify/connect"
-                method="get"
-                data-navigation
-              >
-                <Button type="submit">Connect Spotify</Button>
-              </form>
             </State>
           ) : (
             <State heading="h1" kind="empty" title="Sign in to continue">

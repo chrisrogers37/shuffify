@@ -68,7 +68,7 @@ for (const [scenario, app, index, step, problemPage, landing] of rows) {
 test("a signed-out person gets the sign-in panel on every guarded page, and the landing at /", async ({ page }) => {
   for (const from of ["/settings", "/setup", "/setup/2", "/setup/problem"]) {
     await page.goto(`${from}?scenario=signed-out`);
-    await expect(page.getByRole("heading", { level: 1, name: "Connect to Spotify" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Sign in to continue" })).toBeVisible();
     expect(path(page), from).toBe(from);
   }
   await page.goto("/?scenario=signed-out");

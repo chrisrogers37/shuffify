@@ -52,7 +52,8 @@ for (const [reason, fix] of fixes) {
     await expect(page).toHaveURL((url) => url.pathname === "/setup/problem");
     await expect(page.getByRole("heading", { level: 2, name: fix, exact: true })).toBeVisible();
     await expect(page.getByText("2 schedules are paused")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Connect to Spotify" })).toHaveCount(0);
+    for (const panel of ["Connect Spotify", "Sign in to continue"])
+      await expect(page.getByRole("heading", { name: panel, exact: true })).toHaveCount(0);
     await page.waitForTimeout(1000);
     expect(settingsReads).toBe(1);
     expect(state.reads).toBe(2);
