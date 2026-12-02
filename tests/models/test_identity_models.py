@@ -35,7 +35,10 @@ def add_workspace(user, **values):
 
 
 def add_connection(workspace, **values):
-    values.setdefault("client_id", uuid4().hex)
+    if values.get("client_id"):
+        values.setdefault("spotify_id", uuid4().hex)
+        values.setdefault("encrypted_refresh_token", REFRESH_TOKEN)
+        values.setdefault("status", "ok")
     connection = SpotifyConnection(workspace_id=workspace.id, **values)
     db.session.add(connection)
     db.session.commit()
@@ -175,7 +178,7 @@ def exercise_cascade(connection):
         ))
         connection.execute(workspaces.insert().values(id=user_id, user_id=user_id, name="My workspace", **stamps))
         connection.execute(connections.insert().values(
-            id=user_id, workspace_id=user_id, client_id=f"test-client-id-{user_id}", status="unchecked",
+            id=user_id, workspace_id=user_id, status="unchecked",
             status_changed_at=now, credential_generation=0, **stamps,
         ))
 

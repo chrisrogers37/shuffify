@@ -54,6 +54,7 @@ pyvenv.cfg
 instance/
 .webassets-cache
 .flask_session/
+.flask_session_spotify_oauth/
 *.db
 
 # Logs

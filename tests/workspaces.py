@@ -33,9 +33,8 @@ def new_workspace(
     The connection holds the workspace's own Spotify app: ``client_id``, or a
     client ID no other workspace has. With an account and a stored refresh
     token it is connected (status ok), so it can act; ``spotify_id=None`` or
-    ``encrypted_refresh_token=None`` leaves it a saved app that has not
-    connected (status unchecked). ``id`` is the workspace's. ``person`` holds
-    the person's own columns (google_sub, email, profile_image_url,
+    ``encrypted_refresh_token=None`` leaves the app ID unset (status unchecked).
+    ``id`` is the workspace's. ``person`` holds the person's own columns (google_sub, email, profile_image_url,
     login_count, last_login_at, is_active, ...); the Google subject is derived
     from the Spotify account unless given. Adding the workspace to a session
     adds the person and the connection with it.
@@ -44,7 +43,7 @@ def new_workspace(
     workspace = Workspace(id=id, user=User(display_name=display_name, **person))
     connected = bool(spotify_id and encrypted_refresh_token)
     workspace.spotify_connection = SpotifyConnection(
-        client_id=client_id or uuid4().hex,
+        client_id=(client_id or uuid4().hex) if connected else None,
         spotify_id=spotify_id,
         spotify_display_name=display_name,
         country=country,

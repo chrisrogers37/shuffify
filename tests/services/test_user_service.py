@@ -307,7 +307,7 @@ def test_a_connect_that_loses_the_race_for_an_account_is_refused_and_changes_not
         checks = account_check_once_too_late(monkeypatch, recheck=recheck)
 
         with pytest.raises(refusal):
-            connect(workspace, profile("spotify-1"), "refresh-1")
+            connect(workspace, profile("spotify-1"), "refresh-1", app=APP)
 
         assert checks == ["spotify-1", "spotify-1"]
         db.session.expire_all()

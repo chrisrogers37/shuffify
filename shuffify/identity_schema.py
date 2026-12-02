@@ -43,8 +43,9 @@ def startup_problem(connection, *, creates_tables):
         problem = google_subject_problem(connection)
         if problem:
             return problem
-    if creates_tables and schema.has_table("spotify_connections") and any(
-        col["name"] == "client_id" and not col["nullable"] for col in schema.get_columns("spotify_connections")
+    if creates_tables and schema.has_table("spotify_connections") and not any(
+        check["name"] == "ck_spotify_connections_app_has_grant"
+        for check in schema.get_check_constraints("spotify_connections")
     ):
         if MigrationContext.configure(connection).get_current_heads():
             return (

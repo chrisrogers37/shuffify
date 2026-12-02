@@ -80,7 +80,10 @@ def set_enabled(schedule, enabled):
 @pytest.mark.parametrize("state", [*REASONS, "unchecked"])
 def test_a_fire_for_a_workspace_whose_app_isnt_ok_is_skipped_with_app_broken(schedule, state):
     if state == "unchecked":
-        connection_of(schedule).status = "unchecked"
+        connection = connection_of(schedule)
+        connection.client_id = None
+        connection.encrypted_refresh_token = None
+        connection.status = "unchecked"
         db.session.commit()
     else:
         break_app(schedule, state)

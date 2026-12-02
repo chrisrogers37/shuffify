@@ -28,7 +28,9 @@ def worker(routine, api_factory=no_spotify):
 def set_state(routine, state):
     connection = routine.workspace.spotify_connection
     if state == "unchecked":
+        connection.client_id = None
         connection.status = ConnectionStatus.UNCHECKED
+        connection.encrypted_refresh_token = None
         db.session.commit()
     else:
         break_connection(connection, state)

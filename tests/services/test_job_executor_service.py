@@ -126,7 +126,6 @@ class TestGetSpotifyApi:
 
         with (
             patch.object(TokenService, "decrypt_token", autospec=True, side_effect=cause),
-            patch("shuffify.services.executors.base_executor.credentials_for", autospec=True),
             pytest.raises(JobExecutionError) as exc_info,
         ):
             JobExecutorService._get_spotify_api(workspace)
@@ -188,9 +187,6 @@ class TestRotatedRefreshTokenIsStored:
         with, the one at construction first.
         """
         with patch(
-            "shuffify.services.executors.base_executor.credentials_for",
-            autospec=True,
-        ), patch(
             "shuffify.services.executors.base_executor.SpotifyAuthManager",
             autospec=True,
         ) as auth_cls, patch(

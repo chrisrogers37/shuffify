@@ -5,7 +5,7 @@ This module provides a clean, modular interface for Spotify OAuth authentication
 and API operations, with optional Redis caching.
 
 Architecture:
-    - credentials.py: SpotifyCredentials, and credentials_for, the one source of them
+    - credentials.py: SpotifyCredentials, and credentials_for, which builds them from a stored connection
     - auth.py: SpotifyAuthManager for OAuth and token management
     - api.py: SpotifyAPI for data operations
     - http_client.py: SpotifyHTTPClient for token refresh, retries, rate limits and pagination

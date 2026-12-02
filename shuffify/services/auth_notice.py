@@ -4,9 +4,8 @@ An authored notice carries a text, and each flow has its own text for a code:
 Google sign-in's texts never mention Spotify. A callback stores the code with
 its flow; the session API returns the notice once, with the bare code.
 
-A connect notice is the outcome of the Spotify connect callback, kept for the
-setup pages as a bare code from its own list until the next connect starts,
-a connect succeeds, an app is saved, or the person signs in or out.
+A connect notice is the outcome of the Spotify connect callback, kept with
+the session's Spotify authorization flow as a bare code from its own list.
 """
 
 GOOGLE_SIGN_IN = "google"
@@ -34,7 +33,7 @@ AUTH_NOTICE_CODES = frozenset(
     code for messages in AUTH_NOTICE_MESSAGES.values() for code in messages
 )
 
-# The session key that keeps the connect notice.
+# The field in the Spotify authorization flow that keeps the connect notice.
 CONNECT_NOTICE = "connect_notice"
 
 # Every way a connect callback can end short of connecting, the closed list
