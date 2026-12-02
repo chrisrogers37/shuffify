@@ -150,7 +150,8 @@ def _check_request():
         # that swallows the error still fails the run.
         _record(f"{request.method} {request.path}: not an operation the fake serves")
         raise APIError(404, "Service not found")
-    g.user, g.scopes = _authenticated_user()
+    g.user, g.scopes, client_id = _authenticated_user()
+    _store().calls.append({"operation": operation, "user": g.user.id, "client_id": client_id})
     body = None
     raw = request.get_data()
     if raw:
@@ -211,8 +212,9 @@ def _check_response(response: Response) -> Response:
 
 
 def _authenticated_user():
-    """The token's user and the scopes it was granted. A user the token's app
-    does not let in gets the 403 a development-mode app answers with."""
+    """The token's user, the scopes it was granted and the app it was issued
+    to. A user the token's app does not let in gets the 403 a
+    development-mode app answers with."""
     auth = request.authorization
     if auth is None or auth.type != "bearer":
         raise APIError(401, "No token provided")
@@ -226,7 +228,7 @@ def _authenticated_user():
         raise APIError(401, "Invalid access token")
     if not issued_to.admits(claims["user"]):
         raise APIError(403, "User not registered in the Developer Dashboard")
-    return _store().users[claims["user"]], set(claims["scope"].split())
+    return _store().users[claims["user"]], set(claims["scope"].split()), issued_to.client_id
 
 
 def _granted(scope: str) -> bool:
@@ -658,6 +660,10 @@ def _register_control(app: Flask) -> None:
     @app.get("/_fake/redirected")
     def redirected():
         return jsonify(_store().redirected)
+
+    @app.get("/_fake/calls")
+    def calls():
+        return jsonify(_store().calls)
 
     @app.post("/_fake/reset")
     def reset():

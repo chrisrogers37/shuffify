@@ -15,6 +15,7 @@ from shuffify.schemas.requests import WorkshopSearchRequest
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.cache import SpotifyCache
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 # =============================================================================
 # Schema Validation Tests
@@ -178,7 +179,7 @@ class TestWorkshopSearchRoute:
         """Search without JSON body should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -202,7 +203,7 @@ class TestWorkshopSearchRoute:
         """Empty query should return validation error."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -247,7 +248,7 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -283,7 +284,7 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 

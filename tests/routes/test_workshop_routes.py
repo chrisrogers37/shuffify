@@ -18,7 +18,7 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyTokenExpiredError
 from tests.mutable_spotify import uri
 from tests.paths import api_path
-from tests.workspaces import workspace_of
+from tests.workspaces import connected_workspace_stub, workspace_of
 
 # =============================================================================
 # Fixtures
@@ -80,7 +80,7 @@ class TestWorkshopPreviewShuffle:
         """Preview shuffle should return reordered URIs without API call."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_workspace.spotify_connection.spotify_id = "user123"
         mock_get_db_workspace.return_value = mock_workspace
@@ -131,7 +131,7 @@ class TestWorkshopPreviewShuffle:
         """Preview without JSON body should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -157,7 +157,7 @@ class TestWorkshopPreviewShuffle:
         """A section_count outside the algorithm's declared range is a 400, and nothing is shuffled."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_workspace = MagicMock()
+        mock_workspace = connected_workspace_stub()
         mock_workspace.id = 1
         mock_get_db_workspace.return_value = mock_workspace
 
@@ -200,7 +200,7 @@ class TestWorkshopCommit:
             patch("shuffify.is_db_available", return_value=True),
             patch(
                 "shuffify.routes.get_db_workspace",
-                return_value=Mock(id=1, spotify_connection=Mock(spotify_id="user123")),
+                return_value=connected_workspace_stub(id=1, **{"spotify_connection.spotify_id": "user123"}),
             ),
             patch("shuffify.routes.require_auth", return_value=Mock()) as auth,
             patch("shuffify.routes.workshop.WorkshopCommitService") as service,

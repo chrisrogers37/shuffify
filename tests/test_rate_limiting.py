@@ -2,9 +2,10 @@
 Tests for rate limiting.
 
 Verifies that Google sign-in and the Spotify connect pair are rate-limited
-per address to prevent abuse of the OAuth flows, that signed-out queue guards
-key by address, and that a 429 says when its limit resets. Signed-in queue
-submissions are exercised through real admission in the route tests.
+per address to prevent abuse of the OAuth flows, that a workspace's Spotify
+app save is limited per person, that signed-out queue guards key by address,
+and that a 429 says when its limit resets. Signed-in queue submissions are
+exercised through real admission in the route tests.
 """
 
 import time
@@ -27,10 +28,6 @@ def rate_limited_app(monkeypatch):
     """Create a Flask app with rate limiting enabled (in-memory)."""
     import os
 
-    os.environ["SPOTIFY_CLIENT_ID"] = "test_client_id"
-    os.environ["SPOTIFY_REDIRECT_URI"] = (
-        "http://localhost:5000/callback"
-    )
     os.environ["SECRET_KEY"] = "test-secret-key-for-testing"
     os.environ.pop("DATABASE_URL", None)
 
@@ -204,6 +201,7 @@ class TestRetryAfter:
 SHARED_ADDRESS = "192.0.2.10"
 OTHER_ADDRESS = "198.51.100.20"
 SHUFFLE = "/api/shuffle/examplePlaylist"
+SAVE_APP = "/api/workspace/spotify-app"
 SIGNED_OUT_QUEUE_GUARDS = [
     SHUFFLE,
     "/api/workshop/examplePlaylist/commit",
@@ -237,7 +235,7 @@ def _allowed_before_429(client, method, path, address, headers=None, cap=50):
 
 
 class TestRateLimitKeys:
-    """OAuth and signed-out queue guards remain per address."""
+    """OAuth and signed-out queue guards remain per address; the Spotify app save is per person."""
 
     @pytest.mark.parametrize("path", ["/login", GOOGLE_CALLBACK, "/spotify/connect", "/spotify/callback"])
     def test_sign_in_routes_stay_per_address(self, app, path):
@@ -252,6 +250,21 @@ class TestRateLimitKeys:
         allowed = _allowed_before_429(first, "POST", path, SHARED_ADDRESS)
         assert _status(second, "POST", path, SHARED_ADDRESS) == 429
         assert _allowed_before_429(second, "POST", path, OTHER_ADDRESS) == allowed
+
+    def test_the_app_save_is_counted_per_person_whatever_their_address(self, app):
+        alice, bob = _signed_in(app, "alice"), _signed_in(app, "bob")
+        _allowed_before_429(alice, "PUT", SAVE_APP, SHARED_ADDRESS)
+        assert _status(alice, "PUT", SAVE_APP, OTHER_ADDRESS) == 429
+        assert _status(bob, "PUT", SAVE_APP, SHARED_ADDRESS) != 429
+
+    def test_a_request_is_counted_under_the_last_forwarded_address(self, app):
+        client = app.test_client()
+        statuses = [
+            _status(client, "GET", "/login", OTHER_ADDRESS, {"X-Forwarded-For": f"203.0.113.{n}, {SHARED_ADDRESS}"})
+            for n in range(1, 12)
+        ]
+        assert [status == 429 for status in statuses] == [False] * 10 + [True]
+        assert _status(client, "GET", "/login", OTHER_ADDRESS, {"X-Forwarded-For": "203.0.113.12"}) != 429
 
     @pytest.mark.parametrize("forwarded", ["user:{}", "{}"])
     def test_a_signed_out_request_never_counts_against_a_signed_in_user(self, app, forwarded):
@@ -273,6 +286,7 @@ LIMITED_ENDPOINTS = {
     "api.workshop_commit": ("10 per 1 minute", get_remote_address),
     "api.run_schedule_now": ("5 per 1 minute", get_remote_address),
     "api.playlist_setup_create_playlist": ("10 per 1 minute", get_remote_address),
+    "api.save_spotify_app": ("10 per 1 minute", shuffify._user_or_address_key),
 }
 
 
@@ -316,7 +330,7 @@ class TestLimitsAtBoot:
             if endpoint.startswith("auth.") and endpoint != "auth.logout"
         ]
         assert auth_views
-        for endpoint in auth_views:
+        for endpoint in [*auth_views, "api.save_spotify_app"]:
             assert endpoint in shuffify.RATE_LIMITS, endpoint
             view = production_app.view_functions[endpoint]
             assert getattr(view, "__wrapped__", None) is not None, endpoint
@@ -326,7 +340,7 @@ class TestLimitsAtBoot:
     def test_a_limited_endpoint_that_is_not_registered_fails_the_boot(self, monkeypatch, limiter_available):
         if not limiter_available:
             monkeypatch.setattr(shuffify, "_init_limiter", lambda *_: None)
-        monkeypatch.setitem(shuffify.RATE_LIMITS, "api.renamed_endpoint", ("5/minute", None))
+        monkeypatch.setitem(shuffify.RATE_LIMITS, "api.renamed_endpoint", ("5/minute", None, get_remote_address))
 
         from shuffify import create_app
 

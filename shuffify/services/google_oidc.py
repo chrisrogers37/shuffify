@@ -43,7 +43,7 @@ import requests
 
 from shuffify.loopback import LocalOriginError, local_origin
 from shuffify.spotify.deadline import remaining_timeout
-from shuffify.spotify.transport import request_with_deadline
+from shuffify.spotify.transport import UnchangedAuth, request_with_deadline
 
 
 class GoogleBaseURLError(LocalOriginError):
@@ -121,7 +121,8 @@ def exchange_code(*, code: str, redirect_uri: str, client_id: str, client_secret
     Nothing else in the token response is read: no refresh token is asked
     for, and the access token is never used. Redirects are not followed: a 307
     or 308 would resend the form, the client secret and the code included,
-    wherever it pointed.
+    wherever it pointed. The client authenticates by the form alone: no
+    Authorization header goes with it, not even one from a .netrc file.
     """
     failure = None
     try:
@@ -134,6 +135,7 @@ def exchange_code(*, code: str, redirect_uri: str, client_id: str, client_secret
                 "redirect_uri": redirect_uri,
                 "grant_type": "authorization_code",
             },
+            auth=UnchangedAuth(),
             timeout=remaining_timeout(10),
             allow_redirects=False,
         )

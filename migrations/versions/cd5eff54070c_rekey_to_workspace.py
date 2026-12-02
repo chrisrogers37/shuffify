@@ -2,8 +2,9 @@
 
 Every table the person owned is owned by a workspace instead, and the Spotify
 columns leave `users` (they live on `spotify_connections`). No row is moved:
-a database that holds a person or any product row is refused, and is rebuilt
-with `flask create-schema`.
+a database that holds a person or any product row is refused. Rebuild it:
+remove the SQLite file, or drop and recreate the PostgreSQL database, then run
+`flask create-schema`, which builds only a database with no tables.
 """
 
 import sqlalchemy as sa
@@ -111,8 +112,8 @@ def refuse_rows():
         if bind.execute(sa.text(f"SELECT EXISTS (SELECT 1 FROM {table})")).scalar():
             raise CommandError(
                 f"Refusing to upgrade: {table} has rows, and this revision moves the owner of every product "
-                "table from the person to the workspace without moving any row. Rebuild the database with "
-                "`flask create-schema`."
+                "table from the person to the workspace without moving any row. Rebuild the database: remove "
+                "the SQLite file, or drop and recreate the PostgreSQL database, then run `flask create-schema`."
             )
 
 
@@ -178,6 +179,7 @@ def upgrade():
 
 def downgrade():
     raise NotImplementedError(
-        "Moving product data back to the person is not supported; rebuild the database with "
-        "`flask create-schema` at the earlier revision."
+        "Moving product data back to the person is not supported. Rebuild the database at the earlier "
+        "revision: remove the SQLite file, or drop and recreate the PostgreSQL database, then run "
+        "`flask create-schema` there."
     )

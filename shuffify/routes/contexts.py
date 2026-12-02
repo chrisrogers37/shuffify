@@ -12,8 +12,8 @@ from shuffify.routes import (
     json_error,
     json_success,
     load_schedule_context,
-    public_url,
     require_auth_and_db,
+    spotify_redirect_url,
     usable_connection,
 )
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
@@ -80,7 +80,7 @@ def session_context():
         setup={
             "spotify_app": connection.status if connection is not None else "none",
             "spotify_connected": usable_connection(workspace) is not None,
-            "redirect_url": public_url("/spotify/callback"),
+            "redirect_url": spotify_redirect_url(),
         },
         csrf_token=generate_csrf(), notice=notice,
     )

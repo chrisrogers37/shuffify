@@ -576,7 +576,6 @@ class TestSecretPolicyDoesNotRot:
     NOT_SECRETS = {
         "CACHE_KEY_PREFIX",  # a namespace string, e.g. "shuffify:cache:"
         "SESSION_KEY_PREFIX",  # ditto
-        "SPOTIFY_REDIRECT_URI",  # public; registered in the Spotify dashboard
         "GOOGLE_REDIRECT_URI",  # public; registered with the Google OAuth client
         "SENTRY_DSN",  # write-only ingest key, public by Sentry's own design
     }

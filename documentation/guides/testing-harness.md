@@ -62,10 +62,14 @@ code that is running now.
    - the logged-out pages return 200;
    - a whole sign-in works through the fakes: `/login`, the fake Google's
      account chooser as the seeded person `alice`, `/auth/google/callback`
-     checking her ID token, then a JSON session that names her; then a
-     Spotify connect: `/spotify/connect`, the fake Spotify's consent page as
-     `alice`, `/spotify/callback` exchanging the code, and a session that
-     shows the connection;
+     checking her ID token, then a JSON session that names her and reports
+     no Spotify app; then her workspace saves the harness's Spotify app
+     (`PUT /api/workspace/spotify-app`) and connects through it:
+     `/spotify/connect`, the fake Spotify's consent page as `alice`,
+     `/spotify/callback` exchanging the code, and a session that shows the
+     connection;
+   - every Spotify app the database holds is one the fake has registered
+     (`harness/connection_check.py`);
    - the fake Google refused nothing the app sent;
    - the fake Spotify recorded no call that departs from Spotify's
      documentation;
@@ -102,8 +106,6 @@ Spotify) cannot reach Spotify or production at all.
     A `service` definition, and the `PGHOSTADDR`/`PGSERVICE` environment
     variables, are refused for the same reason;
   - `SENTRY_DSN` is empty;
-  - the Spotify client credentials are the harness fakes (never registered
-    with Spotify, so no real token can be minted from them);
   - `SPOTIFY_BASE_URL` points Spotify at this machine;
   - `SHUFFIFY_ALLOW_SCHEMA_DRIFT` is unset.
 
@@ -155,8 +157,8 @@ Spotify) cannot reach Spotify or production at all.
 
   The fake Spotify listens there. Safeguards around the setting:
   - It is resolved once, at import.
-  - It accepts only a loopback origin, because the token endpoint receives the
-    client secret.
+  - It accepts only a loopback origin, because the token endpoint receives
+    codes and refresh tokens.
   - Production refuses to start with it set at all
     (`config.validate_required_env_vars`).
   - `HarnessConfig` refuses to start unless the client resolved to a local
@@ -296,8 +298,10 @@ because a fake built that way agrees with the app's mistakes.
   the authorize URL instead.
 - **Inspecting and resetting.** Outside Spotify's API, `/_fake/playlists`,
   `/_fake/playlists/{id}` and `/_fake/users` show the state,
-  `/_fake/violations` what it recorded, and `POST /_fake/reset` restores
-  the seed (keeping the record of violations) and clears any armed faults.
+  `/_fake/violations` what it recorded, `/_fake/calls` each Web API call it
+  let in with the app its token was issued to, and `POST /_fake/reset`
+  restores the seed (keeping the record of violations), forgets the calls and
+  clears any armed faults.
   State is in memory, so restarting the fake also resets it; playlists
   created since are gone.
 - **Faults** (`faults.py`). Spotify documents how it answers when it is
@@ -332,13 +336,13 @@ because a fake built that way agrees with the app's mistakes.
 
   Unarmed, the token endpoint answers as Spotify does: a refresh returns no
   new refresh token and the one presented keeps working; a refresh token the
-  fake did not issue gets 400 `{"error": "invalid_grant", "error_description":
-  "Invalid refresh token"}`, and a request that does not carry the fake's
-  client ID and secret 400 `{"error": "invalid_client", "error_description":
-  "Invalid client"}`.
+  fake did not issue to that app gets 400 `{"error": "invalid_grant",
+  "error_description": "Invalid refresh token"}`, and a `client_id` no
+  registered app has gets 400 `{"error": "invalid_client",
+  "error_description": "Invalid client"}`.
 
   `operation` is one of the operations in `shapes.json`, or the token
-  endpoint for those three, and `playlist_id`
+  endpoint for those four, and `playlist_id`
   narrows a playlist operation to one playlist. The fault lets `skip`
   matching calls through, answers the next `times` of them, then the fake
   serves normally again. A `/v1` fault comes after the request checks, so a
@@ -362,9 +366,7 @@ because a fake built that way agrees with the app's mistakes.
   types other than tracks and playlists, or several at once; `fields`
   filters with dots or `!` exclusions. Also not modelled yet: faults on the
   authorize and public pages (faults cover `/v1` operations and the token
-  endpoint), the
-  form-encoded client credentials Spotify also accepts (shuffify sends HTTP
-  Basic), and how Spotify's real login page looks.
+  endpoint), and how Spotify's real login page looks.
 
 ## The fake Google
 

@@ -123,13 +123,13 @@ def store(server, monkeypatch, backoffs):
 
 @pytest.fixture
 def auth(store):
-    return SpotifyAuthManager(SpotifyCredentials(client_id=HARNESS_FAKE_CLIENT_ID, redirect_uri=REDIRECT))
+    return SpotifyAuthManager(SpotifyCredentials(client_id=HARNESS_FAKE_CLIENT_ID))
 
 
 def authorize(auth, user="alice"):
     """The browser's part of the OAuth dance: the code, and the verifier its challenge was made from."""
     verifier = new_code_verifier()
-    url = auth.get_auth_url(state="st", code_challenge=code_challenge(verifier))
+    url = auth.get_auth_url(state="st", code_challenge=code_challenge(verifier), redirect_uri=REDIRECT)
     consent = requests.get(url + f"&fake_user={user}", allow_redirects=False)
     query = parse_qs(urlsplit(consent.headers["Location"]).query)
     assert query["state"] == ["st"]
@@ -139,7 +139,7 @@ def authorize(auth, user="alice"):
 def log_in(auth, user="alice") -> TokenInfo:
     """The browser's part of the OAuth dance, then the client's own exchange."""
     code, verifier = authorize(auth, user)
-    return auth.exchange_code(code, code_verifier=verifier)
+    return auth.exchange_code(code, code_verifier=verifier, redirect_uri=REDIRECT)
 
 
 @pytest.fixture
@@ -173,7 +173,7 @@ def test_a_redirect_from_the_token_endpoint_ends_the_exchange_and_the_refresh_un
                                       json={"operation": "POST /api/token", "kind": "redirect", "times": 2})
     assert armed.status_code == 201
     with pytest.raises(SpotifyTokenError) as exchanged:
-        auth.exchange_code(code, code_verifier=verifier)
+        auth.exchange_code(code, code_verifier=verifier, redirect_uri=REDIRECT)
     with pytest.raises(SpotifyTokenError) as refreshed:
         auth.refresh_token(token)
     assert (type(exchanged.value), type(refreshed.value)) == (SpotifyTokenError, SpotifyTokenError)
@@ -471,7 +471,6 @@ def playlist_client(monkeypatch, request):
     # A loopback contract test permits only the fake Spotify server. Use the
     # testing app's filesystem session fallback without probing a Redis server.
     monkeypatch.setattr("config.TestConfig.REDIS_URL", None)
-    monkeypatch.setattr("config.TestConfig.SPOTIFY_CLIENT_ID", HARNESS_FAKE_CLIENT_ID)
     return request.getfixturevalue("auth_client")
 
 
@@ -533,7 +532,7 @@ def sign_in_to_raid(client, auth, actor):
     from shuffify.services.auth_service import session_token, token_binding
     from tests.workspaces import new_workspace, session_values
 
-    workspace = new_workspace(actor)
+    workspace = new_workspace(actor, client_id=HARNESS_FAKE_CLIENT_ID)
     db.session.add(workspace)
     db.session.commit()
     signed_in = session_values(workspace)

@@ -88,7 +88,6 @@ def fake_transport(monkeypatch):
 @pytest.fixture
 def spotify(monkeypatch, limiter_app, fake_transport):
     cache = SpotifyCache(MemoryRedis())
-    limiter_app.config.update(SPOTIFY_CLIENT_ID="fixture")
     monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
     return fake_transport
 
@@ -250,9 +249,6 @@ def test_two_app_instances_share_capacity(private_redis_url, fake_transport, tmp
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(TestConfig, "REDIS_URL", private_redis_url)
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_DATABASE_URI", f"sqlite:///{tmp_path}/accounts.db")
-    for name in ("SPOTIFY_CLIENT_ID",):
-        monkeypatch.setenv(name, "fixture")
-        monkeypatch.setattr(TestConfig, name, "fixture")
     first, second = (create_app("testing").test_client() for _ in range(2))
     with first.application.app_context():
         workspace = make_workspace("alice", "Alice")

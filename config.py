@@ -49,7 +49,7 @@ def validate_required_env_vars(config_name=None):
     if config_name == "harness":
         HarnessConfig.assert_safe()
 
-    required_vars = ["SPOTIFY_CLIENT_ID"]
+    required_vars = []
     if config_name == "production":
         required_vars.append("SECRET_KEY")
         process_role = os.getenv("SHUFFIFY_PROCESS_ROLE")
@@ -90,9 +90,10 @@ def validate_required_env_vars(config_name=None):
 
 # OAuth client credentials the local test harness runs with. They are not
 # registered with Spotify or Google, so no real token can ever be minted from
-# them, and HarnessConfig refuses to start with any other credentials. The
-# Spotify app is public (PKCE): a client ID, with no secret, shaped as Spotify
-# issues one.
+# them. HARNESS_FAKE_CLIENT_ID is the harness's own Spotify app, a public app
+# (PKCE) with no secret, shaped as Spotify issues one: scripts/harness.sh
+# registers it with the fake Spotify, and its login check saves it. The
+# harness refuses to start with any other Google credentials.
 HARNESS_FAKE_CLIENT_ID = "0123456789abcdef0123456789abcdef"
 HARNESS_FAKE_GOOGLE_CLIENT_ID = "harness-fake-google-client-id"
 HARNESS_FAKE_GOOGLE_CLIENT_SECRET = "harness-fake-google-client-secret"
@@ -156,11 +157,6 @@ def _is_local_database_url(url: str) -> bool:
 # elsewhere even when the connection string names a local host.
 _LIBPQ_REDIRECT_ENV = ("PGHOSTADDR", "PGSERVICE")
 
-# Used only when SPOTIFY_REDIRECT_URI is unset: the development address, as
-# Spotify accepts it. Spotify refuses a ``localhost`` redirect URI; HTTP is
-# allowed only on a loopback IP literal.
-DEFAULT_SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8000/spotify/callback"
-
 
 class Config:
     """Base configuration."""
@@ -172,11 +168,6 @@ class Config:
     TOKEN_ENCRYPTION_KEY = os.environ.get("TOKEN_ENCRYPTION_KEY")
 
     SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "shuffify_session")
-    SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID")
-    # The redirect URI must match the one set in your Spotify Developer Dashboard
-    SPOTIFY_REDIRECT_URI = os.getenv(
-        "SPOTIFY_REDIRECT_URI", DEFAULT_SPOTIFY_REDIRECT_URI
-    )
 
     # Google sign-in: an OAuth client of a Google Cloud project. The redirect
     # URI must equal one registered with that client, byte for byte.
@@ -380,8 +371,6 @@ class HarnessConfig(Config):
             problems.append("REDIS_URL must be a redis:// URL on localhost")
         if cls.SENTRY_DSN:
             problems.append("SENTRY_DSN must be empty (harness errors must not reach Sentry)")
-        if cls.SPOTIFY_CLIENT_ID != HARNESS_FAKE_CLIENT_ID:
-            problems.append("The Spotify client ID must be the harness fake's, never a real one")
         # The base the Spotify client will actually use, resolved from
         # SPOTIFY_BASE_URL at import.
         from shuffify.spotify import endpoints

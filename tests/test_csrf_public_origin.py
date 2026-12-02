@@ -13,7 +13,6 @@ def origin_app(monkeypatch):
     from config import TestConfig
     from shuffify import create_app
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fictional-client")
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", FRONTEND, raising=False)
     monkeypatch.setattr(TestConfig, "WTF_CSRF_ENABLED", True)
     monkeypatch.setattr(TestConfig, "REDIS_URL", "")
@@ -120,7 +119,6 @@ def test_invalid_configured_public_origin_refuses_startup(monkeypatch, origin):
     from config import TestConfig
     from shuffify import create_app
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fictional-client")
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", origin, raising=False)
     with pytest.raises(ValueError, match="PUBLIC_ORIGIN"):
         create_app("testing")
@@ -172,7 +170,6 @@ def test_a_local_http_origin_needs_no_canonical_host_outside_production(monkeypa
     from shuffify import create_app
     from shuffify.csrf_origin import CanonicalCsrfOrigin
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "fictional-client")
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", origin, raising=False)
     monkeypatch.setattr(TestConfig, "REDIS_URL", "")
     app = create_app("testing")

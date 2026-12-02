@@ -68,14 +68,14 @@ API_PORT="${HARNESS_API_PORT:-8002}"
 APP_URL="http://127.0.0.1:${APP_PORT}"
 API_URL="http://127.0.0.1:${API_PORT}"
 GOOGLE_REDIRECT_URI="${APP_URL}/auth/google/callback"
-SPOTIFY_REDIRECT_URI="${APP_URL}/spotify/callback"
+SPOTIFY_CALLBACK_URL="${APP_URL}/spotify/callback"
 # Where the local fake Spotify listens. Every Spotify host the app talks to
 # (API, OAuth, public pages) is pointed here via SPOTIFY_BASE_URL.
 FAKE_SPOTIFY_PORT="${HARNESS_FAKE_SPOTIFY_PORT:-8900}"
 FAKE_SPOTIFY_URL="http://127.0.0.1:${FAKE_SPOTIFY_PORT}"
-# The harness's Spotify app, registered with the fake when it starts.
-# HarnessConfig refuses any other client ID (config.py, HARNESS_FAKE_CLIENT_ID).
-FAKE_SPOTIFY_CLIENT_ID=0123456789abcdef0123456789abcdef
+# The client ID of the harness's Spotify app, as config.py names it: registered
+# with the fake when it starts, and saved by the login check.
+HARNESS_FAKE_CLIENT_ID=0123456789abcdef0123456789abcdef
 # Where the local fake Google listens: both Google hosts the app talks to
 # (sign-in and the token endpoint), via GOOGLE_BASE_URL.
 FAKE_GOOGLE_PORT="${HARNESS_FAKE_GOOGLE_PORT:-8901}"
@@ -221,8 +221,6 @@ harness_cmd() {
     FLASK_APP=run.py
     DATABASE_URL="${db}"
     REDIS_URL="${redis}"
-    SPOTIFY_CLIENT_ID="${FAKE_SPOTIFY_CLIENT_ID}"
-    SPOTIFY_REDIRECT_URI="${SPOTIFY_REDIRECT_URI}"
     SPOTIFY_BASE_URL="${FAKE_SPOTIFY_URL}"
     GOOGLE_CLIENT_ID=harness-fake-google-client-id
     GOOGLE_CLIENT_SECRET=harness-fake-google-client-secret
@@ -455,7 +453,7 @@ start_fake_spotify() {
 # dashboard.
 register_fake_spotify_app() {
   curl --noproxy '*' -fsS -o /dev/null -X POST -H 'Content-Type: application/json' \
-    --data "{\"client_id\": \"${FAKE_SPOTIFY_CLIENT_ID}\", \"redirect_uris\": [\"${SPOTIFY_REDIRECT_URI}\"]}" \
+    --data "{\"client_id\": \"${HARNESS_FAKE_CLIENT_ID}\", \"redirect_uris\": [\"${SPOTIFY_CALLBACK_URL}\"]}" \
     "${FAKE_SPOTIFY_URL}/_fake/apps" || die "the fake Spotify refused the harness's app"
   log "fake Spotify: the harness's app is registered"
 }
@@ -567,20 +565,27 @@ oauth_round_trip() {
 }
 
 # A whole sign-in: Google through the fake Google, then the JSON session,
-# which confirms the person and CSRF; then a Spotify connect through the fake
-# Spotify, and the session again, which confirms the connection.
+# which confirms the person, CSRF and the Spotify callback URL; then the
+# harness's Spotify app saved, a Spotify connect through the fake Spotify, and
+# the session again, which confirms the connection. Every Spotify app the
+# database then holds must be one the fake has registered.
 check_login() {
   # oauth_round_trip reads the jar from here.
-  local py="$1" session JAR="${STATE}/login-check.cookies"
+  local py="$1" session csrf JAR="${STATE}/login-check.cookies"
   rm -f "${JAR}"
   oauth_round_trip "/login?legal_consent=true" "${FAKE_GOOGLE_URL}/o/oauth2/v2/auth" "${GOOGLE_REDIRECT_URI}"
   session="$(curl --noproxy '*' -fsS -b "${JAR}" "${APP_URL}/api/session")" || die "GET /api/session failed"
-  printf '%s' "${session}" | "${py}" -c '
+  csrf="$(printf '%s' "${session}" | "${py}" -c '
 import json,sys
 value=json.load(sys.stdin)
 assert value["signed_in"] is True and value["user"]["display_name"] == "Alice Harness" and value["csrf_token"]
-' || die "the JSON session did not confirm the seeded person and CSRF token"
-  oauth_round_trip "/spotify/connect" "${FAKE_SPOTIFY_URL}/authorize" "${SPOTIFY_REDIRECT_URI}"
+assert value["setup"]["spotify_app"] == "none" and value["setup"]["redirect_url"] == sys.argv[1]
+print(value["csrf_token"])
+' "${SPOTIFY_CALLBACK_URL}")" || die "the JSON session did not confirm the seeded person, CSRF token and callback URL"
+  curl --noproxy '*' -fsS -o /dev/null -b "${JAR}" -X PUT -H 'Content-Type: application/json' \
+    -H "X-CSRFToken: ${csrf}" --data "{\"client_id\": \"${HARNESS_FAKE_CLIENT_ID}\"}" \
+    "${APP_URL}/api/workspace/spotify-app" || die "PUT /api/workspace/spotify-app failed"
+  oauth_round_trip "/spotify/connect" "${FAKE_SPOTIFY_URL}/authorize" "${SPOTIFY_CALLBACK_URL}"
   session="$(curl --noproxy '*' -fsS -b "${JAR}" "${APP_URL}/api/session")" || die "GET /api/session failed"
   printf '%s' "${session}" | "${py}" -c '
 import json,sys
@@ -588,7 +593,10 @@ setup=json.load(sys.stdin)["setup"]
 assert setup["spotify_connected"] is True and setup["spotify_app"] == "ok"
 ' || die "the JSON session did not confirm the Spotify connection"
   rm -f "${JAR}"
-  log "login: Google sign-in and Spotify connect through the fakes as alice, JSON session and CSRF confirmed"
+  run_harness "${py}" -- "${py}" -m harness.connection_check "${FAKE_SPOTIFY_URL}" \
+    || die "the Spotify connection check failed (above): every app the database holds must be registered with the fake"
+  log "login: Google sign-in, the harness's Spotify app saved and connected through the fakes as alice," \
+    "JSON session and CSRF confirmed"
 }
 
 check_app() {
@@ -634,8 +642,7 @@ run_checks() {
   # CI's backend job values plus disabled Flask dotenv loading. Exported
   # SENTRY_DSN or DATABASE_URL values must not reach the suite.
   clean_env "${py}"
-  "${CLEAN_ENV[@]}" APP_CONFIG=testing SPOTIFY_CLIENT_ID=test_client_id \
-    SPOTIFY_REDIRECT_URI=http://localhost:8000/callback SECRET_KEY=ci-test-secret-key \
+  "${CLEAN_ENV[@]}" APP_CONFIG=testing SECRET_KEY=ci-test-secret-key \
     "${py}" -m pytest tests/ -m "not integration" -q -p no:cacheprovider
 }
 

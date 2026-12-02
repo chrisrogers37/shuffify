@@ -169,18 +169,22 @@ def _signed_in_queue_request():
     return signed_in_and_connected()
 
 
-# Per-address guards on public endpoints. The four queue routes historically
-# also throttled signed-out traffic. Signed-in submissions share a budget at
-# command capture so a route guard cannot intercept a replay or key conflict.
+# Route guards: each row is the limit, when a request is exempt, and the
+# function that keys its bucket. Public endpoints are guarded per address; a
+# workspace's Spotify app save is guarded per person. The four queue routes
+# historically also throttled signed-out traffic. Signed-in submissions share
+# a budget at command capture so a route guard cannot intercept a replay or
+# key conflict.
 RATE_LIMITS = {
-    "auth.login": ("10/minute", None),
-    "auth.google_callback": ("10/minute", None),
-    "auth.spotify_connect": ("10/minute", None),
-    "auth.spotify_callback": ("10/minute", None),
-    "api.shuffle": ("5/minute", _signed_in_queue_request),
-    "api.workshop_commit": ("10/minute", _signed_in_queue_request),
-    "api.run_schedule_now": ("5/minute", _signed_in_queue_request),
-    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request),
+    "auth.login": ("10/minute", None, get_remote_address),
+    "auth.google_callback": ("10/minute", None, get_remote_address),
+    "auth.spotify_connect": ("10/minute", None, get_remote_address),
+    "auth.spotify_callback": ("10/minute", None, get_remote_address),
+    "api.shuffle": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.workshop_commit": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.run_schedule_now": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.save_spotify_app": ("10/minute", None, _user_or_address_key),
 }
 
 
@@ -229,7 +233,7 @@ def _init_limiter(app, redis_client):
 
 
 def _apply_rate_limits(app, limiter):
-    """Bind the shared queue budget and the per-address route guards.
+    """Bind the shared queue budget and the route guards, each keyed by its own function.
 
     An endpoint that is not registered, such as a renamed route, stops the
     boot rather than go without its limit.
@@ -243,12 +247,14 @@ def _apply_rate_limits(app, limiter):
     if limiter is None:
         return
     app.extensions["spotify_read_limit"] = limiter.shared_limit("200/minute", scope="interactive-spotify-resource")
-    for endpoint, (limit, exempt_when) in RATE_LIMITS.items():
-        guard = limiter.limit(limit, key_func=get_remote_address, exempt_when=exempt_when)
+    for endpoint, (limit, exempt_when, key_func) in RATE_LIMITS.items():
+        guard = limiter.limit(limit, key_func=key_func, exempt_when=exempt_when)
         app.view_functions[endpoint] = guard(app.view_functions[endpoint])
     logger.info(
-        "Per-address route guards: %s",
-        ", ".join(f"{endpoint}={limit}" for endpoint, (limit, _) in RATE_LIMITS.items()),
+        "Route guards: %s",
+        ", ".join(
+            f"{endpoint}={limit} by {key_func.__name__}" for endpoint, (limit, _, key_func) in RATE_LIMITS.items()
+        ),
     )
 
 
@@ -535,6 +541,7 @@ _SENTRY_PII_EXACT_KEYS = (
     "password",
     "token",
     "secret",
+    "client_id",
 )
 
 
@@ -998,8 +1005,6 @@ def create_app(config_name=None):
         )
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-    # Log important config values
-    logger.info("SPOTIFY_REDIRECT_URI: %s", app.config.get("SPOTIFY_REDIRECT_URI"))
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
 
     # Initialize extensions

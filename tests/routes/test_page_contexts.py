@@ -69,12 +69,12 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
 @pytest.mark.parametrize(
     "connection, spotify_app",
     [
-        ({"encrypted_refresh_token": None}, "ok"),
-        ({"spotify_id": None}, "ok"),
+        ({"status": "unchecked", "encrypted_refresh_token": None}, "unchecked"),
+        ({"status": "unchecked", "encrypted_refresh_token": None, "spotify_id": None}, "unchecked"),
         ({"status": "broken", "broken_reason": "access_revoked"}, "broken"),
         (None, "none"),
     ],
-    ids=["no-stored-token", "no-account", "broken", "no-app"],
+    ids=["app-replaced", "app-saved", "broken", "no-app"],
 )
 def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_connected(
     auth_client, connection, spotify_app

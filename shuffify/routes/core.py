@@ -21,6 +21,7 @@ from shuffify.routes import (
     get_db_workspace,
     log_activity,
     site_bp,
+    spotify_redirect_url,
 )
 from shuffify.services import (
     AuthenticationError,
@@ -58,6 +59,19 @@ def _state_matches(stored, returned):
         and bool(stored)
         and hmac.compare_digest(stored.encode(), (returned or "").encode())
     )
+
+
+def _connect_redirect_url():
+    """The Spotify callback URL that the authorize URL and the code exchange send.
+
+    Raises:
+        SpotifyAppUnavailable: If the site has no public origin, so there is
+            no callback for Spotify to send the browser back to.
+    """
+    redirect_uri = spotify_redirect_url()
+    if redirect_uri is None:
+        raise SpotifyAppUnavailable("No public origin is set for the Spotify callback")
+    return redirect_uri
 
 
 def _callback_refusal(flow):
@@ -222,17 +236,19 @@ def google_callback():
 
 
 # =============================================================================
-# Connecting Spotify, through the site's Spotify app
+# Connecting Spotify, through the workspace's own Spotify app
 # =============================================================================
 
 
 @auth_bp.route("/spotify/connect")
 def spotify_connect():
-    """Start connecting the signed-in workspace's Spotify account.
+    """Start connecting the signed-in workspace's Spotify account, through the
+    Spotify app the workspace saved.
 
     Another site must not start it: a request marked Sec-Fetch-Site:
-    cross-site goes back to the home page with the session unchanged. The
-    state and the PKCE verifier are kept with the workspace they are for,
+    cross-site goes back to the home page with the session unchanged. A
+    workspace that has saved no app goes to the setup step that saves one.
+    The state and the PKCE verifier are kept with the workspace they are for,
     under their own session key, ``spotify_connect``, so Google sign-in can
     neither consume nor overwrite them. Only the verifier's challenge leaves
     the server.
@@ -242,11 +258,17 @@ def spotify_connect():
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
+    connection = workspace.spotify_connection
+    if connection is None:
+        return redirect("/setup/3")
     state = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
     try:
         auth_url = AuthService.get_auth_url(
-            credentials_for(None), state=state, code_challenge=code_challenge(verifier)
+            credentials_for(connection),
+            state=state,
+            code_challenge=code_challenge(verifier),
+            redirect_uri=_connect_redirect_url(),
         )
     except (AuthenticationError, SpotifyAppUnavailable) as e:
         logger.error("Spotify connect could not start: %s", e)
@@ -267,12 +289,12 @@ def spotify_callback():
 
     ``spotify_connect`` is taken out of the session first, whatever the
     outcome: its state and verifier are used once. It must name the session's
-    workspace, so a sign-in as someone else in between gets invalid_state. The
-    verifier goes to Spotify once, in the code exchange. The workspace's one
-    connection is created or updated (``UserService.connect_spotify``), and the
-    session's access token is bound to it. The session is never cleared: a
-    signed-in person stays signed in, and only ``spotify_connect`` and the
-    Spotify token change.
+    workspace, so a sign-in as someone else in between gets invalid_state, and
+    the workspace must still have its saved app. The verifier goes to Spotify
+    once, in the code exchange, made as that app. The workspace's connection
+    is updated (``UserService.connect_spotify``), and the session's access
+    token is bound to it. The session is never cleared: a signed-in person
+    stays signed in, and only ``spotify_connect`` and the Spotify token change.
     """
     pending = session.pop("spotify_connect", None)
     session.modified = True
@@ -283,8 +305,10 @@ def spotify_callback():
     if refusal is not None:
         _auth_notice(refusal, SPOTIFY_CONNECT)
         return redirect("/")
+    connection = workspace.spotify_connection
     if not (
-        isinstance(pending, dict)
+        connection is not None
+        and isinstance(pending, dict)
         and pending.get("workspace_id") == workspace.id
         and isinstance(pending.get("verifier"), str)
         and _state_matches(pending.get("state"), request.args.get("state"))
@@ -294,9 +318,12 @@ def spotify_callback():
         return redirect("/")
 
     try:
-        credentials = credentials_for(None)
+        credentials = credentials_for(connection)
         token_data = AuthService.exchange_code_for_token(
-            credentials, request.args["code"], code_verifier=pending["verifier"]
+            credentials,
+            request.args["code"],
+            code_verifier=pending["verifier"],
+            redirect_uri=_connect_redirect_url(),
         )
         _, profile = AuthService.authenticate_and_get_user(credentials, token_data)
     except (AuthenticationError, SpotifyAppUnavailable) as e:
@@ -340,15 +367,16 @@ def logout():
     POST-only and CSRF-protected (via the app-wide CSRFProtect): logout is a
     state-changing operation, so a GET link or cross-site `<img src>` must not
     be able to force-logout users. A Spotify access token in the session is
-    revoked best effort; Google sign-in keeps no Google token to revoke.
+    revoked best effort, as the workspace's saved app; Google sign-in keeps no
+    Google token to revoke.
     """
     # Best-effort token revocation (fire-and-forget)
     try:
-        token_data = session.get("spotify_token")
-        if token_data:
-            access_token = token_data.get("access_token")
-            if access_token:
-                AuthService.revoke_access_token(credentials_for(None), access_token)
+        access_token = (session.get("spotify_token") or {}).get("access_token")
+        workspace = get_db_workspace() if access_token else None
+        connection = workspace.spotify_connection if workspace else None
+        if connection is not None:
+            AuthService.revoke_access_token(credentials_for(connection), access_token)
     except Exception as e:
         logger.warning("Token revocation failed during logout: %s", e)
 

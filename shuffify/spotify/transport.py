@@ -1,4 +1,5 @@
-"""Deadline-aware response sockets for Requests, including trickling HTTP bodies."""
+"""Deadline-aware response sockets for Requests, including trickling HTTP bodies, and the
+auth every call that sends a credential passes."""
 
 import io
 from contextlib import contextmanager
@@ -114,6 +115,19 @@ class DeadlineHTTPAdapter(HTTPAdapter):
         manager = super().proxy_manager_for(*args, **kwargs)
         _configure_pools(manager)
         return manager
+
+
+class UnchangedAuth(requests.auth.AuthBase):
+    """An auth that leaves the request as it is.
+
+    A request sent with no auth gets any credentials a .netrc file holds for
+    its host, as an Authorization header: in place of a Bearer header, or
+    beside the credentials a form carries. Every call that sends a credential
+    passes this one instead.
+    """
+
+    def __call__(self, request):
+        return request
 
 
 def request_with_deadline(unscoped_request, method, url, **kwargs):

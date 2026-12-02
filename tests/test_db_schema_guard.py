@@ -94,8 +94,6 @@ def production_env(monkeypatch, tmp_path, production_redis):
 
     def _configure(db_name, url=None):
         url = url or f"sqlite:///{tmp_path / db_name}"
-        monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test_client_id")
-        monkeypatch.setenv("SPOTIFY_REDIRECT_URI", "http://localhost:8000/callback")
         monkeypatch.setenv("SECRET_KEY", "test-secret-key")
         monkeypatch.setenv("DATABASE_URL", url)
         monkeypatch.setattr(ProdConfig, "SQLALCHEMY_DATABASE_URI", url)

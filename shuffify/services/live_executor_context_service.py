@@ -108,16 +108,6 @@ def _configured(build):
         raise DirectFailure(409, "invalid_configuration", _INVALID) from None
 
 
-def _require_authorization(workspace):
-    # Executors authorize with the stored refresh token, never the session token.
-    connection = workspace.spotify_connection
-    if connection is None or not connection.encrypted_refresh_token:
-        raise DirectFailure(
-            409, "authorization_unavailable",
-            "Sign in again so Raccoon can run this for you. Nothing was changed.",
-        )
-
-
 def _source_label(source):
     """A saved name or query text for display; never an authorization fact."""
     return source.source_name or source.search_query or source.source_playlist_id or "Discovery source"
@@ -157,7 +147,6 @@ class LiveExecutorContextService:
 
     def _direct(self, kind, target_id, workspace, extras):
         steps = DIRECT_STEPS[kind]
-        _require_authorization(workspace)
         rows = _rows(steps, workspace.id, target_id, "Link a collection playlist before adding collected tracks.")
         link, sources = rows.get("link"), rows.get("sources", [])
         if "raid" in steps and not sources and not extras:
@@ -185,7 +174,6 @@ class LiveExecutorContextService:
         )
 
     def _schedule(self, schedule, workspace):
-        _require_authorization(workspace)
         steps = JOB_STEPS.get(schedule.job_type)
         if steps is None:
             raise DirectFailure(409, "invalid_configuration", _INVALID)

@@ -45,8 +45,6 @@ export default defineRailway((rawContext) => {
     REDIS_URL: cache.env.REDIS_URL,
     SECRET_KEY: ctx.shared.SECRET_KEY,
     TOKEN_ENCRYPTION_KEY: ctx.shared.TOKEN_ENCRYPTION_KEY,
-    SPOTIFY_CLIENT_ID: ctx.shared.SPOTIFY_CLIENT_ID,
-    SPOTIFY_REDIRECT_URI: ctx.shared.SPOTIFY_REDIRECT_URI,
     WORKER_CONTROL_TOKEN: ctx.shared.WORKER_CONTROL_TOKEN,
     SCHEDULER_ENABLED: "true",
     SCHEDULER_TIMEZONE: "UTC",

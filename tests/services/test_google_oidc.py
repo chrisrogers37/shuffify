@@ -19,6 +19,7 @@ import requests
 
 from shuffify.services import google_oidc as oidc
 from tests.google_sign_in import CLIENT_ID, unsigned_id_token
+from tests.netrc_server import netrc_named_server
 
 STATE = "state-abc"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -196,6 +197,13 @@ class TestExchangeCode:
         _exchange()
         [(_, kwargs)] = endpoint.calls
         assert kwargs.get("verify", True) is True
+
+    def test_the_exchange_carries_no_credentials_a_netrc_file_holds(self, monkeypatch, tmp_path):
+        with netrc_named_server(monkeypatch, tmp_path, b'{"id_token": "tok"}') as (origin, received):
+            monkeypatch.setattr(oidc, "TOKEN_URL", f"{origin}/token")
+            assert _exchange() == "tok"
+
+        assert received == [("/token", None)]
 
     @pytest.mark.parametrize("status", [400, 401, 307, 308, 500])
     def test_any_answer_but_200_is_refused_by_name(self, monkeypatch, status):

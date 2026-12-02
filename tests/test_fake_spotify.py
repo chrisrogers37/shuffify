@@ -24,7 +24,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from config import DEFAULT_SPOTIFY_REDIRECT_URI
 from harness.fake_spotify import Store, create_app, spotify_id, tokens
 from harness.fake_spotify import app as fake_app
 from harness.fake_spotify.render import EMBEDDED_PAGE, Renderer
@@ -381,13 +380,6 @@ class TestRegistry:
         if allowed:
             assert fake.get(authorize_url(redirect_uri=uri, fake_user="alice")).status_code == 302
 
-    def test_the_apps_default_redirect_uri_is_one_spotify_accepts(self):
-        """config.py's fallback, for a development setup that sets no
-        SPOTIFY_REDIRECT_URI."""
-        fake = create_app().test_client()
-        register(fake, redirect_uris=[DEFAULT_SPOTIFY_REDIRECT_URI])
-        assert fake.get(authorize_url(redirect_uri=DEFAULT_SPOTIFY_REDIRECT_URI, fake_user="alice")).status_code == 302
-
     @pytest.mark.parametrize("spec, problem", [
         ({"client_id": "harness-fake-client-id", "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
         ({"client_id": CLIENT_ID.upper(), "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
@@ -422,6 +414,18 @@ class TestRegistry:
             "error": {"status": 403, "message": "User not registered in the Developer Dashboard"},
         }
         assert fake.get("/v1/me", headers=bearer(tokens_for(fake, "bob")["access_token"])).status_code == 200
+
+    def test_each_web_api_call_is_recorded_with_the_app_its_token_was_issued_to(self, client, alice):
+        register(client, OTHER_CLIENT_ID)
+        bob = bearer(tokens.mint("access", 60, user="bob", scope=SCOPES, client_id=OTHER_CLIENT_ID))
+        client.get("/v1/me", headers=alice)
+        client.get("/v1/me", headers=bob)
+        assert client.get("/_fake/calls").get_json() == [
+            {"operation": "GET /me", "user": "alice", "client_id": CLIENT_ID},
+            {"operation": "GET /me", "user": "bob", "client_id": OTHER_CLIENT_ID},
+        ]
+        client.post("/_fake/reset")
+        assert client.get("/_fake/calls").get_json() == []
 
 
 class TestToken:

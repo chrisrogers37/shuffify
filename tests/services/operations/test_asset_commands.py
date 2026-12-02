@@ -223,20 +223,13 @@ def test_binding_drift_refuses_before_authentication_or_creation(asset_operation
     assert PlaylistPair.query.one().archive_playlist_id == "other"
 
 
-@pytest.mark.parametrize("setting", ["SPOTIFY_CLIENT_ID", "SPOTIFY_REDIRECT_URI"])
 @pytest.mark.parametrize("kind", ["pair_create", "raid_link_create", "setup_playlist_create"])
-def test_an_unset_spotify_app_setting_fails_creation_as_not_retryable(
-    asset_operation,
-    db_app,
-    monkeypatch,
-    kind,
-    setting,
-):
-    """The worker's own client, as in production, reads the app's settings before any Spotify call."""
+def test_a_connection_without_a_client_id_fails_creation_as_not_retryable(asset_operation, db_app, kind):
+    """The worker's own client, as in production, gets the connection's app before any Spotify call."""
     case = asset_operation
     case.workspace.spotify_connection.encrypted_refresh_token = TokenService.encrypt_token("stored-refresh")
+    case.workspace.spotify_connection.client_id = ""
     db.session.commit()
-    monkeypatch.setitem(db_app.config, setting, "")
     row = case.enqueue(kind)
     worker = OperationWorker(db_app, repository=case.repository, handlers=HANDLERS, heartbeat_interval=0)
     assert worker.run_once(row.id)

@@ -38,7 +38,7 @@ from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo
-from shuffify.spotify.credentials import credentials_for
+from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyGrantRevoked,
@@ -472,9 +472,6 @@ def make_postgres_app(postgres_repository, monkeypatch, tmp_path):
             "connect_args": {"application_name": APPLICATION}, **engine_options,
         })
         app = create_app("testing")
-        app.config.update(
-            SPOTIFY_CLIENT_ID=FAKE_CLIENT_ID, SPOTIFY_REDIRECT_URI=REDIRECT,
-        )
         apps.append(app)
         return app
 
@@ -493,9 +490,10 @@ def postgres_app(make_postgres_app):
 
 
 def add_workspace(spotify_id="alice", refresh_token=None):
-    """A workspace connected to ``spotify_id``, holding a refresh token: its id and its connection's."""
+    """A workspace connected to ``spotify_id`` through the fake's app, holding a refresh token: its id and its
+    connection's."""
     workspace = make_workspace(
-        spotify_id, spotify_id,
+        spotify_id, spotify_id, client_id=FAKE_CLIENT_ID,
         encrypted_refresh_token=TokenService.encrypt_token(refresh_token or fake_refresh_token(spotify_id)),
     )
     db.session.commit()
@@ -514,7 +512,7 @@ def stored_token(engine, connection_id):
 
 
 def refresher(connection_id, **options):
-    return CredentialRefresher(SpotifyAuthManager(credentials_for(None)), connection_id, **options)
+    return CredentialRefresher(SpotifyAuthManager(SpotifyCredentials(FAKE_CLIENT_ID)), connection_id, **options)
 
 
 def in_app(app, function):
@@ -655,7 +653,7 @@ class TestOneStoredToken:
         fake_spotify.config["FAULTS"].arm(ROTATE)
         first = fake_refresh_token()
         ids = add_workspace(refresh_token=first)
-        held = HeldRefresh(SpotifyAuthManager(credentials_for(None)))
+        held = HeldRefresh(SpotifyAuthManager(SpotifyCredentials(FAKE_CLIENT_ID)))
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             web = pool.submit(in_app(postgres_app, CredentialRefresher(held, ids.connection).refresh_token))
@@ -730,7 +728,7 @@ class TestTheLockIsTransactionLocal:
     ):
         ids = add_workspace()
         engine = postgres_repository.engine
-        held = HeldRefresh(SpotifyAuthManager(credentials_for(None)))
+        held = HeldRefresh(SpotifyAuthManager(SpotifyCredentials(FAKE_CLIENT_ID)))
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             refreshing = pool.submit(in_app(postgres_app, CredentialRefresher(held, ids.connection).refresh_token))

@@ -21,6 +21,7 @@ GOOGLE_SUB = "google-sub-5d41"
 EMAIL = "marker-5d41@example.com"
 SPOTIFY_ID = "spotify-user-5d41"
 DISPLAY_NAME = "Marker Display Name 5d41"
+APP = "5d415d415d415d415d415d415d415d41"
 
 
 @pytest.fixture
@@ -65,6 +66,8 @@ def _sign_in(client):
 
 
 def _connect_spotify(client):
+    saved = client.put("/api/workspace/spotify-app", json={"client_id": APP}, environ_base={"REMOTE_ADDR": CLIENT_IP})
+    assert saved.status_code == 200
     with client.session_transaction() as sess:
         sess["spotify_connect"] = {
             "state": "connect-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
@@ -76,8 +79,9 @@ def _connect_spotify(client):
 
 
 def test_a_sign_in_logs_no_ip_address_email_google_subject_or_display_name(
-    db_app, token_encryption, spotify, shuffify_logs
+    db_app, token_encryption, spotify, shuffify_logs, monkeypatch
 ):
+    monkeypatch.setitem(db_app.config, "PUBLIC_ORIGIN", "http://127.0.0.1:5000")
     with db_app.test_client() as client:
         assert _sign_in(client).status_code == 302  # creates the person
         assert _sign_in(client).status_code == 302  # updates the person
@@ -91,11 +95,12 @@ def test_a_sign_in_logs_no_ip_address_email_google_subject_or_display_name(
         "Success: record login for user_id=",
         "authenticated successfully",
         "Retrieved user",
+        "Saved the Spotify app of connection",
         "Stored encrypted refresh token for connection",
         "Connected Spotify to workspace",
     ):
         assert line in shuffify_logs.text
-    for value in (CLIENT_IP, EMAIL, GOOGLE_SUB, SPOTIFY_ID, DISPLAY_NAME):
+    for value in (CLIENT_IP, EMAIL, GOOGLE_SUB, SPOTIFY_ID, DISPLAY_NAME, APP):
         assert value not in shuffify_logs.text
     # Login history keeps the address in its table.
     assert [row.ip_address for row in LoginHistory.query.all()] == [CLIENT_IP, CLIENT_IP]

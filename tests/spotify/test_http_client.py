@@ -26,6 +26,7 @@ from shuffify.spotify.http_client import (
     _calculate_backoff_delay,
     get_shared_adapter,
 )
+from tests.netrc_server import netrc_named_server
 
 # =========================================================================
 # Helpers
@@ -932,3 +933,15 @@ class TestUnparseableSuccessBody:
 
         with pytest.raises(SpotifyAPIError, match="403"):
             client.put("/playlists/p1", json={"public": False})
+
+
+def test_a_web_api_call_keeps_its_bearer_header_whatever_a_netrc_file_holds(monkeypatch, tmp_path):
+    with netrc_named_server(monkeypatch, tmp_path, b'{"id": "user123"}') as (origin, received):
+        monkeypatch.setattr("shuffify.spotify.http_client.BASE_URL", origin)
+        client = SpotifyHTTPClient("invented-access-token")
+        try:
+            assert client.get("/me") == {"id": "user123"}
+        finally:
+            client.close()
+
+    assert received == [("/me", "Bearer invented-access-token")]

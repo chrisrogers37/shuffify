@@ -1,6 +1,7 @@
 """A person, their workspace and its Spotify connection, as the tests build them."""
 
 import time
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
@@ -9,9 +10,6 @@ from config import TestConfig
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.auth_service import token_binding
-
-# The client ID a connection made at sign-in carries, as the test app is configured.
-CLIENT_ID = "test_id"
 
 # A refresh token stored as the test app stores one, under its key.
 STORED_REFRESH_TOKEN = Fernet(TestConfig.TOKEN_ENCRYPTION_KEY.encode()).encrypt(b"test-refresh-token").decode()
@@ -22,32 +20,37 @@ def new_workspace(
     display_name="Test User",
     *,
     id=None,
+    client_id=None,
     encrypted_refresh_token=STORED_REFRESH_TOKEN,
     country=None,
     spotify_product=None,
     spotify_uri=None,
     **person,
 ):
-    """A person, their workspace and a connected Spotify account, not yet in any session.
+    """A person, their workspace and its Spotify connection, not yet in any session.
 
-    The connection holds a stored refresh token, so it can act;
-    ``encrypted_refresh_token=None`` leaves it without one. ``id`` is the
-    workspace's. ``person`` holds the person's own columns (google_sub, email,
-    profile_image_url, login_count, last_login_at, is_active, ...); the Google
-    subject is derived from the Spotify account unless given. Adding the
-    workspace to a session adds the person and the connection with it.
+    The connection holds the workspace's own Spotify app: ``client_id``, or a
+    client ID no other workspace has. With an account and a stored refresh
+    token it is connected (status ok), so it can act; ``spotify_id=None`` or
+    ``encrypted_refresh_token=None`` leaves it a saved app that has not
+    connected (status unchecked). ``id`` is the workspace's. ``person`` holds
+    the person's own columns (google_sub, email, profile_image_url,
+    login_count, last_login_at, is_active, ...); the Google subject is derived
+    from the Spotify account unless given. Adding the workspace to a session
+    adds the person and the connection with it.
     """
     person.setdefault("google_sub", f"google-{spotify_id}" if spotify_id else f"google-{uuid4().hex}")
     workspace = Workspace(id=id, user=User(display_name=display_name, **person))
+    connected = bool(spotify_id and encrypted_refresh_token)
     workspace.spotify_connection = SpotifyConnection(
-        client_id=CLIENT_ID,
+        client_id=client_id or uuid4().hex,
         spotify_id=spotify_id,
         spotify_display_name=display_name,
         country=country,
         spotify_product=spotify_product,
         spotify_uri=spotify_uri,
         encrypted_refresh_token=encrypted_refresh_token,
-        status=ConnectionStatus.OK,
+        status=ConnectionStatus.OK if connected else ConnectionStatus.UNCHECKED,
     )
     return workspace
 
@@ -65,6 +68,13 @@ def saved_workspace(spotify_id="user123", display_name="Test User", **fields):
     """``make_workspace``, committed."""
     workspace = make_workspace(spotify_id, display_name, **fields)
     db.session.commit()
+    return workspace
+
+
+def connected_workspace_stub(**attributes):
+    """A stand-in workspace, for a test that patches the workspace lookup, whose Spotify connection can act."""
+    workspace = MagicMock(**attributes)
+    workspace.spotify_connection.status = ConnectionStatus.OK
     return workspace
 
 

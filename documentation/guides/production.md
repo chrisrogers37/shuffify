@@ -22,15 +22,18 @@ The `production` environment's shared variables hold every value that
 
 - `DATABASE_URL` (the Neon URL above)
 - `PUBLIC_ORIGIN` (`https://shuffify.app`)
-- `SPOTIFY_REDIRECT_URI` (`PUBLIC_ORIGIN` plus `/spotify/callback`)
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
-- `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
   which only the API reads
 - `WORKER_CONTROL_TOKEN`
 
-The services reference these shared variables, so `railway config plan` proposes no
+The services reference these shared variables, and the file sets none of them,
+so a plan never changes a shared value. Where the services were applied from an
+earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
+`SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
+proposes removing those three references from `api` and `worker`; the shared
+values themselves stay. Once the services match the file, a plan proposes no
 variable changes. Change a value in the shared variable, not on a service.
 
 Vercel preview deployments also forward to the production API. They can render

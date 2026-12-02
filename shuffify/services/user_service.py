@@ -2,8 +2,8 @@
 User service for the people who sign in and the workspaces they own.
 
 A person signs in with Google. Their first sign-in creates them and a first
-workspace; the workspace's Spotify connection is attached afterwards, through
-the Spotify connect flow.
+workspace. Saving a Spotify app creates the workspace's Spotify connection,
+and connecting fills in its account.
 """
 
 import logging
@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.base import commit_failure, safe_commit
+from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.google_oidc import GoogleIdentity
-from shuffify.spotify.credentials import credentials_for
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,11 @@ class SpotifyAccountRefused(UserServiceError):
     or the workspace's connection holds another account. Nothing was changed."""
 
 
+class SpotifyAppInUse(UserServiceError):
+    """A Spotify app the workspace can't save: another workspace's connection
+    has it. Nothing was changed."""
+
+
 @dataclass
 class SignInResult:
     """A saved sign-in: the workspace signed in to, and whether this sign-in created it."""
@@ -56,6 +61,17 @@ def _encrypted(refresh_token: Optional[str]) -> Optional[str]:
     if not refresh_token or not TokenService.is_initialized():
         return None
     return TokenService.encrypt_token(refresh_token)
+
+
+def _refuse_app_held_elsewhere(workspace: Workspace, client_id: str) -> None:
+    """Raise ``SpotifyAppInUse`` when another workspace's connection has this app."""
+    held = (
+        db.session.query(SpotifyConnection.id)
+        .filter(SpotifyConnection.client_id == client_id, SpotifyConnection.workspace_id != workspace.id)
+        .first()
+    )
+    if held is not None:
+        raise SpotifyAppInUse("Another workspace's Spotify connection has the app")
 
 
 def _first_workspace(person: User) -> Optional[Workspace]:
@@ -171,18 +187,75 @@ class UserService:
         person.updated_at = now
 
     @staticmethod
+    def save_spotify_app(workspace: Workspace, client_id: str) -> SpotifyConnection:
+        """
+        Save the Spotify app the workspace connects through, by its client ID.
+
+        The client ID the connection already has changes nothing, so saving it
+        again never needs a new connect. Any other creates the workspace's
+        connection, or replaces its app in one transaction under the row's
+        lock, the lock a refresh takes: status unchecked, no broken reason, no
+        refresh token, and a new credential generation, so nothing issued
+        through the old app is used again. The connected account stays, so the
+        next connect must be the same Spotify account.
+
+        Args:
+            workspace: The signed-in workspace.
+            client_id: The app's client ID, normalised: 32 lowercase
+                hexadecimal characters.
+
+        Raises:
+            SpotifyAppInUse: Another workspace's connection has the app.
+                Nothing is changed.
+            SQLAlchemyError: The row's lock or the database couldn't be had
+                just now, or the write was refused. Nothing is changed.
+        """
+        connection = workspace.spotify_connection
+        if connection is not None and connection.client_id == client_id:
+            return connection
+        _refuse_app_held_elsewhere(workspace, client_id)
+        try:
+            bound_lock_wait(db.session)
+            if connection is None:
+                connection = SpotifyConnection(client_id=client_id)
+                workspace.spotify_connection = connection
+            else:
+                db.session.refresh(connection, with_for_update={"key_share": True})
+                # A concurrent save of the same app may have landed while this one waited for the lock.
+                if connection.client_id != client_id:
+                    connection.client_id = client_id
+                    connection.status = ConnectionStatus.UNCHECKED
+                    connection.broken_reason = None
+                    connection.status_changed_at = datetime.now(timezone.utc)
+                    connection.encrypted_refresh_token = None
+                    connection.credential_generation += 1
+            db.session.commit()
+            return connection
+        except IntegrityError as error:
+            db.session.rollback()
+            refused = error
+        except SQLAlchemyError:
+            db.session.rollback()
+            raise
+        # Raised outside the handler, so the refusal carries no database error.
+        # Another workspace may have saved the same app after the check above.
+        _refuse_app_held_elsewhere(workspace, client_id)
+        raise refused
+
+    @staticmethod
     def connect_spotify(
         workspace: Workspace,
         profile: Dict[str, Any],
         refresh_token: Optional[str],
     ) -> SpotifyConnection:
         """
-        Connect a Spotify account to the workspace, through the site's Spotify app.
+        Connect a Spotify account to the workspace, through the Spotify app it saved.
 
-        Creates the workspace's one connection, or updates it: the account's
-        fields (country and product only when the profile has them), the
-        refresh token when there is one, status ok, and a new credential
-        generation, so a token issued before this connect is never used.
+        Updates the workspace's one connection, which saving the app created:
+        the account's fields (country and product only when the profile has
+        them), the refresh token when there is one, status ok, and a new
+        credential generation, so a token issued before this connect is never
+        used.
 
         Args:
             workspace: The signed-in workspace.
@@ -193,24 +266,29 @@ class UserService:
             SpotifyAccountRefused: Another workspace's connection holds the
                 account, or this workspace's connection holds another one.
                 Nothing is changed.
-            UserServiceError: If the connection can't be saved.
+            UserServiceError: If the workspace has saved no app, there is no
+                refresh token to keep (none came and none is stored), or the
+                connection can't be saved. Nothing is changed.
         """
         spotify_id = profile.get("id")
         if not spotify_id:
             raise UserServiceError("Spotify user data missing 'id' field")
         connection = workspace.spotify_connection
-        if connection is not None and connection.spotify_id and connection.spotify_id != spotify_id:
+        if connection is None:
+            raise UserServiceError("The workspace has no Spotify app saved")
+        if connection.spotify_id and connection.spotify_id != spotify_id:
             raise SpotifyAccountRefused("The workspace's Spotify connection holds another account")
         held_elsewhere = SpotifyConnection.query.filter(
             SpotifyConnection.spotify_id == spotify_id, SpotifyConnection.workspace_id != workspace.id
         ).first()
         if held_elsewhere is not None:
             raise SpotifyAccountRefused("Another workspace's Spotify connection holds the account")
+        # Status ok means the connection can act, which takes a stored refresh token.
+        stored_token = _encrypted(refresh_token)
+        if stored_token is None and not connection.encrypted_refresh_token:
+            raise UserServiceError("There is no refresh token to store")
 
         now = datetime.now(timezone.utc)
-        if connection is None:
-            connection = SpotifyConnection(client_id=credentials_for(None).client_id)
-            workspace.spotify_connection = connection
         connection.spotify_id = spotify_id
         connection.spotify_display_name = profile.get("display_name")
         connection.spotify_uri = profile.get("uri")
@@ -219,7 +297,6 @@ class UserService:
             connection.country = profile["country"]
         if "product" in profile:
             connection.spotify_product = profile["product"]
-        stored_token = _encrypted(refresh_token)
         if stored_token is not None:
             connection.encrypted_refresh_token = stored_token
         if connection.status != ConnectionStatus.OK:
