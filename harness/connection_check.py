@@ -5,7 +5,8 @@ whose app the fake doesn't know is one the harness should never hold. The e2e
 reset (``tests/e2e/conftest.py``) runs it before each test's tables are
 emptied, and ``scripts/harness.sh``'s login check runs it as a harness
 process: ``python -m harness.connection_check <fake Spotify URL>``, on the
-database the harness config names, as the app reads it.
+database the harness config names, as the app reads it, once
+``HarnessConfig.assert_safe`` has passed.
 """
 
 import sys
@@ -28,6 +29,7 @@ def unregistered_apps(connection, fake_url: str) -> int:
 
 def main(argv) -> int:
     (fake_url,) = argv
+    HarnessConfig.assert_safe()
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
         with engine.connect() as connection:

@@ -16,7 +16,12 @@ from shuffify.services import (
 )
 from shuffify.services.auth_service import bound_session_token, token_binding
 from shuffify.spotify.credentials import SpotifyCredentials
-from shuffify.spotify.exceptions import SpotifyGrantRevoked, spotify_failure_of
+from shuffify.spotify.exceptions import (
+    SpotifyAppRejected,
+    SpotifyGrantRevoked,
+    SpotifyUserNotAllowed,
+    spotify_failure_of,
+)
 
 CREDENTIALS = SpotifyCredentials(
     client_id="test_client_id",
@@ -127,56 +132,62 @@ class TestAuthServiceGetAuthUrl:
         assert "Failed to generate authorization URL" in str(exc_info.value)
 
 
-class TestAuthServiceExchangeCode:
-    """Tests for exchange_code_for_token method."""
+class TestAuthServiceExchangeCodeForAccount:
+    """The connect callback's exchange and profile read, through clients of its own."""
 
+    @patch("shuffify.services.auth_service.SpotifyAPI", autospec=True)
     @patch.object(AuthService, "_auth_manager")
-    def test_exchange_code_success(self, mock_manager, app_context, sample_token):
-        """Should exchange code for valid token."""
-        mock_instance = Mock()
-        mock_instance.exchange_code.return_value.to_dict.return_value = sample_token
-        mock_manager.return_value = mock_instance
+    def test_the_code_is_exchanged_as_the_app_then_the_account_read_with_no_refresh_and_no_hook(
+        self, mock_manager, mock_api_class, app_context, sample_token, sample_user
+    ):
+        mock_manager.return_value.exchange_code.return_value.to_dict.return_value = sample_token
+        mock_api_class.return_value.get_current_user.return_value = sample_user
 
-        result = AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", **EXCHANGE)
+        result = AuthService.exchange_code_for_account(CREDENTIALS, "auth_code_123", **EXCHANGE)
 
-        assert result == sample_token
+        assert result == (sample_token, sample_user)
         mock_manager.assert_called_once_with(CREDENTIALS)
-        mock_instance.exchange_code.assert_called_once_with("auth_code_123", **EXCHANGE)
+        mock_manager.return_value.exchange_code.assert_called_once_with("auth_code_123", **EXCHANGE)
+        assert mock_api_class.call_args.args[0].access_token == sample_token["access_token"]
+        kwargs = mock_api_class.call_args.kwargs
+        assert kwargs["auto_refresh"] is False
+        assert "on_typed_failure" not in kwargs and len(mock_api_class.call_args.args) == 1
 
-    def test_exchange_code_with_empty_code(self, app_context):
-        """Should raise AuthenticationError for empty code."""
-        with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, "", **EXCHANGE)
-        assert "No authorization code provided" in str(exc_info.value)
-
-    def test_exchange_code_with_none_code(self, app_context):
-        """Should raise AuthenticationError for None code."""
-        with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, None, **EXCHANGE)
-        assert "No authorization code provided" in str(exc_info.value)
-
+    @patch("shuffify.services.auth_service.SpotifyAPI", autospec=True)
     @patch.object(AuthService, "_auth_manager")
-    def test_exchange_code_invalid_token_response(self, mock_manager, app_context):
-        """Should raise TokenValidationError for invalid token structure."""
-        mock_instance = Mock()
-        mock_instance.exchange_code.return_value.to_dict.return_value = {
-            "invalid": "token"
-        }
-        mock_manager.return_value = mock_instance
+    def test_an_invalid_token_answer_is_refused_before_the_account_is_read(
+        self, mock_manager, mock_api_class, app_context
+    ):
+        mock_manager.return_value.exchange_code.return_value.to_dict.return_value = {"invalid": "token"}
 
         with pytest.raises(TokenValidationError):
-            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", **EXCHANGE)
+            AuthService.exchange_code_for_account(CREDENTIALS, "auth_code_123", **EXCHANGE)
+        mock_api_class.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "failing, failure",
+        [
+            ("exchange", SpotifyGrantRevoked("refused", error="invalid_grant")),
+            ("exchange", SpotifyAppRejected("refused", error="invalid_client")),
+            ("profile", SpotifyUserNotAllowed("not registered")),
+        ],
+        ids=["grant-revoked", "app-rejected", "user-not-allowed"],
+    )
+    @patch("shuffify.services.auth_service.SpotifyAPI", autospec=True)
     @patch.object(AuthService, "_auth_manager")
-    def test_exchange_code_api_failure(self, mock_manager, app_context):
-        """Should raise AuthenticationError on API failure."""
-        mock_instance = Mock()
-        mock_instance.exchange_code.side_effect = Exception("Spotify API error")
-        mock_manager.return_value = mock_instance
+    def test_a_typed_failure_comes_out_as_raised(
+        self, mock_manager, mock_api_class, app_context, sample_token, failing, failure
+    ):
+        exchange = mock_manager.return_value.exchange_code
+        exchange.return_value.to_dict.return_value = sample_token
+        if failing == "exchange":
+            exchange.side_effect = failure
+        else:
+            mock_api_class.return_value.get_current_user.side_effect = failure
 
-        with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.exchange_code_for_token(CREDENTIALS, "auth_code_123", **EXCHANGE)
-        assert "Failed to exchange code for token" in str(exc_info.value)
+        with pytest.raises(type(failure)) as raised:
+            AuthService.exchange_code_for_account(CREDENTIALS, "auth_code_123", **EXCHANGE)
+        assert raised.value is failure
 
 
 class TestAuthServiceAuthManager:
@@ -310,76 +321,6 @@ class TestAuthServiceGetAuthenticatedApi:
             AuthService.get_authenticated_api(
                 CREDENTIALS, bound({**sample_token, "expires_at": 0}, connection), connection=connection
             )
-
-    @patch("shuffify.services.auth_service.SpotifyAPI", autospec=True)
-    def test_a_token_just_exchanged_is_used_as_given_with_nothing_to_refresh_from(self, mock_api_class, sample_token):
-        AuthService.get_authenticated_api(CREDENTIALS, sample_token, connection=None)
-
-        assert mock_api_class.call_args.args[0].access_token == sample_token["access_token"]
-        kwargs = mock_api_class.call_args.kwargs
-        assert (kwargs["authenticated_user_id"], kwargs["on_token_refresh"]) == (None, None)
-
-
-class TestAuthServiceGetUserData:
-    """Tests for get_user_data method."""
-
-    def test_get_user_data_success(self, mock_spotify_api, sample_user):
-        """Should return user data from client."""
-        result = AuthService.get_user_data(mock_spotify_api)
-
-        assert result == sample_user
-        mock_spotify_api.get_current_user.assert_called_once()
-
-    def test_get_user_data_failure(self, mock_spotify_api):
-        """Should raise AuthenticationError on failure."""
-        mock_spotify_api.get_current_user.side_effect = Exception("API error")
-
-        with pytest.raises(AuthenticationError) as exc_info:
-            AuthService.get_user_data(mock_spotify_api)
-        assert "Failed to fetch user profile" in str(exc_info.value)
-
-
-class TestAuthServiceAuthenticateAndGetUser:
-    """Tests for authenticate_and_get_user method."""
-
-    @patch("shuffify.services.auth_service.SpotifyAuthManager")
-    @patch("shuffify.services.auth_service.SpotifyAPI")
-    def test_authenticate_and_get_user_success(
-        self, mock_api_class, mock_manager_class, sample_token, sample_user
-    ):
-        """Should return a tuple of the API client and user data."""
-        mock_instance = Mock()
-        mock_instance.get_current_user.return_value = sample_user
-        mock_api_class.return_value = mock_instance
-
-        api, user = AuthService.authenticate_and_get_user(CREDENTIALS, sample_token)
-
-        assert api == mock_instance
-        assert user == sample_user
-
-    @patch("shuffify.services.auth_service.SpotifyAuthManager")
-    @patch("shuffify.services.auth_service.SpotifyAPI")
-    def test_authenticate_and_get_user_client_failure(
-        self, mock_api_class, mock_manager_class, sample_token
-    ):
-        """Should raise AuthenticationError if API construction fails."""
-        mock_api_class.side_effect = Exception("Client error")
-
-        with pytest.raises(AuthenticationError):
-            AuthService.authenticate_and_get_user(CREDENTIALS, sample_token)
-
-    @patch("shuffify.services.auth_service.SpotifyAuthManager")
-    @patch("shuffify.services.auth_service.SpotifyAPI")
-    def test_authenticate_and_get_user_user_fetch_failure(
-        self, mock_api_class, mock_manager_class, sample_token
-    ):
-        """Should raise AuthenticationError if user fetch fails."""
-        mock_instance = Mock()
-        mock_instance.get_current_user.side_effect = Exception("User fetch error")
-        mock_api_class.return_value = mock_instance
-
-        with pytest.raises(AuthenticationError):
-            AuthService.authenticate_and_get_user(CREDENTIALS, sample_token)
 
 
 class TestAuthServiceTokenRefreshPersistence:

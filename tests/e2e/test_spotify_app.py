@@ -24,6 +24,21 @@ def test_a_new_workspace_saves_its_app_then_connects_and_reads_its_playlists(fak
     assert library_ids(alice)
 
 
+def test_cancel_on_spotifys_dialog_is_the_connect_notice_until_a_connect(fake):
+    alice = App("alice", fake.display_name("alice"), connect=False)
+    saved = alice.save_app(alice.ok("get", "/session")["setup"]["redirect_url"])
+    assert saved.status_code == 200, saved.text
+
+    authorize = alice.get("/spotify/connect", allow_redirects=False).headers["Location"]
+    callback = alice.get(f"{authorize}&deny=1", allow_redirects=False).headers["Location"]
+    assert alice.get(callback, allow_redirects=False).headers["Location"] == "/setup/4"
+
+    for _ in range(2):
+        setup = alice.ok("get", "/session")["setup"]
+        assert (setup["connect_notice"], setup["spotify_app"]) == ("access_denied", "unchecked")
+    assert alice.connect()["setup"]["connect_notice"] is None
+
+
 def test_each_workspace_calls_spotify_through_its_own_app(fake):
     alice = App("alice", fake.display_name("alice"))
     bob = App("bob", fake.display_name("bob"))

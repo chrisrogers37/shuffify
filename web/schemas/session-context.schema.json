@@ -211,12 +211,23 @@
             "string",
             "null"
           ]
+        },
+        "connect_notice": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConnectNoticeCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "spotify_app",
         "spotify_connected",
-        "redirect_url"
+        "redirect_url",
+        "connect_notice"
       ],
       "additionalProperties": false
     },
@@ -227,6 +238,21 @@
         "unchecked",
         "ok",
         "broken"
+      ]
+    },
+    "ConnectNoticeCode": {
+      "type": "string",
+      "enum": [
+        "access_denied",
+        "invalid_state",
+        "missing_code",
+        "oauth_failed",
+        "spotify_error",
+        "spotify_app_rejected",
+        "spotify_user_not_allowed",
+        "wrong_spotify_account",
+        "spotify_account_in_use_elsewhere",
+        "authentication_failed"
       ]
     }
   }

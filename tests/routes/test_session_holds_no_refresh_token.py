@@ -97,10 +97,12 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     # Signed in with Google, and the workspace's app saved; no Spotify account yet.
     workspace = make_workspace(None, "Alice", encrypted_refresh_token=None)
     db.session.commit()
+    client_id = workspace.spotify_connection.client_id
     client = signed_in(spotify_app, workspace)
     with client.session_transaction() as sess:
         sess["spotify_connect"] = {
             "state": "state-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
+            "client_id": client_id, "credential_generation": 0,
         }
 
     response = client.get("/spotify/callback?code=code-5d41&state=state-5d41")

@@ -149,9 +149,7 @@ def test_settings_form_encoding_uses_the_same_json_api_contract(auth_client, db_
 
     with db_app.app_context():
         before = WorkspaceSettings.query.one().max_snapshots_per_playlist
-    with patch("shuffify.routes.require_auth", return_value=object(), autospec=True), patch(
-        "shuffify.routes.AuthService.get_user_data", return_value={"id": "user123"}, autospec=True
-    ):
+    with patch("shuffify.routes.require_auth", return_value=object(), autospec=True):
         response = auth_client.post("/api/settings", data={"max_snapshots_per_playlist": value})
     assert response.status_code == status
     assert_envelope(response)

@@ -14,12 +14,11 @@ Example:
     from shuffify.services import AuthService, PlaylistService
     from shuffify.spotify.credentials import credentials_for
 
-    # Authenticate
-    credentials = credentials_for(workspace.spotify_connection)
-    token = AuthService.exchange_code_for_token(
-        credentials, code, code_verifier=verifier, redirect_uri=redirect_uri
+    # A Spotify client for the workspace's connection
+    connection = workspace.spotify_connection
+    client = AuthService.get_authenticated_api(
+        credentials_for(connection), session.get("spotify_token"), connection=connection
     )
-    client, user = AuthService.authenticate_and_get_user(credentials, token)
 
     # Get playlists
     playlist_service = PlaylistService(client)

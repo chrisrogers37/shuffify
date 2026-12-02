@@ -4,15 +4,24 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 
 from shuffify.models.db import LoginHistory, SpotifyConnection, User, Workspace, WorkspaceSettings, db
+from shuffify.services import user_service
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import (
-    SpotifyAccountRefused,
+    SpotifyAccountInUse,
+    SpotifyConnectionChanged,
     UserService,
     UserServiceError,
+    WrongSpotifyAccount,
 )
+from tests.routes.test_spotify_app import backend_app as backend_app
+from tests.routes.test_spotify_app import postgres_app as postgres_app
+from tests.routes.test_spotify_app import postgres_repository as postgres_repository
 from tests.workspaces import make_workspace
 
 APP = "0123456789abcdef0123456789abcdef"
@@ -132,6 +141,28 @@ class TestSignInWithGoogle:
         assert LoginHistory.query.count() == 0
 
 
+def connect(workspace, account, refresh_token):
+    """Connect as the callback does, for the workspace's connection as it is now."""
+    connection = workspace.spotify_connection
+    return UserService.connect_spotify(
+        workspace,
+        account,
+        refresh_token,
+        client_id=connection.client_id,
+        credential_generation=connection.credential_generation,
+    )
+
+
+def connect_fields(connection):
+    """What a refused connect leaves as it was."""
+    return (
+        connection.spotify_id,
+        connection.status,
+        connection.encrypted_refresh_token,
+        connection.credential_generation,
+    )
+
+
 class TestConnectSpotify:
     @pytest.fixture
     def workspace(self, app_ctx):
@@ -141,9 +172,7 @@ class TestConnectSpotify:
         return workspace
 
     def test_a_first_connect_fills_in_the_saved_connections_account_and_its_token(self, workspace):
-        connection = UserService.connect_spotify(
-            workspace, profile(country="GB", product="premium"), "refresh-1"
-        )
+        connection = connect(workspace, profile(country="GB", product="premium"), "refresh-1")
 
         assert (connection.workspace_id, connection.client_id) == (workspace.id, APP)
         assert (connection.spotify_id, connection.spotify_display_name) == ("spotify-1", "Spotify Name")
@@ -154,9 +183,9 @@ class TestConnectSpotify:
         assert TokenService.decrypt_token(connection.encrypted_refresh_token) == "refresh-1"
 
     def test_connecting_again_updates_the_account_and_raises_the_generation(self, workspace):
-        UserService.connect_spotify(workspace, profile(country="GB", product="premium"), "refresh-1")
+        connect(workspace, profile(country="GB", product="premium"), "refresh-1")
 
-        connection = UserService.connect_spotify(workspace, profile(display_name="New Name"), None)
+        connection = connect(workspace, profile(display_name="New Name"), None)
 
         assert connection.spotify_display_name == "New Name"
         # The profile may omit country and product; a connect without a token keeps the stored one.
@@ -165,32 +194,48 @@ class TestConnectSpotify:
         assert connection.credential_generation == 2
 
     def test_a_broken_connection_is_ok_again_once_connected(self, workspace):
-        connection = UserService.connect_spotify(workspace, profile(), "refresh-1")
+        connection = connect(workspace, profile(), "refresh-1")
         connection.status, connection.broken_reason = "broken", "access_revoked"
         connection.status_changed_at = datetime(2030, 1, 1, tzinfo=timezone.utc)
         db.session.commit()
 
-        connection = UserService.connect_spotify(workspace, profile(), "refresh-2")
+        connection = connect(workspace, profile(), "refresh-2")
 
         assert (connection.status, connection.broken_reason) == ("ok", None)
         assert connection.status_changed_at != datetime(2030, 1, 1, tzinfo=timezone.utc)
 
+    @pytest.mark.parametrize(
+        "started",
+        [{"client_id": "f" * 32}, {"credential_generation": -1}],
+        ids=["as-another-app", "at-an-earlier-generation"],
+    )
+    def test_a_connect_its_connection_has_moved_on_from_is_refused_and_nothing_changes(self, workspace, started):
+        connection = workspace.spotify_connection
+        before = connect_fields(connection)
+        kept = {"client_id": connection.client_id, "credential_generation": connection.credential_generation}
+
+        with pytest.raises(SpotifyConnectionChanged):
+            UserService.connect_spotify(workspace, profile(), "refresh-1", **{**kept, **started})
+
+        db.session.expire_all()
+        assert connect_fields(SpotifyConnection.query.one()) == before
+
     def test_an_account_another_workspace_holds_is_refused_and_nothing_changes(self, workspace):
         make_workspace("spotify-1", "Someone else")
         db.session.commit()
+        before = connect_fields(workspace.spotify_connection)
 
-        with pytest.raises(SpotifyAccountRefused):
-            UserService.connect_spotify(workspace, profile(), "refresh-1")
+        with pytest.raises(SpotifyAccountInUse):
+            connect(workspace, profile(), "refresh-1")
 
         db.session.expire_all()
-        connection = db.session.get(Workspace, workspace.id).spotify_connection
-        assert (connection.spotify_id, connection.status, connection.credential_generation) == (None, "unchecked", 0)
+        assert connect_fields(db.session.get(Workspace, workspace.id).spotify_connection) == before
 
     def test_a_second_account_for_a_workspace_that_has_one_is_refused(self, workspace):
-        UserService.connect_spotify(workspace, profile("spotify-1"), "refresh-1")
+        connect(workspace, profile("spotify-1"), "refresh-1")
 
-        with pytest.raises(SpotifyAccountRefused):
-            UserService.connect_spotify(workspace, profile("spotify-2"), "refresh-2")
+        with pytest.raises(WrongSpotifyAccount):
+            connect(workspace, profile("spotify-2"), "refresh-2")
 
         connection = SpotifyConnection.query.one()
         assert (connection.spotify_id, connection.credential_generation) == ("spotify-1", 1)
@@ -198,12 +243,12 @@ class TestConnectSpotify:
 
     def test_a_profile_without_an_id_is_refused(self, workspace):
         with pytest.raises(UserServiceError):
-            UserService.connect_spotify(workspace, {"display_name": "No id"}, "refresh-1")
+            connect(workspace, {"display_name": "No id"}, "refresh-1")
         assert SpotifyConnection.query.one().spotify_id is None
 
     def test_a_first_connect_with_no_refresh_token_is_refused_and_leaves_the_app_unchecked(self, workspace):
         with pytest.raises(UserServiceError):
-            UserService.connect_spotify(workspace, profile(), None)
+            connect(workspace, profile(), None)
 
         db.session.expire_all()
         connection = SpotifyConnection.query.one()
@@ -215,6 +260,76 @@ class TestConnectSpotify:
         workspace = UserService.sign_in_with_google(identity()).workspace
 
         with pytest.raises(UserServiceError):
-            UserService.connect_spotify(workspace, profile(), "refresh-1")
+            UserService.connect_spotify(workspace, profile(), "refresh-1", client_id=APP, credential_generation=0)
 
         assert SpotifyConnection.query.count() == 0
+
+
+def account_check_once_too_late(monkeypatch, *, recheck=True):
+    """The first check that no other workspace holds the account finds nothing, as when another
+    workspace's connect commits between the check and the write; the check after the refused write is
+    the real one unless ``recheck`` is False. The checks made."""
+    real, checks = user_service._refuse_account_held_elsewhere, []
+
+    def check(workspace, spotify_id):
+        checks.append(spotify_id)
+        if recheck and len(checks) > 1:
+            real(workspace, spotify_id)
+
+    monkeypatch.setattr(user_service, "_refuse_account_held_elsewhere", check)
+    return checks
+
+
+@pytest.mark.parametrize(
+    "recheck, refusal",
+    [(True, SpotifyAccountInUse), (False, IntegrityError)],
+    ids=["held-elsewhere", "unexplained"],
+)
+def test_a_connect_that_loses_the_race_for_an_account_is_refused_and_changes_nothing(
+    backend_app, monkeypatch, recheck, refusal
+):
+    with backend_app.app_context():
+        make_workspace("spotify-1", "Someone else")
+        workspace = make_workspace(None, "Alice")
+        db.session.commit()
+        before = connect_fields(workspace.spotify_connection)
+        checks = account_check_once_too_late(monkeypatch, recheck=recheck)
+
+        with pytest.raises(refusal):
+            connect(workspace, profile("spotify-1"), "refresh-1")
+
+        assert checks == ["spotify-1", "spotify-1"]
+        db.session.expire_all()
+        assert connect_fields(db.session.get(Workspace, workspace.id).spotify_connection) == before
+
+
+@pytest.fixture
+def postgres_sql(app_ctx):
+    """Every ORM statement the session executes, as PostgreSQL SQL. The suite runs on SQLite, which
+    drops row locks, so a lock is read from what the service would send to PostgreSQL."""
+    statements = []
+
+    def capture(state):
+        statements.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    event.listen(db.session, "do_orm_execute", capture)
+    yield statements
+    event.remove(db.session, "do_orm_execute", capture)
+
+
+@pytest.mark.parametrize("write", ["save", "connect"])
+def test_saving_another_app_and_connecting_lock_the_connection_row_as_a_refresh_does(postgres_sql, write):
+    """FOR NO KEY UPDATE, the refresher's lock: a save, a connect and a refresh of one connection take
+    turns, and a write that only references the row waits for none of them."""
+    workspace = UserService.sign_in_with_google(identity()).workspace
+    UserService.save_spotify_app(workspace, APP)
+    postgres_sql.clear()
+
+    if write == "save":
+        UserService.save_spotify_app(workspace, "f" * 32)
+    else:
+        connect(workspace, profile(), "refresh-1")
+
+    locks = [sql for sql in postgres_sql if " FOR " in sql]
+    assert len(locks) == 1 and "FROM spotify_connections" in locks[0], postgres_sql
+    assert locks[0].endswith("FOR NO KEY UPDATE"), locks[0]

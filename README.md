@@ -122,8 +122,8 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 
 | Service | Required environment variable names |
 | --- | --- |
-| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set direct, unpooled Neon URL), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
-| API pre-deploy migration | Inherits the API environment, including the direct, unpooled `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
+| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set Neon URL; production's is the pooled host), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
+| API pre-deploy migration | Inherits the API environment, including the same `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
 | API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in) |
 | Worker | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_HOST`, `WORKER_CONTROL_PORT` |
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
@@ -131,11 +131,13 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 Keep the OAuth callback on the public frontend origin. API rewrites preserve the same-origin session and CSRF flow. Public legal content receives its contact address at build time. Store credentials in the hosting platforms and keep environment files out of Git and build artifacts.
 
 Railway does not provision the application database. Production uses the Neon
-project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`
-(direct and unpooled); every API deployment upgrades it in the pre-deploy step.
-A new nonproduction environment needs its own Neon branch: a backup branch is
-not staging, and staging must never use production. Check the Neon project and
-branch in the owner console before setting `DATABASE_URL`.
+project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`,
+the branch's pooled host; the worker reaches the direct host, without
+`-pooler`, for `LISTEN` and its scheduler lock. Every API deployment upgrades
+the database in the pre-deploy step. Staging's database is a separate Neon
+project, not a branch of `shuffify-db` (a backup branch is not staging), and
+staging must never use production. Check the Neon project and endpoint in the
+owner console before setting `DATABASE_URL`.
 [Production](documentation/guides/production.md) describes what runs where, the
 backups and how to roll back. See [.railway/README.md](.railway/README.md) for
 the Railway setup steps.

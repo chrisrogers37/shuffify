@@ -3,12 +3,13 @@
 import logging
 import re
 
-from flask import request
+from flask import request, session
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.error_handlers import json_error_response
 from shuffify.routes import api_bp, get_db_workspace, json_error, json_success
 from shuffify.services import UserService
+from shuffify.services.auth_notice import CONNECT_NOTICE
 from shuffify.services.credential_refresher import LOCK_TIMEOUT_SECONDS
 from shuffify.services.user_service import SpotifyAppInUse
 
@@ -36,8 +37,9 @@ def save_spotify_app():
     Only the signed-in person and their workspace are checked, never the
     Spotify connection, so a workspace can save or replace its app in any
     status. The body is ``{"client_id": ...}``. Answers the saved client ID
-    and the connection's status. A refusal never repeats what was sent, and
-    no log line names a client ID: they name the connection.
+    and the connection's status, and removes the last connect's notice. A
+    refusal never repeats what was sent, and no log line names a client ID:
+    they name the connection.
     """
     workspace = get_db_workspace()
     if workspace is None:
@@ -68,4 +70,5 @@ def save_spotify_app():
         response.headers["Retry-After"] = str(LOCK_TIMEOUT_SECONDS)
         return response, status
     logger.info("Saved the Spotify app of connection %s", connection.id)
+    session.pop(CONNECT_NOTICE, None)
     return json_success("Spotify app saved.", client_id=connection.client_id, status=connection.status)

@@ -61,9 +61,22 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
     assert response.json["user"] == {"id": str(workspace.user_id), "display_name": "Test User",
                                      "image_url": "https://example.com/user.png"}
     assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
-    assert response.json["setup"] == {"spotify_app": "ok", "spotify_connected": True, "redirect_url": None}
+    assert response.json["setup"] == {
+        "spotify_app": "ok", "spotify_connected": True, "redirect_url": None, "connect_notice": None
+    }
     assert response.json["csrf_token"]
     assert "private@example.invalid" not in response.get_data(as_text=True)
+
+
+def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_client):
+    with auth_client.session_transaction() as session:
+        session["connect_notice"] = "access_denied"
+    assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
+    assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"
+    for stored in ("<script>untrusted</script>", "login_failed", {"code": "access_denied"}, ["access_denied"]):
+        with auth_client.session_transaction() as session:
+            session["connect_notice"] = stored
+        assert auth_client.get("/api/session").json["setup"]["connect_notice"] is None
 
 
 @pytest.mark.parametrize(

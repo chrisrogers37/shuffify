@@ -9,7 +9,7 @@ and connecting fills in its account.
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -18,6 +18,7 @@ from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.services.base import commit_failure, safe_commit
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.google_oidc import GoogleIdentity
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +35,20 @@ class UserNotFoundError(UserServiceError):
     pass
 
 
-class SpotifyAccountRefused(UserServiceError):
-    """A Spotify account the workspace can't connect: another workspace holds it,
-    or the workspace's connection holds another account. Nothing was changed."""
+class SpotifyConnectionChanged(UserServiceError):
+    """A connect the workspace's connection has moved on from: its app was
+    replaced, or another connect finished first, since this one started.
+    Nothing was changed."""
+
+
+class WrongSpotifyAccount(UserServiceError):
+    """A Spotify account the workspace can't connect: its connection holds
+    another one. Nothing was changed."""
+
+
+class SpotifyAccountInUse(UserServiceError):
+    """A Spotify account the workspace can't connect: another workspace's
+    connection holds it. Nothing was changed."""
 
 
 class SpotifyAppInUse(UserServiceError):
@@ -74,6 +86,17 @@ def _refuse_app_held_elsewhere(workspace: Workspace, client_id: str) -> None:
         raise SpotifyAppInUse("Another workspace's Spotify connection has the app")
 
 
+def _refuse_account_held_elsewhere(workspace: Workspace, spotify_id: str) -> None:
+    """Raise ``SpotifyAccountInUse`` when another workspace's connection holds this account."""
+    held = (
+        db.session.query(SpotifyConnection.id)
+        .filter(SpotifyConnection.spotify_id == spotify_id, SpotifyConnection.workspace_id != workspace.id)
+        .first()
+    )
+    if held is not None:
+        raise SpotifyAccountInUse("Another workspace's Spotify connection holds the account")
+
+
 def _first_workspace(person: User) -> Optional[Workspace]:
     return Workspace.query.filter_by(user_id=person.id).order_by(Workspace.id).first()
 
@@ -90,6 +113,26 @@ def _commit_or_none(operation: str) -> bool:
         logger.error("Failed to %s: %s", operation, type(error).__name__)
         raise commit_failure(UserServiceError, operation) from error
     return True
+
+
+def _commit_or_refuse(recheck: Callable[[], None]) -> None:
+    """Commit. When a unique constraint refuses it, roll back and run
+    ``recheck``, which raises the refusal another workspace's row explains;
+    else raise the database's error. The refusal is raised outside the
+    handler, so it carries no database error. Any other database error is
+    rolled back and raised.
+    """
+    try:
+        db.session.commit()
+        return
+    except IntegrityError as error:
+        db.session.rollback()
+        refused = error
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise
+    recheck()
+    raise refused
 
 
 class UserService:
@@ -229,46 +272,54 @@ class UserService:
                     connection.status_changed_at = datetime.now(timezone.utc)
                     connection.encrypted_refresh_token = None
                     connection.credential_generation += 1
-            db.session.commit()
-            return connection
-        except IntegrityError as error:
-            db.session.rollback()
-            refused = error
         except SQLAlchemyError:
             db.session.rollback()
             raise
-        # Raised outside the handler, so the refusal carries no database error.
         # Another workspace may have saved the same app after the check above.
-        _refuse_app_held_elsewhere(workspace, client_id)
-        raise refused
+        _commit_or_refuse(lambda: _refuse_app_held_elsewhere(workspace, client_id))
+        return connection
 
     @staticmethod
     def connect_spotify(
         workspace: Workspace,
         profile: Dict[str, Any],
         refresh_token: Optional[str],
+        *,
+        client_id: str,
+        credential_generation: int,
     ) -> SpotifyConnection:
         """
         Connect a Spotify account to the workspace, through the Spotify app it saved.
 
-        Updates the workspace's one connection, which saving the app created:
-        the account's fields (country and product only when the profile has
-        them), the refresh token when there is one, status ok, and a new
-        credential generation, so a token issued before this connect is never
-        used.
+        Updates the workspace's one connection, which saving the app created,
+        in one transaction under the row's lock, the lock a refresh and a save
+        take. The connection must still be as the connect found it: the app
+        the code was exchanged as, at the credential generation the connect
+        started from. Then it takes the account's fields (country and product
+        only when the profile has them) and the refresh token when there is
+        one, is marked ok, and gets a new credential generation, so a token
+        issued before this connect is never used.
 
         Args:
             workspace: The signed-in workspace.
             profile: The Spotify user profile (GET /v1/me).
             refresh_token: The plaintext refresh token the connect received.
+            client_id: The client ID of the app the code was exchanged as.
+            credential_generation: The connection's credential generation
+                when the connect started.
 
         Raises:
-            SpotifyAccountRefused: Another workspace's connection holds the
-                account, or this workspace's connection holds another one.
-                Nothing is changed.
-            UserServiceError: If the workspace has saved no app, there is no
-                refresh token to keep (none came and none is stored), or the
-                connection can't be saved. Nothing is changed.
+            SpotifyConnectionChanged: The connection's app or credential
+                generation is no longer the connect's. Nothing is changed.
+            WrongSpotifyAccount: The workspace's connection holds another
+                account. Nothing is changed.
+            SpotifyAccountInUse: Another workspace's connection holds the
+                account. Nothing is changed.
+            UserServiceError: The workspace has saved no app, or there is no
+                refresh token to keep (none came and none is stored). Nothing
+                is changed.
+            SQLAlchemyError: The row's lock or the database couldn't be had
+                just now, or the write was refused. Nothing is changed.
         """
         spotify_id = profile.get("id")
         if not spotify_id:
@@ -276,19 +327,22 @@ class UserService:
         connection = workspace.spotify_connection
         if connection is None:
             raise UserServiceError("The workspace has no Spotify app saved")
-        if connection.spotify_id and connection.spotify_id != spotify_id:
-            raise SpotifyAccountRefused("The workspace's Spotify connection holds another account")
-        held_elsewhere = SpotifyConnection.query.filter(
-            SpotifyConnection.spotify_id == spotify_id, SpotifyConnection.workspace_id != workspace.id
-        ).first()
-        if held_elsewhere is not None:
-            raise SpotifyAccountRefused("Another workspace's Spotify connection holds the account")
-        # Status ok means the connection can act, which takes a stored refresh token.
         stored_token = _encrypted(refresh_token)
-        if stored_token is None and not connection.encrypted_refresh_token:
-            raise UserServiceError("There is no refresh token to store")
+        try:
+            bound_lock_wait(db.session)
+            db.session.refresh(connection, with_for_update={"key_share": True})
+            if (connection.client_id, connection.credential_generation) != (client_id, credential_generation):
+                raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
+            if connection.spotify_id and connection.spotify_id != spotify_id:
+                raise WrongSpotifyAccount("The workspace's Spotify connection holds another account")
+            _refuse_account_held_elsewhere(workspace, spotify_id)
+            # Status ok means the connection can act, which takes a stored refresh token.
+            if stored_token is None and not connection.encrypted_refresh_token:
+                raise UserServiceError("There is no refresh token to store")
+        except (UserServiceError, SQLAlchemyError):
+            db.session.rollback()
+            raise
 
-        now = datetime.now(timezone.utc)
         connection.spotify_id = spotify_id
         connection.spotify_display_name = profile.get("display_name")
         connection.spotify_uri = profile.get("uri")
@@ -299,12 +353,8 @@ class UserService:
             connection.spotify_product = profile["product"]
         if stored_token is not None:
             connection.encrypted_refresh_token = stored_token
-        if connection.status != ConnectionStatus.OK:
-            connection.status = ConnectionStatus.OK
-            connection.broken_reason = None
-            connection.status_changed_at = now
-        connection.credential_generation = (connection.credential_generation or 0) + 1
-        if not _commit_or_none("connect Spotify"):
-            # A connect for the same account in another workspace committed first.
-            raise SpotifyAccountRefused("Another workspace's Spotify connection holds the account")
+        SpotifyConnectionHealth.mark_ok(connection)
+        connection.credential_generation += 1
+        # Another workspace may have connected the same account after the check above.
+        _commit_or_refuse(lambda: _refuse_account_held_elsewhere(workspace, spotify_id))
         return connection

@@ -1,5 +1,6 @@
 import {
   authNoticeCodes,
+  connectNoticeCodes,
   operationStates,
   spotifyAppStatuses,
 } from "./contracts.ts";
@@ -45,6 +46,7 @@ type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
 const appStatuses = new Set<string>(spotifyAppStatuses);
+const connectNotices = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
 
@@ -183,6 +185,10 @@ function assertSession(value: unknown): asserts value is SessionContext {
       !appStatuses.has(String(value.setup.spotify_app)) ||
       typeof value.setup.spotify_connected !== "boolean" ||
       !isNullableString(value.setup.redirect_url) ||
+      !(
+        value.setup.connect_notice === null ||
+        connectNotices.has(String(value.setup.connect_notice))
+      ) ||
       typeof value.csrf_token !== "string" ||
       value.csrf_token.length === 0
     ) {

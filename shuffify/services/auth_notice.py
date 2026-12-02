@@ -1,21 +1,18 @@
-"""Authored notices exchanged through the session after the sign-in and connect redirects.
+"""Notices exchanged through the session after the sign-in and connect redirects.
 
-Each flow has its own text for a code: Google sign-in's texts never mention
-Spotify. A callback stores the code with its flow; the notice the session API
-returns carries the bare code.
+An authored notice carries a text, and each flow has its own text for a code:
+Google sign-in's texts never mention Spotify. A callback stores the code with
+its flow; the session API returns the notice once, with the bare code.
+
+A connect notice is the outcome of the Spotify connect callback, kept for the
+setup pages as a bare code from its own list until the next connect starts,
+a connect succeeds, an app is saved, or the person signs in or out.
 """
 
 GOOGLE_SIGN_IN = "google"
 SPOTIFY_CONNECT = "spotify"
 
-_SPOTIFY_MESSAGES = {
-    "access_denied": "Spotify access was not granted, so you have not been logged in.",
-    "oauth_failed": "Spotify sign-in did not complete. Please try again.",
-    "missing_code": "No authorization code received from Spotify. Please try again.",
-    "invalid_state": "Authentication failed due to a security check. Please try again.",
-    "authentication_failed": "Error connecting to Spotify. Please try again.",
-    "login_failed": "An error occurred during login. Please try again.",
-}
+_LOGIN_FAILED = "An error occurred during login. Please try again."
 
 AUTH_NOTICE_MESSAGES = {
     GOOGLE_SIGN_IN: {
@@ -25,14 +22,35 @@ AUTH_NOTICE_MESSAGES = {
         "oauth_failed": "Google sign-in did not complete. Try again.",
         "authentication_failed": "We couldn't sign you in. Try again.",
         "consent_required": "You must agree to the Terms of Service and Privacy Policy to use Raccoon.",
-        "login_failed": _SPOTIFY_MESSAGES["login_failed"],
+        "login_failed": _LOGIN_FAILED,
     },
-    SPOTIFY_CONNECT: _SPOTIFY_MESSAGES,
+    # A connect that couldn't start; how a connect ended is a connect notice.
+    SPOTIFY_CONNECT: {"login_failed": _LOGIN_FAILED},
 }
 
 # Every code either flow stores, the closed list the web accepts.
 AUTH_NOTICE_CODES = frozenset(
     code for messages in AUTH_NOTICE_MESSAGES.values() for code in messages
+)
+
+# The session key that keeps the connect notice.
+CONNECT_NOTICE = "connect_notice"
+
+# Every way a connect callback can end short of connecting, the closed list
+# the web accepts.
+CONNECT_NOTICE_CODES = frozenset(
+    {
+        "access_denied",
+        "invalid_state",
+        "missing_code",
+        "oauth_failed",
+        "spotify_error",
+        "spotify_app_rejected",
+        "spotify_user_not_allowed",
+        "wrong_spotify_account",
+        "spotify_account_in_use_elsewhere",
+        "authentication_failed",
+    }
 )
 
 
@@ -55,3 +73,10 @@ def auth_notice(stored):
     if message is None:
         return None
     return {"code": code, "message": message, "category": "error"}
+
+
+def connect_notice(stored):
+    """The kept connect notice's code, or None for anything else in the session."""
+    return (
+        stored if isinstance(stored, str) and stored in CONNECT_NOTICE_CODES else None
+    )
