@@ -213,6 +213,16 @@ def test_create_app_refuses_unsafe_harness_config(harness, monkeypatch):
         create_app("harness")
 
 
+def test_the_spotify_connection_check_refuses_an_unsafe_harness_config(harness, monkeypatch):
+    """The refusal comes before the check builds an engine for the database."""
+    from harness import connection_check
+
+    monkeypatch.setattr(harness, "SQLALCHEMY_DATABASE_URI", f"{PG}u@ep-x.db.invalid/neondb")
+    monkeypatch.setattr(connection_check, "create_engine", lambda *args, **kwargs: pytest.fail("an engine was built"))
+    with pytest.raises(HarnessSafetyError):
+        connection_check.main(["http://127.0.0.1:8900"])
+
+
 def test_harness_config_never_falls_back_to_create_all():
     """TESTING would route it to db.create_all() and skip the migration chain."""
     assert HarnessConfig.TESTING is False

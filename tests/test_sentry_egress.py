@@ -418,7 +418,10 @@ class TestSpotifyConnectEgress:
     def test_a_refresh_token_and_a_kept_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
         assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        kept = {"state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7}
+        kept = {
+            "state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7,
+            "client_id": "fedcba9876543210fedcba9876543210", "credential_generation": 3,
+        }
         _emit_error("spotify connect failed", extra={"refresh_token": REFRESH_TOKEN, "spotify_connect": kept})
         payload = _flush_and_read(sentry_sink)
 
@@ -426,6 +429,7 @@ class TestSpotifyConnectEgress:
         assert '"refresh_token"' in payload and '"spotify_connect"' in payload
         assert REFRESH_TOKEN not in payload
         assert SPOTIFY_VERIFIER not in payload
+        assert "fedcba9876543210fedcba9876543210" not in payload
 
     @pytest.mark.parametrize("prefix, length", list(TestIssuedTokenShapes.SHAPES.values()),
                              ids=list(TestIssuedTokenShapes.SHAPES))

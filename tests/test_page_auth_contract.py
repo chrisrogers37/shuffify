@@ -54,7 +54,6 @@ INJECTED_BY = {
 REDERIVES = {
     "get_db_workspace": "workspace",
     "require_auth": "api",
-    "get_user_data": "spotify_profile",
 }
 
 

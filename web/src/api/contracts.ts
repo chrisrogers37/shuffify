@@ -56,6 +56,15 @@ export interface SessionWorkspace { id: DatabaseId; name: string }
 // The workspace's Spotify app: none until one is saved, then its connection's status.
 export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
 export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+// How a Spotify connect ended short of connecting. The session keeps it until
+// the next connect starts, a connect succeeds, an app is saved, or the person
+// signs in or out.
+export const connectNoticeCodes = [
+  'access_denied', 'invalid_state', 'missing_code', 'oauth_failed', 'spotify_error',
+  'spotify_app_rejected', 'spotify_user_not_allowed', 'wrong_spotify_account',
+  'spotify_account_in_use_elsewhere', 'authentication_failed',
+] as const;
+export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
 export interface WorkspaceSetup {
   spotify_app: SpotifyAppStatus;
   // Whether the workspace's Spotify connection can act: an account connected,
@@ -63,6 +72,7 @@ export interface WorkspaceSetup {
   spotify_connected: boolean;
   // The site's public origin plus /spotify/callback; null when none is configured.
   redirect_url: string | null;
+  connect_notice: ConnectNoticeCode | null;
 }
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;

@@ -71,6 +71,7 @@ def _connect_spotify(client):
     with client.session_transaction() as sess:
         sess["spotify_connect"] = {
             "state": "connect-5d41", "workspace_id": sess["workspace_id"], "verifier": "verifier-5d41",
+            "client_id": APP, "credential_generation": 0,
         }
     return client.get(
         "/spotify/callback?code=code-5d41&state=connect-5d41",

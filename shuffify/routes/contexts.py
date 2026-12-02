@@ -25,7 +25,7 @@ from shuffify.services import (
     ShuffleService,
     UserSettingsService,
 )
-from shuffify.services.auth_notice import auth_notice
+from shuffify.services.auth_notice import CONNECT_NOTICE, auth_notice, connect_notice
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.page_context_service import (
     activity_row,
@@ -66,7 +66,8 @@ def session_context():
 
     A signed-in person with no Spotify connection that can act is still
     signed in: ``setup`` says what the workspace needs, and the CSRF token
-    lets the setup pages save.
+    lets the setup pages save. ``setup.connect_notice`` is how the last
+    connect ended short of connecting, kept until something clears it.
     """
     notice = auth_notice(session.pop("auth_notice", None))
     workspace = get_db_workspace()
@@ -81,6 +82,7 @@ def session_context():
             "spotify_app": connection.status if connection is not None else "none",
             "spotify_connected": usable_connection(workspace) is not None,
             "redirect_url": spotify_redirect_url(),
+            "connect_notice": connect_notice(session.get(CONNECT_NOTICE)),
         },
         csrf_token=generate_csrf(), notice=notice,
     )

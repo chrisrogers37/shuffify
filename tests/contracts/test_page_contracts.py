@@ -11,7 +11,7 @@ from jsonschema import Draft7Validator
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistNotFoundError, PlaylistService
-from shuffify.services.auth_notice import AUTH_NOTICE_CODES
+from shuffify.services.auth_notice import AUTH_NOTICE_CODES, CONNECT_NOTICE, CONNECT_NOTICE_CODES
 from shuffify.services.operations.repository import ACTIVE_STATES, TERMINAL_STATES
 from tests.paths import api_path
 from tests.workspaces import workspace_of
@@ -96,8 +96,16 @@ def test_signed_in_session_projects_only_public_profile_fields(auth_client):
     assert payload["signed_in"] is True
     assert set(payload["user"]) == {"id", "display_name", "image_url"}
     assert set(payload["workspace"]) == {"id", "name"}
-    assert set(payload["setup"]) == {"spotify_app", "spotify_connected", "redirect_url"}
+    assert set(payload["setup"]) == {"spotify_app", "spotify_connected", "redirect_url", "connect_notice"}
     assert payload["csrf_token"]
+
+
+@pytest.mark.parametrize("code", sorted(CONNECT_NOTICE_CODES))
+def test_the_session_reports_each_connect_notice_within_its_schema(auth_client, code):
+    with auth_client.session_transaction() as saved:
+        saved[CONNECT_NOTICE] = code
+    payload = check_response(auth_client.get(api_path("/session")), "session-context")
+    assert payload["setup"]["connect_notice"] == code
 
 
 def test_signed_out_callback_notice_is_consumed_once(client):
@@ -114,6 +122,7 @@ def test_schema_enums_match_the_python_notice_codes_and_operation_states():
     session = json.loads((WEB / "schemas" / "session-context.schema.json").read_text())
     operation = json.loads((WEB / "schemas" / "operation-context.schema.json").read_text())
     assert set(session["definitions"]["AuthNoticeCode"]["enum"]) == AUTH_NOTICE_CODES
+    assert set(session["definitions"]["ConnectNoticeCode"]["enum"]) == CONNECT_NOTICE_CODES
     assert set(operation["definitions"]["OperationState"]["enum"]) == ACTIVE_STATES | TERMINAL_STATES
 
 

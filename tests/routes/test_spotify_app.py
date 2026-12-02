@@ -51,6 +51,18 @@ def test_saving_needs_a_signed_in_person(db_app):
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("client_id", [APP, OTHER_APP], ids=["the-same-app", "another-app"])
+def test_a_save_removes_the_last_connects_notice(db_app, client_id):
+    client = signed_in(db_app, client_id=APP)
+    with client.session_transaction() as sess:
+        sess["connect_notice"] = "spotify_app_rejected"
+
+    assert client.put(PATH, json={"client_id": client_id}).status_code == 200
+
+    with client.session_transaction() as sess:
+        assert "connect_notice" not in sess
+
+
 def test_a_first_save_creates_the_workspaces_unchecked_connection(db_app):
     client = signed_in(db_app)
 

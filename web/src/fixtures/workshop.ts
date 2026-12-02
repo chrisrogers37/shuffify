@@ -171,7 +171,7 @@ export function createWorkshopFixtures(scenario: string) {
               signed_in: true,
               user: { id: "alice", display_name: "Alice", image_url: null },
               workspace: { id: 1, name: "My workspace" },
-              setup: { spotify_app: "ok", spotify_connected: true, redirect_url: null },
+              setup: { spotify_app: "ok", spotify_connected: true, redirect_url: null, connect_notice: null },
               csrf_token: "fixture-csrf-token",
               notice: null,
             },

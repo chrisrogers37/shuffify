@@ -45,11 +45,6 @@ class TestSettingsGetRoute:
         mock_auth.get_authenticated_client.return_value = (
             mock_client
         )
-        mock_auth.get_user_data.return_value = {
-            "id": "route_test_user",
-            "display_name": "Route Test User",
-            "images": [],
-        }
         mock_auth.validate_session_token.return_value = (
             True
         )

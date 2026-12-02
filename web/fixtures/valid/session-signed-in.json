@@ -14,7 +14,8 @@
   "setup": {
     "spotify_app": "ok",
     "spotify_connected": true,
-    "redirect_url": "https://raccoon.example/spotify/callback"
+    "redirect_url": "https://raccoon.example/spotify/callback",
+    "connect_notice": null
   },
   "csrf_token": "fixture-only-csrf-token",
   "notice": null
