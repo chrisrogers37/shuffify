@@ -38,11 +38,11 @@ def _is_specd(call):
 
 # file -> number of unspec'd stand-ins still to convert. May only decrease.
 # Regenerate with: python -m pytest tests/test_mock_spec_contract.py -q
-BASELINE = {'routes/test_core_routes.py': 6,
+BASELINE = {'routes/test_core_routes.py': 1,
  'routes/test_settings_routes.py': 2,
  'routes/test_workshop_external_routes.py': 1,
  'routes/test_workshop_search_routes.py': 1,
- 'services/test_auth_service.py': 16,
+ 'services/test_auth_service.py': 10,
  'services/test_job_executor_service.py': 2,
  'services/test_playlist_lock.py': 1,
  'spotify/test_api.py': 30,
