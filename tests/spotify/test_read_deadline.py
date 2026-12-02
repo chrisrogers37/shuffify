@@ -4,6 +4,7 @@ import math
 import time
 from contextvars import copy_context
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
@@ -557,16 +558,16 @@ def test_oauth_callback_rate_limit_redirects_with_the_connect_notice(db_app, man
     workspace = make_workspace(None, encrypted_refresh_token=None)
     db.session.commit()
     signed_in = session_values(workspace)
-    connection = workspace.spotify_connection
+    client_id = "a" * 32
     with db_app.test_client() as web_client:
         with web_client.session_transaction() as saved_session:
             saved_session.update(signed_in)
-        web_client.put("/api/workspace/spotify-app", json={
-            "dashboard_url": f"https://developer.spotify.com/dashboard/{connection.client_id}"
+        staged = web_client.put("/api/workspace/spotify-app", json={
+            "dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}"
         })
-        web_client.get('/spotify/connect')
-        with web_client.session_transaction() as saved_session:
-            state = saved_session['spotify_connect']['state']
+        assert staged.status_code == 200
+        authorize = web_client.get('/spotify/connect')
+        state = parse_qs(urlsplit(authorize.location).query)['state'][0]
         with patch.object(AuthService, '_auth_manager', return_value=manager):
             with patch.object(manager, 'exchange_code',
                               side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)) as exchange:
@@ -574,5 +575,4 @@ def test_oauth_callback_rate_limit_redirects_with_the_connect_notice(db_app, man
         exchange.assert_called_once()
         assert reply.status_code == 302
         assert reply.headers['Location'] == '/setup/4'
-        with web_client.session_transaction() as saved_session:
-            assert saved_session['connect_notice'] == 'authentication_failed'
+        assert web_client.get('/api/session').get_json()['setup']['connect_notice'] == 'authentication_failed'
