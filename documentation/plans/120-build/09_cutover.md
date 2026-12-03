@@ -16,11 +16,11 @@ irreversible at one named step.
 
 The owner is the only user, so the cutover is one sitting. `feat/workspaces`
 merges into main and production's database is wiped and rebuilt. Then the
-owner deletes their old Spotify app, signs up as the first user, creates a new
-Spotify app from the in-product guide alone (timed: under 15 minutes from
-step 1 to their own playlists, with notes on where the copy differs from
-Spotify's live dashboard) and rebuilds their routines. That is the acceptance
-test. Until #123, the API admits first-time users from the owner's
+owner signs up with Google, attaches the existing Raccoon Spotify registration
+under its current name and client ID, gives fresh Spotify consent through
+PKCE, and rebuilds their routines. Time the guide from step 1 to the owner's
+playlists (under 15 minutes) and record any differences from the live dashboard.
+Until #123, the API admits first-time users from the owner's
 `GOOGLE_SIGNUP_SUBJECTS` list.
 
 The domain moved in phase 01b, and the pre-deploy script learned to build a
@@ -139,8 +139,10 @@ depends on 01b.
    - scopes `openid email profile`, which are basic scopes with no
      sensitive-scope review;
    - the owner's Google subject in production's API enrollment list;
-   - brand verification, and the privacy copy that describes Google
-     sign-in, wait until #123.
+   - keep the Google consent audience in **Testing** for cutover. The API's
+     subject allowlist enforces enrollment for the basic scopes above.
+     Google publishing is a separate, owner-approved [#123 release
+     gate](123_pilot-and-release.md#public-invite-gate).
 3. **Give production's services the new variables, as a superset of the old
    ones.** Do it now, not on the day.
    1. Set the shared variables `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
@@ -223,6 +225,10 @@ depends on 01b.
      brings back, would make step 9's pre-deploy refuse with the site down: if
      the read finds one, settle it in the file, so that the wipe drops that
      schema too or that extension isn't recreated.
+   - **Confirm the original Spotify registration before the wipe.** Check its
+     current name and client ID, the production callback
+     `https://raccoon.fm/spotify/callback`, and the owner's account access.
+     Use this registration in step 12.
    - **Redis needs no command:** the new api reads no session from before
      the wipe, and everything the old code left there expires on its own
      (Evidence, Hosting), so the file needs no access to Redis.
@@ -309,16 +315,15 @@ for a few hours.
     and 13.
 
 **Acceptance, part one: by the owner, in the same sitting**
-12. **The point of no return, and the timed setup (the threshold is 15
-    minutes).** With a timer, on raccoon.fm:
-    1. Delete the old Spotify app in Spotify's dashboard. This can't be
-       undone, and the old site's tokens go with the app. (Spotify allows one
-       development-mode app per person, so this is the only way to make the
-       new one.)
-    2. Sign in with Google, then follow the in-product guide alone: create a
-       new Spotify app (step 1), add the redirect URL
-       `https://raccoon.fm/spotify/callback` and the account (step 2), paste
-       the app page URL from the Spotify Developer Dashboard (step 3) and connect (step 4).
+12. **Time the existing-app path** on raccoon.fm.
+    1. Sign in with Google and choose “I already have a Spotify app” in
+       the in-product guide. Open the original Raccoon registration and
+       confirm its name, client ID, redirect
+       `https://raccoon.fm/spotify/callback`, and the owner's account access.
+    2. Paste that registration's Spotify Developer Dashboard app page URL
+       and connect through PKCE with fresh consent. The workspace obtains
+       its own grant after the wipe. Keep the original registration, name,
+       and client ID throughout cutover and the recovery drill.
     3. Record the time from step 1 to the person's own playlists. **The
        threshold is 15 minutes.** If it is longer, the copy follow-up PR also
        fixes the slowest step. Write down every place the copy or screenshots
@@ -358,22 +363,22 @@ away, so this part isn't one sitting.
        **Update the README's sign-in wording** too: the "Spotify sign-in"
        feature bullet (README.md:34) and Getting Started step 1
        (README.md:38) still describe signing in with Spotify. They become:
-       sign in with Google, create your own Spotify app, connect it. Sign-up
-       remains invitation-only through the API's `GOOGLE_SIGNUP_SUBJECTS` until #123.
+       sign in with Google, choose or create a Spotify app you own, and
+       connect it. The API's `GOOGLE_SIGNUP_SUBJECTS` controls enrollment
+       until #123.
 
 **Fix forward**
 
-There is no rollback, at any step: every failure is fixed forward. Deleting
-the old app can't be undone, and a rollback window would keep a client secret
-in Railway, which the design's ratified decision 2 (no client secret
-anywhere) rules out. The backups stay only for step 14's check of the rebuilt
-configuration.
+Fix failures forward from the database wipe. Keep the Spotify registration
+available for fresh consent and reconnection. The backups stay only for
+step 14's check of the rebuilt configuration.
 
 ## Test Plan
 
-The acceptance steps 12 and 13 are the test. Before the merge, the gate
-(step 1) must have passed: CI on `feat/workspaces` fully green at the
-candidate SHA, the harness job included.
+Steps 10, 12 and 13 provide cutover acceptance. The [#123 offline, pilot and
+public-invite gates](123_pilot-and-release.md) follow cutover. Before the
+merge, CI on `feat/workspaces` must be fully green at the candidate SHA,
+including the harness job (step 1).
 
 ## Verification Checklist
 - [ ] CI was fully green at the candidate SHA, the harness's build of a new
@@ -395,9 +400,10 @@ candidate SHA, the harness job included.
 - [ ] Railway api and worker deployments are SUCCESS on the merge SHA.
 - [ ] The api's pre-deploy log shows the revision it stamped and the Neon
       endpoint id it ran on, and no startup schema error was logged.
-- [ ] The owner created a new Spotify app from the guide alone in under 15
-      minutes, connected, and rebuilt their routines, with copy mismatches
-      written down.
+- [ ] Google was in Testing for cutover. The owner kept the original Spotify
+      registration, name and client ID, gave fresh Spotify consent, and saw
+      their playlists from the guide alone in under 15 minutes. The owner
+      rebuilt their routines and recorded any copy mismatches.
 - [ ] Pairs, raid links, sources and settings were rebuilt from step 4's
       list before any routine was turned on.
 - [ ] A playlist was restored from the first scheduled run's snapshot through
@@ -409,7 +415,7 @@ candidate SHA, the harness job included.
       `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` are gone from Railway (step 11).
 - [ ] The rebuilt configuration matched step 4's list before both backups
       were deleted (step 14).
-- [ ] The README describes Google sign-in and creating your own Spotify app.
+- [ ] The README describes Google sign-in and connecting a Spotify app you own.
 
 ## What NOT To Do
 - Don't run `create-schema` through `railway run` from a laptop against
@@ -424,7 +430,6 @@ candidate SHA, the harness job included.
 - Don't leave the old worker or the old api running through the wipe (step
   7).
 - Don't switch domain variables on this day; they moved in 01b.
-- Don't delete the old Spotify app before the deploy is verified (step 10).
 - Don't remove the old Spotify variables (`SPOTIFY_CLIENT_ID`,
   `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`), or apply the merged
   `.railway/railway.ts` to production, before step 11: the old code reads

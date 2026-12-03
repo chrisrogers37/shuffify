@@ -43,6 +43,11 @@ unsafe requests only from that origin.
 
 ## Inviting a Google account
 
+Keep Google's OAuth audience in Testing for the #120 cutover. For #123,
+follow the [pilot and public-invite gates](../plans/120-build/123_pilot-and-release.md)
+before sending public invitations. Each new workspace owner supplies an
+independently owned Spotify app.
+
 The production configuration checks `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace. An absent or blank list closes enrollment. Removing an entry after enrollment still lets the existing person sign in by their Google subject. Google's Testing audience permits anyone to authorize the `openid email profile` scopes used here. [Google audience settings](https://support.google.com/cloud/answer/15549945)
 
 1. Ask the invitee for the Google subject (`sub`) of the account they will use, through an established private channel. For a first invitation, the invitee can use Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes for that account, use the Playground's code exchange, and send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Share only the `sub` field from the JSON response. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)

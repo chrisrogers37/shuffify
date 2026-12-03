@@ -144,8 +144,9 @@ These amend the decisions above.
    per client ID. Spotify also says development mode shouldn't be the
    foundation of a business. The owner accepts this as a policy risk of the
    whole bring-your-own-app model. Setup step 1 says Premium is required.
-   "Use a different app" means deleting the old app in Spotify's dashboard
-   first (one client ID per developer), then creating a new one.
+   The historical one-client-ID limit is dated context. Each workspace owner
+   supplies an independently owned app. “Use a different app” returns to
+   setup to choose or create another app and reconnect.
 2. **PKCE with the client ID only; no client secret anywhere.** This
    replaces "app secrets are stored encrypted" and the separate secret key.
    - Raccoon authorizes with `code_challenge_method=S256`. The code verifier
@@ -281,17 +282,18 @@ merge, then set up from scratch.
 2. Stop the old worker, snapshot the database, wipe it and merge straight
    away. The new build creates the schema, and the worker is redeployed once
    it has.
-3. The owner deletes their old Spotify app in Spotify's dashboard and signs up
-   as the first new user. They create a new app by following the in-product
-   guide alone, timed, which is the real test of the ten-minute goal (the
-   target is under 15 minutes from step 1 to their own playlists), and the
-   setup copy gets checked against Spotify's live dashboard.
+3. The owner signs up with Google in Testing and follows the existing-app
+   path with the original Raccoon registration, name and client ID. They give
+   fresh Spotify consent and time setup from step 1 to their playlists
+   (under 15 minutes), recording any discrepancies with the live dashboard.
 4. The owner rebuilds their schedules and routines through the product, then
    watches the first scheduled run of each routine and restores one from its
    snapshot. This is the acceptance test.
 5. The retired Spotify settings are removed from Railway.
 
-Other people who had accounts sign up fresh like anyone else.
+New owners enroll through the invitation gate and each supplies an
+independently owned Spotify app. See [the #123 pilot and release
+gates](120-build/123_pilot-and-release.md) before opening public invites.
 
 ## Left to the builder
 

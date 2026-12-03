@@ -26,8 +26,8 @@ Read it first: it holds the what and the why, and the ratified decisions
   (F10);
 - the cutover, one sitting, which is the new code's first run against real
   Spotify and Google: it wipes production, merges that branch, and the owner
-  deletes their old Spotify app and sets up from scratch through the
-  in-product guide, timed.
+  follows the timed existing-app path with the original Raccoon Spotify
+  registration, name and client ID, and gives fresh Spotify consent.
 
 There is no rollback at any step: every failure is fixed forward (phase 09,
 Fix forward).
@@ -273,7 +273,7 @@ larger moves since b65d2d9, at dc4ec8b:
 | 06 | [Attach a Spotify app; connect Spotify through it with PKCE](06_byo-app-and-connect.md) | integration | XL |
 | 07 | [Guided setup in the web app](07_setup-wizard.md) | integration | M |
 | 08 | [Broken app: detect, pause, guide, resume](08_broken-app.md) | integration | M |
-| 09 | [Cutover: wipe, merge, owner sets up from scratch](09_cutover.md) | main | S |
+| 09 | [Cutover: wipe, merge, owner reconnects](09_cutover.md) | main | S |
 
 Phase 01b is a second main-branch phase rather than a second PR of 01. The
 rename has no external dependency and should merge as soon as it's ready;
@@ -569,21 +569,20 @@ here.
     Spotify's statement that development mode shouldn't be a business
     foundation.
   - **(b) Pause the project** until Spotify offers a path for apps like this.
-- **Decision:** (a). Setup step 1 says Premium is required, and "use a
-  different app" means deleting the old app first. The policy risk is in the
-  Risks table.
+- **Decision:** (a). Setup step 1 states the Premium requirement. The
+  February limits are historical context. BYO policy applicability remains
+  open for [#123](123_pilot-and-release.md#public-invite-gate).
 - **Ratifier:** owner · **Status:** locked (owner, 2026-11-10)
 
 ### Fork F10: Whether there's a staging run before the wipe
-- **Context:** The cutover wipes production and deletes the owner's only Spotify app in one sitting. Nothing else in the plan runs against real Spotify and Google before it.
+- **Context:** The cutover wipes production and the owner reconnects the existing Spotify app in one sitting. Nothing else in the plan runs against real Spotify and Google before it.
 - **Reversed 2026-12-02 by the owner: (b). There is no staging environment, and the cutover fixes forward.**
 - **Options:**
   - **(a) Staging on real Spotify and Google from phase 06.** More setup,
     but real-service problems surface before the irreversible step.
   - **(b) Fakes only until cutover day.** Cheaper, and the first real run is
     the wipe.
-- **Decision:** (a). See Staging. Staging is `staging.raccoon.fm` with its own
-  Railway environment and Neon branch, and is torn down in phase 09.
+- **Decision:** (b). Follow [the no-staging cutover gate](09_cutover.md#steps).
 - **Ratifier:** owner · **Status:** locked (owner, 2026-11-10)
 
 ### Fork F11: When the domain moves
@@ -685,10 +684,10 @@ here.
 | The cutover runs in the wrong order | The deploy fails, or the new migrations run over production's old data | Phase 09's runbook orders it (stop the old worker and api, snapshot, wipe and merge back to back, check, redeploy the worker) and runs `create-schema` through the pre-deploy script that phase 06 ships, with its variable set on production's api from step 3. A second person reads its command file through before the day, and CI's harness builds a new database the same way at the candidate SHA (phase 09 steps 1 and 6). Phase 04's migration refuses a database that has rows, so a merge that lands before the wipe fails its deploy and leaves the data alone. Production's services get the `GOOGLE_*` references before the day, and what each service resolves is read back before the wipe |
 | The merge builds a new worker before the api has built the schema | The new worker refuses on its startup schema check and uses up its restart retries (the deployment shows FAILED); it can't run against the wrong schema | The old worker's deployment is removed first, and the new one is redeployed by hand once the api is at head (phase 09 step 11) |
 | Pre-deploy can build a new database while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set | The id names the endpoint, not the database, so an empty database on that same endpoint could still be built while the variable is set | The variable holds the Neon endpoint id of the database being built, and `create-schema` refuses a database that isn't on that endpoint; it is set only on production's api, from phase 09 step 3 to step 11, so everywhere else an empty database fails the deploy, as the repo's rule says; `create-schema` builds only with no revision and no tables, an empty version table aside, and refuses any other table without a revision; the Neon branch identity is verified from Neon's metadata before the cutover (phase 09 step 6) |
-| The owner deletes their only Spotify app on cutover day, and the dashboard or the copy then blocks app creation | A wiped database and no app, with no way back | Accepted by the owner (2026-11-10): sole user, one sitting. With no staging environment, the cutover's timed setup is the guide's first run against Spotify's live dashboard (phase 09 step 12). There is no rollback: a failure is fixed forward (phase 09) |
+| Existing-app setup is blocked after the wipe | The owner cannot reconnect Spotify | Keep the original registration, name and client ID. Use the timed guide and fix issues forward (phase 09 step 12) |
 | Acceptance never exercises restore | The epic's differentiator could be broken by the credential path and nobody would know | The first scheduled run's snapshot is restored through the workspace's app (phase 09 step 13) |
 | Harness work (fake Google, several fake Spotify apps with PKCE, error injection) is bigger than it looks | Phases slip | Fake Google lands in phase 05 and fake apps in phase 06, each with its phase |
-| A real-service problem first shows at the cutover | A Google or Spotify surprise after production is wiped | There is no staging environment (F10). The fakes follow Google's and Spotify's documented behaviour, phase 02's check ran against real Spotify, and the first real Google sign-in comes before the old Spotify app is deleted (phase 09 steps 10 and 12); anything found is fixed forward |
+| A real-service problem first shows at the cutover | A Google or Spotify surprise after production is wiped | There is no staging environment (F10). The fakes follow Google's and Spotify's documented behaviour, phase 02's check ran against real Spotify, and the first real Google sign-in precedes fresh Spotify consent (phase 09 steps 10 and 12); anything found is fixed forward |
 | Anyone can authorize the basic Google sign-in scopes, including in Testing mode | Unwanted accounts, load | Production's API checks the owner's `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace |
 | The domain move changes the origin the CSRF check accepts | Writes on the old domain are refused for a moment | Phase 01b flips the variables and the redirect together on a quiet moment |
 | A refresh token reaches its long lifetime and stops working | A workspace's schedules pause with no warning | It surfaces through phase 08 as the access-removed case with a reconnect fix. #141 (the reminder) stays a separate issue, not built now: the owner is the only user |
@@ -733,8 +732,8 @@ session schema), although 07 is the web phase.
 - A two-workspace isolation suite proves that one workspace can't read or
   change another's data.
 - The owner's acceptance pass is in phase 09, the first run against real
-  Spotify and Google: on cutover day, the owner deletes the old Spotify app
-  and creates a new one from the in-product guide alone, timed against a
+  Spotify and Google: on cutover day, the owner reuses the original app
+  and grants fresh consent from the in-product guide alone, timed against a
   15-minute threshold, rebuilds their routines, and restores a playlist from
   the first scheduled run's snapshot.
 
@@ -750,9 +749,9 @@ session schema), although 07 is the web phase.
 - [ ] `git grep -n "from_env\|from_flask_config" -- shuffify` returns nothing
       after phase 06.
 - [ ] The two-workspace isolation suite passes.
-- [ ] Phase 09's runbook has run: the owner signed up on raccoon.fm, created
-      a new Spotify app from the in-product guide in under 15 minutes,
-      connected, rebuilt their routines and restored the first scheduled run
+- [ ] Phase 09's runbook has run: the owner signed up on raccoon.fm, reused
+      the original Spotify app and gave fresh consent from the in-product
+      guide in under 15 minutes, rebuilt their routines and restored the first scheduled run
       from its snapshot, and the pre-deploy variable and both backups were
       deleted.
 - [ ] Phase 02's two PRs merged separately, the throwaway PKCE check against

@@ -126,10 +126,9 @@ step of this plan (Fix forward).
 - Don't make the redirect a 308 before the move has held.
 
 ## Fix forward
-There is no rollback, here or at any step of this plan: every failure is
-fixed forward. Deleting the old app at the cutover can't be undone, and a
-rollback window would keep a client secret in Railway, which the design's
-ratified decision 2 (no client secret anywhere) rules out.
+Fix failures forward. Phase 09 uses the Spotify registration renamed here.
+The owner keeps its name and client ID, gives fresh PKCE consent, and
+retires the old site-wide Railway Spotify credentials at cutover.
 
 ## Context
 - Source skill: forge · Area: ops, hosting, docs · Effort: S · Risk: Low · Priority: Medium

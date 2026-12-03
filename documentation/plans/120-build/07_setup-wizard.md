@@ -119,21 +119,14 @@ endpoints and the broken state before this merges.
    (`web/src/navigation/NavigationGuard.tsx:122-132`).
 3. **The step pages** (`web/src/pages/setup/`). The step bar is
    `sh-routine-progress` with `aria-current="step"`, four steps.
-   1. **Create a Spotify app.** Says first that Spotify requires a Premium
-      account to own an app, and that Spotify allows one development app
-      per developer. It offers two paths:
-      - *Create a new app.* Numbered instructions, plus a button that opens
-        `https://developer.spotify.com/dashboard` in a new tab, with a label
-        that says so. It suggests the name "Raccoon", with a copy button, and
-        a one-line description: the name is what Spotify's consent dialog
-        shows at every connect and what the Spotify account's Apps page
-        lists. An old app the person no longer uses has to be deleted in the
-        dashboard before a new one can be made.
-      - *"I already have a Spotify app."* For a developer whose one app
-        serves something else. It goes to step 2 (add the redirect URL and
-        the account to that app) and then step 3. An app takes several
-        redirect URIs, and its client ID only has to be unused by other
-        workspaces, so nothing has to be deleted.
+   1. **Choose or create a Spotify app.** Explain the Premium requirement
+      and that each workspace owner supplies an app they independently own.
+      - *Create a new app.* Link to the Spotify Developer Dashboard and
+        suggest “Raccoon” as the app name shown on the consent screen.
+      - *“I already have a Spotify app.”* Open the app you own and continue
+        to step 2 to confirm the redirect URL and account. The cutover owner
+        uses this path with the original Raccoon app, keeping its name and
+        client ID and granting fresh consent at step 4.
    2. **Redirect URL and allow-list,** two panels from the mockup and one
       confirm checkbox for both.
       - *Add the redirect URL.* A read-only field with the site's redirect
@@ -208,7 +201,8 @@ endpoints and the broken state before this merges.
         - `app_in_use_elsewhere`, which comes back from saving the client ID
           in step 3 rather than from connecting: "This app is already used by
           another workspace. Each Spotify app can belong to only one
-          workspace, so create a new app (step 1) and paste its client ID."
+          workspace. Choose or create another app you own (step 1) and
+          paste its client ID."
           Links to step 1.
 4. **Resume where they left off.** `/setup` resolves to the current step by
    the routing table: no app saved goes to `/setup/1`; an app saved
@@ -249,9 +243,8 @@ endpoints and the broken state before this merges.
      uses `spotify_display_name`, and the access-removed copy says "the app
      you created for Raccoon";
    - connect notices render inline here, as on setup step 4;
-   - "Use a different app" always offered. It says to delete the old app in
-     Spotify's dashboard first (one app per developer), then goes to setup
-     step 1.
+   - “Use a different app” returns to setup step 1 to choose or create
+     another independently owned app and reconnect the same Spotify account.
      "Start setup again" goes there too. Both work because `/setup` stays
      reachable while the app is broken (the routing table).
 
