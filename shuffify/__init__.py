@@ -2,16 +2,18 @@ import logging
 import os
 import re
 from contextlib import nullcontext
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+import msgspec
 import redis
 from flask import Flask, Request, current_app, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_migrate import Migrate
 from flask_session import Session
+from flask_session.base import Serializer
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -156,9 +158,32 @@ def _init_redis(app):
     return None
 
 
+class LoginSessionSerializer(Serializer):
+    """Login sessions as MessagePack maps, written and read by msgspec alone.
+
+    A stored value that does not decode to a map with string keys counts as
+    no session, so the store opens a new, empty one, as for an unknown id.
+    No other decoder, pickle included, ever reads a stored value.
+    """
+
+    def __init__(self):
+        self.encoder = msgspec.msgpack.Encoder()
+        self.decoder = msgspec.msgpack.Decoder(dict[str, Any])
+
+    def encode(self, session) -> bytes:
+        return self.encoder.encode(dict(session))
+
+    def decode(self, serialized_data: bytes) -> dict | None:
+        try:
+            return self.decoder.decode(serialized_data)
+        except msgspec.DecodeError:
+            return None
+
+
 def _init_login_session(app):
     Session(app)
     interface = app.session_interface
+    interface.serializer = LoginSessionSerializer()
     save_session = interface.save_session
 
     def save_login_session(app, session, response):

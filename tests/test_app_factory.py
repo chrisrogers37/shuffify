@@ -4,8 +4,10 @@ Tests for Flask app factory and Redis initialization.
 Tests cover create_app, Redis session storage, and cache helper functions.
 """
 
+import pickle
 from unittest.mock import MagicMock, Mock, patch
 
+import msgspec
 import pytest
 import redis
 
@@ -405,6 +407,60 @@ class TestRedisProductionRequirement:
 
                 app = create_app("development")
                 assert app.config["SESSION_TYPE"] == "filesystem"
+
+
+class TestLoginSessionStore:
+    """Production's Redis session store keeps MessagePack maps and reads nothing else."""
+
+    @pytest.fixture
+    def stored(self, production_redis):
+        """The values on the Redis stand-in, by key."""
+        values = {}
+
+        def put(name, value, ex):
+            values[name] = value
+            return True
+
+        production_redis.get.side_effect = values.get
+        production_redis.set.side_effect = put
+        production_redis.delete.side_effect = lambda name: values.pop(name, None)
+        return values
+
+    @pytest.fixture
+    def production_app(self, production_boot_env, no_schema_check, stored):
+        from shuffify import create_app
+
+        return create_app("production")
+
+    @pytest.mark.parametrize(
+        "value",
+        [pickle.dumps({"workspace_id": 1}), msgspec.msgpack.encode([["workspace_id", 1]])],
+        ids=["pickled", "not_a_map"],
+    )
+    def test_a_value_that_is_not_a_msgpack_map_opens_a_new_empty_session(
+        self, production_app, stored, monkeypatch, value
+    ):
+        loads = Mock(side_effect=AssertionError("pickle.loads called"))
+        monkeypatch.setattr(pickle, "loads", loads)
+        stored[production_app.config["SESSION_KEY_PREFIX"] + "planted"] = value
+        client = production_app.test_client()
+        client.set_cookie(production_app.config["SESSION_COOKIE_NAME"], "planted")
+
+        with client.session_transaction() as login:
+            assert login.sid != "planted"
+            assert dict(login) == {}
+        loads.assert_not_called()
+
+    def test_a_session_round_trips_as_a_msgpack_map(self, production_app, stored):
+        client = production_app.test_client()
+        with client.session_transaction() as login:
+            login["workspace_id"] = 1
+            sid = login.sid
+
+        key = production_app.config["SESSION_KEY_PREFIX"] + sid
+        assert msgspec.msgpack.decode(stored[key]) == {"workspace_id": 1}
+        with client.session_transaction() as login:
+            assert (login.sid, dict(login)) == (sid, {"workspace_id": 1})
 
 
 class TestLimiterProductionRequirement:
