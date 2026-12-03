@@ -362,6 +362,8 @@ class SpotifyConnection(db.Model):
     country = db.Column(db.String(10), nullable=True)
     spotify_product = db.Column(db.String(50), nullable=True)
     spotify_uri = db.Column(db.String(255), nullable=True)
+    # Opaque namespace for Redis responses obtained under this consent.
+    cache_scope = db.Column(db.String(32))
     # The Spotify refresh token's only home, for the web and the worker alike.
     # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
     # Set when the account connects, including through a replacement app;
@@ -1718,8 +1720,11 @@ class SpotifyGrantErasure(db.Model):
     __tablename__ = "spotify_grant_erasures"
 
     workspace_id = db.Column(db.Integer, db.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
-    generation = db.Column(db.Integer, nullable=False)
+    generation = db.Column(db.Integer, primary_key=True)
     observed_at = db.Column(UTCDateTime, nullable=False)
+    local_erased_at = db.Column(UTCDateTime)
     erased_at = db.Column(UTCDateTime)
+    cache_scope = db.Column(db.String(32))
+    legacy_cache_account = db.Column(db.String(255))
     cache_cursor = db.Column(db.String(20))
     outcome_unknown = db.Column(db.Boolean, nullable=False, server_default=db.false())

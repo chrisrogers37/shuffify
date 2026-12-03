@@ -181,8 +181,10 @@ def restore(storage, user_id, epoch):
     controls = _controls()
     for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
         control = controls.read_control(storage, workspace_id)
-        if control.state == "withdrawn" and grant_erasure_complete(storage, workspace_id, control.generation):
-            controls.reopen_workspace(storage, workspace_id)
+        if control.state == "withdrawn":
+            record = storage.get(SpotifyGrantErasure, (workspace_id, control.generation), populate_existing=True)
+            if record is not None and record.local_erased_at is not None:
+                controls.reopen_workspace(storage, workspace_id)
     lifecycle.requested_at = lifecycle.settled_at = lifecycle.purge_at = None
     lifecycle.changed_at = now
     lifecycle.session_epoch = new_epoch()
@@ -197,48 +199,28 @@ def _delete_page(storage, table, criterion, limit):
 
 
 def grant_erasure_complete(storage, workspace_id, generation):
-    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
-    return bool(record and record.generation == generation and record.erased_at is not None)
+    record = storage.get(SpotifyGrantErasure, (workspace_id, generation), populate_existing=True)
+    return bool(record and record.erased_at is not None)
 
 
 def _record_withdrawal(storage, workspace_id, generation, observed_at):
-    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
+    record = storage.get(SpotifyGrantErasure, (workspace_id, generation), populate_existing=True)
     if record is None:
-        record = SpotifyGrantErasure(workspace_id=workspace_id)
+        record = SpotifyGrantErasure(workspace_id=workspace_id, generation=generation, observed_at=observed_at)
         storage.add(record)
-    if record.generation != generation:
-        record.generation = generation
-        record.observed_at = observed_at
-        record.erased_at = record.cache_cursor = None
     else:
         record.observed_at = min(record.observed_at, observed_at)
     return record
 
 
-def _purge_connection_page(storage, record, connection, limit):
-    from shuffify import get_spotify_cache
-
+def _scrub_connection(record, connection):
     if connection is None:
-        return True
-    cache = get_spotify_cache()
-    if cache is not None and connection.spotify_id:
-        # Queue settlement does not include a web read that was already in
-        # flight. Allow its configured provider work budget and cache lifetime
-        # to elapse before sweeping the account's still-reserved namespace.
-        config = current_app.config
-        buffer = config.get("SPOTIFY_READ_BUDGET_SECONDS", 20) + max(
-            config.get("CACHE_DEFAULT_TTL", 300), config.get("CACHE_PLAYLIST_TTL", 60),
-            config.get("CACHE_USER_TTL", 600),
-        )
-        if utcnow() < record.observed_at + timedelta(seconds=buffer):
-            return False
-        try:
-            cursor, done = cache.purge_account_page(connection.spotify_id, int(record.cache_cursor or 0), limit)
-        except RedisError:
-            return False  # The same cursor can safely retry an uncertain deletion.
-        record.cache_cursor = str(cursor) if cursor else None
-        if not done:
-            return False
+        return
+    # Keep just the address of the retired cache. Subsequent retries never
+    # consult the mutable connection, which can hold a new grant by then.
+    record.cache_scope = connection.cache_scope
+    if record.cache_scope is None:
+        record.legacy_cache_account = connection.spotify_id
     # Clear the provider identity while keeping the monotonically increasing
     # credential generation and the row a stale client might still name.
     connection.status = "unchecked"
@@ -247,16 +229,40 @@ def _purge_connection_page(storage, record, connection, limit):
     connection.client_id = connection.encrypted_refresh_token = None
     connection.spotify_id = connection.spotify_display_name = connection.spotify_uri = None
     connection.country = connection.spotify_product = None
-    return True
+    connection.cache_scope = None
 
 
-def _erase_grant_page(storage, workspace_id, user, limit):
-    # Close and restore take these locks in the same order.
-    lock_workspace_inventory(workspace_id, session=storage)
+def _grant_details(record, identifiers):
+    return {
+        "workspace_id": record.workspace_id,
+        "generation": record.generation,
+        "withdrawn_at": record.observed_at.isoformat(),
+        "overdue": utcnow() >= record.observed_at + GRANT_ERASURE_LIMIT,
+        "retained_identifiers": identifiers,
+    }
+
+
+def _erase_grant_page(storage, workspace_id, user_id, limit):
     controls = _controls()
     control = controls.read_control(storage, workspace_id)
     if control.state not in {"withdrawn", "disconnected"}:
-        return "unchanged", None
+        return None
+    if control.state == "disconnected" and storage.scalar(select(SpotifyConnection.spotify_id).where(
+        SpotifyConnection.workspace_id == workspace_id,
+    )) is None:
+        return None
+    if control.state == "withdrawn":
+        record = storage.get(SpotifyGrantErasure, (workspace_id, control.generation), populate_existing=True)
+        if record is not None and record.local_erased_at is not None:
+            return None
+
+    # Close and restore take these locks in the same order. Recheck after
+    # waiting for them because the worker's candidate may already be stale.
+    user = lock_account(storage, user_id)
+    if user is None or storage.get(Workspace, workspace_id) is None:
+        return None
+    lock_workspace_inventory(workspace_id, session=storage)
+    control = controls.read_control(storage, workspace_id)
     withdrawn_at = control.changed_at
     connection = storage.scalar(select(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id))
     if control.state == "disconnected" and connection is not None and connection.spotify_id:
@@ -264,24 +270,17 @@ def _erase_grant_page(storage, workspace_id, user, limit):
         # withdrawal fence first so the same settlement and generation checks apply.
         control = controls.withdraw_workspace(storage, workspace_id)
     if control.state != "withdrawn":
-        return "unchanged", None
+        return None
     record = _record_withdrawal(storage, workspace_id, control.generation, withdrawn_at)
-    overdue = record.erased_at is None and utcnow() >= record.observed_at + GRANT_ERASURE_LIMIT
-    details = {
-        "workspace_id": workspace_id,
-        "generation": control.generation,
-        "withdrawn_at": record.observed_at.isoformat(),
-        "overdue": overdue,
-    }
+    if record.local_erased_at is not None:
+        return None
     identifiers = (
         [name for name in ("spotify_id", "client_id", "spotify_uri") if getattr(connection, name)]
         if connection else []
     )
-    pending = {**details, "retained_identifiers": identifiers}
+    pending = _grant_details(record, identifiers)
     if not controls.withdrawal_is_settled(storage, workspace_id):
-        return "pending", pending
-    if record.erased_at is not None:
-        return "unchanged", None
+        return pending
 
     remaining = limit
     for table in reversed(db.metadata.sorted_tables):
@@ -289,7 +288,7 @@ def _erase_grant_page(storage, workspace_id, user, limit):
             continue
         remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
         if remaining == 0:
-            return "pending", pending
+            return pending
     schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)
     _delete_deferred_fires(storage, schedules)
     storage.execute(update(Schedule).where(Schedule.workspace_id == workspace_id).values(
@@ -303,14 +302,50 @@ def _erase_grant_page(storage, workspace_id, user, limit):
         settings.default_algorithm = safe_defaults["algorithm"]
         settings.default_algorithm_params = safe_defaults["params"]
         settings.extra = None
-    if not _purge_connection_page(storage, record, connection, remaining):
-        return "pending", pending
-
-    record.erased_at = utcnow()
+    _scrub_connection(record, connection)
+    record.local_erased_at = utcnow()
     storage.flush()
     if user.is_active:
         controls.reopen_workspace(storage, workspace_id)
-    return "erased", {**details, "retained_identifiers": []}
+    return None
+
+
+def _sweep_retired_cache(storage, workspace_id, limit):
+    from shuffify import get_spotify_cache
+
+    # Once the SQL scrub commits, lock only the retired record during Redis
+    # I/O. OAuth and workspace writes can proceed while the sweep is stalled.
+    bound_lock_wait(storage)
+    record = storage.scalar(select(SpotifyGrantErasure).where(
+        SpotifyGrantErasure.workspace_id == workspace_id,
+        SpotifyGrantErasure.local_erased_at.is_not(None),
+        SpotifyGrantErasure.erased_at.is_(None),
+    ).order_by(SpotifyGrantErasure.generation).limit(1).with_for_update())
+    if record is None:
+        return None, None
+    scope, legacy = record.cache_scope, record.legacy_cache_account
+    cache = get_spotify_cache()
+    if cache is not None and (scope or legacy):
+        pending = _grant_details(record, ["cache_scope"] if scope else ["spotify_id"])
+        # An already dispatched web read may still populate its retired cache.
+        config = current_app.config
+        buffer = config.get("SPOTIFY_READ_BUDGET_SECONDS", 20) + max(
+            config.get("CACHE_DEFAULT_TTL", 300), config.get("CACHE_PLAYLIST_TTL", 60),
+            config.get("CACHE_USER_TTL", 600), 120,
+        )
+        if utcnow() < record.observed_at + timedelta(seconds=buffer):
+            return "pending", pending
+        try:
+            purge = cache.purge_grant_page if scope else cache.purge_account_page
+            cursor, done = purge(scope or legacy, int(record.cache_cursor or 0), limit)
+        except RedisError:
+            return "pending", pending
+        record.cache_cursor = str(cursor) if cursor else None
+        if not done:
+            return "pending", pending
+    record.erased_at = utcnow()
+    record.cache_scope = record.legacy_cache_account = record.cache_cursor = None
+    return "erased", _grant_details(record, [])
 
 
 def _settle(storage, lifecycle):
@@ -323,6 +358,12 @@ def _settle(storage, lifecycle):
 
 
 def _account_grants_erased(storage, user_id):
+    pending = storage.scalar(select(SpotifyGrantErasure.workspace_id).where(
+        SpotifyGrantErasure.workspace_id.in_(_workspaces(user_id)),
+        SpotifyGrantErasure.erased_at.is_(None),
+    ).limit(1))
+    if pending is not None:
+        return False
     controls = _controls()
     for workspace_id in storage.scalars(_workspaces(user_id)):
         control = controls.read_control(storage, workspace_id)
@@ -364,18 +405,24 @@ def _erase(storage, user, lifecycle):
 def _grant_candidates(storage, after_id, limit):
     from shuffify.models.workspace_control import WorkspaceControl
 
-    completed = select(SpotifyGrantErasure.workspace_id).where(
+    local_erased = select(SpotifyGrantErasure.workspace_id).where(
         SpotifyGrantErasure.workspace_id == Workspace.id,
         SpotifyGrantErasure.generation == WorkspaceControl.generation,
-        SpotifyGrantErasure.erased_at.is_not(None),
+        SpotifyGrantErasure.local_erased_at.is_not(None),
+    ).exists()
+    cache_pending = select(SpotifyGrantErasure.workspace_id).where(
+        SpotifyGrantErasure.workspace_id == Workspace.id,
+        SpotifyGrantErasure.local_erased_at.is_not(None),
+        SpotifyGrantErasure.erased_at.is_(None),
     ).exists()
     return list(storage.execute(select(Workspace.id, Workspace.user_id).join(
         WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id,
     ).outerjoin(SpotifyConnection).where(
         Workspace.id > after_id,
         or_(
-            and_(WorkspaceControl.state == "withdrawn", ~completed),
+            and_(WorkspaceControl.state == "withdrawn", ~local_erased),
             and_(WorkspaceControl.state == "disconnected", SpotifyConnection.spotify_id.is_not(None)),
+            cache_pending,
         ),
     ).order_by(Workspace.id).limit(limit)))
 
@@ -398,20 +445,24 @@ def _maintain_grants(storage, after_id, limit):
         "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0, "grants_contended": 0,
         "retained_identifiers": [], "next_grant_after_id": None,
     }
+
+    def report(outcome, details):
+        result[f"grants_{outcome}"] += 1
+        if details["overdue"]:
+            result["grants_overdue"] += 1
+        if details["retained_identifiers"]:
+            result["retained_identifiers"].append(details)
+
     for workspace_id, user_id in candidates:
         try:
-            user = lock_account(storage, user_id)
-            if user is None or storage.get(Workspace, workspace_id) is None:
-                storage.rollback()
-                continue
-            outcome, details = _erase_grant_page(storage, workspace_id, user, limit)
+            pending = _erase_grant_page(storage, workspace_id, user_id, limit)
             storage.commit()
-            if outcome != "unchanged":
-                result[f"grants_{outcome}"] += 1
-                if details["overdue"]:
-                    result["grants_overdue"] += 1
-                if details["retained_identifiers"]:
-                    result["retained_identifiers"].append(details)
+            if pending is not None:
+                report("pending", pending)
+            outcome, details = _sweep_retired_cache(storage, workspace_id, limit)
+            storage.commit()
+            if outcome is not None:
+                report(outcome, details)
         except DBAPIError as error:
             storage.rollback()
             if not _retryable_maintenance_conflict(error):

@@ -282,13 +282,13 @@ class TestSpotifyCacheInvalidation:
         mock_redis = Mock(spec=redis.Redis)
         scoped_keys = [f'scoped:{i}'.encode() for i in range(205)]
         mock_redis.scan.side_effect = [
-            (7, scoped_keys), (0, [b'last-metadata']), (0, [b'track-copy']),
+            (0, []), (7, scoped_keys), (0, [b'last-metadata']), (0, [b'track-copy']), (0, []),
         ]
         cache = SpotifyCache(mock_redis)
 
         assert cache.invalidate_playlist('pl1') is True
 
-        assert [call.args[0] for call in mock_redis.scan.call_args_list] == [0, 7, 0]
+        assert [call.args[0] for call in mock_redis.scan.call_args_list] == [0, 0, 7, 0, 0]
         assert all(call.kwargs['count'] == 100 for call in mock_redis.scan.call_args_list)
         assert all(len(call.args) <= 100 for call in mock_redis.delete.call_args_list)
         deleted = [key for call in mock_redis.delete.call_args_list[1:]

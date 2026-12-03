@@ -30,7 +30,9 @@ REDIRECT = "http://127.0.0.1:8000/spotify/callback"
 AUTHORIZE = {"state": "abc123", "code_challenge": "challenge", "redirect_uri": REDIRECT}
 EXCHANGE = {"code_verifier": "verifier", "redirect_uri": REDIRECT}
 # What the client reads from a connection, for tests that build no row.
-CONNECTION = SimpleNamespace(id=1, workspace_id=1, credential_generation=0, control_generation=0, spotify_id="user123")
+CONNECTION = SimpleNamespace(
+    id=1, workspace_id=1, credential_generation=0, control_generation=0, spotify_id="user123", cache_scope=None,
+)
 
 
 def stored_connection(refresh_token="stored_refresh_token"):

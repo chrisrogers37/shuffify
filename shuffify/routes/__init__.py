@@ -39,6 +39,7 @@ from shuffify.services import (
 from shuffify.services.credential_refresher import refresh_unavailable
 from shuffify.services.live_operation_service import preflight_error_code
 from shuffify.services.live_review_context import context_rejected
+from shuffify.services.state_service import PLAYLIST_STATES_KEY
 from shuffify.spotify.credentials import credentials_for
 from shuffify.spotify.exceptions import spotify_failure_of
 
@@ -55,6 +56,7 @@ site_bp = Blueprint("site", __name__)
 
 # The keys a session token carries a refresh token under, plaintext or encrypted. The session keeps none.
 _SESSION_REFRESH_KEYS = frozenset({"refresh_token", "encrypted_refresh_token"})
+_PLAYLIST_GRANT_GENERATION = "playlist_grant_generation"
 
 # Who signed in: the person, their Google subject and their workspace. The
 # Google callback writes all three.
@@ -98,8 +100,23 @@ def get_db_workspace(*, allow_paused=False):
             raise refresh_unavailable(error, None) from error
         if workspace is None:
             session.clear()
+        else:
+            _bind_session_playlist_state(workspace.spotify_connection)
     g.session_workspace = workspace
     return _available_workspace(workspace, allow_paused)
+
+
+def _bind_session_playlist_state(connection):
+    """Discard browser playlist state and the access token when consent changes."""
+    generation = connection.control_generation if connection and connection.encrypted_refresh_token else None
+    if generation != session.get(_PLAYLIST_GRANT_GENERATION, 0):
+        session.pop(PLAYLIST_STATES_KEY, None)
+        session.pop("external_playlist_history", None)
+        session.pop("spotify_token", None)
+        if generation:
+            session[_PLAYLIST_GRANT_GENERATION] = generation
+        else:
+            session.pop(_PLAYLIST_GRANT_GENERATION, None)
 
 
 def _available_workspace(workspace, allow_paused):

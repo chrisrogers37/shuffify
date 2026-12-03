@@ -409,6 +409,8 @@ class UserService:
                 connection = SpotifyConnection(workspace_id=workspace_id, credential_generation=0)
                 db.session.add(connection)
 
+            if connection.spotify_id is None:
+                connection.cache_scope = account_closure.new_epoch()
             connection.control_generation = control.generation
             connection.client_id = client_id
             connection.spotify_id = spotify_id

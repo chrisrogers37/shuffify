@@ -18,6 +18,7 @@ from shuffify.models.db import (
     PlaylistSnapshot,
     Schedule,
     SpotifyConnection,
+    SpotifyGrantErasure,
     User,
     WaitlistEntry,
     WaitlistInvitation,
@@ -77,6 +78,9 @@ def controls(monkeypatch):
         disconnected = [ws for ws, control in states.items() if control.state == "disconnected"]
         withdrawn.extend(storage.scalars(select(SpotifyConnection.workspace_id).where(
             SpotifyConnection.workspace_id.in_(disconnected), SpotifyConnection.spotify_id.is_not(None),
+        )))
+        withdrawn.extend(storage.scalars(select(SpotifyGrantErasure.workspace_id).where(
+            SpotifyGrantErasure.local_erased_at.is_not(None), SpotifyGrantErasure.erased_at.is_(None),
         )))
         return list(storage.execute(select(Workspace.id, Workspace.user_id).where(
             Workspace.id.in_(withdrawn), Workspace.id > after_id,
@@ -208,7 +212,8 @@ def test_grant_purge_waits_for_withdrawal_and_cache_pages(app, monkeypatch, cont
         cache.purge_account_page.assert_not_called()
         closure.restore(db.session, user, epoch)
         db.session.commit()
-        controls.reopen_workspace.assert_not_called()
+        controls.reopen_workspace.assert_called_once_with(db.session, owner)
+        assert not closure.grant_erasure_complete(db.session, owner, 1)
         now += timedelta(minutes=15)
         assert closure.maintain_page(db.session)["grants_pending"] == 1
         assert closure.maintain_page(db.session)["grants_erased"] == 1
@@ -227,7 +232,8 @@ def test_cache_page_deletes_only_reserved_account_keys():
     digest = sha256(account.encode()).hexdigest()
     expected = f"shuffify:cache:tracks_account_v2:playlist-hash:{digest}".encode()
     other = f"shuffify:cache:search:{digest}".encode()
-    redis.scan.return_value = 4, [expected, other]
+    fresh = f"shuffify:cache:grant:fresh:tracks_account_v2:playlist-hash:{digest}".encode()
+    redis.scan.return_value = 4, [expected, other, fresh]
     assert SpotifyCache(redis).purge_account_page(account, 3, 1) == (4, False)
     assert redis.delete.call_args_list == [
         ((expected,), {}),
@@ -250,7 +256,7 @@ def test_cache_page_restarts_when_scan_returns_more_than_count():
     assert [call.args for call in redis.delete.call_args_list[::2]] == [(key,) for key in keys]
 
 
-def test_standalone_grant_erasure_precedes_reopen_and_preserves_generation(app, controls):
+def test_standalone_sql_erasure_precedes_reopen_and_preserves_generation(app, controls):
     with app.app_context():
         workspace = _google_account(db.session)
         workspace.spotify_connection = SpotifyConnection(
@@ -277,7 +283,7 @@ def test_standalone_grant_erasure_precedes_reopen_and_preserves_generation(app, 
         assert not closure.grant_erasure_complete(db.session, owner, 3)
         assert closure.maintain_page(db.session)["grants_erased"] == 1
         assert closure.grant_erasure_complete(db.session, owner, 3)
-        assert not closure.grant_erasure_complete(db.session, owner, 1)
+        assert closure.grant_erasure_complete(db.session, owner, 1)
 
 
 @pytest.mark.integration

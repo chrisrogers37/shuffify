@@ -106,13 +106,13 @@ class JobExecutorService:
 
             # Inject the Redis cache (None when Redis is unavailable) so
             # background jobs share the cached playlist/user data.
-            from shuffify import get_spotify_cache
+            from shuffify import get_spotify_grant_cache
 
             return SpotifyAPI(
                 expired_token(),
                 refresher,
                 auto_refresh=True,
-                cache=get_spotify_cache(),
+                cache=get_spotify_grant_cache(connection.cache_scope),
                 on_typed_failure=hook,
                 **grant_dispatch_hooks(
                     workspace.id, connection.id, connection.credential_generation,

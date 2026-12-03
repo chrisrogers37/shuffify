@@ -149,13 +149,12 @@ class AuthService:
             SpotifyUserNotAllowed: The account isn't on the app's allow-list.
             TokenValidationError: The token answer lacks a required field.
         """
-        from shuffify import get_spotify_cache
-
         token_data = AuthService._auth_manager(credentials).exchange_code(
             code, code_verifier=code_verifier, redirect_uri=redirect_uri
         ).to_dict()
         AuthService._validate_token_structure(token_data)
-        api = SpotifyAPI(TokenInfo.from_dict(token_data), auto_refresh=False, cache=get_spotify_cache())
+        # The profile proves the new consent before its cache scope exists.
+        api = SpotifyAPI(TokenInfo.from_dict(token_data), auto_refresh=False)
         return token_data, api.get_current_user()
 
     @staticmethod
@@ -233,7 +232,7 @@ class AuthService:
         try:
             # Inject the Redis cache so responses are actually cached in
             # production (returns None when Redis is unavailable).
-            from shuffify import get_spotify_cache
+            from shuffify import get_spotify_grant_cache
 
             usable, binding = bound_session_token(token, connection), token_binding(connection)
             control_generation = binding.get("control_generation", 0)
@@ -250,7 +249,7 @@ class AuthService:
                     on_typed_failure=hook, control_generation=control_generation,
                 ),
                 auto_refresh=True,
-                cache=get_spotify_cache(),
+                cache=get_spotify_grant_cache(connection.cache_scope),
                 authenticated_user_id=binding["spotify_id"],
                 on_token_refresh=functools.partial(AuthService._persist_token_to_session, binding=binding),
                 on_typed_failure=hook,

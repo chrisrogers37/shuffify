@@ -79,6 +79,12 @@ def get_spotify_cache():
         return SpotifyCache(_redis_client)
 
 
+def get_spotify_grant_cache(scope):
+    """Bind response storage to the same consent as the authenticated client."""
+    cache = get_spotify_cache()
+    return cache.for_grant(scope) if cache is not None and scope is not None else cache
+
+
 def is_db_available() -> bool:
     """
     Check if the SQLAlchemy database is initialized and available.
