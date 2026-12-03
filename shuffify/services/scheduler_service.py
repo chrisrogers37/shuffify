@@ -52,7 +52,8 @@ def _locked_exact_schedule(schedule_id, workspace_id, *, destination=None, execu
     """
     initial = SchedulerService.get_schedule(schedule_id, workspace_id)
     original_target = initial.target_playlist_id
-    targets = sorted({original_target, destination or original_target})
+    lock_target = original_target or f"unbound-schedule:{schedule_id}"
+    targets = sorted({lock_target, destination or lock_target})
     with ExitStack() as stack:
         if execution:
             for target in targets:
@@ -184,8 +185,11 @@ class SchedulerService:
             schedule_id, workspace_id, destination=kwargs.get("target_playlist_id"),
             execution=definition_edit,
         ) as schedule:
-            if definition_edit or kwargs.get("is_enabled"):
-                check_routine_write(workspace_id, kwargs.get("target_playlist_id", schedule.target_playlist_id),
+            target = kwargs.get("target_playlist_id", schedule.target_playlist_id)
+            if kwargs.get("is_enabled") and not target:
+                raise public_error(ScheduleError, "Choose a Spotify target before enabling this routine.")
+            if target and (definition_edit or kwargs.get("is_enabled")):
+                check_routine_write(workspace_id, target,
                                     kwargs.get("schedule_type", schedule.schedule_type),
                                     kwargs.get("schedule_value", schedule.schedule_value), existing_id=schedule_id)
             for key, value in kwargs.items():

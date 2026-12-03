@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import (
-    AccountClosure, LoginHistory, PlaylistSnapshot, Schedule, SpotifyConnection, User, Workspace, db,
+    AccountClosure, LoginHistory, PlaylistPair, PlaylistSnapshot, Schedule, SpotifyConnection, User, Workspace, WorkspaceSettings, db,
 )
 from shuffify.services import account_closure as closure
 from shuffify.spotify.cache import SpotifyCache
@@ -38,10 +38,12 @@ def controls(monkeypatch):
         if previous is None or previous.state != "withdrawn":
             generation = previous.generation + 1 if previous else 1
             states[workspace_id] = SimpleNamespace(state="withdrawn", generation=generation)
+        return states[workspace_id]
 
     def reopen(storage, workspace_id):
         states[workspace_id] = SimpleNamespace(state="disconnected", generation=states[workspace_id].generation + 1)
 
+    controls.states = states
     controls.withdraw_workspace.side_effect = withdraw
     controls.reopen_workspace.side_effect = reopen
     controls.read_control.side_effect = lambda storage, ws: states.get(ws, SimpleNamespace(state="active"))
@@ -49,6 +51,10 @@ def controls(monkeypatch):
 
     def candidates(storage, after_id, limit):
         withdrawn = [ws for ws, control in states.items() if control.state == "withdrawn"]
+        disconnected = [ws for ws, control in states.items() if control.state == "disconnected"]
+        withdrawn.extend(storage.scalars(select(SpotifyConnection.workspace_id).where(
+            SpotifyConnection.workspace_id.in_(disconnected), SpotifyConnection.spotify_id.is_not(None),
+        )))
         return list(storage.execute(select(Workspace.id, Workspace.user_id).where(
             Workspace.id.in_(withdrawn), Workspace.id > after_id,
         ).order_by(Workspace.id).limit(limit)))
@@ -135,8 +141,8 @@ def test_purge_boundary_and_no_stale_google_fallthrough(app, postgres_repository
         epoch = closure.request_close(storage, user, None).session_epoch
         storage.commit()
         assert storage.get(Schedule, schedule.id).is_enabled is False
-        assert closure.maintain_page(storage, limit=1)["settled"] == 0
         assert closure.maintain_page(storage, limit=1)["settled"] == 1
+        assert closure.maintain_page(storage, limit=1)["grants_erased"] == 1
         deadline = storage.get(AccountClosure, user).purge_at
         assert deadline == now + timedelta(days=14)
         now = deadline - timedelta(microseconds=1)
@@ -174,16 +180,18 @@ def test_grant_purge_waits_for_withdrawal_and_cache_pages(app, monkeypatch, cont
         assert closure.maintain_page(db.session)["pending"] == 1
         cache.purge_account_page.assert_not_called()
         controls.withdrawal_is_settled.return_value = True
-        assert closure.maintain_page(db.session)["pending"] == 1
-        cache.purge_account_page.assert_not_called()
-        now += timedelta(minutes=15)
-        assert closure.maintain_page(db.session)["pending"] == 1
         assert closure.maintain_page(db.session)["settled"] == 1
+        assert db.session.get(AccountClosure, user).purge_at == now + timedelta(days=14)
+        cache.purge_account_page.assert_not_called()
+        closure.restore(db.session, user, epoch)
+        db.session.commit()
+        controls.reopen_workspace.assert_not_called()
+        now += timedelta(minutes=15)
+        assert closure.maintain_page(db.session)["grants_pending"] == 1
+        assert closure.maintain_page(db.session)["grants_erased"] == 1
         assert cache.purge_account_page.call_args_list == [
             (("synthetic-spotify", 0, 100), {}), (("synthetic-spotify", 315, 100), {}),
         ]
-        closure.restore(db.session, user, epoch)
-        db.session.commit()
         controls.reopen_workspace.assert_called_once_with(db.session, owner)
         assert db.session.get(Workspace, owner).spotify_connection.spotify_id is None
 
@@ -266,3 +274,43 @@ def test_restore_wins_before_deadline_while_purge_waits_on_postgres(
                 storage.commit()
             assert future.result(timeout=10)["purged"] == 0
         assert storage.get(User, user).is_active
+
+
+def test_legacy_disconnected_grant_scrubs_identifiers_before_reopen(app, controls):
+    from shuffify.services.scheduler_service import ScheduleError, SchedulerService
+
+    with app.app_context():
+        workspace = _google_account(db.session)
+        workspace.spotify_connection = SpotifyConnection(spotify_id="old-account", credential_generation=5)
+        workspace.settings = WorkspaceSettings(
+            theme="dark", default_algorithm_params={"spotify_uri": "old-track"}, extra={"playlist": "old-target"},
+        )
+        schedule = Schedule(
+            workspace_id=workspace.id, job_type="shuffle", target_playlist_id="old-target",
+            target_playlist_name="Private name", source_playlist_ids=["old-source"],
+            algorithm_params={"provider_uri": "old-track"},
+        )
+        db.session.add(schedule)
+        db.session.add(PlaylistPair(
+            workspace_id=workspace.id, production_playlist_id="old-target", archive_playlist_id="old-archive",
+        ))
+        db.session.commit()
+        owner = workspace.id
+        controls.states[owner] = SimpleNamespace(state="disconnected", generation=7)
+        assert closure.maintain_page(db.session)["grants_erased"] == 1
+        assert closure.grant_erasure_complete(db.session, owner, 8)
+        assert schedule.target_playlist_id == ""
+        assert schedule.target_playlist_name is None
+        assert schedule.source_playlist_ids == []
+        assert schedule.algorithm_params == {}
+        assert not schedule.is_enabled
+        assert db.session.query(PlaylistPair).count() == 0
+        assert workspace.spotify_connection.spotify_id is None
+        assert workspace.spotify_connection.credential_generation == 5
+        assert workspace.settings.theme == "dark"
+        assert workspace.settings.default_algorithm_params == {}
+        assert workspace.settings.extra is None
+        with pytest.raises(ScheduleError):
+            SchedulerService.update_schedule(schedule.id, owner, is_enabled=True)
+        SchedulerService.update_schedule(schedule.id, owner, target_playlist_id="new-target")
+        assert schedule.target_playlist_id == "new-target"

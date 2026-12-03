@@ -70,6 +70,11 @@ class UserSettingsService:
         Reading stale settings never rewrites the user's stored preferences.
         """
         settings = UserSettingsService.get_or_create(workspace_id)
+        return UserSettingsService.valid_default_shuffle_settings(settings)
+
+    @staticmethod
+    def valid_default_shuffle_settings(settings: WorkspaceSettings) -> dict[str, Any]:
+        """Return the recognised shuffle method and its valid saved options."""
         algorithm = next(
             (
                 item for item in ShuffleRegistry.list_algorithms()

@@ -92,6 +92,8 @@ def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, trigg
         if not rows:
             raise CaptureNotFound("Schedule not found")
         row = rows[0]
+        if not row["target_playlist_id"]:
+            raise CaptureRejected("invalid_target", "Choose a Spotify target before running this routine.")
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",
                                     "algorithm_params", "source_playlist_ids"))
         definition["schedule_id"] = row["id"]

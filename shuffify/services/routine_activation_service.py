@@ -556,6 +556,8 @@ class RoutineActivationService:
         if schedule is None:
             return _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
         target_id = schedule.target_playlist_id
+        if not target_id:
+            return _error("routine_target_required", 409, "Choose a Spotify target before enabling this routine.")
         with playlist_configuration_lock(target_id, timeout_s=LOCK_WAIT_S) as acquired:
             if not acquired:
                 return busy_error()
