@@ -88,9 +88,10 @@ export function createSettingsFixtures(scenario: string) {
         400,
       );
     if (action) {
+      const wrongState = () => json(failure("The account cannot make this change in its current state."), 409);
       if (action === "restore") {
         if (account.state !== "closed" || !account.purge_at || Date.now() >= Date.parse(account.purge_at)) {
-          return json(failure("The account cannot make this change in its current state."), 409);
+          return wrongState();
         }
         account = {
           ...account, state: "active", paused: false, reconnect_ready: true,
@@ -98,9 +99,7 @@ export function createSettingsFixtures(scenario: string) {
         };
         return json(account);
       }
-      if (account.state !== "active") {
-        return json(failure("The account cannot make this change in its current state."), 409);
-      }
+      if (account.state !== "active") return wrongState();
       if (action === "close") {
         const now = Date.now();
         const settled = new Date(now).toISOString();

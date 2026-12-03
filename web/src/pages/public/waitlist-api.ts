@@ -1,3 +1,5 @@
+import { record } from "../../api/guards";
+
 export async function readWaitlistEnabled(signal: AbortSignal): Promise<boolean> {
   const response = await fetch("/api/waitlist", {
     credentials: "same-origin",
@@ -8,15 +10,14 @@ export async function readWaitlistEnabled(signal: AbortSignal): Promise<boolean>
   });
   if (!response.ok) return false;
   const result: unknown = await response.json();
-  return !!result && typeof result === "object" &&
-    "open" in result && result.open === true;
+  return record(result) && result.open === true;
 }
 
 export async function submitWaitlistRequest(
-  kind: "signup" | "claim",
   payload: { email: string } | { token: string },
 ): Promise<"accepted" | "unavailable" | "refused"> {
-  const response = await fetch(kind === "signup" ? "/api/waitlist" : "/api/waitlist/claim", {
+  const claim = "token" in payload;
+  const response = await fetch(claim ? "/api/waitlist/claim" : "/api/waitlist", {
     method: "POST",
     credentials: "same-origin",
     redirect: "error",
@@ -24,8 +25,7 @@ export async function submitWaitlistRequest(
     body: JSON.stringify(payload),
   });
   if (response.status === 404) return "unavailable";
-  if (response.status !== (kind === "signup" ? 202 : 200)) return "refused";
+  if (response.status !== (claim ? 200 : 202)) return "refused";
   const result: unknown = await response.json();
-  return !!result && typeof result === "object" &&
-    "accepted" in result && result.accepted === true ? "accepted" : "refused";
+  return record(result) && result.accepted === true ? "accepted" : "refused";
 }

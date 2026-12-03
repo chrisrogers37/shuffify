@@ -19,9 +19,10 @@ function SettingsRoute() {
   const signedIn = snapshot.status === "ready" && snapshot.session.signed_in
     ? snapshot.session : null;
   const isSpotifyConnected = isConnected(snapshot);
-  const showPreferences = isSpotifyConnected && account?.state === "active" && account.connected;
+  const linked = account?.state === "active" && account.connected;
+  const showPreferences = isSpotifyConnected && linked;
   if (showPreferences) connected.current = true;
-  const retainPreferences = connected.current && (account === null || (account.state === "active" && account.connected));
+  const retainPreferences = connected.current && (account === null || linked);
 
   return (
     <AppShell>
@@ -37,7 +38,7 @@ function SettingsRoute() {
               <h1 className="sh-heading" tabIndex={-1}>Settings</h1>
               {showPreferences && <p className="sh-text-muted">Your preferences for shuffling, saved history, and your library.</p>}
             </header>
-            {(showPreferences || retainPreferences) && (
+            {retainPreferences && (
               <div hidden={!showPreferences} inert={!showPreferences}>
                 <SettingsPage />
               </div>

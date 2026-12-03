@@ -38,6 +38,8 @@ export interface ApiRequestInit extends Omit<
 > {
   /** JSON serialization is explicit; FormData and other native bodies are left intact. */
   json?: unknown;
+  /** Accept a 200 DTO without the success envelope; the caller validates its fields. */
+  allowBareDto?: boolean;
 }
 export type ApiResult<T> =
   | { status: "accepted"; operation: Operation }
@@ -236,7 +238,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     csrfToken?: string,
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
-    const { json, ...fetchInit } = init;
+    const { json, allowBareDto, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -291,9 +293,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         { cause: error },
       );
     }
-    // Lifecycle routes return their status DTO directly. Their caller validates its fields.
-    if (response.status === 200 && /^\/api\/account\/(?:status|close|restore)$/u.test(path) &&
-        isRecord(data) && !("success" in data)) {
+    if (allowBareDto && response.status === 200 && isRecord(data) && !("success" in data)) {
       return { status: "completed", data: data as T };
     }
     if (!isRecord(data) || typeof data.success !== "boolean")

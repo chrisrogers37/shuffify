@@ -87,6 +87,7 @@ export function AccountControls({
     return <Button variant={danger ? "danger" : "secondary"} busy={action === next}
       aria-disabled={action !== null} onClick={() => void run(next)}>{actionLabels[next]}</Button>;
   }
+  const checkStatus = <Button variant="secondary" onClick={refresh}>Check account status</Button>;
   const deadline = account?.purge_at;
   const canRestore = !!deadline && Date.parse(deadline) > now;
 
@@ -94,8 +95,7 @@ export function AccountControls({
     <div className="sh-account-controls" aria-busy={action !== null}>
       {error && <p className="sh-field-error" role="alert">{error}</p>}
       {!account ? (
-        error ? <Button variant="secondary" onClick={refresh}>Check account status</Button>
-          : <p role="status">Loading account status…</p>
+        error ? checkStatus : <p role="status">Loading account status…</p>
       ) : account.state === "active" ? (
         <>
           <div>
@@ -109,7 +109,7 @@ export function AccountControls({
                 {account.reconnect_ready === false ? (
                   <>
                     <p className="sh-field-help">You can reconnect after Raccoon finishes removing data from your previous Spotify connection.</p>
-                    <Button variant="secondary" onClick={refresh}>Check account status</Button>
+                    {checkStatus}
                   </>
                 ) : setup?.spotify_app === "none" && !setup.spotify_app_pending ? (
                   <Link className="sh-button-secondary" to="/setup/3">Set up Spotify</Link>
@@ -124,7 +124,7 @@ export function AccountControls({
       ) : account.state === "closing" ? (
         <>
           <p role="status">Account closure is pending. The undo deadline will appear here once closure finishes.</p>
-          <Button variant="secondary" onClick={refresh}>Check account status</Button>
+          {checkStatus}
         </>
       ) : (
         <>

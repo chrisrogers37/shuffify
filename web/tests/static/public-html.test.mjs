@@ -51,11 +51,11 @@ for (const [path, title, heading] of pages)
         html,
         "Extensionless and trailing-slash aliases contain the same document.",
       );
-      if (path === "/guide") {
-        assert.match(html, /Example: refresh an everyday playlist/);
-        assert.match(html, /href="\/#access"/);
-        return;
-      }
+    }
+    if (path === "/guide") {
+      assert.match(html, /Example: refresh an everyday playlist/);
+      assert.match(html, /href="\/#access"/);
+    } else if (path !== "/") {
       assert.ok(
         html.includes(
           (

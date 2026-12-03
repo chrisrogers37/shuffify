@@ -25,7 +25,7 @@ export function WaitlistForm() {
     sending.current = true;
     setState("sending");
     try {
-      const result = await submitWaitlistRequest("signup", { email });
+      const result = await submitWaitlistRequest({ email });
       if (result === "unavailable") {
         setEnabled(false);
         return;

@@ -22,7 +22,7 @@ export function InvitePage() {
     setBusy(true);
     setError("");
     try {
-      if (await submitWaitlistRequest("claim", { token }) === "accepted") {
+      if (await submitWaitlistRequest({ token }) === "accepted") {
         window.location.assign("/login?legal_consent=1");
         return;
       }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useSession } from "../../auth/SessionProvider";
+import { isConnected, useSession } from "../../auth/SessionProvider";
 import { Button, ConsentCheckbox } from "../../components/ui/controls";
 import { WaitlistForm } from "./WaitlistForm";
 import { ShuffleDemo } from "./ShuffleDemo";
@@ -58,7 +58,7 @@ export function LandingPage() {
     navigate = useNavigate();
   useEffect(() => {
     if (session.status === "ready" && session.session.signed_in) {
-      const destination = session.session.setup.spotify_connected ? "/library" : "/settings";
+      const destination = isConnected(session) ? "/library" : "/settings";
       void navigate(destination, { replace: true });
     }
   }, [session, navigate]);

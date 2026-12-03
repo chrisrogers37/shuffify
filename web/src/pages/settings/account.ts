@@ -41,17 +41,19 @@ function parseStatus(value: unknown): AccountStatus {
 }
 
 export async function readAccount(api: ApiClient, signal?: AbortSignal) {
-  const response = await api.request<unknown>("/api/account/status", { cache: "no-store", ...(signal ? { signal } : {}) });
+  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}) });
   if (response.status !== "completed") throw new ProtocolError("The account status is unavailable.");
   return parseStatus(response.data);
 }
 
 export async function changeAccount(api: ApiClient, action: AccountAction) {
   const path = action === "resume" ? "pause" : action;
+  const returnsStatus = action === "close" || action === "restore";
   const result = await api.request<unknown>(`/api/account/${path}`, {
     method: "POST",
+    allowBareDto: returnsStatus,
     ...(action === "pause" || action === "resume" ? { json: { paused: action === "pause" } } : {}),
   });
   if (result.status !== "completed") throw new ProtocolError("The account change could not be confirmed.");
-  return action === "close" || action === "restore" ? parseStatus(result.data) : readAccount(api);
+  return returnsStatus ? parseStatus(result.data) : readAccount(api);
 }
