@@ -15,7 +15,7 @@ export default defineConfig({
   expect: { timeout: 5000 },
   retries: 0,
   reporter: "list",
-  outputDir: "./test-results/settings",
+  outputDir: `./test-results/settings-${fixtures ? "fixtures" : "build"}`,
   use: {
     baseURL,
     browserName: "chromium",
