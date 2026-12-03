@@ -21,7 +21,7 @@ function SettingsRoute() {
   const isSpotifyConnected = isConnected(snapshot);
   const showPreferences = isSpotifyConnected && account?.state === "active" && account.connected;
   if (showPreferences) connected.current = true;
-  const retainPreferences = connected.current && account?.state === "active" && account.connected;
+  const retainPreferences = connected.current && (account === null || (account.state === "active" && account.connected));
 
   return (
     <AppShell>
@@ -46,10 +46,10 @@ function SettingsRoute() {
               <section className="sh-settings-section sh-settings-account" aria-labelledby="account-settings-title">
                 <h2 className="sh-heading" id="account-settings-title">Account</h2>
                 <p className="sh-text-muted">
-                  {isSpotifyConnected ? "Connected as " : "Signed in as "}
+                  {showPreferences ? "Connected as " : "Signed in as "}
                   <strong className="sh-settings-account-name">{signedIn.user.display_name || signedIn.user.id}</strong>.
                 </p>
-                <AccountControls onStatus={setAccount} />
+                <AccountControls account={account} onStatus={setAccount} />
                 {showPreferences && (
                   <>
                     <p><a href="/setup/3">Change Spotify app</a></p>

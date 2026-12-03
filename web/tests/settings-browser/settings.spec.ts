@@ -725,3 +725,40 @@ test("a returning Google-only closed account reaches Settings without a Spotify 
   await expect(page.getByRole("button", { name: "Undo account closure" })).toHaveCount(0);
   expect(productRequests).toEqual([]);
 });
+
+test("lost disconnect response hides connected settings until status is checked and preserves the draft", async ({ page }) => {
+  let disconnects = 0;
+  let failedStatusCheck = false;
+  await page.route("**/api/account/status", async (route) => {
+    if (disconnects > 0 && !failedStatusCheck) {
+      failedStatusCheck = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.fulfill({ json: activeAccount });
+  });
+  await page.route("**/api/account/disconnect", async (route) => {
+    disconnects++;
+    await route.abort("failed");
+  });
+  const state = await setup(page);
+  await limit(page).fill("24");
+  await page.getByRole("button", { name: "Disconnect Spotify", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toHaveText(/change could not be confirmed/i);
+  await expect(page.getByRole("link", { name: "Change Spotify app" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pause new work" })).toHaveCount(0);
+  await expect(save(page)).toHaveCount(0);
+  await expect(page.locator("#max_snapshots_per_playlist")).toHaveValue("24");
+
+  const checkStatus = page.getByRole("button", { name: "Check account status" });
+  await checkStatus.click();
+  await expect(page.getByRole("alert")).toHaveText("Account status could not be loaded.");
+  await expect(save(page)).toHaveCount(0);
+  await checkStatus.click();
+  await expect(page.getByRole("link", { name: "Change Spotify app" })).toBeVisible();
+  await expect(limit(page)).toHaveValue("24");
+  expect(state.gets).toBe(1);
+  expect(state.posts).toHaveLength(0);
+  expect(disconnects).toBe(1);
+});

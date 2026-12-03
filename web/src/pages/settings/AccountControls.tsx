@@ -14,11 +14,16 @@ const actionLabels = {
   restore: "Undo account closure",
 };
 
-export function AccountControls({ onStatus }: { onStatus: (value: AccountStatus) => void }) {
+export function AccountControls({
+  account,
+  onStatus,
+}: {
+  account: AccountStatus | null;
+  onStatus: (value: AccountStatus | null) => void;
+}) {
   const { api, session } = useServices();
   const snapshot = useSession();
   const { confirm } = useConfirm();
-  const [account, setAccount] = useState<AccountStatus | null>(null);
   const [error, setError] = useState("");
   const [action, setAction] = useState<AccountAction | null>(null);
   const [revision, setRevision] = useState(0);
@@ -29,10 +34,11 @@ export function AccountControls({ onStatus }: { onStatus: (value: AccountStatus)
     const controller = new AbortController();
     void readAccount(api, controller.signal).then((value) => {
       if (controller.signal.aborted) return;
-      setAccount(value);
       onStatus(value);
     }, () => {
-      if (!controller.signal.aborted) setError("Account status could not be loaded.");
+      if (controller.signal.aborted) return;
+      onStatus(null);
+      setError("Account status could not be loaded.");
     });
     return () => controller.abort();
   }, [api, onStatus, revision]);
@@ -58,12 +64,11 @@ export function AccountControls({ onStatus }: { onStatus: (value: AccountStatus)
       setError("");
       try {
         const value = await changeAccount(api, next);
-        setAccount(value);
         onStatus(value);
         setNow(Date.now());
         await session.revalidate();
       } catch {
-        setAccount(null);
+        onStatus(null);
         setError("The change could not be confirmed. Check your account status before trying again.");
       }
     } finally {
@@ -74,6 +79,7 @@ export function AccountControls({ onStatus }: { onStatus: (value: AccountStatus)
 
   const setup = snapshot.status === "ready" && snapshot.session.signed_in ? snapshot.session.setup : null;
   function refresh() {
+    onStatus(null);
     setError("");
     setRevision((value) => value + 1);
   }
