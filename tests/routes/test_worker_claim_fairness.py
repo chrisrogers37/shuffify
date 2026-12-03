@@ -1,5 +1,6 @@
 """Exercise interactive and scheduled admission through the worker's normal drain."""
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -51,9 +52,24 @@ def test_worker_gives_bob_a_turn_before_alices_backlog_drains(
         return worker_api(provider, sample_token)
 
     runner = OperationWorker(limiter_app, handlers=COMMAND_HANDLERS, api_factory=fake_api, heartbeat_interval=0)
+    with limiter_app.app_context():
+        # Claims replace started_at; capture the admission stamp before draining.
+        queued_at = {row.id: row.started_at for row in JobExecution.query.all()}
     assert runner.drain() == 6
     with limiter_app.app_context():
         # A single draining worker stamps started_at on each claim and finishes it before the next.
         rows = JobExecution.query.order_by(JobExecution.started_at, JobExecution.id).all()
         assert [row.id for row in rows] == [alice_ids[0], bob_id, *alice_ids[1:]]
         assert [row.state for row in rows] == ["succeeded"] * 6
+
+        if os.getenv("MEASURE_PILOT_QUEUE") == "1":
+            for owner, ids in (("alice", alice_ids), ("bob", [bob_id])):
+                owned = [row for row in rows if row.id in ids]
+                delay = max((row.started_at - queued_at[row.id]).total_seconds() for row in owned)
+                print(f"{owner} operations={len(owned)} max_queue_seconds={delay:.3f}")
+                assert 0 <= delay <= 30
+            if scheduled_bob:
+                scheduled = next(row for row in rows if row.id == bob_id)
+                lateness = (scheduled.started_at - due).total_seconds()
+                print(f"bob scheduled_lateness_seconds={lateness:.3f}")
+                assert 0 <= lateness <= 60
