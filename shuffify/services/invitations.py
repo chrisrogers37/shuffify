@@ -11,6 +11,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, WaitlistOperatorEmailOutbox, db
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
@@ -149,7 +150,7 @@ def _issue_one(entry_id, *, resend):
 def redeem(token, identity, person):
     """Attach a claim to a new person in the caller's signup transaction."""
     invitation_id = _read_token(token)
-    email = normalize_email(identity.email) if identity.email_verified else None
+    email = normalize_email(identity.email) if identity.email_verified is True else None
     if invitation_id is None or email is None:
         raise InvitationRefused("Invitation required")
     # Acquire the entry lock before reading invitation state, with the same
@@ -211,14 +212,14 @@ def dispatch(limit):
         raise InvitationRefused("Email transport is disabled")
 
     counts = {"sent": 0, "uncertain": 0, "cancelled": 0}
-    models = [WaitlistOperatorEmailOutbox]
     origin = current_app.config["PUBLIC_ORIGIN"].rstrip("/")
-    if current_app.config["WAITLIST_INVITATIONS_ENABLED"] and origin:
-        models.append(InvitationEmailOutbox)
-
-    for model in models:
-        key = model.id if model is WaitlistOperatorEmailOutbox else model.invitation_id
-        _dispatch_pending(model, key, limit, origin, transport, counts)
+    _dispatch_pending(WaitlistOperatorEmailOutbox, WaitlistOperatorEmailOutbox.id, limit, origin, transport, counts)
+    if current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+        if not origin:
+            raise InvitationRefused("PUBLIC_ORIGIN is required to dispatch invitations")
+        _dispatch_pending(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id, limit, origin, transport, counts)
+    if counts["uncertain"]:
+        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
     return counts
 
 

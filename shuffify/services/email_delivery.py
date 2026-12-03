@@ -51,9 +51,17 @@ def get_email_transport():
         mail["Subject"] = message.subject
         mail["Message-ID"] = f"<{message.delivery_id}@{sender.rsplit('@', 1)[1]}>"
         mail.set_content(message.body)
-        with smtplib.SMTP_SSL(host, port, timeout=10, context=ssl.create_default_context()) as smtp:
-            if username:
-                smtp.login(username, password)
-            smtp.send_message(mail, from_addr=sender, to_addrs=[message.recipient])
+        accepted = False
+        try:
+            with smtplib.SMTP_SSL(host, port, timeout=10, context=ssl.create_default_context()) as smtp:
+                if username:
+                    smtp.login(username, password)
+                smtp.send_message(mail, from_addr=sender, to_addrs=[message.recipient])
+                accepted = True
+        except OSError:
+            # send_message has already obtained the SMTP acceptance reply
+            # for our sole recipient. A subsequent QUIT failure can't undo it.
+            if not accepted:
+                raise
 
     return deliver

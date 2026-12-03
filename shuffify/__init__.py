@@ -156,6 +156,11 @@ def _init_login_session(app):
     save_session = interface.save_session
 
     def save_login_session(app, session, response):
+        if request.endpoint == "api.claim_waitlist_invitation":
+            # Claiming an invitation uses its own cookie. A claim that raced
+            # logout or SID rotation must never resave the old login session.
+            response.vary.add("Cookie")
+            return
         if request.endpoint in {"api.save_spotify_app", "auth.spotify_connect", "auth.spotify_callback"}:
             # These routes store their changes in the dedicated Spotify flow.
             # Any response can arrive after logout or a Google SID rotation.

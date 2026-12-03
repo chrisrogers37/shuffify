@@ -1,4 +1,5 @@
 import time
+from io import BytesIO
 from types import SimpleNamespace
 
 import limits.storage.memory as limit_memory
@@ -35,6 +36,26 @@ def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
     ).status_code == 403
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(WaitlistEntry)) == 0
+
+
+def test_waitlist_checks_the_byte_after_the_chunked_body_limit(app, client):
+    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+
+    def submit(email, size):
+        body = ('{"email":"' + email + '"}').encode()
+        return client.post(
+            "/api/waitlist",
+            content_type="application/json",
+            environ_overrides={
+                "CONTENT_LENGTH": "",
+                "wsgi.input": BytesIO(body.ljust(size)),
+                "wsgi.input_terminated": True,
+            },
+        )
+
+    assert submit("exact@example.test", 1024).status_code == 202
+    assert submit("oversize@example.test", 1025).status_code == 413
+    _assert_intake_count(app, 1)
 
 
 def test_ssr_waitlist_status_is_public_and_uncached(app, client):

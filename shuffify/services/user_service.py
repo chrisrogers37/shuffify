@@ -18,7 +18,7 @@ from shuffify.enums import ConnectionStatus
 from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConnection, User, Workspace, db
 from shuffify.services import account_closure, invitations
 from shuffify.services.auth_service import token_binding
-from shuffify.services.base import commit_failure, lock_workspace_inventory, safe_commit
+from shuffify.services.base import commit_failure, lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
@@ -134,6 +134,18 @@ def _first_workspace(person: User) -> Optional[Workspace]:
     return Workspace.query.filter_by(user_id=person.id).order_by(Workspace.id).first()
 
 
+def _google_sign_in_state(subject, oauth_return, started_at):
+    if oauth_return:
+        account_closure.lock_sign_in(db.session)
+    now = account_closure.utcnow()
+    person = User.query.filter_by(google_sub=subject).with_for_update().first()
+    lifecycle = account_closure.lifecycle_for(db.session, person.id) if person else None
+    if oauth_return and not account_closure.google_return_is_current(db.session, started_at, lifecycle):
+        db.session.rollback()
+        raise StaleGoogleReturn()
+    return person, lifecycle, now
+
+
 def _commit_or_none(operation: str) -> bool:
     """Commit; False, rolled back, when a unique constraint refused it."""
     try:
@@ -200,14 +212,7 @@ class UserService:
         Raises:
             UserServiceError: If the sign-in can't be saved.
         """
-        if oauth_return:
-            account_closure.lock_sign_in(db.session)
-        now = account_closure.utcnow()
-        person = User.query.filter_by(google_sub=identity.sub).with_for_update().first()
-        lifecycle = account_closure.lifecycle_for(db.session, person.id) if person else None
-        if oauth_return and not account_closure.google_return_is_current(db.session, started_at, lifecycle):
-            db.session.rollback()
-            raise StaleGoogleReturn()
+        person, lifecycle, now = _google_sign_in_state(identity.sub, oauth_return, started_at)
         if person is None:
             config = current_app.config
             owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
@@ -215,21 +220,21 @@ class UserService:
             gated = config["CONFIG_NAME"] == "production" or invitations_enabled
             if gated and not owner:
                 if not invitations_enabled or not invitation_token:
+                    db.session.rollback()
                     raise GoogleInvitationRequired()
-                workspace = UserService._create(identity, now, invitation_token=invitation_token)
+                result = UserService._create(identity, now, invitation_token=invitation_token)
             else:
-                workspace = UserService._create(identity, now)
-            if workspace is not None:
-                lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
-                return SignInResult(
-                    workspace=workspace, is_new=True, account_epoch=lifecycle.session_epoch if lifecycle else None,
-                )
-            # Another first sign-in of this person created them first.
-            person = User.query.filter_by(google_sub=identity.sub).first()
+                result = UserService._create(identity, now)
+            if result is not None:
+                return result
+            # A concurrent signup won. The failed insert rolled back our
+            # locks, so recheck the account and lifecycle under fresh locks.
+            person, lifecycle, now = _google_sign_in_state(identity.sub, oauth_return, started_at)
             if person is None:
+                db.session.rollback()
                 raise UserServiceError("Failed to save the sign-in")
 
-        epoch = lifecycle.session_epoch if lifecycle else None
+        epoch = account_closure.epoch_of(lifecycle)
         if not person.is_active:
             workspace = _first_workspace(person)
             if workspace is None or lifecycle is None or (lifecycle.purge_at and now >= lifecycle.purge_at):
@@ -241,7 +246,8 @@ class UserService:
         UserService._update(person, identity, now)
         workspace = _first_workspace(person) or Workspace(user=person)
         db.session.add(workspace)
-        safe_commit("save sign-in", UserServiceError)
+        if not _commit_or_none("save sign-in"):
+            raise commit_failure(UserServiceError, "save sign-in")
         logger.info("Updated existing user %s: login #%d", person.id, person.login_count)
         return SignInResult(
             workspace=workspace, is_new=False, previous_login_at=previous_login_at, account_epoch=epoch,
@@ -250,7 +256,7 @@ class UserService:
     @staticmethod
     def _create(
         identity: GoogleIdentity, now: datetime, *, invitation_token: Optional[str] = None
-    ) -> Optional[Workspace]:
+    ) -> Optional[SignInResult]:
         """Create the person and their first workspace in one transaction.
 
         Returns None when another sign-in of the same person created them first.
@@ -265,12 +271,12 @@ class UserService:
             login_count=1,
         )
         workspace = Workspace(user=person)
+        epoch = None
         if db.session.get(AccountErasureFence, 1) is not None:
             # An erased SQLite identity may have the same numeric IDs on
             # re-admission. Give post-erasure accounts a distinct session epoch.
-            db.session.add(AccountClosure(
-                user=person, changed_at=now, session_epoch=account_closure.new_epoch(),
-            ))
+            epoch = account_closure.new_epoch()
+            db.session.add(AccountClosure(user=person, changed_at=now, session_epoch=epoch))
         db.session.add(workspace)
         if invitation_token:
             # Keep the workspace pending until the entry lock is held, so
@@ -300,13 +306,14 @@ class UserService:
 
             UserSettingsService.get_or_create(workspace.id)
         except Exception as settings_err:
+            db.session.rollback()
             logger.warning(
                 "Failed to create default settings "
                 "for workspace %s: %s",
                 workspace.id,
                 settings_err,
             )
-        return workspace
+        return SignInResult(workspace=workspace, is_new=True, account_epoch=epoch)
 
     @staticmethod
     def _update(person: User, identity: GoogleIdentity, now: datetime) -> None:

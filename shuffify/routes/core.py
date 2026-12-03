@@ -16,6 +16,7 @@ from flask import (
     request,
     session,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ActivityType, ConnectionStatus
 from shuffify.models.db import db
@@ -23,9 +24,11 @@ from shuffify.routes import (
     auth_bp,
     get_db_workspace,
     log_activity,
+    no_store,
     site_bp,
     spotify_redirect_url,
 )
+from shuffify.routes.waitlist import INVITATION_COOKIE, invitation_cookie_options
 from shuffify.services import (
     AuthService,
     LoginHistoryService,
@@ -90,6 +93,7 @@ _AUTHORIZATION_ERRORS = frozenset(
         "temporarily_unavailable",
     }
 )
+_BLOCKING_AUTHORIZATION_ERRORS = frozenset({"unauthorized_client", "server_error", "temporarily_unavailable"})
 
 # The connect notice for each failure the connect callback sorts; any other
 # failure is authentication_failed.
@@ -248,6 +252,7 @@ def health():
 
 
 @auth_bp.route("/login")
+@no_store
 def login():
     """Start Google sign-in.
 
@@ -272,17 +277,20 @@ def login():
 
     state = f"{account_closure.utcnow().isoformat()}|{secrets.token_urlsafe(32)}"
     session["google_state"] = state
-    invitation_token = session.pop("pending_invitation_token", None)
+    invitation_token = request.cookies.get(INVITATION_COOKIE)
     if invitation_token and current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
         session["google_invitation"] = {"state": state, "token": invitation_token}
     else:
         session.pop("google_invitation", None)
     logger.debug("Redirecting to Google")
-    return redirect(
+    response = redirect(
         google_oidc.authorization_url(
             client_id=client_id, redirect_uri=redirect_uri, state=state
         )
     )
+    if invitation_token is not None:
+        response.delete_cookie(INVITATION_COOKIE, **invitation_cookie_options())
+    return response
 
 
 def _lock_signed_in_account(user_id, account_epoch):
@@ -298,6 +306,7 @@ def _lock_signed_in_account(user_id, account_epoch):
 
 
 @auth_bp.route("/auth/google/callback")
+@no_store
 def google_callback():
     """Finish Google sign-in.
 
@@ -312,11 +321,14 @@ def google_callback():
     stored_state = session.pop("google_state", None)
     invitation = session.pop("google_invitation", None)
     session.modified = True
+    valid_state = _state_matches(stored_state, request.args.get("state"))
     refusal = _callback_refusal("Google")
     if refusal is not None:
+        if valid_state and request.args.get("error") in _BLOCKING_AUTHORIZATION_ERRORS:
+            report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
         _auth_notice(refusal, GOOGLE_SIGN_IN)
         return redirect("/")
-    if not _state_matches(stored_state, request.args.get("state")):
+    if not valid_state:
         logger.error("Google sign-in state mismatch: possible CSRF attack")
         _auth_notice("invalid_state", GOOGLE_SIGN_IN)
         return redirect("/")
@@ -349,20 +361,20 @@ def google_callback():
         result = UserService.sign_in_with_google(
             identity, oauth_return=True, started_at=started_at, invitation_token=token,
         )
+        workspace_id = result.workspace.id
+        user_id = result.workspace.user_id
     except (StaleGoogleReturn, ValueError):
         _auth_notice("invalid_state", GOOGLE_SIGN_IN)
         return redirect("/")
     except GoogleInvitationRequired:
         _auth_notice("invitation_required", GOOGLE_SIGN_IN)
         return redirect("/")
-    except UserServiceError as error:
+    except (UserServiceError, SQLAlchemyError) as error:
+        db.session.rollback()
         logger.error("Failed to save the sign-in: %s", type(error).__name__)
         report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
         _auth_notice("authentication_failed", GOOGLE_SIGN_IN)
         return redirect("/")
-    workspace = result.workspace
-    person = workspace.user
-
     _retire_spotify_flow()
     session.clear()
     # Flask-Session only rotates a nonempty session. Set the onboarding flag
@@ -370,9 +382,9 @@ def google_callback():
     # Identity is written only after rotation succeeds.
     session["is_new_user"] = result.is_new
     current_app.session_interface.regenerate(session)
-    session["user_id"] = person.id
-    session["google_sub"] = person.google_sub
-    session["workspace_id"] = workspace.id
+    session["user_id"] = user_id
+    session["google_sub"] = identity.sub
+    session["workspace_id"] = workspace_id
     if result.account_epoch is not None:
         session[account_closure.SESSION_EPOCH_KEY] = result.account_epoch
     if result.paused:
@@ -381,29 +393,33 @@ def google_callback():
     session["previous_login_at"] = previous.isoformat() if previous else None
 
     try:
-        if not _lock_signed_in_account(person.id, result.account_epoch):
+        if not _lock_signed_in_account(user_id, result.account_epoch):
+            session.clear()
             return redirect("/")
         LoginHistoryService.record_login(
-            user_id=person.id,
+            user_id=user_id,
             request=request,
             session_id=getattr(session, "sid", None),
             login_type="oauth_initial",
         )
-    except Exception as e:
+    except Exception as error:
+        db.session.rollback()
         # Login history failure should NOT block login
-        logger.warning(
-            "Failed to record login history: %s. Login continues without history tracking.",
-            e,
-        )
+        logger.warning("Failed to record login history (%s)", type(error).__name__)
 
-    if not _lock_signed_in_account(person.id, result.account_epoch):
-        return redirect("/")
-    log_activity(
-        workspace_id=workspace.id,
-        activity_type=ActivityType.LOGIN,
-        description="Signed in with Google",
-    )
-    logger.info("User %s authenticated successfully", person.id)
+    try:
+        if not _lock_signed_in_account(user_id, result.account_epoch):
+            session.clear()
+            return redirect("/")
+        log_activity(
+            workspace_id=workspace_id,
+            activity_type=ActivityType.LOGIN,
+            description="Signed in with Google",
+        )
+    except SQLAlchemyError as error:
+        db.session.rollback()
+        logger.warning("Failed to prepare login activity (%s)", type(error).__name__)
+    logger.info("User %s authenticated successfully", user_id)
     return redirect("/")
 
 
@@ -509,6 +525,8 @@ def spotify_callback():
     returned_error = request.args.get("error")
     if returned_error:
         _log_oauth_error("Spotify", returned_error)
+        if returned_error in _BLOCKING_AUTHORIZATION_ERRORS:
+            report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         return _connect_notice(
             store, version, "access_denied" if returned_error == "access_denied" else "spotify_error", status
         )
@@ -548,7 +566,7 @@ def spotify_callback():
             "authentication_failed",
         )
         logger.warning("Spotify connect for workspace %s ended in %s: %s", workspace_id, notice, type(failure).__name__)
-        if notice == "authentication_failed":
+        if notice in {"authentication_failed", "spotify_app_rejected", "spotify_user_not_allowed"}:
             report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         if connection_ref is not None and not candidate and _mark_broken(
             connection_ref, failure, generation, credential_control_generation, store, version

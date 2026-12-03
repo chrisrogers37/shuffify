@@ -1,3 +1,4 @@
+import smtplib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
@@ -15,6 +16,7 @@ from shuffify.models.db import (
     Workspace,
     db,
 )
+from shuffify.routes.waitlist import INVITATION_COOKIE, INVITATION_COOKIE_PATH
 from shuffify.services import google_oidc, invitations, waitlist
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.user_service import GoogleInvitationRequired, UserService, UserServiceError
@@ -108,6 +110,76 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
         assert db.session.scalars(db.select(WaitlistEntry.email)).all() == ["keep@example.test"]
         assert db.session.scalars(db.select(WaitlistInvitation)).all() == []
         assert db.session.scalars(db.select(InvitationEmailOutbox)).all() == []
+
+
+def test_google_email_must_match_without_unicode_folding(app, invitations_enabled, monkeypatch):
+    with app.app_context():
+        waitlist.join("k@example.test")
+        entry = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == "k@example.test"))
+        invitations.issue(entry)
+    token = _deliver(app)
+    _google_signup(app, monkeypatch, token, email="K@example.test")
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
+        assert invitations.probe(token)
+
+
+def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, invitations_enabled, monkeypatch):
+    owner = app.test_client()
+    login = owner.get("/login?legal_consent=1")
+    state = parse_qs(urlsplit(login.location).query)["state"][0]
+    with monkeypatch.context() as fixtures:
+        fixtures.setitem(app.config, "GOOGLE_SIGNUP_SUBJECTS", {"google-sub-1"})
+        fixtures.setattr(google_oidc, "exchange_code", lambda **_: unsigned_id_token(state))
+        owner.get("/auth/google/callback", query_string={"code": "synthetic", "state": state})
+
+    cookie_name = app.config["SESSION_COOKIE_NAME"]
+    cookie = owner.get_cookie(cookie_name)
+    claiming = app.test_client()
+    claiming.set_cookie(cookie_name, cookie.value)
+    assert claiming.get("/api/session").json["signed_in"] is True
+
+    with app.app_context():
+        token = invitations._signer().dumps(invitations.issue(invitations_enabled))
+
+    probe = invitations.probe
+
+    def logout_during_probe(token):
+        assert owner.post("/logout").status_code == 302
+        return probe(token)
+
+    monkeypatch.setattr(invitations, "probe", logout_during_probe)
+    assert claiming.post(CLAIM, json={"token": token}).status_code == 200
+    assert claiming.get("/api/session").json["signed_in"] is False
+
+
+def test_smtp_acceptance_survives_a_quit_error(app, invitations_enabled, monkeypatch):
+    with app.app_context():
+        invitation_id = invitations.issue(invitations_enabled)
+    app.config.update(
+        EMAIL_TRANSPORT_BACKEND="smtp", EMAIL_FROM="sender@example.test", EMAIL_SMTP_HOST="mail.example.test",
+    )
+    accepted = []
+
+    class FakeSMTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            raise smtplib.SMTPServerDisconnected("synthetic QUIT failure")
+
+        def send_message(self, message, *, from_addr, to_addrs):
+            accepted.append(list(to_addrs))
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", lambda *args, **kwargs: FakeSMTP())
+    result = _cli(app, "dispatch")
+    assert result.exit_code == 0, result.output
+    assert "sent=1" in result.output
+    assert _cli(app, "dispatch").exit_code == 0
+    assert accepted == [[EMAIL]]
+    with app.app_context():
+        assert db.session.get(InvitationEmailOutbox, invitation_id).status == "sent"
 
 
 def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, invitations_enabled, monkeypatch):
@@ -246,6 +318,26 @@ def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitation
         assert db.session.scalars(db.select(WaitlistOperatorEmailOutbox)).all() == []
 
 
+def test_missing_invitation_origin_surfaces_without_holding_operator_mail(app, client):
+    app.config.update(
+        WAITLIST_ENABLED=True, WAITLIST_INVITATIONS_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test",
+    )
+    assert client.post("/api/waitlist", json={"email": EMAIL}).status_code == 202
+    with app.app_context():
+        invitation_id = invitations.issue(db.session.scalar(db.select(WaitlistEntry.id)))
+    sent = []
+    app.config["EMAIL_TRANSPORT"] = sent.append
+    result = _cli(app, "dispatch")
+    assert result.exit_code == 1
+    assert "PUBLIC_ORIGIN" in result.output
+    assert [message.recipient for message in sent] == ["operator@example.test"]
+    with app.app_context():
+        assert db.session.get(InvitationEmailOutbox, invitation_id).status == "pending"
+    app.config["PUBLIC_ORIGIN"] = "http://localhost"
+    assert "sent=1" in _cli(app, "dispatch").output
+    assert [message.recipient for message in sent] == ["operator@example.test", EMAIL]
+
+
 def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, client, invitations_enabled):
     with app.app_context():
         first_id = invitations.issue(invitations_enabled)
@@ -260,8 +352,10 @@ def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, clien
     for _ in range(10):
         assert client.post(CLAIM, json={"token": first}).status_code == 200
     assert client.post(CLAIM, json={"token": second}).status_code == 429
-    with client.session_transaction() as state:
-        assert state["pending_invitation_token"] == first
+    cookie = client.get_cookie(INVITATION_COOKIE, path=INVITATION_COOKIE_PATH)
+    assert cookie.value == first
+    assert cookie.http_only and cookie.same_site == "Strict" and cookie.max_age == 600
+    assert client.get(CLAIM).status_code == 405
     with app.app_context():
         assert db.session.get(WaitlistInvitation, first_id).consumed_at is None
         assert db.session.get(WaitlistInvitation, second_id).consumed_at is None
