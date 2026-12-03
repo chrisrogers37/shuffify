@@ -52,7 +52,11 @@ class Spotify:
 
     def request(self, method, url, **kwargs):
         # Patched onto requests.Session as a bound method, so the session is not passed.
-        return self.token(url, **kwargs) if url.endswith("/api/token") else self.web_api()
+        if url.endswith("/api/token"):
+            return self.token(url, **kwargs)
+        if url.endswith("/me/playlists"):
+            return reply(200, {"items": [], "next": None})
+        return self.web_api()
 
     def token(self, url, data=None, **kwargs):
         self.grants.append(data["grant_type"])
@@ -279,7 +283,7 @@ class TestNoAccessToken:
         spotify = Spotify(monkeypatch)
         client = signed_in(spotify_app, add_workspace())
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 200, response.get_json()
         assert spotify.presented == ["refresh-0"]
@@ -289,7 +293,7 @@ class TestNoAccessToken:
         spotify = Spotify(monkeypatch)
         client = signed_in(spotify_app, add_workspace(refresh_token=None))
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 401
         assert response.get_json()["error_code"] == "spotify_not_connected"
@@ -306,7 +310,7 @@ class TestNoAccessToken:
         monkeypatch.setattr("shuffify.routes._load_workspace", unavailable)
         before = session_of(client)
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 503, response.get_json()
         assert response.headers["Retry-After"] == str(credential_refresher.LOCK_TIMEOUT_SECONDS)
@@ -327,7 +331,7 @@ def test_an_unreadable_stored_token_blocks_spotify_access_and_logs_safely(
         with client.session_transaction() as sess:
             sess["spotify_token"] = {**session_values(workspace)["spotify_token"], **token}
 
-    response = client.get(api_path("/activity"))
+    response = client.get(api_path("/user-playlists"))
 
     assert response.status_code == 401
     assert session_of(client)["workspace_id"] == workspace.id
@@ -356,7 +360,7 @@ def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(s
         sess["spotify_token"] = EXPIRED
     before = session_of(client)
 
-    response = client.get(api_path("/activity"))
+    response = client.get(api_path("/user-playlists"))
 
     assert response.status_code == 503, response.get_json()
     assert response.headers["Retry-After"] == str(credential_refresher.LOCK_TIMEOUT_SECONDS)
