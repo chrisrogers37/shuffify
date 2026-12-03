@@ -16,6 +16,7 @@ from shuffify.enums import SnapshotType  # noqa: F401
 from shuffify.models.db import PlaylistSnapshot, db
 from shuffify.services.base import commit_failure, get_owned_entity, safe_commit
 from shuffify.services.storage_limits import check_storage_growth, lock_storage_inventory
+from shuffify.spotify.dispatch_guard import check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,9 @@ class PlaylistSnapshotService:
         operation = f"create {snapshot_type} snapshot for workspace {workspace_id}"
         try:
             lock_storage_inventory(storage, workspace_id)
+            # Explicit operation sessions carry their caller's execution fence.
+            if session is None:
+                check_spotify_under_lock(storage)
             max_count = PlaylistSnapshotService._get_max_snapshots(workspace_id, session=session)
             counts = dict(storage.execute(select(PlaylistSnapshot.playlist_id, func.count()).where(
                 PlaylistSnapshot.workspace_id == workspace_id, PlaylistSnapshot.playlist_id.in_(playlist_ids),

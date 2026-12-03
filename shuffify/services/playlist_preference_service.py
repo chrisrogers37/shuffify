@@ -9,10 +9,27 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, List
 
+from sqlalchemy.exc import NoResultFound
+
 from shuffify.models.db import PlaylistPreference, db
 from shuffify.services.base import safe_commit
+from shuffify.services.storage_limits import lock_storage_inventory
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
+
+
+def _lock_preference_write(workspace_id: int) -> None:
+    """Recheck the captured grant in the transaction that edits the inventory."""
+    try:
+        lock_storage_inventory(db.session, workspace_id)
+        check_spotify_under_lock(db.session)
+    except NoResultFound as error:
+        db.session.rollback()
+        raise SpotifyDispatchBlocked() from error
+    except SpotifyDispatchBlocked:
+        db.session.rollback()
+        raise
 
 
 class PlaylistPreferenceError(Exception):
@@ -65,6 +82,7 @@ class PlaylistPreferenceService:
         Returns:
             Number of preferences updated/created.
         """
+        _lock_preference_write(workspace_id)
         existing = {
             p.spotify_playlist_id: p
             for p in PlaylistPreference.query.filter_by(
@@ -110,6 +128,7 @@ class PlaylistPreferenceService:
         Returns:
             The new is_hidden value.
         """
+        _lock_preference_write(workspace_id)
         pref = PlaylistPreference.query.filter_by(
             workspace_id=workspace_id,
             spotify_playlist_id=spotify_playlist_id,
@@ -145,6 +164,7 @@ class PlaylistPreferenceService:
         Returns:
             The new is_pinned value.
         """
+        _lock_preference_write(workspace_id)
         pref = PlaylistPreference.query.filter_by(
             workspace_id=workspace_id,
             spotify_playlist_id=spotify_playlist_id,
@@ -176,6 +196,7 @@ class PlaylistPreferenceService:
         Returns:
             Number of records deleted.
         """
+        _lock_preference_write(workspace_id)
         count = PlaylistPreference.query.filter_by(
             workspace_id=workspace_id
         ).delete()
