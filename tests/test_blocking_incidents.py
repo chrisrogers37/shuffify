@@ -337,13 +337,13 @@ def test_spotify_request_reports_fresh_provider_refusal_but_not_expected_disconn
 
     monkeypatch.setattr("shuffify.routes.AuthService.get_authenticated_api", reject)
     failure = SpotifyGrantRevoked("synthetic revoked grant")
-    response = auth_client.get("/api/activity")
+    response = auth_client.get("/api/user-playlists")
     assert response.status_code == 401
     assert response.json["error_code"] == "spotify_not_connected"
     assert alerts(app) == []
 
     failure = SpotifyAppRejected("synthetic invalid client")
-    response = auth_client.get("/api/activity")
+    response = auth_client.get("/api/user-playlists")
     assert response.status_code == 401
     assert response.json["error_code"] == "spotify_app_broken"
     assert [row.incident_code for row in alerts(app)] == ["spotify_unavailable"]
