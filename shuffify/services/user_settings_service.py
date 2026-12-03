@@ -33,7 +33,7 @@ class UserSettingsService:
     """Service for managing WorkspaceSettings records."""
 
     @staticmethod
-    def get_or_create(workspace_id: int) -> WorkspaceSettings:
+    def get_or_create(workspace_id: int, *, commit=True) -> WorkspaceSettings:
         """
         Get existing settings or create defaults for a workspace.
 
@@ -55,10 +55,11 @@ class UserSettingsService:
 
         settings = WorkspaceSettings(workspace_id=workspace_id)
         db.session.add(settings)
-        safe_commit(
-            f"create default settings for workspace {workspace_id}",
-            UserSettingsError,
-        )
+        if commit:
+            safe_commit(
+                f"create default settings for workspace {workspace_id}",
+                UserSettingsError,
+            )
         return settings
 
     @staticmethod
@@ -133,7 +134,14 @@ class UserSettingsService:
         Raises:
             UserSettingsError: If validation or update fails.
         """
-        settings = UserSettingsService.get_or_create(workspace_id)
+        from shuffify.services.workspace_control import lock_control
+        from shuffify.spotify.dispatch_guard import check_spotify_under_lock
+
+        # Recheck a web request's grant with the same lock that withdrawal
+        # uses. Keep the lock through the settings transaction even on insert.
+        lock_control(db.session, workspace_id)
+        check_spotify_under_lock(db.session)
+        settings = UserSettingsService.get_or_create(workspace_id, commit=False)
 
         # Define the set of updatable fields
         updatable_fields = {

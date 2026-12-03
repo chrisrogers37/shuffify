@@ -7,17 +7,20 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import (
     AccountClosure,
+    InvitationEmailOutbox,
     LoginHistory,
     PlaylistPair,
     PlaylistSnapshot,
     Schedule,
     SpotifyConnection,
     User,
+    WaitlistEntry,
+    WaitlistInvitation,
     Workspace,
     WorkspaceSettings,
     db,
@@ -230,6 +233,21 @@ def test_cache_page_deletes_only_reserved_account_keys():
     ]
 
 
+def test_cache_page_restarts_when_scan_returns_more_than_count():
+    redis = Mock()
+    cache = SpotifyCache(redis)
+    redis.setex.return_value = True
+    account = "synthetic"
+    for playlist in ("first", "second"):
+        cache.set_playlist(playlist, {}, user_id=account)
+    keys = [write.args[0] for write in redis.setex.call_args_list]
+    assert [write.args[1] for write in redis.setex.call_args_list] == [60, 60]
+    redis.scan.side_effect = [(31, keys), (0, keys[1:])]
+    assert cache.purge_account_page(account, limit=1) == (0, False)
+    assert cache.purge_account_page(account, limit=1) == (0, True)
+    assert [call.args for call in redis.delete.call_args_list[::2]] == [(key,) for key in keys]
+
+
 def test_standalone_grant_erasure_precedes_reopen_and_preserves_generation(app, controls):
     with app.app_context():
         workspace = _google_account(db.session)
@@ -308,7 +326,12 @@ def test_legacy_disconnected_grant_scrubs_identifiers_before_reopen(app, control
             target_playlist_name="Private name", source_playlist_ids=["old-source"],
             algorithm_params={"provider_uri": "old-track"},
         )
-        db.session.add(schedule)
+        unbound = Schedule(
+            workspace_id=workspace.id, job_type="shuffle", target_playlist_id="",
+            target_playlist_name="Legacy Spotify name", source_playlist_ids=["legacy-source"],
+            algorithm_params={"provider_uri": "legacy-track"}, last_error="legacy-track",
+        )
+        db.session.add_all([schedule, unbound])
         db.session.add(PlaylistPair(
             workspace_id=workspace.id, production_playlist_id="old-target", archive_playlist_id="old-archive",
         ))
@@ -322,6 +345,11 @@ def test_legacy_disconnected_grant_scrubs_identifiers_before_reopen(app, control
         assert schedule.source_playlist_ids == []
         assert schedule.algorithm_params == {}
         assert not schedule.is_enabled
+        assert unbound.target_playlist_name is None
+        assert unbound.source_playlist_ids == []
+        assert unbound.algorithm_params == {}
+        assert unbound.last_error is None
+        assert not unbound.is_enabled
         assert db.session.query(PlaylistPair).count() == 0
         assert workspace.spotify_connection.spotify_id is None
         assert workspace.spotify_connection.credential_generation == 5
@@ -360,6 +388,194 @@ def test_overdue_erasure_uses_original_withdrawal_and_reports_retained_field_nam
         }]
         assert "private-spotify-id" not in str(result)
         report.assert_called_once_with()
+
+
+def test_close_preserves_legacy_disconnect_deadline(db_app, monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    from shuffify.models.workspace_control import WorkspaceControl
+
+    now = datetime.now(timezone.utc)
+    withdrew = now - timedelta(days=5)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    report = Mock()
+    monkeypatch.setattr(closure, "_report_overdue_grants", report)
+    cache = Mock()
+    cache.purge_account_page.side_effect = ConnectionError("synthetic outage")
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    workspace = _google_account(db.session)
+    workspace.spotify_connection = SpotifyConnection(spotify_id="synthetic-spotify")
+    workspace_id = workspace.id
+    db.session.add(WorkspaceControl(workspace_id=workspace_id, state="disconnected", generation=4, changed_at=withdrew))
+    db.session.commit()
+
+    closure.request_close(db.session, workspace.user_id, None)
+    db.session.commit()
+    result = closure.maintain_page(db.session)
+    assert result["grants_pending"] == result["grants_overdue"] == 1
+    assert result["retained_identifiers"][0]["withdrawn_at"] == withdrew.isoformat()
+    report.assert_called_once_with()
+
+
+def test_identity_deadline_purges_sql_without_cache_receipt(db_app, monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    report = Mock()
+    monkeypatch.setattr(closure, "_report_overdue_grants", report)
+    cache = Mock()
+    cache.purge_account_page.side_effect = ConnectionError("synthetic outage")
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    workspace = _google_account(db.session)
+    workspace_id, user_id = workspace.id, workspace.user_id
+    workspace.spotify_connection = SpotifyConnection(spotify_id="synthetic-spotify")
+    entry = WaitlistEntry(email="closed@example.test", created_at=now)
+    db.session.add(entry)
+    db.session.flush()
+    invitation = WaitlistInvitation(
+        id="synthetic-invite", entry_id=entry.id, expires_at=now, consumed_at=now, consumed_user_id=user_id,
+    )
+    db.session.add(invitation)
+    db.session.flush()
+    db.session.add(InvitationEmailOutbox(invitation_id=invitation.id, status="pending", updated_at=now))
+    db.session.add(LoginHistory(user_id=user_id, login_type="oauth_initial"))
+    db.session.commit()
+    epoch = closure.request_close(db.session, user_id, None).session_epoch
+    db.session.commit()
+    assert closure.maintain_page(db.session)["settled"] == 1
+    deadline = db.session.get(AccountClosure, user_id).purge_at
+    now = deadline - timedelta(microseconds=1)
+    assert closure.maintain_page(db.session)["purged"] == 0
+    cache.purge_account_page.assert_called()
+    assert db.session.get(User, user_id) is not None
+    report.reset_mock()
+
+    now = deadline
+    with pytest.raises(closure.AccountConflict):
+        closure.restore(db.session, user_id, epoch)
+    db.session.rollback()
+    erase_admissions = closure._erase_admissions
+    during_purge = deadline + timedelta(seconds=1)
+
+    def erase_admissions_after_google_started(user):
+        nonlocal now
+        now = during_purge + timedelta(seconds=1)
+        erase_admissions(user)
+
+    monkeypatch.setattr(closure, "_erase_admissions", erase_admissions_after_google_started)
+    result = closure.maintain_page(db.session)
+    assert result["purged"] == 1
+    assert result["purged_without_grant_receipt"] == 1
+    assert db.session.get(User, user_id) is None
+    assert db.session.get(Workspace, workspace_id) is None
+    for model in (LoginHistory, SpotifyConnection, WaitlistEntry, WaitlistInvitation, InvitationEmailOutbox):
+        assert db.session.query(model).count() == 0
+    assert not closure.google_return_is_current(db.session, during_purge)
+    report.assert_called_once_with()
+
+
+@pytest.mark.integration
+def test_busy_grant_does_not_hold_up_following_erasures(postgres_repository, monkeypatch):
+    from shuffify.services.workspace_control import withdraw_workspace
+
+    engine = postgres_repository.engine
+    with Session(engine) as storage:
+        first = _google_account(storage, "busy")
+        second = _google_account(storage, "ready")
+        first_id, second_id, first_user = first.id, second.id, first.user_id
+        for workspace_id in (first_id, second_id):
+            withdraw_workspace(storage, workspace_id)
+        storage.commit()
+
+    def short_lock_wait(storage):
+        storage.execute(text("SET LOCAL lock_timeout = '50ms'"))
+
+    monkeypatch.setattr(closure, "bound_lock_wait", short_lock_wait)
+    with Session(engine) as holder, holder.begin(), Session(engine) as maintenance:
+        holder.execute(select(User.id).where(User.id == first_user).with_for_update()).one()
+        result = closure.maintain_page(maintenance, limit=2)
+        assert result["grants_contended"] == result["grants_erased"] == 1
+        assert result["next_grant_after_id"] == second_id
+        assert closure.grant_erasure_complete(maintenance, second_id, 1)
+        assert not closure.grant_erasure_complete(maintenance, first_id, 1)
+    with Session(engine) as maintenance:
+        assert closure.maintain_page(maintenance)["grants_erased"] == 1
+
+
+def test_overtaken_settings_request_cannot_write_after_withdrawal(db_app, monkeypatch):
+    from shuffify.services.user_settings_service import UserSettingsService
+    from shuffify.services.workspace_control import withdraw_workspace
+    from tests.workspaces import new_workspace
+
+    workspace = new_workspace("synthetic-account")
+    db.session.add(workspace)
+    db.session.commit()
+    workspace_id = workspace.id
+    browser = db_app.test_client()
+    with browser.session_transaction() as sess:
+        sess.update(session_values(workspace))
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: Mock())
+    update_settings = UserSettingsService.update
+
+    def update_after_withdrawal(workspace_id, **kwargs):
+        with Session(db.engine) as storage, storage.begin():
+            withdraw_workspace(storage, workspace_id)
+        return update_settings(workspace_id, **kwargs)
+
+    monkeypatch.setattr(UserSettingsService, "update", update_after_withdrawal)
+    response = browser.post("/api/settings", json={"theme": "dark"})
+    assert response.status_code == 401
+    assert db.session.scalar(select(WorkspaceSettings).where(WorkspaceSettings.workspace_id == workspace_id)) is None
+
+
+def test_overtaken_routine_pause_cannot_add_history_after_withdrawal(db_app, monkeypatch):
+    from shuffify.models.db import ActivityLog
+    from shuffify.services import routine_activation_service as routines
+    from shuffify.services.workspace_control import withdraw_workspace
+    from tests.workspaces import new_workspace
+
+    workspace = new_workspace("synthetic-account")
+    schedule = Schedule(workspace=workspace, job_type="shuffle", target_playlist_id="synthetic-playlist")
+    db.session.add(schedule)
+    db.session.commit()
+    workspace_id = workspace.id
+    original_revision = routines.schedule_revision
+    expected = original_revision(schedule)
+
+    def revision_during_withdrawal(row):
+        revision = original_revision(row)
+        with Session(db.engine) as storage, storage.begin():
+            withdraw_workspace(storage, workspace_id)
+        return revision
+
+    monkeypatch.setattr(routines, "schedule_revision", revision_during_withdrawal)
+    payload, status = routines.RoutineActivationService.set_state(
+        Mock(), workspace, schedule.id, {"desired_enabled": False, "expected_revision": expected},
+    )
+    assert status == 409
+    assert payload["error_code"] == "spotify_not_connected"
+    assert db.session.query(ActivityLog).count() == 0
+
+
+def test_close_reports_unconfirmed_database_failure_without_error_details(db_app, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    workspace = _google_account(db.session)
+    db.session.commit()
+    browser = db_app.test_client()
+    with browser.session_transaction() as sess:
+        sess.update(session_values(workspace, access_token=None))
+
+    def fail(*args):
+        raise SQLAlchemyError("synthetic private database details")
+
+    monkeypatch.setattr(closure, "request_close", fail)
+    response = browser.post("/api/account/close")
+    assert response.status_code == 503
+    assert "synthetic private" not in response.get_data(as_text=True)
+    assert "no-store" in response.headers["Cache-Control"]
+    assert browser.get("/api/account/status").json["state"] == "active"
 
 
 @pytest.mark.integration

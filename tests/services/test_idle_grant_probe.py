@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from shuffify.models.db import db
 from shuffify.services import grant_probe
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import SpotifyGrantRevoked
 from tests.workspaces import new_workspace
 
@@ -56,3 +57,17 @@ def test_late_revocation_receipt_cannot_withdraw_replacement_grant(db_app):
     db.session.expire_all()
     assert connection.encrypted_refresh_token
     assert connection.client_id == "replacement-app"
+
+
+def test_probe_overtaken_by_withdrawal_does_not_report_spotify_outage(db_app):
+    now = datetime.now(timezone.utc)
+    workspace = new_workspace()
+    workspace.spotify_connection.grant_probe_at = now
+    db.session.add(workspace)
+    db.session.commit()
+    with (
+        patch.object(grant_probe.CredentialRefresher, "refresh_token", side_effect=SpotifyDispatchBlocked()),
+        patch.object(grant_probe, "report_blocking_incident") as report,
+    ):
+        assert grant_probe.probe_one(now=now)
+        report.assert_not_called()

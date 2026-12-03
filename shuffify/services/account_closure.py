@@ -6,6 +6,7 @@ from secrets import token_hex
 from flask import current_app
 from redis.exceptions import RedisError
 from sqlalchemy import and_, delete, or_, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from shuffify.models.db import (
     AccountClosure,
@@ -136,7 +137,15 @@ def request_close(storage, user_id, epoch):
         return lifecycle
     controls = _controls()
     for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
-        controls.withdraw_workspace(storage, workspace_id)
+        control = controls.read_control(storage, workspace_id)
+        withdrawal = controls.withdraw_workspace(storage, workspace_id)
+        if control.state == "disconnected" and withdrawal.generation != control.generation:
+            # A legacy disconnect can predate the closure and its new fence.
+            connection = storage.scalar(select(SpotifyConnection).where(
+                SpotifyConnection.workspace_id == workspace_id,
+            ))
+            if connection is not None and connection.spotify_id:
+                _record_withdrawal(storage, workspace_id, withdrawal.generation, control.changed_at)
     now = utcnow()
     if lifecycle is None:
         lifecycle = AccountClosure(user_id=user_id)
@@ -192,6 +201,20 @@ def grant_erasure_complete(storage, workspace_id, generation):
     return bool(record and record.generation == generation and record.erased_at is not None)
 
 
+def _record_withdrawal(storage, workspace_id, generation, observed_at):
+    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
+    if record is None:
+        record = SpotifyGrantErasure(workspace_id=workspace_id)
+        storage.add(record)
+    if record.generation != generation:
+        record.generation = generation
+        record.observed_at = observed_at
+        record.erased_at = record.cache_cursor = None
+    else:
+        record.observed_at = min(record.observed_at, observed_at)
+    return record
+
+
 def _purge_connection_page(storage, record, connection, limit):
     from shuffify import get_spotify_cache
 
@@ -242,16 +265,7 @@ def _erase_grant_page(storage, workspace_id, user, limit):
         control = controls.withdraw_workspace(storage, workspace_id)
     if control.state != "withdrawn":
         return "unchanged", None
-    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
-    if record is None:
-        record = SpotifyGrantErasure(workspace_id=workspace_id)
-        storage.add(record)
-    if record.generation != control.generation:
-        record.generation = control.generation
-        record.observed_at = withdrawn_at
-        record.erased_at = record.cache_cursor = None
-    else:
-        record.observed_at = min(record.observed_at, withdrawn_at)
+    record = _record_withdrawal(storage, workspace_id, control.generation, withdrawn_at)
     overdue = record.erased_at is None and utcnow() >= record.observed_at + GRANT_ERASURE_LIMIT
     details = {
         "workspace_id": workspace_id,
@@ -278,11 +292,10 @@ def _erase_grant_page(storage, workspace_id, user, limit):
             return "pending", pending
     schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)
     _delete_deferred_fires(storage, schedules)
-    storage.execute(update(Schedule).where(
-        Schedule.workspace_id == workspace_id, Schedule.target_playlist_id != "",
-    ).values(
+    storage.execute(update(Schedule).where(Schedule.workspace_id == workspace_id).values(
         is_enabled=False, last_run_at=None, last_status=None, last_error=None,
         target_playlist_id="", target_playlist_name=None, source_playlist_ids=[], algorithm_params={},
+        updated_at=Schedule.updated_at,
     ))
     settings = storage.scalar(select(WorkspaceSettings).where(WorkspaceSettings.workspace_id == workspace_id))
     if settings is not None:
@@ -324,9 +337,11 @@ def _erase_admissions(user):
     erase_waitlist_data(user.id, user.email if user.email_verified else None)
 
 
-def _erase(storage, user, lifecycle, now):
-    _erase_admissions(user)
+def _erase(storage, user, lifecycle):
     workspaces = _workspaces(user.id)
+    for workspace_id in storage.scalars(workspaces.order_by(Workspace.id)):
+        lock_workspace_inventory(workspace_id, session=storage)
+    _erase_admissions(user)
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
     _delete_deferred_fires(storage, schedules)
     # Explicit child deletes also work with SQLite configurations without FK
@@ -341,7 +356,9 @@ def _erase(storage, user, lifecycle, now):
     storage.execute(delete(Workspace).where(Workspace.user_id == user.id))
     storage.execute(delete(AccountClosure).where(AccountClosure.user_id == lifecycle.user_id))
     storage.execute(delete(User).where(User.id == user.id))
-    storage.merge(AccountErasureFence(id=1, purged_at=now))
+    # Cut off Google returns opened during the erasure transaction as well as
+    # before it. The global sign-in lock remains held until commit.
+    storage.merge(AccountErasureFence(id=1, purged_at=utcnow()))
 
 
 def _grant_candidates(storage, after_id, limit):
@@ -369,11 +386,16 @@ def _report_overdue_grants():
     report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
 
 
+def _retryable_maintenance_conflict(error):
+    # A busy account must not keep later accounts behind the same page cursor.
+    return getattr(error.orig, "pgcode", None) in {"55P03", "40P01", "40001"}
+
+
 def _maintain_grants(storage, after_id, limit):
     candidates = _grant_candidates(storage, after_id, limit)
     storage.rollback()
     result = {
-        "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0,
+        "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0, "grants_contended": 0,
         "retained_identifiers": [], "next_grant_after_id": None,
     }
     for workspace_id, user_id in candidates:
@@ -390,6 +412,11 @@ def _maintain_grants(storage, after_id, limit):
                     result["grants_overdue"] += 1
                 if details["retained_identifiers"]:
                     result["retained_identifiers"].append(details)
+        except DBAPIError as error:
+            storage.rollback()
+            if not _retryable_maintenance_conflict(error):
+                raise
+            result["grants_contended"] += 1
         except Exception:
             storage.rollback()
             raise
@@ -410,8 +437,10 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
         or_(AccountClosure.purge_at.is_(None), AccountClosure.purge_at <= utcnow()),
     ).order_by(AccountClosure.user_id).limit(limit)))
     storage.rollback()
-    result = dict(settled=0, purged=0, pending=0, next_after_id=None)
+    result = dict(settled=0, purged=0, pending=0, next_after_id=None, purged_without_grant_receipt=0)
     for user_id, purge_at in candidates:
+        outcome = None
+        missing_grant_receipt = False
         try:
             # Purge and sign-in acquire locks in the same order. Settlement
             # needs only the per-account lock and cannot erase an identity.
@@ -422,17 +451,30 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
             if lifecycle is not None and lifecycle.requested_at is not None:
                 now = utcnow()
                 if lifecycle.purge_at is None:
-                    result["settled" if _settle(storage, lifecycle) else "pending"] += 1
+                    outcome = "settled" if _settle(storage, lifecycle) else "pending"
                 elif purge_at is not None and now >= lifecycle.purge_at:
-                    if _account_grants_erased(storage, user_id):
-                        _erase(storage, user, lifecycle, now)
-                        result["purged"] += 1
-                    else:
-                        result["pending"] += 1
+                    missing_grant_receipt = not _account_grants_erased(storage, user_id)
+                    # Closure starts the clock only after writes have settled.
+                    # At expiry delete live SQL data even if the separate cache
+                    # sweep has no receipt. App-written Redis cache keys have
+                    # finite TTLs. An incomplete sweep still needs reporting.
+                    _erase(storage, user, lifecycle)
+                    outcome = "purged"
             storage.commit()
+            if outcome is not None:
+                result[outcome] += 1
+            if missing_grant_receipt:
+                result["purged_without_grant_receipt"] += 1
+        except DBAPIError as error:
+            storage.rollback()
+            if not _retryable_maintenance_conflict(error):
+                raise
+            result["pending"] += 1
         except Exception:
             storage.rollback()
             raise
+    if result["purged_without_grant_receipt"]:
+        _report_overdue_grants()
     result["next_after_id"] = candidates[-1].user_id if len(candidates) == limit else None
     result.update(_maintain_grants(storage, grant_after_id, limit))
     result["expired_public_cache"] = _delete_page(

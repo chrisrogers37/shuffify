@@ -1,10 +1,12 @@
 """Google-session account lifecycle endpoints."""
 
-from flask import jsonify, session
+from flask import current_app, jsonify, session
+from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import account_closure
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 
 
 @api_bp.get("/account/status")
@@ -29,6 +31,11 @@ def _change(change):
     except account_closure.AccountConflict:
         db.session.rollback()
         return json_error("The account cannot make this change in its current state.", 409)
+    except SQLAlchemyError as error:
+        db.session.rollback()
+        current_app.logger.warning("Account lifecycle write could not be confirmed (%s)", type(error).__name__)
+        report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+        return json_error("The account change could not be confirmed. Check account status.", 503)
     if epoch is not None:
         session[key] = epoch
     session.pop("spotify_token", None)

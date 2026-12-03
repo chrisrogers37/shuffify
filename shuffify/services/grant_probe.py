@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from shuffify.enums import BrokenReason, ConnectionStatus
@@ -14,6 +15,7 @@ from shuffify.services.credential_refresher import CredentialRefresher
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import spotify_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import SpotifyGrantRevoked
 
 PROBE_INTERVAL = timedelta(hours=12)
@@ -73,7 +75,10 @@ def _withdraw_revoked(grant):
         # Check before and after locking, since the owner can close or rebind while a probe is in flight.
         if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is None:
             return
-        lock_control(storage, grant.workspace_id)
+        try:
+            lock_control(storage, grant.workspace_id)
+        except NoResultFound:
+            return
         if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is not None:
             disconnect_workspace(storage, grant.workspace_id)
 
@@ -95,6 +100,8 @@ def probe_one(*, now=None):
                 refresher.refresh_token()
         except SpotifyGrantRevoked:
             revoked = True
+        except SpotifyDispatchBlocked:
+            return True  # The grant changed after the probe reservation.
         except Exception:
             # Transport failure alone cannot establish withdrawal. Leave the short retry scheduled.
             report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)

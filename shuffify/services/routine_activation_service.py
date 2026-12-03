@@ -27,7 +27,9 @@ from shuffify.services.schedule_utils import (
     serialize_timing,
     stored_definition,
 )
+from shuffify.services.workspace_control import lock_control
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 from shuffify.spotify.exceptions import SpotifyError
 
 INTENT_PURPOSE = "shuffify.routine.activation.v1"
@@ -592,6 +594,13 @@ class RoutineActivationService:
                     )
             if schedule.is_enabled != request["desired_enabled"]:
                 try:
+                    if not request["desired_enabled"]:
+                        # Enable already takes this lock in check_routine_write.
+                        # An old pause request must not add history after erasure.
+                        control = lock_control(db.session, workspace.id)
+                        if control.blocks_spotify:
+                            raise SpotifyDispatchBlocked()
+                        check_spotify_under_lock(db.session)
                     schedule.is_enabled = request["desired_enabled"]
                     ActivityLogService.log(
                         workspace_id=workspace.id, activity_type=ActivityType.SCHEDULE_TOGGLE,
@@ -599,6 +608,9 @@ class RoutineActivationService:
                         playlist_id=target_id, metadata={"schedule_id": schedule.id}, commit=False,
                     )
                     db.session.commit()
+                except SpotifyDispatchBlocked:
+                    db.session.rollback()
+                    return _error("spotify_not_connected", 409, "Reload the current Spotify connection.")
                 except Exception:
                     db.session.rollback()
                     return _error("state_failed", 503, "The routine state could not be saved.")
