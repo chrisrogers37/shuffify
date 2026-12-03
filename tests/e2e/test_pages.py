@@ -3,8 +3,8 @@
 Headless Chromium (Playwright) visits each page logged out, then as alice,
 signed in the way a person does: the landing page's consent box and button,
 the fake Google's account chooser, then, when her workspace has no Spotify
-connection yet, her own Spotify app saved, the Connect Spotify button and the
-fake Spotify's consent page. Library, Routines and Activity are
+connection yet, Settings, the Spotify app setup form and the fake Spotify's
+consent page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -135,18 +135,19 @@ class Visit:
         self.page.click("#login-button")
         self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
         self.page.click(f"a.user[data-user={user}]")
-        self.page.wait_for_url(f"{APP}/library")
-        library = self.page.get_by_role("heading", name="Your playlists", exact=True)
-        connect = self.page.get_by_role("button", name="Connect Spotify", exact=True)
-        library.or_(connect).wait_for()
+        library_url = f"{APP}/library"
+        settings_url = f"{APP}/settings"
+        self.page.wait_for_url(lambda url: url in {library_url, settings_url})
+        if review_setup:
+            assert self.page.url == settings_url, "the Spotify setup check needs an unconnected workspace"
         # A workspace another session already connected opens the Library at once.
-        if connect.is_visible():
-            connect.click()
+        if self.page.url == settings_url:
+            self.page.get_by_role("link", name="Set up Spotify", exact=True).click()
             self.save_app(user, review_setup)
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")
-            self.page.wait_for_url(f"{APP}/library")
-            library.wait_for()
+            self.page.wait_for_url(library_url)
+        self.page.get_by_role("heading", name="Your playlists", exact=True).wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
 
