@@ -33,6 +33,12 @@ def repository(tmp_path):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def seed_sqlite_owners(request):
+    if "repository" in request.fixturenames:
+        add_owners(request.getfixturevalue("repository").engine, [1, 2])
+
+
 def enqueue(repository, *, target="example-target", key="example-key", payload=None):
     return repository.enqueue(kind="example", workspace_id=1, targets=[target],
                               payload=payload or {"version": 1, "value": "example"}, request_key=key)

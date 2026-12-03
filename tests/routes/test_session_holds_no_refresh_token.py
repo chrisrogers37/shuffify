@@ -52,7 +52,11 @@ class Spotify:
 
     def request(self, method, url, **kwargs):
         # Patched onto requests.Session as a bound method, so the session is not passed.
-        return self.token(url, **kwargs) if url.endswith("/api/token") else self.web_api()
+        if url.endswith("/api/token"):
+            return self.token(url, **kwargs)
+        if url.endswith("/v1/me/playlists"):
+            return reply(200, {"items": [], "next": None})
+        return self.web_api()
 
     def token(self, url, data=None, **kwargs):
         self.grants.append(data["grant_type"])
@@ -117,7 +121,7 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     assert "spotify_token" not in session_of(client)
     assert stored() == "refresh-1"
 
-    assert client.get(api_path("/activity")).status_code == 200
+    assert client.get(api_path("/library")).status_code == 200
 
     assert spotify.presented == ["refresh-1"]
     token = session_of(client)["spotify_token"]
@@ -279,7 +283,7 @@ class TestNoAccessToken:
         spotify = Spotify(monkeypatch)
         client = signed_in(spotify_app, add_workspace())
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 200, response.get_json()
         assert spotify.presented == ["refresh-0"]
@@ -289,7 +293,7 @@ class TestNoAccessToken:
         spotify = Spotify(monkeypatch)
         client = signed_in(spotify_app, add_workspace(refresh_token=None))
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 401
         assert response.get_json()["error_code"] == "spotify_not_connected"
@@ -306,7 +310,7 @@ class TestNoAccessToken:
         monkeypatch.setattr("shuffify.routes._load_workspace", unavailable)
         before = session_of(client)
 
-        response = client.get(api_path("/activity"))
+        response = client.get(api_path("/user-playlists"))
 
         assert response.status_code == 503, response.get_json()
         assert response.headers["Retry-After"] == str(credential_refresher.LOCK_TIMEOUT_SECONDS)
@@ -315,20 +319,32 @@ class TestNoAccessToken:
 
 
 @pytest.mark.parametrize("token", [EXPIRED, None], ids=["expired-access-token", "no-access-token"])
-def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(
+def test_an_unreadable_stored_token_blocks_spotify_access_and_logs_safely(
     spotify_app, monkeypatch, shuffify_logs, token,
 ):
     spotify = Spotify(monkeypatch)
-    workspace = make_workspace("alice", encrypted_refresh_token="not-a-fernet-token")
+    ciphertext = "not-a-fernet-token"
+    workspace = make_workspace("alice", encrypted_refresh_token=ciphertext)
     db.session.commit()
-    with spotify_app.test_request_context():
-        session.update(session_values(workspace, access_token=None))
-        if token is not None:
-            session["spotify_token"] = token
-        assert require_auth() is None
+    client = signed_in(spotify_app, workspace)
+    if token is not None:
+        with client.session_transaction() as sess:
+            sess["spotify_token"] = {**session_values(workspace)["spotify_token"], **token}
+
+    response = client.get(api_path("/user-playlists"))
+
+    assert response.status_code == 401
+    assert session_of(client)["workspace_id"] == workspace.id
     assert spotify.grants == []
-    assert "cannot be decrypted" in shuffify_logs.text
-    assert "not-a-fernet-token" not in shuffify_logs.text
+    assert "Token decryption failed: invalid token or a different key" in shuffify_logs.text
+    auth_errors = [
+        record for record in shuffify_logs.records
+        if record.name == "shuffify.services.auth_service" and record.levelname == "ERROR"
+    ]
+    assert [record.getMessage() for record in auth_errors] == ["Token initialization failed (SpotifyTokenError)"]
+    assert auth_errors[0].exc_info is None
+    assert ciphertext not in shuffify_logs.text
+    assert ciphertext not in response.get_data(as_text=True)
 
 
 def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(spotify_app, monkeypatch):
@@ -344,7 +360,7 @@ def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(s
         sess["spotify_token"] = EXPIRED
     before = session_of(client)
 
-    response = client.get(api_path("/activity"))
+    response = client.get(api_path("/user-playlists"))
 
     assert response.status_code == 503, response.get_json()
     assert response.headers["Retry-After"] == str(credential_refresher.LOCK_TIMEOUT_SECONDS)

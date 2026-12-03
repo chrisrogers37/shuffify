@@ -192,6 +192,16 @@ class Config:
     # Browser-facing origin when an HTTPS proxy rewrites the backend Host.
     PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "")
 
+    WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
+    WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
+    WAITLIST_OPERATOR_EMAIL = os.getenv("WAITLIST_OPERATOR_EMAIL", "")
+    EMAIL_TRANSPORT_BACKEND = os.getenv("EMAIL_TRANSPORT_BACKEND", "disabled")
+    EMAIL_FROM = os.getenv("EMAIL_FROM", "")
+    EMAIL_SMTP_HOST = os.getenv("EMAIL_SMTP_HOST", "")
+    EMAIL_SMTP_PORT = os.getenv("EMAIL_SMTP_PORT", "465")
+    EMAIL_SMTP_USERNAME = os.getenv("EMAIL_SMTP_USERNAME", "")
+    EMAIL_SMTP_PASSWORD = os.getenv("EMAIL_SMTP_PASSWORD", "")
+
     # The largest body accepted other than a form, which is held to Flask's
     # MAX_FORM_MEMORY_SIZE (shuffify.BoundedRequest). A body that declares a
     # bigger length gets a 413 before it is read; one sent without a length
@@ -239,6 +249,12 @@ class Config:
     # Application settings
     DEBUG = False
     PORT = int(os.getenv("PORT", 8000))
+
+    BLOCKING_INCIDENT_ALERTS_ENABLED = (
+        os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
+    )
+
+    BLOCKING_INCIDENT_OPERATOR_EMAIL = os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")
 
     # Sentry observability (no-op when SENTRY_DSN is empty)
     SENTRY_DSN = os.getenv("SENTRY_DSN", "")
@@ -325,7 +341,12 @@ class TestConfig(Config):
     TOKEN_ENCRYPTION_KEY = base64.urlsafe_b64encode(b"shuffify-test-token-key-32-bytes").decode()
     REDIS_URL = "redis://localhost:6379/0"
     SENTRY_DSN = ""
+    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     TESTING = True
+    WAITLIST_ENABLED = False
+    WAITLIST_INVITATIONS_ENABLED = False
+    WAITLIST_OPERATOR_EMAIL = ""
+    EMAIL_TRANSPORT_BACKEND = "disabled"
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
     PUBLIC_ORIGIN = ""
@@ -351,6 +372,7 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
+    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False

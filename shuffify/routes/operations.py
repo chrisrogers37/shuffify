@@ -1,15 +1,63 @@
 """Owner-scoped operation status, independent of Spotify availability."""
 
-from shuffify.routes import api_bp, json_error, json_success, no_store, require_auth_and_db, require_session_and_db
+from sqlalchemy import select
+
+from shuffify.models.db import JobExecution, db
+from shuffify.routes import (
+    api_bp,
+    get_db_workspace,
+    json_error,
+    json_success,
+    no_store,
+    require_auth_and_db,
+    require_session_and_db,
+    usable_connection,
+)
+from shuffify.services.workspace_control import read_control
+
+
+def can_show_spotify_history(workspace):
+    return usable_connection(workspace) is not None and not read_control(db.session, workspace.id).blocks_spotify
+
+
+def _local_operation_status(workspace_id, operation_id):
+    """Read only the persisted status fields. No provider data or restoration evidence is needed."""
+    row = db.session.execute(select(
+        JobExecution.id, JobExecution.kind, JobExecution.state, JobExecution.started_at, JobExecution.completed_at,
+    ).where(
+        JobExecution.id == operation_id, JobExecution.workspace_id == workspace_id,
+        JobExecution.kind.is_not(None), JobExecution.state.is_not(None),
+    )).one_or_none()
+    if row is None:
+        return None
+    return {
+        "id": row.id, "kind": row.kind, "state": row.state, "targets": [],
+        "started_at": row.started_at.isoformat() if row.state != "queued" and row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        "progress": {}, "recovery": {"available": False, "action": None, "reason": None},
+        "result": {
+            "success": False, "category": "error", "error_code": "needs_attention", "retryable": False,
+            "target_status": "unknown", "message": "Outcome unknown.",
+        } if row.state == "needs_attention" else None,
+    }
 
 
 @api_bp.get("/operations/<int:operation_id>")
-@require_session_and_db
-def operation_status(operation_id, workspace=None):
+@no_store
+def operation_status(operation_id):
     """Return bounded progress and the stored result without private command or journal data."""
+    from shuffify import is_db_available
     from shuffify.services.operations.repository import OperationRepository
 
-    operation = OperationRepository().get_owned(workspace.id, operation_id)
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace()
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    if can_show_spotify_history(workspace):
+        operation = OperationRepository().get_owned(workspace.id, operation_id)
+    else:
+        operation = _local_operation_status(workspace.id, operation_id)
     if operation is None:
         return json_error("Operation not found.", 404)
     return json_success("Operation loaded.", operation=operation)

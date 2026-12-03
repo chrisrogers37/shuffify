@@ -39,6 +39,7 @@ from shuffify.services import (
 from shuffify.services.credential_refresher import refresh_unavailable
 from shuffify.services.live_operation_service import preflight_error_code
 from shuffify.services.live_review_context import context_rejected
+from shuffify.services.state_service import PLAYLIST_STATES_KEY
 from shuffify.spotify.credentials import credentials_for
 from shuffify.spotify.exceptions import spotify_failure_of
 
@@ -55,13 +56,14 @@ site_bp = Blueprint("site", __name__)
 
 # The keys a session token carries a refresh token under, plaintext or encrypted. The session keeps none.
 _SESSION_REFRESH_KEYS = frozenset({"refresh_token", "encrypted_refresh_token"})
+_PLAYLIST_GRANT_GENERATION = "playlist_grant_generation"
 
 # Who signed in: the person, their Google subject and their workspace. The
 # Google callback writes all three.
 IDENTITY_KEYS = ("user_id", "google_sub", "workspace_id")
 
 
-def get_db_workspace():
+def get_db_workspace(*, allow_paused=False):
     """The session's workspace, read once per request, or None when nobody is signed in.
 
     Its person (``workspace.user``) and Spotify connection
@@ -77,24 +79,50 @@ def get_db_workspace():
     which is transient: the session is not signed out.
     """
     if "session_workspace" in g:
-        return g.session_workspace
+        return _available_workspace(g.session_workspace, allow_paused)
     token = session.get("spotify_token")
     if isinstance(token, dict) and not _SESSION_REFRESH_KEYS.isdisjoint(token):
         session["spotify_token"] = {key: value for key, value in token.items() if key not in _SESSION_REFRESH_KEYS}
     workspace = None
     user_id, google_sub, workspace_id = (session.get(key) for key in IDENTITY_KEYS)
     if user_id is not None or google_sub is not None or workspace_id is not None:
+        from shuffify.models.db import db
+        from shuffify.services.account_closure import SESSION_EPOCH_KEY, epoch_of, lifecycle_for
+
         try:
             found = _load_workspace(workspace_id) if isinstance(workspace_id, int) else None
+            if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
+                lifecycle = lifecycle_for(db.session, user_id)
+                if session.get(SESSION_EPOCH_KEY) == epoch_of(lifecycle):
+                    workspace = found
         except SQLAlchemyError as error:
             # The same transient refusal as a refresh that can't reach the stored token.
             raise refresh_unavailable(error, None) from error
-        if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
-            workspace = found
-        else:
+        if workspace is None:
             session.clear()
+        else:
+            _bind_session_playlist_state(workspace.spotify_connection)
     g.session_workspace = workspace
-    return workspace
+    return _available_workspace(workspace, allow_paused)
+
+
+def _bind_session_playlist_state(connection):
+    """Discard browser playlist state and the access token when consent changes."""
+    generation = connection.control_generation if connection and connection.encrypted_refresh_token else None
+    if generation != session.get(_PLAYLIST_GRANT_GENERATION, 0):
+        session.pop(PLAYLIST_STATES_KEY, None)
+        session.pop("external_playlist_history", None)
+        session.pop("spotify_token", None)
+        if generation:
+            session[_PLAYLIST_GRANT_GENERATION] = generation
+        else:
+            session.pop(_PLAYLIST_GRANT_GENERATION, None)
+
+
+def _available_workspace(workspace, allow_paused):
+    if workspace is not None and (workspace.user.is_active or allow_paused):
+        return workspace
+    return None
 
 
 def _load_workspace(workspace_id):
@@ -317,7 +345,20 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
         kwargs["api"] = api
         kwargs["workspace"] = workspace
-        return run_with_read_limit(f, preflight_error, *args, **kwargs)
+
+        # The authenticated client guards its own transport. The view may
+        # also read public Spotify embed pages through a separate client.
+        from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
+        from shuffify.spotify.dispatch_guard import guard_spotify_dispatch, guard_spotify_wire
+
+        connection = workspace.spotify_connection
+        grant = (connection.id, connection.credential_generation, getattr(connection, "control_generation", 0))
+        check = functools.partial(require_current_grant, *grant)
+        reserve = functools.partial(reserve_grant_dispatch, workspace.id, *grant)
+        with guard_spotify_dispatch(
+            check, under_lock=lambda storage: require_current_grant(*grant, storage=storage),
+        ), guard_spotify_wire(reserve):
+            return run_with_read_limit(f, preflight_error, *args, **kwargs)
 
     return decorated_function
 
@@ -466,6 +507,7 @@ def load_schedule_context(workspace):
 # =============================================================================
 
 from shuffify.routes import (  # noqa: E402, F401
+    account,
     contexts,
     core,
     operations,
@@ -481,5 +523,6 @@ from shuffify.routes import (  # noqa: E402, F401
     snapshots,
     spotify_app,
     track_locks,
+    waitlist,
     workshop,
 )

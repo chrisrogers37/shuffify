@@ -6,6 +6,7 @@ from pathlib import Path
 from jsonschema import Draft7Validator
 
 from shuffify.models.db import JobExecution, db
+from shuffify.services.account_closure import request_close
 from tests.paths import api_path
 from tests.queued_operations import run_operation
 from tests.services.test_live_metadata_service import MetadataSpotify
@@ -74,6 +75,59 @@ def test_operation_poll_returns_stored_terminal_result_without_spotify(auth_clie
     assert response.status_code == 200
     check_contract(response.get_json())
     assert response.get_json()["operation"]["result"] == {"success": True, "target_status": "applied"}
+
+
+def test_disconnected_owner_can_poll_only_sanitized_local_status(auth_client, monkeypatch):
+    def forbidden_spotify(*args, **kwargs):
+        raise AssertionError("Local status and refused mutations must not construct Spotify")
+
+    monkeypatch.setattr("shuffify.routes.require_auth", forbidden_spotify)
+    workspace = workspace_of("user123")
+    other = new_workspace(spotify_id="foreign-user")
+    db.session.add(other)
+    db.session.flush()
+    owned, foreign = [JobExecution(
+        workspace_id=owner.id, kind="workshop_commit", state="needs_attention", status="unknown",
+        targets=["private-playlist"], payload={"tracks": ["private-track"]},
+        journal={"result": {"message": "private error", "playlist": "private-name"}},
+    ) for owner in (workspace, other)]
+    db.session.add_all([owned, foreign])
+    db.session.commit()
+    owner_id = workspace.user_id
+    path = api_path(f"/operations/{owned.id}")
+    unavailable = auth_client.get(path + "/restore-context")
+    assert unavailable.status_code == 409
+    assert unavailable.json["error_code"] == "operation_not_restorable"
+
+    assert auth_client.post(api_path("/account/disconnect"), json={}).status_code == 200
+    # Disconnect used a separate session. Reload the grant from committed storage.
+    db.session.expire_all()
+    session = auth_client.get(api_path("/session"))
+    assert session.status_code == 200
+    assert session.json["signed_in"] is True
+    assert session.json["user"]["id"] == str(owner_id)
+    assert session.json["setup"]["spotify_connected"] is False
+
+    response = auth_client.get(path)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    check_contract(response.json)
+    status = response.json["operation"]
+    assert status["id"] == owned.id and status["state"] == "needs_attention"
+    assert status["targets"] == []
+    assert status["result"]["target_status"] == "unknown"
+    assert status["result"]["message"] == "Outcome unknown."
+    assert status["recovery"] == {"available": False, "action": None, "reason": None}
+    assert "private" not in response.get_data(as_text=True)
+    assert auth_client.get(api_path(f"/operations/{foreign.id}")).status_code == 404
+    for refused in (auth_client.get(path + "/restore-context"), auth_client.post(path + "/restore", json={})):
+        assert refused.status_code == 401
+        assert refused.json["error_code"] == "spotify_not_connected"
+    assert JobExecution.query.count() == 2
+
+    request_close(db.session, owner_id, None)
+    db.session.commit()
+    assert auth_client.get(path).status_code == 401
 
 
 def test_outstanding_cap_is_per_user_and_releases_capacity_on_completion(auth_client, db_app, sample_token):

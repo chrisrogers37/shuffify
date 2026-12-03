@@ -19,7 +19,7 @@ function Wordmark() {
 }
 function Brand() {
   return (
-    <Link className="sh-brand" to="/" aria-label="Raccoon home">
+    <Link className="sh-brand" to="/" aria-label="Raccoon. Home">
       <img
         className="sh-brand-mark"
         src="/images/favicon.svg"
@@ -169,6 +169,7 @@ export function PublicShell({ children }: { children: ReactNode }) {
         <div className="sh-container sh-nav-inner">
           <Brand />
           <nav className="sh-nav-links" aria-label="Public navigation">
+            <NavLink to="/guide" end>Guide</NavLink>
             <NavLink to="/terms" end>
               Terms
             </NavLink>

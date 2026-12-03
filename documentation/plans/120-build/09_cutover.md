@@ -12,15 +12,15 @@ repos: chrisrogers37/shuffify
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (main). Size: S, but ordered and
-irreversible at one named step.
+irreversible from the database wipe (step 9).
 
 The owner is the only user, so the cutover is one sitting. `feat/workspaces`
 merges into main and production's database is wiped and rebuilt. Then the
-owner deletes their old Spotify app, signs up as the first user, creates a new
-Spotify app from the in-product guide alone (timed: under 15 minutes from
-step 1 to their own playlists, with notes on where the copy differs from
-Spotify's live dashboard) and rebuilds their routines. That is the acceptance
-test. Until #123, the API admits first-time users from the owner's
+owner signs up with Google, attaches the existing Raccoon Spotify registration
+under its current name and client ID, gives fresh Spotify consent through
+PKCE, and rebuilds their routines. Time the guide from opening Spotify setup to the owner's
+playlists (under 15 minutes) and record any differences from the live dashboard.
+Until #123, the API admits first-time users from the owner's
 `GOOGLE_SIGNUP_SUBJECTS` list.
 
 The domain moved in phase 01b, and the pre-deploy script learned to build a
@@ -133,14 +133,20 @@ depends on 01b.
 
 **Before cutover day**
 2. **The owner creates production's Google OAuth client and obtains their
-   Google subject.** [Invitation setup](../../guides/production.md#inviting-a-google-account)
+   Google subject.** [Invitation setup](../../guides/production.md#owner-enrollment-and-waitlist-operations)
    - authorized origin `https://raccoon.fm`;
    - redirect `https://raccoon.fm/auth/google/callback`;
    - scopes `openid email profile`, which are basic scopes with no
      sensitive-scope review;
    - the owner's Google subject in production's API enrollment list;
-   - brand verification, and the privacy copy that describes Google
-     sign-in, wait until #123.
+   - keep `WAITLIST_INVITATIONS_ENABLED` disabled on the cutover API and worker;
+     approve the standalone waitlist independently. Apply the
+     [shared-database wipe constraint](123_pilot-and-release.md) before
+     collecting waitlist entries on the database scheduled for rebuild;
+   - keep the Google consent audience in **Testing** for cutover. The API's
+     subject allowlist enforces enrollment for the basic scopes above.
+     Google publishing is a separate, owner-approved [#123 release
+     gate](123_pilot-and-release.md#public-invite-gate).
 3. **Give production's services the new variables, as a superset of the old
    ones.** Do it now, not on the day.
    1. Set the shared variables `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
@@ -201,28 +207,48 @@ depends on 01b.
    production's `DATABASE_URL` is the pooled or the direct host. Nothing in
    the file runs anywhere before the day, so a second person reads each
    command in it through first.
-   - **The wipe statements,** run through the branch's direct connection
-     string (`neonctl connection-string`, as `production.md` does), as the
-     role in the api's `DATABASE_URL`:
+   - **Prepare the wipe file** for the verified direct connection, using the
+     API's database role. Read the database and schema ownership and role
+     privileges before the day. The executing role must be able to drop
+     `public` and create a schema in the database. Table ownership alone
+     does not establish that. From the intended connection, check:
      ```sql
-     SET lock_timeout = '5s';
+     SELECT current_database(), current_user,
+            pg_get_userbyid(nspowner) AS schema_owner,
+            pg_has_role(current_user, nspowner, 'USAGE') AS has_schema_owner_role,
+            has_database_privilege(current_database(), 'CREATE') AS can_create_schema
+     FROM pg_namespace
+     WHERE nspname = 'public';
+     ```
+     Resolve any missing privilege before the cutover. Inventory installed
+     extensions, their tables and all tables outside `public`. Resolve any
+     unexpected objects before the wipe. A surviving or recreated table
+     outside the version table makes `create-schema` refuse.
+     Put the reviewed statements together in `cutover-wipe.sql`:
+     ```sql
+     SET LOCAL lock_timeout = '5s';
      DROP SCHEMA public CASCADE;
      CREATE SCHEMA public;
      ```
-     Then confirm, through the api's own `DATABASE_URL`, that `current_user`
-     can create a table in `public`. **When writing the file, read** the
-     api's role and the role `neonctl connection-string` hands out, the owner
-     of every table in `public`, the installed extensions, every table outside
-     `public` (in any schema but the system ones) and every table an extension
-     owns. If the two roles are the same and own every table in `public`, the
-     recreated schema belongs to the role `create-schema` runs as; if they
-     differ, create the schema with `AUTHORIZATION <the api's role>`. If an
-     extension other than `plpgsql` is installed, add its `CREATE EXTENSION`
-     after `CREATE SCHEMA`, so the wipe loses none. `create-schema` reads every
-     schema, so a table the wipe leaves outside `public`, or one an extension
-     brings back, would make step 9's pre-deploy refuse with the site down: if
-     the read finds one, settle it in the file, so that the wipe drops that
-     schema too or that extension isn't recreated.
+     If the approved executing role differs from the API role, make the
+     API role the schema owner using `CREATE SCHEMA public AUTHORIZATION`
+     with the verified role name. Include reviewed extension changes in
+     the same file. At step 9, run the file in a single PostgreSQL
+     transaction. An error rolls back the wipe:
+     ```sh
+     psql -X --set=ON_ERROR_STOP=1 --single-transaction --file=cutover-wipe.sql
+     ```
+     Supply the verified direct connection through private libpq settings.
+     Before merging, confirm through the API connection that its role
+     can create in `public`:
+     ```sql
+     SELECT current_database(), current_user,
+            has_schema_privilege(current_user, 'public', 'CREATE') AS can_create;
+     ```
+   - **Confirm the original Spotify registration before the wipe.** Check its
+     current name and client ID, the production callback
+     `https://raccoon.fm/spotify/callback`, and the owner's account access.
+     Use this registration in step 12.
    - **Redis needs no command:** the new api reads no session from before
      the wipe, and everything the old code left there expires on its own
      (Evidence, Hosting), so the file needs no access to Redis.
@@ -246,15 +272,23 @@ depends on 01b.
 is followed immediately by the merge, so the downtime is the snapshot, the
 wipe and one build. Nothing has timed it before the day, so plan the sitting
 for a few hours.
-7. **Stop the old worker and the old api** so the old code doesn't run
-   against the wiped database: in Railway, open each service's active
-   deployment and choose Remove (`production.md`), then confirm no operation
-   is running. Removing the api here, and not only the worker, means
-   `DROP SCHEMA` doesn't wait behind a transaction the old api has open, and
-   the old api never serves against the newly built schema while the new api
-   is still starting. The merge builds a new worker from `main` anyway; if it
-   starts before the api has built the schema it refuses on its schema check
-   and exits (Evidence), and step 11 redeploys it by hand either way.
+7. **Stop admission and settle outstanding operations before removing the worker.**
+   Remove the old API deployment in Railway. Disable scheduled admission
+   by deploying the old worker with `SCHEDULER_ENABLED=false`. Keep the
+   worker running to drain accepted operations. In a private SQL session
+   on the verified database, check only counts by state:
+   ```sql
+   SELECT state, count(*)
+   FROM job_executions
+   WHERE kind IS NOT NULL AND state IN ('queued', 'running', 'compensating', 'needs_attention')
+   GROUP BY state;
+   ```
+   Require zero queued, running and compensating operations, including
+   deferred work. Review attention states and record any uncertain write
+   privately before the wipe. Preserve unknown outcomes and avoid replay.
+   Then remove the old worker deployment and confirm both services have
+   stopped. The new worker checks the schema on startup. Step 11 restores
+   `SCHEDULER_ENABLED=true` and redeploys after the API builds the schema.
 8. **Take the snapshot.** With the old worker and api stopped, create a Neon
    backup branch of `production` (the 2026-10-17 precedent; `npx neonctl
    branches create --name backup-before-workspaces-<date> --parent
@@ -263,8 +297,9 @@ for a few hours.
    command), and note its id. It is kept only for step 14's check of the
    rebuilt configuration.
 9. **Wipe and merge, back to back.**
-   1. Run the staged wipe statements on `production` (step 6). Redis is
-      left as it is (Evidence, Hosting).
+   1. Run the reviewed wipe file against verified `production` and check
+      the API role's schema privileges (step 6). Continue only after both
+      checks succeed.
    2. Give production new `TOKEN_ENCRYPTION_KEY` and `SECRET_KEY` values,
       taking effect with the new code's deploy. The wipe leaves nothing
       encrypted and the new api reads no session from before the wipe, so
@@ -287,8 +322,8 @@ for a few hours.
     or workspace is created for it. These are the app's first sign-ins
     against real Google, so anything they find is fixed forward before step
     12.
-11. **Redeploy the worker** on the merge SHA by hand now that the api is at
-    head (the merge's own worker build may have run out its restart retries
+11. **Restore `SCHEDULER_ENABLED=true` and redeploy the worker** on the merge SHA
+    by hand now that the API is at head (the merge's own worker build may have run out its restart retries
     against the unbuilt database), and confirm its deployment is SUCCESS and
     its health check passes. **Then retire the old Spotify settings,** with
     the new api and worker both up: apply the merged `.railway/railway.ts`
@@ -309,17 +344,17 @@ for a few hours.
     and 13.
 
 **Acceptance, part one: by the owner, in the same sitting**
-12. **The point of no return, and the timed setup (the threshold is 15
-    minutes).** With a timer, on raccoon.fm:
-    1. Delete the old Spotify app in Spotify's dashboard. This can't be
-       undone, and the old site's tokens go with the app. (Spotify allows one
-       development-mode app per person, so this is the only way to make the
-       new one.)
-    2. Sign in with Google, then follow the in-product guide alone: create a
-       new Spotify app (step 1), add the redirect URL
-       `https://raccoon.fm/spotify/callback` and the account (step 2), paste
-       the app page URL from the Spotify Developer Dashboard (step 3) and connect (step 4).
-    3. Record the time from step 1 to the person's own playlists. **The
+12. **Time the existing-app path** on raccoon.fm.
+    1. Sign in with Google. On **Connect your Spotify app** (`/setup/3`),
+       open the original Raccoon registration in the Spotify Developer
+       Dashboard and confirm its name, client ID, redirect
+       `https://raccoon.fm/spotify/callback`, and the owner's account access.
+    2. Paste that registration's Spotify Developer Dashboard app page URL
+       into **Dashboard app URL** and choose **Continue to Spotify**.
+       Complete fresh consent through PKCE. The workspace obtains
+       its own grant after the wipe. Keep the original registration, name,
+       and client ID throughout cutover and the recovery drill.
+    3. Record the time from opening the setup form to the owner's playlists. **The
        threshold is 15 minutes.** If it is longer, the copy follow-up PR also
        fixes the slowest step. Write down every place the copy or screenshots
        differ from Spotify's live dashboard, and fix them in that PR.
@@ -358,22 +393,22 @@ away, so this part isn't one sitting.
        **Update the README's sign-in wording** too: the "Spotify sign-in"
        feature bullet (README.md:34) and Getting Started step 1
        (README.md:38) still describe signing in with Spotify. They become:
-       sign in with Google, create your own Spotify app, connect it. Sign-up
-       remains invitation-only through the API's `GOOGLE_SIGNUP_SUBJECTS` until #123.
+       sign in with Google, choose or create a Spotify app you own, and
+       connect it. The API's `GOOGLE_SIGNUP_SUBJECTS` controls enrollment
+       until #123.
 
 **Fix forward**
 
-There is no rollback, at any step: every failure is fixed forward. Deleting
-the old app can't be undone, and a rollback window would keep a client secret
-in Railway, which the design's ratified decision 2 (no client secret
-anywhere) rules out. The backups stay only for step 14's check of the rebuilt
-configuration.
+Fix failures forward from the database wipe. Keep the Spotify registration
+available for fresh consent and reconnection. The backups stay only for
+step 14's check of the rebuilt configuration.
 
 ## Test Plan
 
-The acceptance steps 12 and 13 are the test. Before the merge, the gate
-(step 1) must have passed: CI on `feat/workspaces` fully green at the
-candidate SHA, the harness job included.
+Steps 10, 12 and 13 provide cutover acceptance. The [#123 offline, pilot and
+public-invite gates](123_pilot-and-release.md) follow cutover. Before the
+merge, CI on `feat/workspaces` must be fully green at the candidate SHA,
+including the harness job (step 1).
 
 ## Verification Checklist
 - [ ] CI was fully green at the candidate SHA, the harness's build of a new
@@ -395,9 +430,10 @@ candidate SHA, the harness job included.
 - [ ] Railway api and worker deployments are SUCCESS on the merge SHA.
 - [ ] The api's pre-deploy log shows the revision it stamped and the Neon
       endpoint id it ran on, and no startup schema error was logged.
-- [ ] The owner created a new Spotify app from the guide alone in under 15
-      minutes, connected, and rebuilt their routines, with copy mismatches
-      written down.
+- [ ] Google was in Testing for cutover. The owner kept the original Spotify
+      registration, name and client ID, gave fresh Spotify consent, and saw
+      their playlists from the guide alone in under 15 minutes. The owner
+      rebuilt their routines and recorded any copy mismatches.
 - [ ] Pairs, raid links, sources and settings were rebuilt from step 4's
       list before any routine was turned on.
 - [ ] A playlist was restored from the first scheduled run's snapshot through
@@ -409,7 +445,7 @@ candidate SHA, the harness job included.
       `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` are gone from Railway (step 11).
 - [ ] The rebuilt configuration matched step 4's list before both backups
       were deleted (step 14).
-- [ ] The README describes Google sign-in and creating your own Spotify app.
+- [ ] The README describes Google sign-in and connecting a Spotify app you own.
 
 ## What NOT To Do
 - Don't run `create-schema` through `railway run` from a laptop against
@@ -424,7 +460,6 @@ candidate SHA, the harness job included.
 - Don't leave the old worker or the old api running through the wipe (step
   7).
 - Don't switch domain variables on this day; they moved in 01b.
-- Don't delete the old Spotify app before the deploy is verified (step 10).
 - Don't remove the old Spotify variables (`SPOTIFY_CLIENT_ID`,
   `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`), or apply the merged
   `.railway/railway.ts` to production, before step 11: the old code reads

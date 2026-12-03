@@ -13,6 +13,7 @@ import logging
 from functools import wraps
 from typing import Callable
 
+from .dispatch_guard import SpotifyDispatchBlocked
 from .exceptions import (
     SpotifyAPIError,
     SpotifyNotFoundError,
@@ -38,6 +39,7 @@ def api_error_handler(func: Callable) -> Callable:
             return func(*args, **kwargs)
         except (
             SpotifyAPIError,
+            SpotifyDispatchBlocked,
             SpotifyNotFoundError,
             SpotifyRateLimitError,
             SpotifyTokenExpiredError,
@@ -45,8 +47,8 @@ def api_error_handler(func: Callable) -> Callable:
             raise
         except Exception as e:
             logger.error(
-                "Unexpected error in %s: %s",
-                func.__name__, e, exc_info=True,
+                "Unexpected error in %s (%s)",
+                func.__name__, type(e).__name__,
             )
             raise SpotifyAPIError("The Spotify request failed.") from e
 

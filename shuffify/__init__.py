@@ -79,6 +79,12 @@ def get_spotify_cache():
         return SpotifyCache(_redis_client)
 
 
+def get_spotify_grant_cache(scope):
+    """Bind response storage to the same consent as the authenticated client."""
+    cache = get_spotify_cache()
+    return cache.for_grant(scope) if cache is not None and scope is not None else cache
+
+
 def is_db_available() -> bool:
     """
     Check if the SQLAlchemy database is initialized and available.
@@ -156,6 +162,11 @@ def _init_login_session(app):
     save_session = interface.save_session
 
     def save_login_session(app, session, response):
+        if request.endpoint == "api.claim_waitlist_invitation":
+            # Claiming an invitation uses its own cookie. A claim that raced
+            # logout or SID rotation must never resave the old login session.
+            response.vary.add("Cookie")
+            return
         if request.endpoint in {"api.save_spotify_app", "auth.spotify_connect", "auth.spotify_callback"}:
             # These routes store their changes in the dedicated Spotify flow.
             # Any response can arrive after logout or a Google SID rotation.
@@ -197,6 +208,8 @@ def _signed_in_queue_request():
 # a budget at command capture so a route guard cannot intercept a replay or
 # key conflict.
 RATE_LIMITS = {
+    "api.claim_waitlist_invitation": ("10/minute", None, get_remote_address),
+    "api.join_waitlist": ("5/minute; 30/day", None, get_remote_address),
     "auth.login": ("10/minute", None, get_remote_address),
     "auth.google_callback": ("10/minute", None, get_remote_address),
     "auth.spotify_connect": ("10/minute", None, get_remote_address),
@@ -264,6 +277,11 @@ def _apply_rate_limits(app, limiter):
         raise RuntimeError(f"Rate-limited endpoints are not registered: {', '.join(missing)}")
     app.extensions["interactive_queue_limit"] = (
         limiter.shared_limit("10/minute", scope="interactive-queue") if limiter is not None else nullcontext()
+    )
+    app.extensions["waitlist_global_limit"] = (
+        limiter.shared_limit("300/hour", scope="waitlist-intake", key_func=lambda: "global")
+        if limiter is not None
+        else nullcontext()
     )
     if limiter is None:
         return
@@ -605,6 +623,7 @@ _SENTRY_REDACTED = "[Filtered]"
 _SENTRY_SECRET_CONFIG_ATTRS = (
     "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
+    "EMAIL_SMTP_PASSWORD",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
 )
@@ -1054,7 +1073,7 @@ def create_app(config_name=None):
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
 
     # Initialize extensions
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
     global _redis_client, _limiter
     _redis_client = _init_redis(app)
     _init_login_session(app)
@@ -1069,11 +1088,16 @@ def create_app(config_name=None):
     app.register_blueprint(site_bp)
     app.register_blueprint(api_bp)
 
+    # Public waitlist POSTs take bounded JSON and check the browser origin.
+    csrf.exempt(app.view_functions["api.join_waitlist"])
+    csrf.exempt(app.view_functions["api.claim_waitlist_invitation"])
     _apply_rate_limits(app, _limiter)
 
     # Register global error handlers
     from shuffify.error_handlers import register_error_handlers
+    from shuffify.services.blocking_incidents import register_blocking_incidents
 
+    register_blocking_incidents(app)
     register_error_handlers(app)
 
     from shuffify.request_deadline import register_spotify_deadline

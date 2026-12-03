@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -18,6 +19,13 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, RequestException, Timeout
 
 from .deadline import SpotifyDeadlineError, bounded_sleep, check_deadline, remaining_timeout
+from .dispatch_guard import (
+    SpotifyDispatchBlocked,
+    SpotifyDispatchBlockedBeforeSend,
+    before_spotify_send,
+    check_spotify_dispatch,
+    guard_spotify_wire,
+)
 from .endpoints import API_BASE_URL
 from .exceptions import (
     SpotifyAPIError,
@@ -132,6 +140,8 @@ class SpotifyHTTPClient:
         access_token: str,
         on_token_refresh: Optional[Callable[[], str]] = None,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
+        before_dispatch: Optional[Callable[[], None]] = None,
+        reserve_dispatch=None,
     ):
         """
         Initialize the HTTP client.
@@ -148,6 +158,8 @@ class SpotifyHTTPClient:
         self._access_token = access_token
         self._on_token_refresh = on_token_refresh
         self._on_typed_failure = on_typed_failure
+        self._before_dispatch = before_dispatch
+        self._reserve_dispatch = reserve_dispatch
         self._session = requests.Session()
         self._session.headers.update(
             {
@@ -157,6 +169,7 @@ class SpotifyHTTPClient:
         )
         # The Bearer header goes as set, whatever a .netrc file holds.
         self._session.auth = UnchangedAuth()
+        self._session.max_redirects = 0
         adapter = get_shared_adapter()
         self._session.mount("https://", adapter)
         self._session.mount("http://", adapter)
@@ -263,13 +276,35 @@ class SpotifyHTTPClient:
 
     def _perform_request(self, method, url, **kwargs):
         """Fence and observe each actual mutation attempt without observing reads."""
+        wire_scope = (
+            nullcontext() if self._reserve_dispatch is None else guard_spotify_wire(self._reserve_dispatch)
+        )
+
+        def authorize():
+            check_spotify_dispatch()
+            if self._before_dispatch is not None:
+                self._before_dispatch()
+
+        with before_spotify_send():
+            authorize()
         observer = current_observer() if method != "GET" else None
         if observer is None:
-            return self._session.request(method, url, **kwargs)
+            with wire_scope:
+                response = self._session.request(method, url, **kwargs)
+            if method == "GET":
+                authorize()
+            return response
         path = urlsplit(url).path.removeprefix(urlsplit(BASE_URL).path.rstrip("/"))
-        ticket = observer.before_http(method, path, kwargs.get("json"))
+        with before_spotify_send():
+            ticket = observer.before_http(method, path, kwargs.get("json"))
         try:
-            response = self._session.request(method, url, **kwargs)
+            with before_spotify_send():
+                authorize()
+            with wire_scope:
+                response = self._session.request(method, url, **kwargs)
+        except SpotifyDispatchBlockedBeforeSend:
+            # The journal can restore this attempt without publishing a transport failure first.
+            raise
         except Exception as error:
             observer.http_failed(ticket, error)
             raise
@@ -358,6 +393,7 @@ class SpotifyHTTPClient:
                             continue
                         except (
                             SpotifyDeadlineError,
+                            SpotifyDispatchBlocked,
                             SpotifyRateLimitError,
                             SpotifyReadTransientError,
                             SpotifyRefreshUnavailable,
@@ -367,7 +403,7 @@ class SpotifyHTTPClient:
                             raise
                         except Exception as e:
                             check_deadline()
-                            logger.error("Token refresh failed: %s", e)
+                            logger.error("Token refresh failed (%s)", type(e).__name__)
                     raise SpotifyTokenExpiredError("Token expired or invalid")
 
                 # --- 404 Not Found ---
@@ -466,11 +502,11 @@ class SpotifyHTTPClient:
                     ) from e
                 delay = _calculate_backoff_delay(attempt)
                 logger.warning(
-                    "Network error, retry %d/%d in %ss: %s",
+                    "Network error, retry %d/%d in %ss (%s)",
                     attempt + 1,
                     MAX_RETRIES + 1,
                     delay,
-                    e,
+                    type(e).__name__,
                 )
                 bounded_sleep(delay, sleep=time.sleep)
                 attempt += 1

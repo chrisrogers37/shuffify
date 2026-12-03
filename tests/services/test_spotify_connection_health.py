@@ -22,7 +22,9 @@ from shuffify.services.playlist_setup_service import PlaylistSetupService
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import UserService
+from shuffify.services.workspace_control import read_control
 from shuffify.spotify.credentials import credentials_for
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import SpotifyGrantRevoked, SpotifyUserNotAllowed
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.test_credential_refresher import add_workspace, fake_refresh_token, refresher
@@ -97,7 +99,7 @@ def broken_activity(workspace_id):
 
 
 @pytest.mark.parametrize("builder", list(BUILDERS))
-@pytest.mark.parametrize("reason", list(REFUSALS))
+@pytest.mark.parametrize("reason", ["app_rejected", "user_not_allowed"])
 def test_a_refusal_through_a_built_client_marks_the_connection_broken_with_its_reason(
     owner, fake_spotify, builder, reason
 ):
@@ -137,7 +139,7 @@ def test_a_refusal_a_service_catches_still_marks_the_connection_broken(owner, fa
 
 
 def test_a_refusal_from_a_client_built_before_a_reconnect_leaves_the_connection_ok(
-    owner, fake_spotify, shuffify_logs
+    owner, fake_spotify
 ):
     alice, _ = owner
     before_reconnect = web_client(workspace_of(alice))
@@ -149,12 +151,10 @@ def test_a_refusal_from_a_client_built_before_a_reconnect_leaves_the_connection_
     after_reconnect = web_client(workspace_of(alice))
 
     fake_spotify.config["FAULTS"].arm(REFUSALS["user_not_allowed"])
-    with pytest.raises(SpotifyUserNotAllowed):
+    with pytest.raises(SpotifyDispatchBlocked):
         before_reconnect.get_playlist("alicemix")
     assert connection_of(alice).status == ConnectionStatus.OK
-    assert f"A Spotify refusal for workspace {alice} came from a client built before" in shuffify_logs.text
 
-    fake_spotify.config["FAULTS"].arm(REFUSALS["user_not_allowed"])
     with pytest.raises(SpotifyUserNotAllowed):
         after_reconnect.get_playlist("alicemix")
     assert connection_of(alice).broken_reason == "user_not_allowed"
@@ -202,7 +202,7 @@ def test_a_connect_while_ok_moves_no_schedule(owner):
 
 
 @pytest.mark.integration
-def test_a_refused_refresh_marks_the_connection_broken_without_waiting_for_its_own_row_lock(
+def test_a_revoked_refresh_withdraws_the_grant_without_waiting_for_its_own_row_lock(
     postgres_app, fake_spotify
 ):
     ids = add_workspace()
@@ -216,4 +216,21 @@ def test_a_refused_refresh_marks_the_connection_broken_without_waiting_for_its_o
     assert time.monotonic() - started < LOCK_TIMEOUT_SECONDS
     db.session.expire_all()
     connection = db.session.get(SpotifyConnection, ids.connection)
-    assert (connection.status, connection.broken_reason) == ("broken", "access_revoked")
+    assert (connection.status, connection.broken_reason) == ("unchecked", None)
+    assert connection.client_id is None and connection.encrypted_refresh_token is None
+    assert read_control(db.session, ids.workspace).state == "withdrawn"
+
+
+@pytest.mark.parametrize("builder", list(BUILDERS))
+def test_revocation_from_built_client_removes_grant_and_disables_only_its_routines(owner, fake_spotify, builder):
+    alice, bob = owner
+    untouched = schedules_of(bob), connection_of(bob).status
+    build, refused = BUILDERS[builder]
+    fake_spotify.config["FAULTS"].arm(REFUSALS["access_revoked"])
+    with pytest.raises(refused):
+        build(workspace_of(alice))
+    assert read_control(db.session, alice).state == "withdrawn"
+    connection = connection_of(alice)
+    assert connection.client_id is None and connection.encrypted_refresh_token is None
+    assert all(not row.is_enabled for row in schedules_of(alice))
+    assert (schedules_of(bob), connection_of(bob).status) == untouched

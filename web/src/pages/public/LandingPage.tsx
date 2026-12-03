@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useSession } from "../../auth/SessionProvider";
+import { isConnected, useSession } from "../../auth/SessionProvider";
 import { Button, ConsentCheckbox } from "../../components/ui/controls";
+import { WaitlistForm } from "./WaitlistForm";
 import { ShuffleDemo } from "./ShuffleDemo";
 import { Example, Flow, MiniPlaylist, PlaylistRow, Showcase } from "./showcase";
 function ConnectForm() {
@@ -17,6 +18,7 @@ function ConnectForm() {
   }, []);
   return (
     <form
+      id="access"
       action="/login"
       method="get"
       className="sh-landing-connect"
@@ -33,7 +35,6 @@ function ConnectForm() {
         type="submit"
         id="login-button"
         className="sh-landing-connect-button"
-        aria-label="Continue with Google to start shuffling playlists"
         disabled={enhanced && !consent}
       >
         Continue with Google{" "}
@@ -45,7 +46,8 @@ function ConnectForm() {
         {consent ? "Free · Ready to Start" : "Free · Approve & Continue"}
       </p>
       <p className="sh-landing-caption" id="cta-needs">
-        You need a Google account, Spotify Premium and about ten minutes.
+        Sign in with Google to manage your account. Playlist tools require Spotify Premium and a Spotify app you own.
+        For your first sign-in, open the invitation link in your email.
       </p>
     </form>
   );
@@ -54,8 +56,10 @@ export function LandingPage() {
   const session = useSession(),
     navigate = useNavigate();
   useEffect(() => {
-    if (session.status === "ready" && session.session.signed_in)
-      void navigate("/library", { replace: true });
+    if (session.status === "ready" && session.session.signed_in) {
+      const destination = isConnected(session) ? "/library" : "/settings";
+      void navigate(destination, { replace: true });
+    }
   }, [session, navigate]);
   return (
     <div className="sh-landing">
@@ -78,6 +82,7 @@ export function LandingPage() {
             playlists refresh on your schedule.
           </p>
           <ConnectForm />
+          <WaitlistForm />
           <p className="sh-landing-data-note">
             Sign in securely with Google. Raccoon stores settings and
             playlist information to power snapshots, scheduling, and undo.

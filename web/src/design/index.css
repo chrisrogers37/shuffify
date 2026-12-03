@@ -202,6 +202,27 @@
 
 @layer components {
   /* The literal fragments use their existing recipes; these changes enforce shared accessibility contracts. */
+  .sh-waitlist {
+    margin-block-start: var(--sh-space-5);
+    padding-block-start: var(--sh-space-5);
+    border-block-start: 1px solid var(--sh-border);
+  }
+  .sh-landing .sh-waitlist form {
+    display: grid;
+    gap: var(--sh-space-3);
+  }
+  .sh-waitlist .sh-landing-data-note a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .sh-waitlist button {
+    justify-self: start;
+  }
+  .sh-guide-copy ol {
+    list-style: decimal;
+    margin-block: var(--sh-space-4);
+    padding-inline-start: var(--sh-space-6);
+  }
   .sh-landing .sh-landing-demo-controls[hidden] {
     display: none;
   }
@@ -218,6 +239,15 @@
 }
 
 @layer components {
+  .sh-account-controls,
+  .sh-account-controls > div {
+    display: grid;
+    justify-items: start;
+    gap: var(--sh-space-3);
+  }
+  .sh-account-controls {
+    gap: var(--sh-space-5);
+  }
   .sh-settings-retry {
     margin-top: var(--sh-space-4);
   }

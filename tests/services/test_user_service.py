@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
 from shuffify.models.db import LoginHistory, SpotifyConnection, User, Workspace, WorkspaceSettings, db
-from shuffify.services import user_service
+from shuffify.services import account_closure, user_service
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import (
@@ -142,21 +142,23 @@ class TestSignInWithGoogle:
                 UserService.sign_in_with_google(identity())
 
     @pytest.mark.integration
-    def test_concurrent_invited_enrollments_share_one_workspace_on_postgres(self, postgres_app, monkeypatch):
+    def test_concurrent_allowlisted_sign_ins_share_one_workspace_on_postgres(self, postgres_app, monkeypatch):
         postgres_app.config.update(CONFIG_NAME="production", GOOGLE_SIGNUP_SUBJECTS=frozenset({"google-sub-1"}))
         both_read_no_user = Barrier(2)
-        create = UserService._create
+        lock_sign_in = account_closure.lock_sign_in
 
-        def create_together(found, now):
+        def lock_after_both_lookups(storage):
             both_read_no_user.wait(timeout=10)
-            return create(found, now)
+            lock_sign_in(storage)
 
         def sign_in():
             with postgres_app.app_context():
-                result = UserService.sign_in_with_google(identity())
+                result = UserService.sign_in_with_google(
+                    identity(), oauth_return=True, started_at=account_closure.utcnow(),
+                )
                 return result.workspace.id, result.is_new
 
-        monkeypatch.setattr(UserService, "_create", staticmethod(create_together))
+        monkeypatch.setattr(account_closure, "lock_sign_in", lock_after_both_lookups)
         with ThreadPoolExecutor(max_workers=2) as executor:
             attempts = [executor.submit(sign_in) for _ in range(2)]
             results = [attempt.result(timeout=15) for attempt in attempts]

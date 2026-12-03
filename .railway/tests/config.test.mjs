@@ -6,7 +6,10 @@ import definition from "../railway.ts";
 
 const repoInput = "SHUFFIFY_RAILWAY_GITHUB_REPO";
 const branchInput = "SHUFFIFY_RAILWAY_GITHUB_BRANCH";
-const authoringInputs = [repoInput, branchInput];
+const emailModeInput = "SHUFFIFY_RAILWAY_EMAIL_MODE";
+const authoringInputs = [repoInput, branchInput, emailModeInput];
+const mailSettings = ["EMAIL_FROM", "EMAIL_SMTP_HOST", "EMAIL_SMTP_PORT"];
+const mailCredentials = ["EMAIL_SMTP_USERNAME", "EMAIL_SMTP_PASSWORD"];
 const sourceInputs = {
   [repoInput]: "example-owner/example-repo",
   [branchInput]: "release/reviewed-source",
@@ -111,12 +114,68 @@ test("the project declares only the cache and the two services, so no plan recre
   assert.deepEqual(plan.resources.map((resource) => resource.name).sort(), ["api", "redis", "worker"]);
 });
 
-test("split API requires the owner-supplied browser origin", () => {
-  assert.deepEqual(api.variables.PUBLIC_ORIGIN, {
-    type: "sharedReference",
-    name: "PUBLIC_ORIGIN",
-  });
-  assert.equal(worker.variables.PUBLIC_ORIGIN, undefined);
+test("the API and the worker's invitation sender get the same public origin", () => {
+  for (const service of [api, worker]) {
+    assert.deepEqual(service.variables.PUBLIC_ORIGIN, {
+      type: "sharedReference",
+      name: "PUBLIC_ORIGIN",
+    });
+  }
+});
+
+test("the default graph disables pilot features without SMTP or recipient references", () => {
+  for (const service of [api, worker]) {
+    for (const name of ["WAITLIST_INVITATIONS_ENABLED", "BLOCKING_INCIDENT_ALERTS_ENABLED"]) {
+      assert.equal(service.variables[name].value, "false");
+    }
+    for (const name of [...mailSettings, ...mailCredentials, "WAITLIST_OPERATOR_EMAIL", "BLOCKING_INCIDENT_OPERATOR_EMAIL"]) {
+      assert.equal(service.variables[name], undefined);
+    }
+  }
+  assert.equal(api.variables.WAITLIST_ENABLED.value, "false");
+  assert.equal(worker.variables.EMAIL_TRANSPORT_BACKEND.value, "disabled");
+});
+
+test("configured mail uses references in just the processes that consume them", () => {
+  for (const mode of ["smtp", "smtp-auth"]) {
+    const child = nativeEvaluation({
+      ...sourceInputs,
+      [emailModeInput]: mode,
+      EMAIL_SMTP_PASSWORD: "synthetic-password-from-authoring-shell",
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout.includes("synthetic-password-from-authoring-shell"), false);
+    const services = new Map(JSON.parse(child.stdout).resources.map(service => [service.name, service.variables]));
+    const apiVariables = services.get("api");
+    const workerVariables = services.get("worker");
+    for (const variables of [apiVariables, workerVariables]) {
+      for (const name of ["WAITLIST_INVITATIONS_ENABLED", "BLOCKING_INCIDENT_ALERTS_ENABLED"]) {
+        assert.deepEqual(variables[name], { type: "sharedReference", name });
+      }
+      assert.equal(variables[emailModeInput], undefined);
+    }
+    for (const name of ["WAITLIST_ENABLED", "WAITLIST_OPERATOR_EMAIL"]) {
+      assert.deepEqual(apiVariables[name], { type: "sharedReference", name });
+      assert.equal(workerVariables[name], undefined);
+    }
+    for (const name of [...mailSettings, "BLOCKING_INCIDENT_OPERATOR_EMAIL"]) {
+      assert.deepEqual(workerVariables[name], { type: "sharedReference", name });
+      assert.equal(apiVariables[name], undefined);
+    }
+    for (const name of mailCredentials) {
+      assert.deepEqual(workerVariables[name], mode === "smtp-auth" ? { type: "sharedReference", name } : undefined);
+      assert.equal(apiVariables[name], undefined);
+    }
+    assert.equal(workerVariables.EMAIL_TRANSPORT_BACKEND.value, "smtp");
+    assert.equal(apiVariables.EMAIL_TRANSPORT_BACKEND, undefined);
+  }
+});
+
+test("invalid mail authoring mode emits no deployment graph", () => {
+  const child = nativeEvaluation({ ...sourceInputs, [emailModeInput]: "true" });
+  assert.notEqual(child.status, 0);
+  assert.equal(child.stdout, "");
+  assert.match(child.stderr, /SHUFFIFY_RAILWAY_EMAIL_MODE/);
 });
 
 test("only the API, which signs people in, gets the Google sign-in settings", () => {
@@ -199,11 +258,11 @@ test("native CLI evaluation emits no graph when owner source inputs are missing 
 
 test("an injected shared-reference context is preserved", async () => {
   const original = createRailwayContext({environment: "verification"});
-  const names = ["DATABASE_URL", "SECRET_KEY", "TOKEN_ENCRYPTION_KEY", "WORKER_CONTROL_TOKEN"];
+  const names = ["DATABASE_URL", "PUBLIC_ORIGIN", "SECRET_KEY", "TOKEN_ENCRYPTION_KEY", "WORKER_CONTROL_TOKEN"];
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"];
+  const apiOnly = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"];
   for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {

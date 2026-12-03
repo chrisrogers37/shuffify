@@ -12,8 +12,10 @@ def reply(app, monkeypatch, error):
             raise error
 
     monkeypatch.setattr("shuffify.routes.queue.OperationRepository", Repository)
+    connection = SimpleNamespace(id=1, credential_generation=1, control_generation=1)
+    workspace = SimpleNamespace(id=1, spotify_connection=connection)
     with app.test_request_context("/api/example", method="POST"):
-        response, status = enqueue_command(SimpleNamespace(id=1), "example", {}, lambda storage: None)[:2]
+        response, status = enqueue_command(workspace, "example", {}, lambda storage: None)[:2]
         return response.get_json(), status
 
 

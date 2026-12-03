@@ -11,6 +11,7 @@ from typing import List
 from shuffify.models.db import Workspace
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import grant_dispatch_hooks
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import credentials_for
@@ -100,19 +101,23 @@ class JobExecutorService:
             refresher = CredentialRefresher(
                 SpotifyAuthManager(credentials), connection.id,
                 client_id=credentials.client_id, credential_generation=connection.credential_generation,
-                on_typed_failure=hook,
+                on_typed_failure=hook, control_generation=connection.control_generation,
             )
 
             # Inject the Redis cache (None when Redis is unavailable) so
             # background jobs share the cached playlist/user data.
-            from shuffify import get_spotify_cache
+            from shuffify import get_spotify_grant_cache
 
             return SpotifyAPI(
                 expired_token(),
                 refresher,
                 auto_refresh=True,
-                cache=get_spotify_cache(),
+                cache=get_spotify_grant_cache(connection.cache_scope),
                 on_typed_failure=hook,
+                **grant_dispatch_hooks(
+                    workspace.id, connection.id, connection.credential_generation,
+                    connection.control_generation,
+                ),
             )
 
         except SpotifyTokenError as e:

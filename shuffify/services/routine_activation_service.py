@@ -27,7 +27,9 @@ from shuffify.services.schedule_utils import (
     serialize_timing,
     stored_definition,
 )
+from shuffify.services.workspace_control import lock_control
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 from shuffify.spotify.exceptions import SpotifyError
 
 INTENT_PURPOSE = "shuffify.routine.activation.v1"
@@ -39,6 +41,7 @@ DEFINITION_FIELDS = frozenset(DEFINITION_COLUMNS) - {"advanced_cron"}
 ROUTINE_STATES = {
     "active": "Active",
     "paused": "Paused",
+    "workspace_paused": "Workspace paused",
     "needs_attention": "Saved—registration needs attention",
     "deleted": "Deleted",
 }
@@ -81,6 +84,7 @@ def _payload_hash(workspace_id, target_id, request):
         "expected_revision": request.get("expected_revision"),
         "desired_enabled": request.get("desired_enabled"),
         "create_another": request.get("create_another", False),
+        **({"rebind_target": True} if request.get("rebind_target") else {}),
     })
 
 
@@ -298,7 +302,9 @@ def _schedule_payload(schedule, registration=None):
 
     if registration is None:
         registration = get_schedule_registration(schedule)
-    if registration["status"] == "registered" and schedule.is_enabled:
+    if registration["status"] == "workspace_paused":
+        code = "workspace_paused"
+    elif registration["status"] == "registered" and schedule.is_enabled:
         code = "active"
     elif registration["status"] == "paused" and not schedule.is_enabled:
         code = "paused"
@@ -352,6 +358,20 @@ def _accepted_locked(workspace_id, target_id, receipt, *, replayed):
     }, 200
 
 
+def _rebind_selection(workspace_id, request):
+    """Only an exact, currently unbound routine can use the target-only save."""
+    schedule = Schedule.query.filter_by(id=request.get("schedule_id"), workspace_id=workspace_id).first()
+    if schedule is None:
+        return None, _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
+    if schedule.target_playlist_id or schedule_revision(schedule) != request.get("expected_revision"):
+        return None, _error("routine_changed", 409, "This routine changed. Review it again.", "expected_revision")
+    return schedule, None
+
+
+def _with_target(schedule, target_id, name):
+    return {**stored_definition(schedule), "target_playlist_id": target_id, "target_playlist_name": name[:255]}
+
+
 class RoutineActivationService:
     @staticmethod
     def context(api, workspace, target_id):
@@ -380,11 +400,20 @@ class RoutineActivationService:
 
     @staticmethod
     def review(api, workspace, target_id, request):
+        rebind = request.get("rebind_target", False)
+        existing = None
+        if rebind:
+            if request["definition"] or request.get("desired_enabled") is True or request.get("create_another"):
+                return _error("invalid_definition", 400, "Review only the new target for this routine.")
+            existing, error = _rebind_selection(workspace.id, request)
+            if error:
+                return error
         setup, state, error = _target_context(api, workspace, target_id)
         if error:
             return error
         schedule_id = request.get("schedule_id")
-        existing = next((row for row in state.schedules if row.id == schedule_id), None)
+        if not rebind:
+            existing = next((row for row in state.schedules if row.id == schedule_id), None)
         if schedule_id is not None and existing is None:
             return _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
         if existing:
@@ -395,8 +424,10 @@ class RoutineActivationService:
         if not existing and request.get("desired_enabled") is False:
             return _error("invalid_definition", 400, "Activate a new routine as enabled.", "desired_enabled")
         try:
-            definition = _normalize(
-                api, workspace, target_id, request["definition"], existing, state, setup["target"]["name"]
+            name = setup["target"]["name"]
+            definition = (
+                _with_target(existing, target_id, name) if rebind
+                else _normalize(api, workspace, target_id, request["definition"], existing, state, name)
             )
         except DefinitionError as exc:
             return _error("invalid_definition", 422, str(exc), exc.path)
@@ -441,11 +472,17 @@ class RoutineActivationService:
             # Existing routine definitions may be read by a running executor.
             # Acquire execution first, then configuration, so those edits
             # cannot race the executor or invert the setup lock order.
+            targets = {target_id}
+            if request.get("rebind_target"):
+                # Match the legacy update/delete lock for a row without a target.
+                targets.add(f"unbound-schedule:{request.get('schedule_id')}")
             if request.get("schedule_id") is not None:
-                if not locks.enter_context(playlist_lock(target_id, timeout_s=LOCK_WAIT_S)):
+                for target in sorted(targets):
+                    if not locks.enter_context(playlist_lock(target, timeout_s=LOCK_WAIT_S)):
+                        return busy_error()
+            for target in sorted(targets):
+                if not locks.enter_context(playlist_configuration_lock(target, timeout_s=LOCK_WAIT_S)):
                     return busy_error()
-            if not locks.enter_context(playlist_configuration_lock(target_id, timeout_s=LOCK_WAIT_S)):
-                return busy_error()
             return RoutineActivationService._activate_locked(api, workspace, target_id, request, payload_hash)
 
     @staticmethod
@@ -459,11 +496,17 @@ class RoutineActivationService:
             code = "intent_expired" if reason == "expired" else "invalid_intent"
             return _error(code, 409, "This activation review expired. Review it again." if reason == "expired" else
                           "These are not the reviewed changes. Review them again.", "intent")
+        rebind = request.get("rebind_target", False)
         setup, state, error = _target_context(api, workspace, target_id)
         if error:
             return error
         schedule_id = request.get("schedule_id")
-        existing = next((row for row in state.schedules if row.id == schedule_id), None)
+        if rebind:
+            existing, error = _rebind_selection(workspace.id, request)
+            if error:
+                return error
+        else:
+            existing = next((row for row in state.schedules if row.id == schedule_id), None)
         if schedule_id is not None and existing is None:
             return _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
         if existing and schedule_revision(existing) != request.get("expected_revision"):
@@ -475,24 +518,25 @@ class RoutineActivationService:
             return _error("invalid_definition", 400, "Activate a new routine as enabled.", "desired_enabled")
         try:
             definition = request["definition"]
-            _validate_options(
-                definition["job_type"], definition["algorithm_name"], definition["algorithm_params"],
-                stored_params=existing.algorithm_params if existing else None,
-            )
-            expected_sources = stored_definition(existing)["source_playlist_ids"] if existing else []
-            if definition["source_playlist_ids"] != expected_sources:
-                raise DefinitionError("definition.source_playlist_ids", "Routine sources changed. Review it again.")
-            _validate_dependencies(
-                api, workspace, target_id, state, definition["job_type"],
-                extra_source_ids=expected_sources, editable_cache={},
-            )
-            if definition["target_playlist_name"] != setup["target"]["name"][:255]:
-                raise DefinitionError("definition.target_playlist_name", "The playlist name changed. Review again.")
-            if existing:
-                # The reviewed complete merged definition is checked against
-                # its exact row, not merged against a newer row on replay.
-                pass
+            name = setup["target"]["name"]
+            if rebind:
+                if definition != _with_target(existing, target_id, name):
+                    raise DefinitionError("definition", "The reviewed target or routine changed. Review again.")
             else:
+                _validate_options(
+                    definition["job_type"], definition["algorithm_name"], definition["algorithm_params"],
+                    stored_params=existing.algorithm_params if existing else None,
+                )
+                expected_sources = stored_definition(existing)["source_playlist_ids"] if existing else []
+                if definition["source_playlist_ids"] != expected_sources:
+                    raise DefinitionError("definition.source_playlist_ids", "Routine sources changed. Review it again.")
+                _validate_dependencies(
+                    api, workspace, target_id, state, definition["job_type"],
+                    extra_source_ids=expected_sources, editable_cache={},
+                )
+                if definition["target_playlist_name"] != name[:255]:
+                    raise DefinitionError("definition.target_playlist_name", "The playlist name changed. Review again.")
+            if not existing:
                 candidates = [row.id for row in state.schedules if row.job_type == definition["job_type"]]
                 if candidates and not request.get("create_another", False):
                     return _error("existing_candidates", 409, "Choose an exact routine or Create another routine.",
@@ -504,12 +548,22 @@ class RoutineActivationService:
         try:
             check_routine_write(workspace.id, target_id, definition["schedule_type"], definition["schedule_value"],
                                 existing_id=schedule_id)
-            schedule = existing or Schedule(workspace_id=workspace.id)
-            for name in DEFINITION_COLUMNS:
-                setattr(schedule, name, definition.get(name))
-            schedule.is_enabled = request.get("desired_enabled") if request.get("desired_enabled") is not None else (
-                existing.is_enabled if existing else True
-            )
+            if rebind:
+                # The workspace lock held by check_routine_write fences this
+                # write against account control changes and the local scrub.
+                db.session.refresh(existing)
+                if existing.target_playlist_id or schedule_revision(existing) != request["expected_revision"]:
+                    return _error("routine_changed", 409, "This routine changed. Review it again.", "expected_revision")
+                schedule = existing
+                schedule.target_playlist_id = target_id
+                schedule.target_playlist_name = definition["target_playlist_name"]
+                schedule.is_enabled = False
+            else:
+                schedule = existing or Schedule(workspace_id=workspace.id)
+                for name in DEFINITION_COLUMNS:
+                    setattr(schedule, name, definition.get(name))
+                desired = request.get("desired_enabled")
+                schedule.is_enabled = desired if desired is not None else (existing.is_enabled if existing else True)
             db.session.add(schedule)
             db.session.flush()
             now = datetime.now(timezone.utc)
@@ -556,6 +610,8 @@ class RoutineActivationService:
         if schedule is None:
             return _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
         target_id = schedule.target_playlist_id
+        if not target_id:
+            return _error("routine_target_required", 409, "Choose a Spotify target before enabling this routine.")
         with playlist_configuration_lock(target_id, timeout_s=LOCK_WAIT_S) as acquired:
             if not acquired:
                 return busy_error()
@@ -590,6 +646,13 @@ class RoutineActivationService:
                     )
             if schedule.is_enabled != request["desired_enabled"]:
                 try:
+                    if not request["desired_enabled"]:
+                        # Enable already takes this lock in check_routine_write.
+                        # An old pause request must not add history after erasure.
+                        control = lock_control(db.session, workspace.id)
+                        if control.blocks_spotify:
+                            raise SpotifyDispatchBlocked()
+                        check_spotify_under_lock(db.session)
                     schedule.is_enabled = request["desired_enabled"]
                     ActivityLogService.log(
                         workspace_id=workspace.id, activity_type=ActivityType.SCHEDULE_TOGGLE,
@@ -597,6 +660,9 @@ class RoutineActivationService:
                         playlist_id=target_id, metadata={"schedule_id": schedule.id}, commit=False,
                     )
                     db.session.commit()
+                except SpotifyDispatchBlocked:
+                    db.session.rollback()
+                    return _error("spotify_not_connected", 409, "Reload the current Spotify connection.")
                 except Exception:
                     db.session.rollback()
                     return _error("state_failed", 503, "The routine state could not be saved.")

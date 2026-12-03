@@ -5,12 +5,14 @@ from sqlalchemy import create_engine
 
 from shuffify.models.db import db
 from shuffify.services.operations.repository import OperationRepository, RequestKeyConflict
+from tests.workspaces import add_owners
 
 
 @pytest.fixture
 def repository(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'intent.sqlite'}")
     db.metadata.create_all(engine)
+    add_owners(engine, [1])
     yield OperationRepository(engine)
     engine.dispose()
 

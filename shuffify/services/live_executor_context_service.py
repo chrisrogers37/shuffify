@@ -178,6 +178,8 @@ class LiveExecutorContextService:
         if steps is None:
             raise DirectFailure(409, "invalid_configuration", _INVALID)
         target_id = schedule.target_playlist_id
+        if not target_id:
+            raise DirectFailure(409, "invalid_configuration", "Choose a Spotify target before running this routine.")
         rows = _rows(steps, workspace.id, target_id, "Link a collection playlist before running this routine.")
         if "rotate" in steps and rows.get("pair") is None:
             raise DirectFailure(409, "invalid_configuration", "Pair an archive playlist before running this rotation.")

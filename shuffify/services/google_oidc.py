@@ -72,8 +72,9 @@ class GoogleSignInRefused(Exception):
     the message ever carries a token or a code.
     """
 
-    def __init__(self, reason: str, detail: str = ""):
+    def __init__(self, reason: str, detail: str = "", *, provider_unavailable: bool = False):
         self.reason = reason
+        self.provider_unavailable = provider_unavailable
         super().__init__(f"Google sign-in refused: {reason}" + (f" ({detail})" if detail else ""))
 
 
@@ -145,18 +146,26 @@ def exchange_code(*, code: str, redirect_uri: str, client_id: str, client_secret
         # whose form carries the client secret and the code.
         failure = type(error).__name__
     if failure is not None:
-        raise GoogleSignInRefused("exchange_failed", f"the token request failed: {failure}")
-    if response.status_code != 200:
-        raise GoogleSignInRefused("exchange_failed", f"the token endpoint answered {response.status_code}")
+        raise GoogleSignInRefused(
+            "exchange_failed", f"the token request failed: {failure}", provider_unavailable=True,
+        )
     try:
         body = response.json()
     except ValueError:
         body = None
+    if response.status_code != 200:
+        error = body.get("error") if isinstance(body, dict) else None
+        raise GoogleSignInRefused(
+            "exchange_failed", f"the token endpoint answered {response.status_code}",
+            provider_unavailable=(
+                response.status_code >= 500 or response.status_code == 429 or error == "invalid_client"
+            ),
+        )
     if body is None:
-        raise GoogleSignInRefused("exchange_failed", "the token endpoint's body is not JSON")
+        raise GoogleSignInRefused("exchange_failed", "the token endpoint's body is not JSON", provider_unavailable=True)
     id_token = body.get("id_token") if isinstance(body, dict) else None
     if not isinstance(id_token, str) or not id_token:
-        raise GoogleSignInRefused("no_id_token")
+        raise GoogleSignInRefused("no_id_token", provider_unavailable=True)
     return id_token
 
 
@@ -225,7 +234,11 @@ def verify_id_token(
         raise GoogleSignInRefused("subject")
 
     email = payload.get("email")
-    email = email.strip().lower() if isinstance(email, str) and email.strip() else None
+    email = (email.strip() or None) if isinstance(email, str) else None
+    # The waitlist accepts ASCII addresses. Preserve non-ASCII claims so
+    # lowercasing cannot turn them into a different, admissible address.
+    if email is not None and email.isascii():
+        email = email.lower()
     verified = payload.get("email_verified")
     name = payload.get("name")
     picture = payload.get("picture")

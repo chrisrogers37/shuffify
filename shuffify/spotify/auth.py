@@ -241,6 +241,9 @@ class SpotifyAuthManager:
         """Post to a token endpoint as a public client: the client ID in the
         body and no Authorization header, not even one from a .netrc file. A
         3xx answer is a refusal."""
+        from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+        check_spotify_dispatch()
         response = request_with_deadline(
             requests.post, "POST", url,
             data={**data, "client_id": self._credentials.client_id},
@@ -311,7 +314,7 @@ class SpotifyAuthManager:
             raise
         except Exception as e:
             check_deadline()
-            logger.error(f"Token exchange failed: {e}", exc_info=True)
+            logger.error("Token exchange failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token exchange failed: {e}")
 
     def refresh_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -368,14 +371,14 @@ class SpotifyAuthManager:
             logger.info("Successfully refreshed token")
             return new_token_info
 
-        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyTokenError):
+        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyAuthError):
             raise
         except requests.RequestException as error:
             check_deadline()
             raise SpotifyReadTransientError("Spotify token refresh is temporarily unavailable.") from error
         except Exception as e:
             check_deadline()
-            logger.error(f"Token refresh failed: {e}", exc_info=True)
+            logger.error("Token refresh failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token refresh failed: {e}")
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -431,5 +434,5 @@ class SpotifyAuthManager:
             )
             return False
         except Exception as e:
-            logger.debug("Token revocation failed: %s", e)
+            logger.debug("Token revocation failed (%s)", type(e).__name__)
             return False

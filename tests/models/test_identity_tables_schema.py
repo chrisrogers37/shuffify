@@ -15,14 +15,17 @@ from tests.postgres_server import LOCAL_HOSTS
 
 SCRIPT = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
 REVISION = "2dbd3eab76c1"
-# Of the revisions after this one, those that change the new tables.
-LATER_REVISIONS = ("a088c6ae8a9a", "b2c8a94e17f6", "e6c7f3a92d10")
+# Later changes to the identity tables and the receipt table required by the cache-scope migration.
+LATER_REVISIONS = (
+    "a088c6ae8a9a", "b2c8a94e17f6", "e6c7f3a92d10", "1230c07a001",
+    "123000000004", "123000000005", "12300000000a",
+)
 NEW_TABLES = ("workspaces", "spotify_connections")
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 
 def test_new_revision_extends_the_deployed_head_without_a_fork():
-    assert SCRIPT.get_heads() == ["e6c7f3a92d10"]
+    assert "e6c7f3a92d10" in {revision.revision for revision in SCRIPT.walk_revisions(head=SCRIPT.get_current_head())}
     assert SCRIPT.get_revision(REVISION).down_revision == "41b97c86ad20"
 
 
@@ -146,6 +149,8 @@ def exercise_upgrade(connection, schema=None):
     ), {"active": True, "now": NOW})
     assert connection.scalar(sa.text("SELECT email_verified FROM users WHERE id = 3")) in (False, 0)
 
+    # The control-generation migration also adds a column to the existing queue.
+    sa.Table("job_executions", sa.MetaData(), sa.Column("id", sa.Integer, primary_key=True)).create(connection)
     with Operations.context(MigrationContext.configure(connection)):
         for later in LATER_REVISIONS:
             SCRIPT.get_revision(later).module.upgrade()

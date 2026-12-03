@@ -5,7 +5,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from shuffify.models.db import Workspace, db
-from shuffify.services.operations.repository import TERMINAL_STATES
+from shuffify.services.operations.repository import TERMINAL_STATES, LeaseLost
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, before_spotify_send, check_spotify_dispatch
 
 
 class VerifiedStepError(RuntimeError):
@@ -40,9 +41,11 @@ class OperationRuntime:
         self.repository = repository
         self.lease = lease
         self.operation = repository.get(lease.operation_id)
+        if self.operation is None:
+            raise LeaseLost("The claimed operation no longer exists.")
         self.workspace = db.session.get(Workspace, self.operation.workspace_id)
         if self.workspace is None:
-            raise ValueError("Operation workspace is unavailable")
+            raise SpotifyDispatchBlocked()
         self._api_factory = api_factory
         self._api = None
         self._journal = None
@@ -156,14 +159,13 @@ class OperationRuntime:
     def ensure_lease(self):
         """Stop before another effect when an independent heartbeat lost ownership."""
         if self._lease_lost is not None and self._lease_lost.is_set():
-            from shuffify.services.operations.repository import LeaseLost
-
             raise LeaseLost("Operation lease was lost")
 
     @property
     def api(self):
         """Refresh credentials only in the worker, on the first Spotify operation."""
         self.ensure_lease()
+        check_spotify_dispatch()
         if self._api is None:
             if self._api_factory is None:
                 from shuffify.services.executors.base_executor import JobExecutorService
@@ -196,6 +198,7 @@ class OperationRuntime:
     def check_pending_control(self):
         """Propagate a deferred or aborted service action before caching an outcome."""
         self.ensure_lease()
+        check_spotify_dispatch()
         self.journal.check_pending_control()
 
     def local_step(self, name, callback, *, journal_update=None):
@@ -394,7 +397,9 @@ class OperationRuntime:
     def dispatch(self, method, path, body):
         """Send a journaled batch through the authenticated transport."""
         self.ensure_lease()
-        return self.api.dispatch_journaled_batch(method, path, body)
+        with before_spotify_send():
+            api = self.api
+        return api.dispatch_journaled_batch(method, path, body)
 
     @property
     def journal(self):

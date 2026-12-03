@@ -29,11 +29,13 @@ from shuffify.models.db import (
     db,
 )
 from shuffify.models.playlist import Playlist
+from shuffify.models.workspace_control import WorkspaceControl
 
 __all__ = [
     "db",
     "User",
     "WorkspaceSettings",
+    "WorkspaceControl",
     "WorkshopSession",
     "UpstreamSource",
     "Schedule",

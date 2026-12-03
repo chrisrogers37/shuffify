@@ -9,12 +9,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
-from shuffify.models.db import ActivityLog, SpotifyConnection, User, Workspace, db
-from shuffify.services import UserService, google_oidc
+from shuffify.models.db import AccountClosure, ActivityLog, SpotifyConnection, User, Workspace, db
+from shuffify.services import UserService, account_closure, google_oidc
 from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES, GOOGLE_SIGN_IN
 from shuffify.services.auth_service import bound_session_token
+from shuffify.services.blocking_incidents import BlockingIncident
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow
 from shuffify.services.token_service import TokenService
 from shuffify.spotify.auth import code_challenge
@@ -284,6 +285,56 @@ class TestGoogleCallback:
             assert resp.status_code == 302
 
     @pytest.mark.parametrize(
+        "error, matches, expected",
+        [
+            ("server_error", True, True),
+            ("temporarily_unavailable", True, True),
+            ("server_error", False, False),
+            ("access_denied", True, False),
+            ("unknown-error", True, False),
+        ],
+    )
+    def test_provider_redirect_alerts_only_for_valid_blocking_returns(self, db_app, error, matches, expected):
+        with db_app.test_client() as client, patch("shuffify.routes.core.report_blocking_incident") as report:
+            with client.session_transaction() as state:
+                state["google_state"] = "stored-state"
+            response = client.get(GOOGLE_CALLBACK, query_string={
+                "error": error, "state": "stored-state" if matches else "other-state",
+            })
+        assert response.status_code == 302
+        if expected:
+            report.assert_called_once_with(BlockingIncident.SIGN_IN_UNAVAILABLE)
+        else:
+            report.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "status, body, expected",
+        [
+            (503, {"error": "server_error"}, True),
+            (429, {}, True),
+            (400, {"error": "invalid_client"}, True),
+            (400, {"error": "invalid_grant"}, False),
+        ],
+    )
+    def test_google_exchange_alert_classification(self, db_app, status, body, expected):
+        reply = requests.Response()
+        reply.status_code = status
+        reply._content = json.dumps(body).encode()
+        with (
+            db_app.test_client() as client,
+            patch.object(requests, "post", return_value=reply),
+            patch("shuffify.routes.core.report_blocking_incident") as report,
+        ):
+            with client.session_transaction() as state:
+                state["google_state"] = "stored-state"
+            response = client.get(GOOGLE_CALLBACK, query_string={"code": "fake-code", "state": "stored-state"})
+        assert response.status_code == 302
+        if expected:
+            report.assert_called_once_with(BlockingIncident.SIGN_IN_UNAVAILABLE)
+        else:
+            report.assert_not_called()
+
+    @pytest.mark.parametrize(
         "query, marker",
         [
             (
@@ -373,6 +424,35 @@ class TestGoogleCallback:
                 person.id, "google-sub-1", workspace.id,
             )
         assert (sess["is_new_user"], sess["previous_login_at"]) == (True, None)
+
+    def test_first_sign_in_cannot_take_an_epoch_created_after_its_commit(self, db_app):
+        def change_epoch_after_signup(workspace_id):
+            workspace = db.session.get(Workspace, workspace_id)
+            db.session.add(AccountClosure(
+                user_id=workspace.user_id, changed_at=account_closure.utcnow(), session_epoch="new-epoch",
+            ))
+            db.session.commit()
+
+        with db_app.test_client() as client, patch(
+            "shuffify.services.user_settings_service.UserSettingsService.get_or_create",
+            side_effect=change_epoch_after_signup,
+        ):
+            google_callback(client)
+            assert client.get(api_path("/session")).json["signed_in"] is False
+        assert AccountClosure.query.one().session_epoch == "new-epoch"
+        assert ActivityLog.query.count() == 0
+
+    def test_sign_in_lock_failure_gets_a_safe_notice(self, db_app, caplog):
+        private = "synthetic-private@example.test"
+        with db_app.test_client() as client, patch(
+            "shuffify.services.account_closure.lock_sign_in", side_effect=SQLAlchemyError(private),
+        ):
+            assert google_callback(client).location == "/"
+            assert session_of(client)["auth_notice"] == {
+                "code": "authentication_failed", "flow": GOOGLE_SIGN_IN,
+            }
+        assert private not in caplog.text
+        assert User.query.count() == Workspace.query.count() == 0
 
     def test_an_id_token_in_the_callback_address_is_never_read(self, db_app):
         """The person comes from the token endpoint's answer alone."""
@@ -1049,3 +1129,86 @@ def test_library_counts_from_the_login_before_this_one(auth_client, stored):
         playlists.return_value.get_user_playlists.return_value = []
         assert auth_client.get("/api/library").status_code == 200
     assert read_dashboard.call_args.kwargs["last_login_at"] == (datetime.fromisoformat(stored) if stored else None)
+
+
+@pytest.mark.parametrize(
+    "error, matches, expected",
+    [
+        ("server_error", True, True),
+        ("temporarily_unavailable", True, True),
+        ("unauthorized_client", True, True),
+        ("server_error", False, False),
+        ("access_denied", True, False),
+        ("unknown-error", True, False),
+    ],
+)
+def test_spotify_redirect_alerts_only_for_valid_blocking_returns(auth_client, public_origin, error, matches, expected):
+    kept = start_connect(auth_client)
+    with (
+        patch(EXCHANGE, autospec=True) as exchange,
+        patch("shuffify.routes.core.report_blocking_incident") as report,
+    ):
+        response = auth_client.get(SPOTIFY_CALLBACK, query_string={
+            "error": error, "state": kept["state"] if matches else "other-state",
+        })
+    assert response.status_code == 302
+    exchange.assert_not_called()
+    if expected:
+        report.assert_called_once_with(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    else:
+        report.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (SpotifyAppRejected("synthetic app refusal"), True),
+        (SpotifyUserNotAllowed("synthetic allowlist refusal"), True),
+        (SpotifyGrantRevoked("synthetic expired code"), False),
+    ],
+)
+def test_spotify_exchange_alert_classification(auth_client, public_origin, failure, expected):
+    kept = start_connect(auth_client)
+    with (
+        patch(EXCHANGE, autospec=True, side_effect=failure),
+        patch("shuffify.routes.core.report_blocking_incident") as report,
+    ):
+        response = auth_client.get(SPOTIFY_CALLBACK, query_string={"code": "fake-code", "state": kept["state"]})
+    assert response.status_code == 302
+    if expected:
+        report.assert_called_once_with(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    else:
+        report.assert_not_called()
+
+
+def test_disconnect_blocks_old_oauth_callback_before_exchange(auth_client, public_origin):
+    kept = start_connect(auth_client)
+    response = auth_client.post("/api/account/disconnect")
+    assert response.status_code == 200
+    assert response.json["state"] == "withdrawn"
+
+    with patch(EXCHANGE, autospec=True, return_value=exchanged()) as exchange:
+        auth_client.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": kept["state"]})
+        exchange.assert_not_called()
+    assert "spotify_token" not in session_of(auth_client)
+
+
+def test_disconnect_during_exchange_blocks_grant_storage(auth_client, public_origin):
+    kept = start_connect(auth_client)
+
+    def exchange(*args, **kwargs):
+        from sqlalchemy.orm import Session
+
+        from shuffify.services.workspace_control import withdraw_workspace
+
+        with Session(db.engine) as storage, storage.begin():
+            connection = storage.query(SpotifyConnection).one()
+            withdraw_workspace(storage, connection.workspace_id)
+        return exchanged()
+
+    with patch(EXCHANGE, autospec=True, side_effect=exchange):
+        auth_client.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": kept["state"]})
+    with auth_client.application.app_context():
+        connection = SpotifyConnection.query.one()
+        assert connection.client_id is None
+        assert connection.encrypted_refresh_token is None

@@ -17,11 +17,12 @@ is gone.
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 
-The `production` environment's shared variables hold every value that
-`.railway/railway.ts` reads:
+The `production` environment's required shared variables for
+`.railway/railway.ts` are:
 
 - `DATABASE_URL` (the Neon URL above)
-- `PUBLIC_ORIGIN` (`https://shuffify.app`)
+- `PUBLIC_ORIGIN` (the browser-facing HTTPS origin, `https://raccoon.fm`
+  at cutover). Both the API and worker reference it.
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
@@ -34,20 +35,33 @@ so a plan never changes a shared value. Where the services were applied from an
 earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
 proposes removing those three references from `api` and `worker`; the shared
-values themselves stay. Once the services match the file, a plan proposes no
-variable changes. Change a value in the shared variable, not on a service.
+values themselves stay. Update shared settings in the target environment.
+Optional mail and release switches follow the [Railway configuration
+guide](../../.railway/README.md#optional-waitlist-and-incident-email).
 
 Vercel preview deployments also forward to the production API. They can render
-pages. Sign-in still returns to `https://shuffify.app`, and the API accepts
-unsafe requests only from that origin.
+pages. Sign-in returns to the configured `PUBLIC_ORIGIN`, and the API
+requires that origin for unsafe browser requests.
 
-## Inviting a Google account
+<a id="inviting-a-google-account"></a>
 
-The production configuration checks `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace. An absent or blank list closes enrollment. Removing an entry after enrollment still lets the existing person sign in by their Google subject. Google's Testing audience permits anyone to authorize the `openid email profile` scopes used here. [Google audience settings](https://support.google.com/cloud/answer/15549945)
+## Owner enrollment and waitlist operations
 
-1. Ask the invitee for the Google subject (`sub`) of the account they will use, through an established private channel. For a first invitation, the invitee can use Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes for that account, use the Playground's code exchange, and send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Share only the `sub` field from the JSON response. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
-2. Add the exact subject to the comma-separated `GOOGLE_SIGNUP_SUBJECTS` shared variable. Preserve case. Apply the API's shared-variable reference in `.railway/railway.ts` and deploy the staged API change.
-3. Have the invitee sign in with the same account. On a fresh production-configured environment, include the owner's subject before their first sign-in.
+Keep Google's OAuth audience in Testing for the #120 cutover. The API
+admits the original owner by their exact `GOOGLE_SIGNUP_SUBJECTS` entry.
+Google's Testing audience permits authorization with the basic
+`openid email profile` scopes, so the API gate is required.
+[Google audience settings](https://support.google.com/cloud/answer/15549945)
+
+1. The owner can obtain their Google subject through Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes, exchange the code, then send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Copy only the `sub` field privately. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
+2. Put that exact, case-sensitive subject in the API's `GOOGLE_SIGNUP_SUBJECTS` shared-variable reference and deploy the staged change before the owner's first sign-in. Returning owners sign in by subject even if their entry is removed.
+3. Follow the [#123 release gates and operator commands](../plans/120-build/123_pilot-and-release.md) for the standalone waitlist, private pilot and public batches. Leave new owners out of the subject allowlist so they redeem an invitation bound to their verified Google email. Each supplies an independently owned Spotify app.
+
+The API closes new enrollment when the subject allowlist is blank and
+invitation signup is disabled. Waitlist intake has its own switch.
+Verify delivery through the [operator delivery gate](../plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
+before opening intake or releasing invitations. Use the
+[blocking incident guide](blocking-incidents.md) to review uncertain results.
 
 ## Interactive Spotify reads
 

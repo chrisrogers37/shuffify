@@ -6,7 +6,7 @@ Supports PostgreSQL (production) and SQLite (development/testing).
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 from flask_sqlalchemy import SQLAlchemy
@@ -69,6 +69,23 @@ class UTCDateTime(types.TypeDecorator):
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
+
+
+class BlockingIncidentAlert(db.Model):
+    """Durable operator email intent with a fixed incident code."""
+
+    __tablename__ = "blocking_incident_alerts"
+    __table_args__ = (
+        db.Index("ix_blocking_incident_alert_group", "incident_code", "created_at"),
+        db.Index("ix_blocking_incident_alert_pending", "state", "id"),
+        db.CheckConstraint("state IN ('pending', 'unknown', 'sent')", name="ck_blocking_incident_alert_state"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    incident_code = db.Column(db.String(40), nullable=False)
+    created_at = db.Column(UTCDateTime, nullable=False)
+    state = db.Column(db.String(10), nullable=False)
 
 
 class User(db.Model):
@@ -345,6 +362,8 @@ class SpotifyConnection(db.Model):
     country = db.Column(db.String(10), nullable=True)
     spotify_product = db.Column(db.String(50), nullable=True)
     spotify_uri = db.Column(db.String(255), nullable=True)
+    # Opaque namespace for Redis responses obtained under this consent.
+    cache_scope = db.Column(db.String(32))
     # The Spotify refresh token's only home, for the web and the worker alike.
     # Encrypted with Fernet under TOKEN_ENCRYPTION_KEY (TokenService).
     # Set when the account connects, including through a replacement app;
@@ -365,6 +384,10 @@ class SpotifyConnection(db.Model):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    grant_probe_at = db.Column(
+        UTCDateTime, nullable=True, default=lambda: datetime.now(timezone.utc) + timedelta(hours=12),
+    )
+    control_generation = db.Column(db.Integer, nullable=False, default=0, server_default=db.text("0"))
     credential_generation = db.Column(
         db.Integer, nullable=False, default=0, server_default=db.text("0")
     )
@@ -382,6 +405,11 @@ class SpotifyConnection(db.Model):
     )
 
     __table_args__ = (
+        db.Index(
+            "ix_spotify_connections_grant_probe_at", "grant_probe_at", "id",
+            postgresql_where=db.text("client_id IS NOT NULL AND encrypted_refresh_token IS NOT NULL"),
+            sqlite_where=db.text("client_id IS NOT NULL AND encrypted_refresh_token IS NOT NULL"),
+        ),
         db.UniqueConstraint("workspace_id", name="uq_spotify_connections_workspace_id"),
         db.UniqueConstraint("spotify_id", name="uq_spotify_connections_spotify_id"),
         db.UniqueConstraint("client_id", name="uq_spotify_connections_client_id"),
@@ -792,6 +820,7 @@ class JobExecution(db.Model):
     lease_owner = db.Column(db.String(128), nullable=True)
     lease_expires_at = db.Column(UTCDateTime, nullable=True)
     heartbeat_at = db.Column(UTCDateTime, nullable=True)
+    control_generation = db.Column(db.Integer, nullable=False, default=0, server_default=db.text("0"))
     last_claimed_at = db.Column(UTCDateTime, nullable=True)
     request_key = db.Column(db.String(128), nullable=True)
     scheduled_for = db.Column(UTCDateTime, nullable=True)
@@ -1592,3 +1621,110 @@ class ScrapedPlaylistCache(db.Model):
 
     def __repr__(self) -> str:
         return f"<ScrapedPlaylistCache playlist={self.playlist_id}>"
+
+
+class WaitlistEntry(db.Model):
+    __tablename__ = "waitlist_entries"
+
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(254), nullable=False, unique=True)
+    created_at = db.Column(UTCDateTime, nullable=False)
+
+
+class WaitlistInvitation(db.Model):
+    __tablename__ = "waitlist_invitations"
+
+    id = db.Column(db.String(32), primary_key=True)
+    entry_id = db.Column(
+        db.Integer, db.ForeignKey("waitlist_entries.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at = db.Column(UTCDateTime, nullable=False)
+    revoked_at = db.Column(UTCDateTime)
+    consumed_at = db.Column(UTCDateTime)
+    consumed_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), index=True)
+
+
+class InvitationEmailOutbox(db.Model):
+    __tablename__ = "invitation_email_outbox"
+
+    invitation_id = db.Column(
+        db.String(32), db.ForeignKey("waitlist_invitations.id", ondelete="CASCADE"), primary_key=True
+    )
+    status = db.Column(db.String(16), nullable=False)
+    updated_at = db.Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "status IN ('pending', 'sending', 'sent', 'uncertain', 'cancelled')",
+            name="ck_invitation_email_outbox_status",
+        ),
+        db.Index("ix_invitation_email_outbox_status_updated_at", "status", "updated_at"),
+    )
+
+
+class WaitlistOperatorEmailOutbox(db.Model):
+    __tablename__ = "waitlist_operator_email_outbox"
+
+    id = db.Column(db.String(32), primary_key=True)
+    entry_id = db.Column(
+        db.Integer, db.ForeignKey("waitlist_entries.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    recipient = db.Column(db.String(254), nullable=False)
+    status = db.Column(db.String(16), nullable=False)
+    updated_at = db.Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "status IN ('pending', 'sending', 'sent', 'uncertain', 'cancelled')",
+            name="ck_waitlist_operator_email_outbox_status",
+        ),
+        db.Index("ix_waitlist_operator_email_outbox_status_updated_at", "status", "updated_at"),
+    )
+
+
+class AccountClosure(db.Model):
+    """Account lifecycle fence and local erasure deadline."""
+
+    __tablename__ = "account_closures"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    session_epoch = db.Column(db.String(32), nullable=False)
+    changed_at = db.Column(UTCDateTime, nullable=False)
+    requested_at = db.Column(UTCDateTime)
+    settled_at = db.Column(UTCDateTime)
+    purge_at = db.Column(UTCDateTime, index=True)
+    user = db.relationship(User)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "(settled_at IS NULL AND purge_at IS NULL) OR "
+            "(requested_at IS NOT NULL AND settled_at >= requested_at AND purge_at > settled_at)",
+            name="ck_account_closure_deadline",
+        ),
+    )
+
+
+class AccountErasureFence(db.Model):
+    """One site-wide watermark with no account identifiers."""
+
+    __tablename__ = "account_erasure_fence"
+
+    id = db.Column(db.Integer, primary_key=True)
+    purged_at = db.Column(UTCDateTime, nullable=False)
+    __table_args__ = (db.CheckConstraint("id = 1", name="ck_account_erasure_singleton"),)
+
+
+class SpotifyGrantErasure(db.Model):
+    """Progress through local erasure for a workspace's withdrawal generation."""
+
+    __tablename__ = "spotify_grant_erasures"
+
+    workspace_id = db.Column(db.Integer, db.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    generation = db.Column(db.Integer, primary_key=True)
+    observed_at = db.Column(UTCDateTime, nullable=False)
+    local_erased_at = db.Column(UTCDateTime)
+    erased_at = db.Column(UTCDateTime)
+    cache_scope = db.Column(db.String(32))
+    legacy_cache_account = db.Column(db.String(255))
+    cache_cursor = db.Column(db.String(20))
+    outcome_unknown = db.Column(db.Boolean, nullable=False, server_default=db.false())

@@ -62,6 +62,11 @@ export function createRoutinesFixtures(scenario: string) {
     { id: "choose2", name: "Evening collection", owned: true, image_url: null },
   ];
   if (scenario === "routines-empty") list.routines = [];
+  if (scenario === "routines-restored") {
+    const row = list.routines[1]!;
+    row.schedule.target_playlist_id = row.definition.target_playlist_id = "";
+    row.schedule.target_playlist_name = row.definition.target_playlist_name = null;
+  }
   if (["routines-partial", "routines-attention"].includes(scenario)) {
     const kind =
       scenario === "routines-partial" ? "raid_and_shuffle" : "rotate";
@@ -231,7 +236,11 @@ export function createRoutinesFixtures(scenario: string) {
         const supplied = body.definition as Partial<RoutineDefinition> & {
             timing?: Record<string, string>;
           },
-          definition: RoutineDefinition = {
+          definition: RoutineDefinition = body.rebind_target && selected ? {
+            ...selected.definition,
+            target_playlist_id: routine[1]!,
+            target_playlist_name: list.playlists.find((playlist) => playlist.id === routine[1])!.name,
+          } : {
             job_type: supplied.job_type ?? "shuffle",
             target_playlist_id: routine[1]!,
             target_playlist_name: setup.target.name,
@@ -278,14 +287,15 @@ export function createRoutinesFixtures(scenario: string) {
           selected?.schedule_id ??
           Math.max(0, ...list.routines.map((row) => row.schedule_id)) + 1,
         template = selected ?? parseRoutines(seed.list).routines[0]!;
+      const enabled = body.rebind_target !== true;
       const row = {
         ...structuredClone(template),
         schedule_id: id,
-        schedule: { ...template.schedule, ...definition, id, is_enabled: true },
+        schedule: { ...template.schedule, ...definition, id, is_enabled: enabled },
         definition,
         schedule_revision: "f".repeat(64),
-        state: "active" as const,
-        state_label: "Active" as const,
+        state: enabled ? "active" as const : "paused" as const,
+        state_label: enabled ? "Active" as const : "Paused" as const,
       };
       list.routines = selected
         ? list.routines.map((value) => (value.schedule_id === id ? row : value))

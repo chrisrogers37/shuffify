@@ -1,15 +1,18 @@
 """Read endpoints expose complete page contexts without losing private session state."""
 
-from unittest.mock import create_autospec, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, SpotifyGrantErasure, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
+from shuffify.services.account_closure import maintain_page
 from shuffify.services.playlist_service import PlaylistService
+from shuffify.services.workspace_control import read_control, withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
-from tests.routes.test_core_routes import set_flow
+from tests.routes.test_core_routes import APP_ID, PUBLIC_ORIGIN, set_flow, spotify_callback
 from tests.test_scheduler_registration import snapshot
 from tests.workspaces import make_workspace, workspace_of
 
@@ -198,7 +201,8 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
     assert summary["spotify_url"] == sections["favorites"][0]["spotify_url"]
 
 
-def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_api, db_app):
+def test_activity_preserves_metadata_and_limits_each_feed(auth_client, db_app, monkeypatch):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Activity must not construct Spotify"))
     with db_app.app_context():
         workspace = workspace_of("user123")
         db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="Example action",
@@ -210,6 +214,156 @@ def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_a
     assert response.json["activities"][0]["triggered_by"] == "manual"
     assert len(response.json["activities"]) <= 100
     assert len(response.json["executions"]) <= 20
+
+
+def test_disconnected_activity_hides_spotify_payloads(auth_client, monkeypatch):
+    def forbidden_spotify():
+        pytest.fail("Activity must not construct Spotify")
+
+    monkeypatch.setattr("shuffify.routes.require_auth", forbidden_spotify)
+    workspace = workspace_of("user123")
+    other = make_workspace("foreign-owner")
+    schedule = Schedule(
+        workspace_id=workspace.id, job_type="shuffle", target_playlist_id="private-target",
+        target_playlist_name="private-schedule", algorithm_name="BasicShuffle", schedule_type="interval",
+        schedule_value="daily", is_enabled=True,
+    )
+    db.session.add(schedule)
+    db.session.flush()
+    db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="private-event"))
+    db.session.add(JobExecution(
+        workspace_id=workspace.id, kind="shuffle", state="needs_attention", status="unknown",
+        schedule_id=schedule.id, targets=["private-target"],
+        journal={"result": {"message": "private-result"}}, error_message="private-error",
+    ))
+    db.session.commit()
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+
+    response = auth_client.get("/api/activity")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json["activities"] == response.json["executions"] == []
+    assert "private" not in response.get_data(as_text=True)
+
+    # A user/subject pair must never gain access by swapping the workspace ID.
+    with auth_client.session_transaction() as session:
+        session["workspace_id"] = other.id
+    assert auth_client.get("/api/activity").status_code == 401
+
+
+def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_client, monkeypatch):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Withdrawal status is local"))
+    cache = Mock()
+    cache.purge_account_page.return_value = (0, True)
+    cache.purge_grant_page.return_value = (0, True)
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr("shuffify.services.account_closure.utcnow", lambda: now)
+    workspace = workspace_of("user123")
+    owner_id = workspace.id
+    other = make_workspace("foreign-owner")
+    other_id = other.id
+    operation = JobExecution(
+        workspace_id=owner_id, kind="workshop_commit", state="running", status="running", control_generation=0,
+        targets=["private-playlist"], payload={"name": "private-name"},
+    )
+    foreign_control = withdraw_workspace(db.session, other_id)
+    db.session.add_all([operation, SpotifyGrantErasure(
+        workspace_id=other_id, generation=foreign_control.generation, observed_at=foreign_control.changed_at,
+        outcome_unknown=True,
+    )])
+    db.session.commit()
+
+    def check_status(expected):
+        response = auth_client.get("/api/activity/withdrawal")
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json == {"success": True, "withdrawal_status": expected}
+
+    check_status("none")
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    check_status("pending")
+
+    operation.state = "needs_attention"
+    operation.journal = {"result": {"error_code": "spotify_access_ended", "message": "private-message"}}
+    db.session.commit()
+    check_status("outcome_unknown")
+
+    # The first SQL page removes the only execution evidence before it can reopen.
+    assert maintain_page(db.session, limit=1)["grants_pending"] == 1
+    assert JobExecution.query.filter_by(workspace_id=owner_id).count() == 0
+    assert read_control(db.session, owner_id).state == "withdrawn"
+    check_status("outcome_unknown")
+
+    assert maintain_page(db.session)["grants_pending"] >= 1
+    assert read_control(db.session, owner_id).state == "disconnected"
+    cache.purge_account_page.assert_not_called()
+    check_status("outcome_unknown")
+
+    # Canceling a reconnect advances the dispatch fence without a new withdrawal.
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    check_status("outcome_unknown")
+
+    now += timedelta(hours=1)
+    assert maintain_page(db.session)["grants_erased"] >= 1
+    cache.purge_account_page.assert_any_call("user123", 0, 100)
+    check_status("outcome_unknown")
+
+    assert auth_client.post("/api/account/close").json["state"] == "closing"
+    check_status("outcome_unknown")
+    result = maintain_page(db.session)
+    assert result["settled"] == 1
+    assert result["grants_erased"] >= 1
+    assert auth_client.get("/api/account/status").json["state"] == "closed"
+    check_status("outcome_unknown")
+    assert auth_client.post("/api/account/restore").json["state"] == "active"
+    check_status("outcome_unknown")
+
+    monkeypatch.setitem(auth_client.application.config, "PUBLIC_ORIGIN", PUBLIC_ORIGIN)
+    assert auth_client.put("/api/workspace/spotify-app", json={
+        "dashboard_url": f"https://developer.spotify.com/dashboard/{APP_ID}",
+    }).status_code == 200
+    assert spotify_callback(auth_client).location == "/"
+    assert auth_client.get("/api/account/status").json["connected"] is True
+    check_status("none")
+    later = auth_client.post("/api/account/disconnect", json={})
+    assert later.status_code == 200
+    check_status("none")
+    assert maintain_page(db.session)["grants_erased"] >= 1
+    assert db.session.get(SpotifyGrantErasure, (owner_id, later.json["generation"])).outcome_unknown is False
+    check_status("none")
+    with auth_client.session_transaction() as session:
+        session["workspace_id"] = other_id
+    unauthorized = auth_client.get("/api/activity/withdrawal")
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["Cache-Control"] == "no-store"
+
+
+def test_closing_during_withdrawal_keeps_pending_then_unknown_activity(auth_client, monkeypatch):
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
+    workspace = workspace_of("user123")
+    operation = JobExecution(
+        workspace_id=workspace.id, kind="workshop_commit", state="running", status="running", control_generation=0,
+        targets=["private-playlist"], payload={},
+    )
+    db.session.add(operation)
+    db.session.commit()
+
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    assert auth_client.post("/api/account/close").json["state"] == "closing"
+    assert maintain_page(db.session)["pending"] == 1
+    assert auth_client.get("/api/activity/withdrawal").json == {"success": True, "withdrawal_status": "pending"}
+
+    operation.state = "needs_attention"
+    operation.journal = {"result": {"error_code": "spotify_access_ended"}}
+    db.session.commit()
+    result = maintain_page(db.session)
+    assert result["settled"] == result["grants_erased"] == 1
+    assert JobExecution.query.count() == 0
+    assert auth_client.get("/api/activity/withdrawal").json == {
+        "success": True, "withdrawal_status": "outcome_unknown",
+    }
 
 
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):

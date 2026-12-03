@@ -10,10 +10,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import grant_dispatch_hooks, require_current_grant
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
-from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds
+from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds, spotify_deadline
 from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyRefreshUnavailable, SpotifyTokenError
 
 logger = logging.getLogger(__name__)
@@ -52,10 +53,12 @@ def token_binding(connection) -> Dict[str, Any]:
     The connection's credential generation rises whenever its credentials are
     replaced, so a token issued before then no longer matches.
     """
+    control_generation = getattr(connection, "control_generation", 0)
     return {
         "connection_id": connection.id,
         "credential_generation": connection.credential_generation,
         "spotify_id": connection.spotify_id,
+        **({"control_generation": control_generation} if control_generation else {}),
     }
 
 
@@ -80,6 +83,8 @@ def bound_session_token(token: Any, connection) -> Optional[Dict[str, Any]]:
     if not AuthService.validate_session_token(token):
         return None
     binding = token_binding(connection)
+    if token.get("control_generation", 0) != binding.get("control_generation", 0):
+        return None
     return token if all(token.get(key) == value for key, value in binding.items()) else None
 
 
@@ -113,7 +118,7 @@ class AuthService:
                 state=state, code_challenge=code_challenge, redirect_uri=redirect_uri
             )
         except Exception as e:
-            logger.error(f"Failed to generate auth URL: {e}", exc_info=True)
+            logger.error("Failed to generate auth URL (%s)", type(e).__name__)
             raise AuthenticationError(f"Failed to generate authorization URL: {e}", cause=e) from e
 
     @staticmethod
@@ -144,13 +149,12 @@ class AuthService:
             SpotifyUserNotAllowed: The account isn't on the app's allow-list.
             TokenValidationError: The token answer lacks a required field.
         """
-        from shuffify import get_spotify_cache
-
         token_data = AuthService._auth_manager(credentials).exchange_code(
             code, code_verifier=code_verifier, redirect_uri=redirect_uri
         ).to_dict()
         AuthService._validate_token_structure(token_data)
-        api = SpotifyAPI(TokenInfo.from_dict(token_data), auto_refresh=False, cache=get_spotify_cache())
+        # The profile proves the new consent before its cache scope exists.
+        api = SpotifyAPI(TokenInfo.from_dict(token_data), auto_refresh=False)
         return token_data, api.get_current_user()
 
     @staticmethod
@@ -228,9 +232,10 @@ class AuthService:
         try:
             # Inject the Redis cache so responses are actually cached in
             # production (returns None when Redis is unavailable).
-            from shuffify import get_spotify_cache
+            from shuffify import get_spotify_grant_cache
 
             usable, binding = bound_session_token(token, connection), token_binding(connection)
+            control_generation = binding.get("control_generation", 0)
             # Expiry is deliberately not pre-validated here. SpotifyAPI with
             # auto_refresh=True refreshes an expired token on construction and
             # on 401 retries, from the refresh token stored on the connection.
@@ -241,13 +246,17 @@ class AuthService:
                 CredentialRefresher(
                     AuthService._auth_manager(credentials), binding["connection_id"],
                     client_id=credentials.client_id, credential_generation=binding["credential_generation"],
-                    on_typed_failure=hook,
+                    on_typed_failure=hook, control_generation=control_generation,
                 ),
                 auto_refresh=True,
-                cache=get_spotify_cache(),
+                cache=get_spotify_grant_cache(connection.cache_scope),
                 authenticated_user_id=binding["spotify_id"],
                 on_token_refresh=functools.partial(AuthService._persist_token_to_session, binding=binding),
                 on_typed_failure=hook,
+                **grant_dispatch_hooks(
+                    connection.workspace_id, binding["connection_id"],
+                    binding["credential_generation"], control_generation,
+                ),
             )
         except (SpotifyDeadlineError, SpotifyRefreshUnavailable):
             raise
@@ -256,10 +265,10 @@ class AuthService:
                 raise
             raise AuthenticationError(f"Failed to create Spotify client: {error}", cause=error) from error
         except SpotifyTokenError as e:
-            logger.error("Token initialization failed: %s", e)
+            logger.error("Token initialization failed (%s)", type(e).__name__)
             raise AuthenticationError(f"Invalid or expired token: {e}", cause=e) from e
         except Exception as e:
-            logger.error(f"Failed to create Spotify API client: {e}", exc_info=True)
+            logger.error("Failed to create Spotify API client (%s)", type(e).__name__)
             raise AuthenticationError(f"Failed to create Spotify client: {e}", cause=e) from e
 
     @staticmethod
@@ -287,11 +296,14 @@ class AuthService:
             return
 
         try:
+            require_current_grant(
+                binding["connection_id"], binding["credential_generation"], binding.get("control_generation", 0),
+            )
             session["spotify_token"] = session_token(token_info, binding)
             session.modified = True
             logger.debug("Persisted refreshed Spotify token to session")
         except Exception as e:
-            logger.warning("Failed to persist refreshed token to session: %s", e)
+            logger.warning("Failed to persist refreshed token to session (%s)", type(e).__name__)
 
     @staticmethod
     def revoke_access_token(credentials: SpotifyCredentials, access_token: str) -> bool:
@@ -309,7 +321,8 @@ class AuthService:
             True if the provider accepted the revocation.
         """
         try:
-            return AuthService._auth_manager(credentials).revoke_token(access_token)
+            with spotify_deadline(2):
+                return AuthService._auth_manager(credentials).revoke_token(access_token)
         except Exception as e:
-            logger.debug("Token revocation skipped: %s", e)
+            logger.debug("Token revocation skipped (%s)", type(e).__name__)
             return False

@@ -24,7 +24,7 @@ from shuffify.spotify.exceptions import (
 )
 from tests.paths import api_path
 from tests.queued_operations import post_and_run
-from tests.workspaces import saved_workspace
+from tests.workspaces import saved_workspace, session_values
 
 A, B, C = ["spotify:track:" + char * 22 for char in "abc"]
 MODULE = "shuffify.services.workshop_finalize_service"
@@ -459,7 +459,7 @@ def test_complete_reader_checks_every_source_page_before_removal(ctx):
 
 @pytest.mark.parametrize("endpoint", ["finalize"])
 def test_real_finalizer_route_handles_201_captured_records_without_target_rewrite(
-    ctx, db_app, sample_token, endpoint
+    ctx, db_app, endpoint
 ):
     uris = [f"spotify:track:{index:022d}" for index in range(200)] + [A]
     stage(ctx.workspace, [{"uri": uri, "name": "Captured track"} for uri in uris])
@@ -469,11 +469,10 @@ def test_real_finalizer_route_handles_201_captured_records_without_target_rewrit
     ctx.api.playlists["raid"] = list(uris)
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token)
+            session.update(session_values(ctx.workspace))
         response = post_and_run(client, ctx.api,
             api_path(f"/playlist/target/pending-raids/{endpoint}"),
             json={
@@ -606,7 +605,7 @@ def test_real_route_rejection_respects_inspection_and_immutable_payload(
     ],
 )
 def test_verified_noop_retry_does_not_duplicate_actual_activity(
-    ctx, db_app, sample_token, kind, path, count_key
+    ctx, db_app, kind, path, count_key
 ):
     payload = {
         "source_playlist_id": "raid" if kind == "raid" else "archive",
@@ -624,11 +623,10 @@ def test_verified_noop_retry_does_not_duplicate_actual_activity(
     before = activities.count()
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token)
+            session.update(session_values(ctx.workspace))
         initial = post_and_run(client, ctx.api, api_path(f"/playlist/target/{path}"), json=payload)
         assert initial.status_code == 200
         assert initial.get_json()["status"] == "complete"
@@ -649,7 +647,7 @@ def test_verified_noop_retry_does_not_duplicate_actual_activity(
     assert ctx.api.playlists["target"] == [A, B]
 
 
-def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app, sample_token):
+def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app):
     ctx.api.playlists["raid"] = [C]
     payload = {
         "source_playlist_id": "raid",
@@ -660,11 +658,10 @@ def test_already_absent_raid_source_db_completion_still_logs_once(ctx, db_app, s
     before = activities.count()
     with (
         patch("shuffify.routes.require_auth", return_value=ctx.api),
-        patch("shuffify.routes.get_db_workspace", return_value=ctx.workspace),
         db_app.test_client() as client,
     ):
         with client.session_transaction() as session:
-            session.update(spotify_token=sample_token)
+            session.update(session_values(ctx.workspace))
         completed = post_and_run(client, ctx.api, api_path("/playlist/target/pending-raids/finalize"), json=payload)
         assert completed.get_json()["status"] == "complete"
         assert completed.get_json()["affected_count"] == 1

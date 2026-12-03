@@ -2,18 +2,29 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
 from flask_session.redis import RedisSessionInterface
 from redis import Redis
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from config import TestConfig
 from shuffify import create_app
-from shuffify.models.db import User, Workspace, db
+from shuffify.models.db import SpotifyConnection, User, Workspace, db
+from shuffify.services.base import lock_workspace_inventory
+from shuffify.services.credential_refresher import CredentialRefresher, serialize_refresh
+from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import UserService
-from shuffify.spotify.exceptions import SpotifyAppRejected
+from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
+from shuffify.spotify.dispatch_guard import authorize_spotify_wire
+from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyRefreshUnavailable
 from tests.paths import api_path
 from tests.routes.test_core_routes import (
     EXCHANGE,
@@ -25,6 +36,7 @@ from tests.routes.test_core_routes import (
     start_connect,
 )
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.services.test_credential_refresher import RotatingSpotify, failing_commits
 from tests.services.test_scheduler_state_lock import threaded_app as threaded_app
 from tests.workspaces import make_workspace, session_values
 
@@ -339,3 +351,196 @@ def test_a_legacy_binding_requires_a_fresh_link_and_the_original_account(db_app,
     assert connection_of(db_app, client)["client_id"] is None
     assert spotify_callback(client, profile={"id": original_account}).location == "/"
     assert connection_of(db_app, client)["client_id"] == OTHER_APP
+
+
+@pytest.mark.parametrize("change", ["flow", "credential"])
+@pytest.mark.parametrize("blocked_method", ["POST", "GET"])
+def test_callback_rechecks_attempt_at_socket_write(flow_race_app, monkeypatch, change, blocked_method):
+    app = flow_race_app
+    client = signed_in(app, client_id=APP)
+    tab = same_session(app, client)
+    pending = start_connect(client)
+    original = connection_of(app, client)
+    writes = []
+
+    class Spotify(BaseHTTPRequestHandler):
+        def do_POST(self):
+            writes.append("POST")
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = b'{"access_token":"fixture","token_type":"Bearer","expires_in":3600}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            writes.append("GET")
+            self.send_error(500)
+
+    def supersede():
+        if change == "flow":
+            assert start_connect(tab)["state"] != pending["state"]
+        else:
+            with app.app_context():
+                connection = db.session.get(SpotifyConnection, original["id"])
+                connection.credential_generation += 1
+                db.session.commit()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Spotify) as server, ThreadPoolExecutor(max_workers=2) as pool:
+        serving = pool.submit(server.serve_forever, 0.01)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setattr(SpotifyAuthManager, "_TOKEN_URL", f"{origin}/token")
+        monkeypatch.setattr("shuffify.spotify.http_client.BASE_URL", origin)
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        reservations = iter(["POST", "GET"])
+
+        @contextmanager
+        def before_socket_write():
+            if next(reservations) == blocked_method:
+                pool.submit(supersede).result(timeout=5)
+            with authorize_spotify_wire():
+                yield
+
+        monkeypatch.setattr("shuffify.spotify.transport.authorize_spotify_wire", before_socket_write)
+        try:
+            response = client.get("/spotify/callback", query_string={"state": pending["state"], "code": "fixture"})
+        finally:
+            server.shutdown()
+            serving.result(timeout=5)
+
+    assert response.location == "/setup/4"
+    assert writes == (["POST"] if blocked_method == "GET" else [])
+    assert connection_of(app, client)["credential_generation"] == original["credential_generation"] + (
+        change == "credential"
+    )
+
+
+def test_same_app_callback_waits_for_refresh_rotation(flow_race_app, monkeypatch):
+    app = flow_race_app
+    client = signed_in(app, client_id=APP)
+    original = connection_of(app, client)
+    pending = start_connect(client)
+    answering, release, waiting, workspace_locked = Event(), Event(), Event(), Event()
+
+    class HeldRefresh:
+        def refresh_token(self, token):
+            answering.set()
+            assert release.wait(5)
+            return TokenInfo(
+                access_token="rotated-access", token_type="Bearer",
+                expires_at=time.time() + 3600, refresh_token="rotated",
+            )
+
+    def refresh():
+        with app.app_context():
+            CredentialRefresher(
+                HeldRefresh(),
+                connection_id=original["id"],
+                client_id=APP,
+                credential_generation=original["credential_generation"],
+                control_generation=original["control_generation"],
+            ).refresh_token()
+
+    @contextmanager
+    def observe_refresh_lock(engine, connection_id):
+        assert connection_id == original["id"]
+        waiting.set()
+        with serialize_refresh(engine, connection_id):
+            yield
+
+    def observe_workspace_lock(workspace_id):
+        workspace_locked.set()
+        lock_workspace_inventory(workspace_id)
+
+    monkeypatch.setattr("shuffify.services.user_service.serialize_refresh", observe_refresh_lock)
+    monkeypatch.setattr("shuffify.services.user_service.lock_workspace_inventory", observe_workspace_lock)
+    token, profile = exchanged({**PROFILE, "id": original["spotify_id"]})
+    token.pop("refresh_token")
+    with patch(EXCHANGE, return_value=(token, profile)), ThreadPoolExecutor(max_workers=2) as pool:
+        rotating = pool.submit(refresh)
+        try:
+            if not answering.wait(5):
+                rotating.result(timeout=1)
+                pytest.fail("Refresh did not reach the provider fixture")
+            reconnect = pool.submit(
+                client.get, "/spotify/callback", query_string={"state": pending["state"], "code": "fixture"}
+            )
+            assert waiting.wait(5)
+            assert not workspace_locked.is_set()
+            assert not reconnect.done()
+        finally:
+            release.set()
+        rotating.result(timeout=5)
+        assert reconnect.result(timeout=5).location == "/"
+
+    current = connection_of(app, client)
+    assert current["credential_generation"] == original["credential_generation"] + 1
+    with app.app_context():
+        assert TokenService.decrypt_token(current["encrypted_refresh_token"]) == "rotated"
+
+
+@pytest.mark.parametrize("callback_commits", [True, False], ids=["commit", "rollback"])
+def test_same_app_callback_preserves_unsaved_rotation(flow_race_app, callback_commits):
+    app = flow_race_app
+    with app.app_context():
+        ciphertext = TokenService.encrypt_token("test-refresh-token")
+    client = signed_in(app, client_id=APP, encrypted_refresh_token=ciphertext)
+    original = connection_of(app, client)
+    pending = start_connect(client)
+    spotify = RotatingSpotify("test-refresh-token")
+
+    def refresh(connection):
+        with app.app_context():
+            return CredentialRefresher(
+                spotify, connection["id"], client_id=APP,
+                credential_generation=connection["credential_generation"],
+                control_generation=connection["control_generation"],
+            ).refresh_token()
+
+    with app.app_context():
+        fail_rotation = failing_commits(2)
+        try:
+            refresh(original)
+        finally:
+            event.remove(Session, "before_commit", fail_rotation)
+    assert connection_of(app, client) == original
+    assert spotify.live == {"refresh-2"}
+
+    def refuse_callback_commit(storage):
+        assert storage is db.session()
+        raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    token, profile = exchanged({**PROFILE, "id": original["spotify_id"]})
+    token.pop("refresh_token")
+    query = {"state": pending["state"], "code": "fixture"}
+    if not callback_commits:
+        event.listen(Session, "before_commit", refuse_callback_commit, once=True)
+    try:
+        with patch(EXCHANGE, return_value=(token, profile)):
+            response = client.get("/spotify/callback", query_string=query)
+    finally:
+        if not callback_commits:
+            event.remove(Session, "before_commit", refuse_callback_commit)
+
+    current = connection_of(app, client)
+    if callback_commits:
+        assert response.location == "/"
+        assert current["credential_generation"] == original["credential_generation"] + 1
+        with pytest.raises(SpotifyRefreshUnavailable):
+            refresh(original)
+        with app.app_context():
+            assert TokenService.decrypt_token(current["encrypted_refresh_token"]) == "refresh-2"
+    else:
+        assert response.location == "/setup/4"
+        assert flow_of(client)["connect_notice"] == "authentication_failed"
+        assert current == original
+
+    with patch(EXCHANGE) as exchange:
+        assert client.get("/spotify/callback", query_string=query).location == "/setup/4"
+        exchange.assert_not_called()
+    assert connection_of(app, client) == current
+    refresh(current)
+    assert spotify.presented == ["test-refresh-token", "refresh-2"]
+    refreshed = connection_of(app, client)
+    with app.app_context():
+        assert TokenService.decrypt_token(refreshed["encrypted_refresh_token"]) == "refresh-3"

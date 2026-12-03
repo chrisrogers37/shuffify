@@ -19,6 +19,13 @@ PKCE connection binds the app to the workspace and completes a replacement.
 Use this contract for step 3 wherever this draft mentions pasting or saving a
 client ID.
 
+> **#123 operator path.** The candidate renders **Connect your Spotify app**
+> at `/setup/3`, with the redirect URI, a **Dashboard app URL** field and
+> **Continue to Spotify**. The owner opens the existing registration in
+> Spotify and uses that form. The four steps below are the #120 design.
+> Use [the cutover runbook](09_cutover.md#steps) and the
+> [#123 pilot gates](123_pilot-and-release.md) for acceptance.
+
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (integration). Size: M.
@@ -26,8 +33,8 @@ Part of [the #120 build plan](00_overview.md) (integration). Size: M.
 This builds the four setup steps from the design's mockups in the production
 design system. A signed-in person whose workspace isn't fully set up lands
 on the setup steps, not the app. There is no workspace-naming step and no
-secret to paste: the person creates a Spotify app, adds the redirect URL and
-their account to it, pastes the client ID and connects.
+secret to paste. The person chooses or creates an app they own, configures
+its redirect URL and account access, then connects using its Dashboard URL.
 
 ## Evidence
 
@@ -119,21 +126,13 @@ endpoints and the broken state before this merges.
    (`web/src/navigation/NavigationGuard.tsx:122-132`).
 3. **The step pages** (`web/src/pages/setup/`). The step bar is
    `sh-routine-progress` with `aria-current="step"`, four steps.
-   1. **Create a Spotify app.** Says first that Spotify requires a Premium
-      account to own an app, and that Spotify allows one development app
-      per developer. It offers two paths:
-      - *Create a new app.* Numbered instructions, plus a button that opens
-        `https://developer.spotify.com/dashboard` in a new tab, with a label
-        that says so. It suggests the name "Raccoon", with a copy button, and
-        a one-line description: the name is what Spotify's consent dialog
-        shows at every connect and what the Spotify account's Apps page
-        lists. An old app the person no longer uses has to be deleted in the
-        dashboard before a new one can be made.
-      - *"I already have a Spotify app."* For a developer whose one app
-        serves something else. It goes to step 2 (add the redirect URL and
-        the account to that app) and then step 3. An app takes several
-        redirect URIs, and its client ID only has to be unused by other
-        workspaces, so nothing has to be deleted.
+   1. **Choose or create a Spotify app.** Explain the Premium requirement
+      and that each workspace owner supplies an app they independently own.
+      - *Create a new app.* Link to the Spotify Developer Dashboard and
+        suggest “Raccoon” as the app name shown on the consent screen.
+      - *Existing app.* Open the app you own and confirm the redirect URL
+        and account in Spotify. At cutover the owner keeps the original
+        Raccoon app, name and client ID and grants fresh consent.
    2. **Redirect URL and allow-list,** two panels from the mockup and one
       confirm checkbox for both.
       - *Add the redirect URL.* A read-only field with the site's redirect
@@ -154,28 +153,19 @@ endpoints and the broken state before this merges.
         added must be the one connected in step 4, because the workspace is
         bound to the first account it connects.
       - "I've done both" enables Continue.
-   3. **Paste the client ID.** `Field` and `Input` for the ID, checked for
-      32 hexadecimal characters on paste, on blur and on submit (not on each
-      keystroke, which would have a screen reader announce an error
-      mid-paste), and by `PUT /api/workspace/spotify-app` on save.
-      - It says where the ID is: shown in full on the app's Settings page.
-        It says plainly: only the client ID, never the secret, and don't
-        open "View client secret".
-      - The format error says what a client ID looks like. It doesn't say or
-        imply that a pasted secret would be caught: the format can't tell
-        the two apart (phase 06 step 3).
-      - It says that a wrong ID takes you to a Spotify page reading
-        "INVALID_CLIENT: Invalid client", that you'll never come back to
-        Raccoon from it, and that you should return here and fix the ID.
-   4. **Connect Spotify.** A same-tab form `GET` to `/spotify/connect`, with
-      a link back to step 3 to change the ID.
+   3. **Paste the Dashboard app URL.** Copy the app page address from
+      Spotify's Dashboard. `PUT /api/workspace/spotify-app` accepts the
+      Dashboard app URL and stages its public ID for the consent attempt.
+      Keep the client secret in Spotify.
+   4. **Connect Spotify.** Continue to Spotify in the same tab for fresh
+      PKCE consent. Return to the setup form to change the Dashboard URL.
       - **Under Connect, both of Spotify's dead-end pages are quoted in
         full, each with its fix.** Both begin "INVALID_CLIENT", the person
         reaches them from this step, and Back returns here:
         - "INVALID_CLIENT: Invalid redirect URI": go to step 2, paste the
           URL exactly and save it;
-        - "INVALID_CLIENT: Invalid client": go to step 3 and check the
-          client ID.
+        - "INVALID_CLIENT: Invalid client": return to setup and check the
+          Dashboard app URL.
 
         It says how to come back: the browser's Back button. The quoted
         texts are the fake Spotify's until the live wording is recorded
@@ -205,11 +195,9 @@ endpoints and the broken state before this merges.
           workspace started with." Connect the original account, which the
           page names by its `spotify_display_name`. It also says that
           switching to a different account isn't available yet.
-        - `app_in_use_elsewhere`, which comes back from saving the client ID
-          in step 3 rather than from connecting: "This app is already used by
-          another workspace. Each Spotify app can belong to only one
-          workspace, so create a new app (step 1) and paste its client ID."
-          Links to step 1.
+        - `app_in_use_elsewhere` appears after the Spotify callback if
+          another workspace already connected the app. Choose or create
+          another app you own and paste its Dashboard app URL.
 4. **Resume where they left off.** `/setup` resolves to the current step by
    the routing table: no app saved goes to `/setup/1`; an app saved
    (`unchecked`) goes to `/setup/4`; a broken app goes to `/setup/problem`;
@@ -249,9 +237,8 @@ endpoints and the broken state before this merges.
      uses `spotify_display_name`, and the access-removed copy says "the app
      you created for Raccoon";
    - connect notices render inline here, as on setup step 4;
-   - "Use a different app" always offered. It says to delete the old app in
-     Spotify's dashboard first (one app per developer), then goes to setup
-     step 1.
+   - “Use a different app” returns to setup step 1 to choose or create
+     another independently owned app and reconnect the same Spotify account.
      "Start setup again" goes there too. Both work because `/setup` stays
      reachable while the app is broken (the routing table).
 

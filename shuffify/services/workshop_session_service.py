@@ -8,18 +8,45 @@ to save their track arrangements and resume later.
 import logging
 from typing import List, Optional
 
+from sqlalchemy.exc import NoResultFound
+
+from shuffify.enums import ActivityType
 from shuffify.models.db import WorkshopSession, db
+from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.base import (
     get_owned_entity,
     get_workspace_or_raise,
     safe_commit,
 )
 from shuffify.services.storage_limits import StorageLimitReached, check_storage_growth, lock_storage_inventory
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
 
 # Maximum number of saved sessions per workspace per playlist
 MAX_SESSIONS_PER_PLAYLIST = 10
+
+
+def _lock_session_write(workspace_id):
+    """Validate the request's grant under the inventory lock shared with withdrawal."""
+    try:
+        lock_storage_inventory(db.session, workspace_id)
+        check_spotify_under_lock(db.session)
+    except NoResultFound as error:
+        db.session.rollback()
+        raise SpotifyDispatchBlocked() from error
+    except SpotifyDispatchBlocked:
+        db.session.rollback()
+        raise
+
+
+def _stage_session_activity(workspace_id, activity_type, description, **details):
+    """Save optional audit data within the checked session write transaction."""
+    try:
+        with db.session.begin_nested():
+            ActivityLogService.log(workspace_id, activity_type, description, commit=False, **details)
+    except Exception as error:
+        logger.warning("Workshop session activity could not be saved (%s)", type(error).__name__)
 
 
 class WorkshopSessionError(Exception):
@@ -49,6 +76,8 @@ class WorkshopSessionService:
         playlist_id: str,
         session_name: str,
         track_uris: List[str],
+        *,
+        record_activity: bool = False,
     ) -> WorkshopSession:
         """
         Save a workshop session for a workspace.
@@ -58,6 +87,7 @@ class WorkshopSessionService:
             playlist_id: The Spotify playlist ID.
             session_name: A user-provided name for this saved session.
             track_uris: Ordered list of track URIs.
+            record_activity: Stage an activity entry in this write transaction.
 
         Returns:
             The created WorkshopSession instance.
@@ -78,7 +108,7 @@ class WorkshopSessionService:
             workspace_id, WorkshopSessionError
         )
 
-        lock_storage_inventory(db.session, workspace.id)
+        _lock_session_write(workspace.id)
         # Check session limit per playlist
         existing_count = WorkshopSession.query.filter_by(
             workspace_id=workspace.id, playlist_id=playlist_id
@@ -106,6 +136,11 @@ class WorkshopSessionService:
         ws.track_uris = track_uris
 
         db.session.add(ws)
+        if record_activity:
+            _stage_session_activity(
+                workspace.id, ActivityType.WORKSHOP_SESSION_SAVE, f"Saved workshop session '{session_name}'",
+                playlist_id=playlist_id, metadata={"session_name": session_name, "track_count": len(track_uris)},
+            )
         safe_commit(
             f"save workshop session '{session_name}' for "
             f"workspace {workspace.id}, playlist {playlist_id} "
@@ -190,9 +225,8 @@ class WorkshopSessionService:
             WorkshopSessionNotFoundError: If not found or not owned.
             WorkshopSessionError: If the update fails.
         """
-        ws = WorkshopSessionService.get_session(
-            session_id, workspace_id
-        )
+        ws = WorkshopSessionService.get_session(session_id, workspace_id)
+        _lock_session_write(workspace_id)
 
         ws.track_uris = track_uris
         if session_name is not None:
@@ -206,7 +240,7 @@ class WorkshopSessionService:
 
     @staticmethod
     def delete_session(
-        session_id: int, workspace_id: int
+        session_id: int, workspace_id: int, *, record_activity: bool = False,
     ) -> bool:
         """
         Delete a saved workshop session.
@@ -214,6 +248,7 @@ class WorkshopSessionService:
         Args:
             session_id: The workshop session database ID.
             workspace_id: The workspace's internal database ID (for ownership check).
+            record_activity: Stage an activity entry in this write transaction.
 
         Returns:
             True if deleted successfully.
@@ -226,8 +261,12 @@ class WorkshopSessionService:
             session_id, workspace_id
         )
 
-        lock_storage_inventory(db.session, ws.workspace_id)
+        _lock_session_write(workspace_id)
         db.session.delete(ws)
+        if record_activity:
+            _stage_session_activity(
+                workspace_id, ActivityType.WORKSHOP_SESSION_DELETE, f"Deleted workshop session {session_id}",
+            )
         safe_commit(
             f"delete workshop session {session_id}",
             WorkshopSessionError,

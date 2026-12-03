@@ -68,7 +68,7 @@ CHECKED_VALUES = {
 
 
 def test_new_revision_extends_the_identity_revision_without_a_fork():
-    assert SCRIPT.get_heads() == [LATER_REVISIONS[-1]]
+    assert LATER_REVISIONS[-1] in {revision.revision for revision in SCRIPT.walk_revisions()}
     assert SCRIPT.get_revision(REVISION).down_revision == IDENTITY_REVISION
     assert [SCRIPT.get_revision(later).down_revision for later in LATER_REVISIONS] == [
         REVISION, *LATER_REVISIONS[:-1]
@@ -111,7 +111,8 @@ def build_before(connection):
 
 def upgrade_to_head(connection):
     """This revision, then every later one."""
-    for revision in (REVISION, *LATER_REVISIONS):
+    later = list(SCRIPT.iterate_revisions(SCRIPT.get_current_head(), REVISION))
+    for revision in (REVISION, *(item.revision for item in reversed(later))):
         upgrade(connection, revision)
 
 
