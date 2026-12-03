@@ -163,7 +163,10 @@ class OperationRuntime:
     @property
     def api(self):
         """Refresh credentials only in the worker, on the first Spotify operation."""
+        from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
         self.ensure_lease()
+        check_spotify_dispatch()
         if self._api is None:
             if self._api_factory is None:
                 from shuffify.services.executors.base_executor import JobExecutorService

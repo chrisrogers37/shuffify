@@ -11,13 +11,14 @@ import logging
 from datetime import datetime, timezone
 from typing import Callable, NamedTuple, Optional
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, object_session
 
 from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus
 from shuffify.models.db import Schedule, SpotifyConnection, db
 from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.credential_refresher import bound_lock_wait
+from shuffify.services.workspace_control import lock_control, withdraw_workspace
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyGrantRevoked,
@@ -91,6 +92,7 @@ class SpotifyConnectionHealth:
     def mark_broken(
         connection, reason: BrokenReason, generation: int, *,
         attempt_is_current: Optional[Callable[[Session], bool]] = None,
+        control_generation: int | None = None,
     ) -> bool:
         """Mark the connection broken for ``reason``, unless its credentials have changed since ``generation``.
 
@@ -118,6 +120,8 @@ class SpotifyConnectionHealth:
         current = (SpotifyConnection.id == connection.id) & (
             SpotifyConnection.credential_generation == generation
         )
+        if control_generation is not None:
+            current &= SpotifyConnection.control_generation == control_generation
         with Session(db.engine) as storage, storage.begin():
             bound_lock_wait(storage)
             if attempt_is_current is not None and not attempt_is_current(storage):
@@ -171,10 +175,21 @@ class SpotifyConnectionHealth:
         """
         ref = ConnectionRef(connection.id, connection.workspace_id)
         generation = connection.credential_generation
+        control_generation = connection.control_generation
 
         def hook(failure: BaseException) -> None:
             reason = broken_reason_of(failure)
-            if reason is not None:
-                SpotifyConnectionHealth.mark_broken(ref, reason, generation)
+            if reason == BrokenReason.ACCESS_REVOKED:
+                with Session(db.engine) as storage, storage.begin():
+                    lock_control(storage, ref.workspace_id)
+                    current = storage.execute(select(
+                        SpotifyConnection.credential_generation, SpotifyConnection.control_generation,
+                    ).where(
+                        SpotifyConnection.id == ref.id, SpotifyConnection.workspace_id == ref.workspace_id,
+                    )).one_or_none()
+                    if current == (generation, control_generation):
+                        withdraw_workspace(storage, ref.workspace_id)
+            elif reason is not None:
+                SpotifyConnectionHealth.mark_broken(ref, reason, generation, control_generation=control_generation)
 
         return hook

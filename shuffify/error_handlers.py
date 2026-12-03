@@ -54,6 +54,7 @@ from shuffify.services.live_operation_service import (
 )
 from shuffify.services.live_review_context import context_rejected
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import (
     SPOTIFY_FAILURES,
     SpotifyAPIError,
@@ -666,6 +667,7 @@ def register_error_handlers(app):
         (ValidationError, handle_validation_error),
         (AuthenticationError, handle_authentication_error),
         (SpotifyNotConnected, handle_spotify_not_connected),
+        (SpotifyDispatchBlocked, handle_spotify_not_connected),
         # Each class is the most specific in its own hierarchy, so these win
         # over the token-expired and the 403 handlers.
         *((kind, handle_spotify_app_broken) for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)),

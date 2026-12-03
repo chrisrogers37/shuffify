@@ -14,6 +14,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.state_service import PLAYLIST_STATES_KEY, StateError
+from shuffify.services.workspace_control import WorkspaceAdmissionBlocked
 
 
 class AdmissionRejected(Exception):
@@ -75,6 +76,8 @@ def enqueue_command(workspace, kind, intent, build, *, schedule_id=None):
     try:
         accepted = repository.enqueue(kind=kind, workspace_id=workspace.id, intent=intent, command_factory=factory,
                                       request_key=key, schedule_id=schedule_id)
+    except WorkspaceAdmissionBlocked as error:
+        return jsonify(error_payload(str(error), 409, error_code=error.code, retryable=False)), 409
     except AdmissionRejected as error:
         return error.response
     except PlaylistNeedsReview as error:

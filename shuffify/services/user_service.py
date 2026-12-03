@@ -22,6 +22,7 @@ from shuffify.services.base import commit_failure, lock_workspace_inventory, saf
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import accept_connect
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,7 @@ class UserService:
         client_id: str,
         expected_version: tuple[Optional[str], Optional[int]],
         attempt_is_current: Optional[Callable[[], bool]] = None,
+        control_generation: int | None = None,
     ) -> dict:
         """Claim an app and account after PKCE and /me succeed, in one transaction.
 
@@ -360,7 +362,7 @@ class UserService:
 
         try:
             bound_lock_wait(db.session)
-            if attempt_is_current is not None or expected_version == (None, None):
+            if control_generation is not None or attempt_is_current is not None or expected_version == (None, None):
                 lock_workspace_inventory(workspace_id)
             active = db.session.scalar(select(User.is_active).join(Workspace).where(Workspace.id == workspace_id))
             if not active:
@@ -377,6 +379,9 @@ class UserService:
                 raise SpotifyConnectionChanged("The Spotify authorization attempt was superseded or expired")
             if connection is not None and connection.spotify_id and connection.spotify_id != spotify_id:
                 raise WrongSpotifyAccount("The workspace's Spotify connection holds another account")
+            control = accept_connect(
+                db.session, workspace_id, control_generation or 0, has_refresh_token=stored_token is not None,
+            )
             check_claims()
             if stored_token is None and verified_app_id(connection) != client_id:
                 raise UserServiceError("There is no refresh token for this app")
@@ -384,6 +389,7 @@ class UserService:
                 connection = SpotifyConnection(workspace_id=workspace_id, credential_generation=0)
                 db.session.add(connection)
 
+            connection.control_generation = control.generation
             connection.client_id = client_id
             connection.spotify_id = spotify_id
             connection.spotify_display_name = profile.get("display_name")

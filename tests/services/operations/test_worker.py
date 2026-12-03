@@ -392,3 +392,33 @@ def test_health_is_ready_once_the_first_claim_query_returns(db_app, queue, monke
         finish.set()
         runner.request_stop()
         thread.join(timeout=5)
+
+
+def test_pause_allows_active_worker_to_finish_and_resume_releases_queue(db_app, queue):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, set_workspace_paused
+    from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+    repository, workspace_id = queue
+
+    def admit(target):
+        return repository.enqueue(kind="example", workspace_id=workspace_id, targets=[target], payload={"version": 1})
+
+    active, queued = admit("playlist-a"), admit("playlist-b")
+
+    def execute(runtime):
+        with Session(repository.engine) as storage, storage.begin():
+            assert set_workspace_paused(storage, workspace_id, True).state == "paused"
+        assert repository.claim() is None
+        with pytest.raises(WorkspaceAdmissionBlocked, match="paused"):
+            admit("playlist-c")
+        check_spotify_dispatch()
+        return {"success": True}
+
+    assert worker(db_app, repository, {"example": execute}).run_once(operation_id=active.id)
+    assert repository.get(active.id).state == "succeeded"
+    assert repository.get(queued.id).state == "queued"
+    with Session(repository.engine) as storage, storage.begin():
+        assert set_workspace_paused(storage, workspace_id, False).state == "active"
+    assert repository.claim().operation_id == queued.id

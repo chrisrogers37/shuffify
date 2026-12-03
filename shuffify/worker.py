@@ -19,7 +19,9 @@ from shuffify.services.operations.control import propagate_control, read_retry_d
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
+from shuffify.services.workspace_control import ended_before_write
 from shuffify.spotify.deadline import fresh_spotify_deadline, spotify_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch
 from shuffify.spotify.observation import observe_mutations
 
 logger = logging.getLogger(__name__)
@@ -115,6 +117,14 @@ class OperationWorker:
                 return False, False
             try:
                 row = self.repository.get(lease.operation_id)
+                try:
+                    self.repository.check_dispatch(lease, row)
+                except SpotifyDispatchBlocked:
+                    return self._settle_revoked(lease), True
+                stack.enter_context(guard_spotify_dispatch(
+                    lambda: self.repository.check_dispatch(lease, row),
+                    under_lock=lambda storage: self.repository.check_dispatch(lease, row, storage=storage),
+                ))
                 # One run at a time per Spotify connection. The refresh token needs no lock here:
                 # every refresh locks the connection row in its own short transaction, so a web
                 # refresh never waits for a run.
@@ -229,7 +239,7 @@ class OperationWorker:
                     try:
                         self._save_terminal(runtime, state, result, done=False)
                         self._recover_terminal(lease, runtime, {"state": state, "result": result, "done": False})
-                    except (LeaseLost, OperationDeferred, TerminalPending):
+                    except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
                         raise
                     except Exception as error:
                         with observe_mutations(None):
@@ -241,14 +251,19 @@ class OperationWorker:
                 state, result = "needs_attention", self._attention(result)
             self._finish(lease, runtime, state, result=result)
             return True
+        except SpotifyDispatchBlocked:
+            return self._settle_revoked(lease)
         except TerminalPending:
             logger.warning("Operation %s awaits terminal database publication", lease.operation_id)
             return False
         except OperationDeferred as deferred:
             try:
+                self.repository.check_dispatch(lease, runtime.operation)
                 delay = max(0.001, (deferred.next_attempt_at - datetime.now(timezone.utc)).total_seconds())
                 self.repository.defer(lease, delay_seconds=delay)
                 return False
+            except SpotifyDispatchBlocked:
+                return self._settle_revoked(lease)
             except LeaseLost:
                 return False
         except LeaseLost:
@@ -257,6 +272,8 @@ class OperationWorker:
         except Exception as error:
             logger.exception("Operation %s did not complete", lease.operation_id)
             try:
+                if runtime is not None:
+                    self.repository.check_dispatch(lease, runtime.operation)
                 if (runtime is not None and read_retry_delay(error) is not None
                         and not runtime.journal.has_ambiguous_write()):
                     try:
@@ -276,6 +293,8 @@ class OperationWorker:
                 result = getattr(error, "result", None)
                 return self._record_failure(lease, runtime, result=result, verified_abort=verified_abort,
                                             verified_attention=verified_attention)
+            except SpotifyDispatchBlocked:
+                return self._settle_revoked(lease)
             except TerminalPending:
                 logger.warning("Operation %s awaits terminal database publication", lease.operation_id)
                 return False
@@ -292,6 +311,25 @@ class OperationWorker:
         finally:
             if runtime is not None:
                 runtime.close()
+
+    def _settle_revoked(self, lease):
+        """Publish local evidence from a withdrawn generation without re-entering its command."""
+        document = self.repository.get(lease.operation_id).journal or {}
+        terminal = document.get("runtime", {}).get("terminal_finalization")
+        batches = [batch for phase in ("plans", "compensation") for step in document.get(phase, [])
+                   for batch in step.get("batches", [])]
+        if terminal is not None and terminal.get("done"):
+            state, result = terminal["state"], terminal["result"]
+        elif any(batch.get("state") in {"acknowledged", "dispatched"} for batch in batches):
+            state, result = "needs_attention", self._attention()
+            result["error_code"] = "spotify_access_ended"
+        else:
+            state, result = "failed", ended_before_write()
+        try:
+            self.repository.finish(lease, state, result=result, error_message=self._error_message(state, result))
+        except LeaseLost:
+            return False
+        return True
 
     def _refuse(self, lease, runtime, code, message):
         """Finish a run refused before its handler: failed, with nothing written."""
@@ -481,7 +519,7 @@ class OperationWorker:
                 self._save_terminal(runtime, "needs_attention", changed, done=False)
                 self._finish(lease, runtime, "needs_attention", result=changed)
                 return
-            except (LeaseLost, OperationDeferred):
+            except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
                 raise
             except Exception as error:
                 with observe_mutations(None):
@@ -525,7 +563,7 @@ class OperationWorker:
                                     recovery={"available": False, "action": None, "reason": None})
                     runtime.checkpoint(document)
             self._finish(lease, runtime, state, result=result)
-        except (LeaseLost, OperationDeferred, TerminalPending):
+        except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
             logger.exception("Operation %s terminal verification is pending", lease.operation_id)

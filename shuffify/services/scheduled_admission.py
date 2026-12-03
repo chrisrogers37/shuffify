@@ -24,6 +24,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.routine_policy import RoutineCronTrigger, uses_advanced_cron
+from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, read_control
 
 logger = logging.getLogger(__name__)
 # How late a scheduled fire may still be admitted, in seconds.
@@ -160,8 +161,11 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         return "schedule_missing"
     if not current.is_enabled:
         return "schedule_disabled"
-    # A schedule runs only while its workspace's Spotify connection can act:
-    # that is the whole of being paused, so it is never stored.
+    control = read_control(storage, current.workspace_id)
+    if control.state != "active":
+        return f"workspace_{control.state}"
+    if revalidate_due and control.changed_at is not None and due < control.changed_at:
+        return "eligibility_changed"
     status = storage.scalar(
         select(SpotifyConnection.status).where(SpotifyConnection.workspace_id == current.workspace_id)
     )
@@ -237,6 +241,8 @@ def admit_scheduled(
             storage=storage, before_insert=before_insert,
         )
         return AdmissionResult("admitted", due, operation_id=row.id)
+    except WorkspaceAdmissionBlocked as blocked:
+        return AdmissionResult("skipped", due, code=blocked.code)
     except AdmissionSkipped as skipped:
         return AdmissionResult("skipped", due, code=skipped.code)
     except PlaylistNeedsReview as blocked:

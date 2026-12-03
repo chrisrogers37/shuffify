@@ -116,6 +116,8 @@ class SpotifyAPI:
         *,
         authenticated_user_id: Optional[str] = None,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
+        before_dispatch: Optional[Callable[[], None]] = None,
+        reserve_dispatch=None,
     ):
         """
         Initialize the API client.
@@ -162,6 +164,8 @@ class SpotifyAPI:
                 self._handle_token_refresh if self._auto_refresh else None
             ),
             on_typed_failure=on_typed_failure,
+            before_dispatch=before_dispatch,
+            reserve_dispatch=reserve_dispatch,
         )
         # Web sessions already paired this token with /me at OAuth sign-in.
         # Other clients establish their own account before accessing private cache entries.

@@ -481,3 +481,70 @@ def test_crash_before_compensation_planning_retains_the_abort_direction(setup_wo
     assert repository.get(accepted.id).state == "rolled_back"
     assert world.uris == baseline
     assert handler_calls == [True]
+
+
+@pytest.mark.parametrize("track_count", [5, 150])
+def test_withdrawal_during_sent_write_preserves_response_and_stops_next_batch(setup_worker, track_count):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import withdraw_workspace, withdrawal_is_settled
+    from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+    repository, build, accept, _expire = setup_worker
+    baseline = [f"spotify:track:{index:022d}" for index in range(track_count)]
+    accepted = accept()
+
+    class DisconnectingSpotify(SpotifyWorld):
+        def observe(self, playlist_id):
+            check_spotify_dispatch()
+            return super().observe(playlist_id)
+
+        def send(self, method, url, **kwargs):
+            response = super().send(method, url, **kwargs)
+            with Session(repository.engine) as storage, storage.begin():
+                status = withdraw_workspace(storage, accepted.workspace_id)
+                assert status.state == "withdrawn"
+                assert not withdrawal_is_settled(storage, accepted.workspace_id)
+            return response
+
+    world = DisconnectingSpotify(baseline)
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, list(reversed(baseline)))}
+
+    assert build(world, handler).run_once()
+    assert world.attempts == 1
+    row = repository.get(accepted.id)
+    assert row.state == "needs_attention"
+    assert row.journal["plans"][0]["batches"][0]["last_http_status"] == 200
+    with Session(repository.engine) as storage:
+        assert withdrawal_is_settled(storage, accepted.workspace_id)
+
+
+def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_worker):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import withdraw_workspace, withdrawal_is_settled
+
+    repository, build, accept, expire = setup_worker
+    world = SpotifyWorld(["spotify:track:baseline"])
+    world.cut = 1
+    accepted = accept()
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
+
+    with pytest.raises(ProcessStopped):
+        build(world, handler).run_once()
+    with Session(repository.engine) as storage, storage.begin():
+        withdraw_workspace(storage, accepted.workspace_id)
+    assert not build(world, handler).run_once()
+    expire(accepted.id)
+
+    assert build(world, lambda _: pytest.fail("A revoked command cannot restart")).run_once()
+    assert world.attempts == 1
+    row = repository.get(accepted.id)
+    assert row.state == "needs_attention"
+    assert row.journal["plans"][0]["batches"][0]["state"] == "dispatched"
+    with Session(repository.engine) as storage:
+        assert withdrawal_is_settled(storage, accepted.workspace_id)

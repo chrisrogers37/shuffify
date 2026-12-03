@@ -241,6 +241,9 @@ class SpotifyAuthManager:
         """Post to a token endpoint as a public client: the client ID in the
         body and no Authorization header, not even one from a .netrc file. A
         3xx answer is a refusal."""
+        from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+        check_spotify_dispatch()
         response = request_with_deadline(
             requests.post, "POST", url,
             data={**data, "client_id": self._credentials.client_id},
@@ -368,7 +371,7 @@ class SpotifyAuthManager:
             logger.info("Successfully refreshed token")
             return new_token_info
 
-        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyTokenError):
+        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyAuthError):
             raise
         except requests.RequestException as error:
             check_deadline()

@@ -1049,3 +1049,37 @@ def test_library_counts_from_the_login_before_this_one(auth_client, stored):
         playlists.return_value.get_user_playlists.return_value = []
         assert auth_client.get("/api/library").status_code == 200
     assert read_dashboard.call_args.kwargs["last_login_at"] == (datetime.fromisoformat(stored) if stored else None)
+
+
+def test_disconnect_blocks_old_oauth_callback_before_exchange(auth_client, public_origin):
+    kept = start_connect(auth_client)
+    response = auth_client.post("/api/account/disconnect")
+    assert response.status_code == 200
+    assert response.json["state"] == "withdrawn"
+
+    with patch(EXCHANGE, autospec=True, return_value=exchanged()) as exchange:
+        auth_client.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": kept["state"]})
+        exchange.assert_not_called()
+    assert "spotify_token" not in session_of(auth_client)
+
+
+def test_disconnect_during_exchange_blocks_grant_storage(auth_client, public_origin):
+    kept = start_connect(auth_client)
+
+    def exchange(*args, **kwargs):
+        from sqlalchemy.orm import Session
+
+        from shuffify.models.db import db
+        from shuffify.services.workspace_control import withdraw_workspace
+
+        with Session(db.engine) as storage, storage.begin():
+            connection = storage.query(SpotifyConnection).one()
+            withdraw_workspace(storage, connection.workspace_id)
+        return exchanged()
+
+    with patch(EXCHANGE, autospec=True, side_effect=exchange):
+        auth_client.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": kept["state"]})
+    with auth_client.application.app_context():
+        connection = SpotifyConnection.query.one()
+        assert connection.client_id is None
+        assert connection.encrypted_refresh_token is None

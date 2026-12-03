@@ -6,11 +6,13 @@ executors and live actions raise.
 """
 
 from collections import Counter
+from functools import partial
 from typing import List
 
 from shuffify.models.db import Workspace
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import credentials_for
@@ -100,7 +102,7 @@ class JobExecutorService:
             refresher = CredentialRefresher(
                 SpotifyAuthManager(credentials), connection.id,
                 client_id=credentials.client_id, credential_generation=connection.credential_generation,
-                on_typed_failure=hook,
+                on_typed_failure=hook, control_generation=connection.control_generation,
             )
 
             # Inject the Redis cache (None when Redis is unavailable) so
@@ -113,6 +115,14 @@ class JobExecutorService:
                 auto_refresh=True,
                 cache=get_spotify_cache(),
                 on_typed_failure=hook,
+                reserve_dispatch=partial(
+                    reserve_grant_dispatch, workspace.id, connection.id, connection.credential_generation,
+                    connection.control_generation,
+                ),
+                before_dispatch=partial(
+                    require_current_grant, connection.id, connection.credential_generation,
+                    connection.control_generation,
+                ),
             )
 
         except SpotifyTokenError as e:

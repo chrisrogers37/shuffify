@@ -7,6 +7,7 @@ import logging
 import secrets
 import time
 from datetime import datetime, timezone
+from functools import partial
 
 from flask import (
     current_app,
@@ -17,6 +18,7 @@ from flask import (
 )
 
 from shuffify.enums import ActivityType, ConnectionStatus
+from shuffify.models.db import db
 from shuffify.routes import (
     auth_bp,
     get_db_workspace,
@@ -55,8 +57,17 @@ from shuffify.services.user_service import (
     WrongSpotifyAccount,
     connection_version,
 )
+from shuffify.services.workspace_control import (
+    can_start_connect,
+    read_control,
+    require_current_attempt,
+    require_current_grant,
+    reserve_attempt_dispatch,
+    reserve_grant_dispatch,
+)
 from shuffify.spotify.auth import code_challenge, new_code_verifier
 from shuffify.spotify.credentials import SpotifyCredentials, credentials_for
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch, guard_spotify_wire
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyAppUnavailable,
@@ -88,6 +99,7 @@ _CONNECT_FAILURE_NOTICES = (
     (SpotifyAppRejected, "spotify_app_rejected"),
     (SpotifyUserNotAllowed, "spotify_user_not_allowed"),
     (SpotifyConnectionChanged, "invalid_state"),
+    (SpotifyDispatchBlocked, "invalid_state"),
     (WrongSpotifyAccount, "wrong_spotify_account"),
     (SpotifyAccountInUse, "spotify_account_in_use_elsewhere"),
     (SpotifyAppInUse, "app_in_use_elsewhere"),
@@ -114,7 +126,7 @@ def _state_matches(stored, returned):
     )
 
 
-def _mark_broken(connection, failure, generation, store, version):
+def _mark_broken(connection, failure, generation, control_generation, store, version):
     """Mark a connection that has connected before broken, when Spotify refused its app or its account.
 
     ``invalid_client`` at the code exchange and "not registered" at the
@@ -132,7 +144,8 @@ def _mark_broken(connection, failure, generation, store, version):
         return False
     try:
         return SpotifyConnectionHealth.mark_broken(
-            connection, reason, generation, attempt_is_current=lambda storage: store.lock_and_check(storage, version)
+            connection, reason, generation, control_generation=control_generation,
+            attempt_is_current=lambda storage: store.lock_and_check(storage, version),
         )
     except Exception as error:
         logger.warning(
@@ -406,6 +419,9 @@ def spotify_connect():
     workspace = get_db_workspace()
     if workspace is None:
         return redirect("/")
+    control = read_control(db.session, workspace.id)
+    if not can_start_connect(db.session, workspace.id, control):
+        return redirect("/")
     store = SpotifyConnectFlow(workspace.id)
     state = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
@@ -434,6 +450,7 @@ def spotify_connect():
                 "credential_generation": generation,
                 **({"account_epoch": session[account_closure.SESSION_EPOCH_KEY]}
                    if account_closure.SESSION_EPOCH_KEY in session else {}),
+                **({"control_generation": control.generation} if control.generation else {}),
             })
             flow.pop(CONNECT_NOTICE, None)
             if candidate is None:
@@ -456,6 +473,7 @@ def spotify_callback():
     workspace_id = workspace.id
     store = SpotifyConnectFlow(workspace_id)
     version, status = None, None
+    credential_control_generation = None
     try:
         with store.locked() as flow:
             pending = flow.get("attempt")
@@ -463,6 +481,7 @@ def spotify_callback():
             candidate = staged_app(flow)
             connection = workspace.spotify_connection
             connection_ref = ConnectionRef(connection.id, workspace_id) if connection is not None else None
+            credential_control_generation = connection.control_generation if connection is not None else None
             status = connection.status if connection is not None and not candidate else None
             previous_client_id, generation = connection_version(connection)
             client_id = candidate["client_id"] if candidate else previous_client_id
@@ -498,12 +517,22 @@ def spotify_callback():
         logger.warning("No authorization code in the Spotify callback")
         return _connect_notice(store, version, "missing_code", status)
     try:
-        token_data, profile = AuthService.exchange_code_for_account(
-            SpotifyCredentials(client_id),
-            code,
-            code_verifier=pending["verifier"],
-            redirect_uri=_connect_redirect_url(),
-        )
+        control_generation = pending.get("control_generation", 0)
+
+        def check_attempt():
+            require_current_attempt(workspace_id, control_generation)
+            if not store.is_current(version):
+                raise SpotifyDispatchBlocked()
+
+        check_attempt()
+        reserve = partial(reserve_attempt_dispatch, workspace_id, control_generation)
+        with guard_spotify_dispatch(check_attempt), guard_spotify_wire(reserve):
+            token_data, profile = AuthService.exchange_code_for_account(
+                SpotifyCredentials(client_id),
+                code,
+                code_verifier=pending["verifier"],
+                redirect_uri=_connect_redirect_url(),
+            )
         binding = UserService.connect_spotify(
             workspace,
             profile,
@@ -511,6 +540,7 @@ def spotify_callback():
             client_id=client_id,
             expected_version=(previous_client_id, generation),
             attempt_is_current=lambda: store.is_current(version),
+            control_generation=control_generation,
         )
     except Exception as failure:
         notice = next(
@@ -521,7 +551,7 @@ def spotify_callback():
         if notice == "authentication_failed":
             report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         if connection_ref is not None and not candidate and _mark_broken(
-            connection_ref, failure, generation, store, version
+            connection_ref, failure, generation, credential_control_generation, store, version
         ):
             status = ConnectionStatus.BROKEN
         return _connect_notice(store, version, notice, status)
@@ -559,7 +589,14 @@ def logout():
         workspace = get_db_workspace() if access_token else None
         connection = workspace.spotify_connection if workspace else None
         if connection is not None:
-            AuthService.revoke_access_token(credentials_for(connection), access_token)
+            from shuffify.services.auth_service import bound_session_token
+
+            if bound_session_token(session.get("spotify_token"), connection):
+                grant = (connection.id, connection.credential_generation, connection.control_generation)
+                reserve = partial(reserve_grant_dispatch, workspace.id, *grant)
+                check = partial(require_current_grant, *grant)
+                with guard_spotify_dispatch(check), guard_spotify_wire(reserve):
+                    AuthService.revoke_access_token(credentials_for(connection), access_token)
     except Exception as e:
         logger.warning("Token revocation failed during logout: %s", e)
 

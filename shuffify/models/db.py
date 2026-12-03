@@ -385,6 +385,7 @@ class SpotifyConnection(db.Model):
     grant_probe_at = db.Column(
         UTCDateTime, nullable=True, index=True, default=lambda: datetime.now(timezone.utc) + timedelta(hours=12),
     )
+    control_generation = db.Column(db.Integer, nullable=False, default=0, server_default=db.text("0"))
     credential_generation = db.Column(
         db.Integer, nullable=False, default=0, server_default=db.text("0")
     )
@@ -812,6 +813,7 @@ class JobExecution(db.Model):
     lease_owner = db.Column(db.String(128), nullable=True)
     lease_expires_at = db.Column(UTCDateTime, nullable=True)
     heartbeat_at = db.Column(UTCDateTime, nullable=True)
+    control_generation = db.Column(db.Integer, nullable=False, default=0, server_default=db.text("0"))
     last_claimed_at = db.Column(UTCDateTime, nullable=True)
     request_key = db.Column(db.String(128), nullable=True)
     scheduled_for = db.Column(UTCDateTime, nullable=True)

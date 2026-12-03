@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
@@ -52,10 +53,12 @@ def token_binding(connection) -> Dict[str, Any]:
     The connection's credential generation rises whenever its credentials are
     replaced, so a token issued before then no longer matches.
     """
+    control_generation = getattr(connection, "control_generation", 0)
     return {
         "connection_id": connection.id,
         "credential_generation": connection.credential_generation,
         "spotify_id": connection.spotify_id,
+        **({"control_generation": control_generation} if control_generation else {}),
     }
 
 
@@ -231,6 +234,7 @@ class AuthService:
             from shuffify import get_spotify_cache
 
             usable, binding = bound_session_token(token, connection), token_binding(connection)
+            control_generation = binding.get("control_generation", 0)
             # Expiry is deliberately not pre-validated here. SpotifyAPI with
             # auto_refresh=True refreshes an expired token on construction and
             # on 401 retries, from the refresh token stored on the connection.
@@ -241,13 +245,21 @@ class AuthService:
                 CredentialRefresher(
                     AuthService._auth_manager(credentials), binding["connection_id"],
                     client_id=credentials.client_id, credential_generation=binding["credential_generation"],
-                    on_typed_failure=hook,
+                    on_typed_failure=hook, control_generation=control_generation,
                 ),
                 auto_refresh=True,
                 cache=get_spotify_cache(),
                 authenticated_user_id=binding["spotify_id"],
                 on_token_refresh=functools.partial(AuthService._persist_token_to_session, binding=binding),
                 on_typed_failure=hook,
+                reserve_dispatch=functools.partial(
+                    reserve_grant_dispatch, connection.workspace_id, binding["connection_id"],
+                    binding["credential_generation"], control_generation,
+                ),
+                before_dispatch=functools.partial(
+                    require_current_grant, binding["connection_id"], binding["credential_generation"],
+                    control_generation,
+                ),
             )
         except (SpotifyDeadlineError, SpotifyRefreshUnavailable):
             raise
@@ -287,6 +299,9 @@ class AuthService:
             return
 
         try:
+            require_current_grant(
+                binding["connection_id"], binding["credential_generation"], binding.get("control_generation", 0),
+            )
             session["spotify_token"] = session_token(token_info, binding)
             session.modified = True
             logger.debug("Persisted refreshed Spotify token to session")

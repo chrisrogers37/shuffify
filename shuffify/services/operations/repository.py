@@ -16,7 +16,8 @@ from sqlalchemy import Text, and_, case, cast, event, func, or_, select, text, u
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session, aliased
 
-from shuffify.models.db import JobExecution, SpotifyConnection, db
+from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, db
+from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.execution_result_service import serialize_execution_detail
 from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL
 from shuffify.services.playlist_lock import (
@@ -27,6 +28,7 @@ from shuffify.services.playlist_lock import (
     _owner,
     _playlist_lock_key,
 )
+from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, lock_control, read_control
 
 logger = logging.getLogger(__name__)
 MAX_OUTSTANDING_OPERATIONS_PER_WORKSPACE = 5
@@ -254,6 +256,11 @@ class OperationRepository:
         with self._transaction(write=True) as storage:
             self._admission_locks(storage, targets=(), workspace_id=None, request_key=None,
                                   schedule_id=schedule_id, scheduled_for=due)
+            workspace_id = storage.scalar(select(Schedule.workspace_id).where(Schedule.id == schedule_id))
+            if workspace_id is not None:
+                self._admission_locks(storage, targets=(), workspace_id=workspace_id, request_key=None,
+                                      schedule_id=None, scheduled_for=None)
+                lock_control(storage, workspace_id)
             yield storage
 
     @staticmethod
@@ -318,6 +325,9 @@ class OperationRepository:
                 if len({row.id for row in existing}) != 1:
                     raise RequestKeyConflict("The request and scheduled fire identify different operations.")
                 return self._detach(session, existing[0])
+            control = lock_control(session, workspace_id)
+            if control.state != "active":
+                raise WorkspaceAdmissionBlocked(control.state)
             # The owner lock (or SQLite's write transaction) covers the capacity check and insert.
             last_allowed = select(JobExecution.id).where(
                 JobExecution.workspace_id == workspace_id, JobExecution.kind.is_not(None),
@@ -348,7 +358,8 @@ class OperationRepository:
             now = self._now(session)
             row = JobExecution(kind=kind, workspace_id=workspace_id, targets=list(targets), payload=payload,
                                request_key=request_key, schedule_id=schedule_id, scheduled_for=scheduled_for,
-                               state="queued", status="queued", started_at=now, journal={})
+                               state="queued", status="queued", started_at=now, journal={},
+                               control_generation=control.generation)
             session.add(row)
             session.flush()
             if self._postgres:
@@ -498,7 +509,7 @@ class OperationRepository:
         with self._transaction() as session:
             return _utc(session.scalar(select(func.min(JobExecution.lease_expires_at)).where(
                 JobExecution.kind.is_not(None), JobExecution.state.in_(ACTIVE_STATES),
-                JobExecution.lease_expires_at.is_not(None),
+                JobExecution.lease_expires_at.is_not(None), ~self._paused(),
             )))
 
     @staticmethod
@@ -510,6 +521,14 @@ class OperationRepository:
         last_turn = latest.where(previous.workspace_id == JobExecution.workspace_id).scalar_subquery()
         return func.coalesce(last_turn, JobExecution.started_at)
 
+    @staticmethod
+    def _paused():
+        return select(WorkspaceControl.workspace_id).where(
+            WorkspaceControl.workspace_id == JobExecution.workspace_id,
+            WorkspaceControl.state == "paused",
+            WorkspaceControl.generation == JobExecution.control_generation,
+        ).exists()
+
     def claim(self, *, operation_id=None, lease_seconds=None):
         """Atomically claim queued work or recover an expired execution with a fresh fence token."""
         duration = self.lease_seconds if lease_seconds is None else _positive_seconds(lease_seconds)
@@ -520,13 +539,23 @@ class OperationRepository:
                                                          JobExecution.lease_expires_at <= now)),
                 and_(JobExecution.state.in_(LEASED_STATES), JobExecution.lease_expires_at <= now),
             )
-            statement = select(JobExecution).where(JobExecution.kind.is_not(None), ready)
+            revoked = select(WorkspaceControl.workspace_id).where(
+                WorkspaceControl.workspace_id == JobExecution.workspace_id,
+                WorkspaceControl.generation != JobExecution.control_generation,
+            ).exists()
+            settle_deferred = and_(JobExecution.state.in_(ACTIVE_STATES), JobExecution.lease_owner.is_(None), revoked)
+            statement = select(JobExecution).where(
+                JobExecution.kind.is_not(None), or_(ready, settle_deferred), ~self._paused(),
+            )
             if operation_id is not None:
                 statement = statement.where(JobExecution.id == operation_id)
             else:
                 statement = statement.order_by(self._waiting_since(), JobExecution.started_at, JobExecution.id)
             row = session.scalar(statement.limit(1).with_for_update(skip_locked=True))
             if row is None:
+                return None
+            control = lock_control(session, row.workspace_id, shared=True)
+            if control.state == "paused" and control.generation == row.control_generation:
                 return None
             now = self._now(session)
             if operation_id is None:
@@ -538,6 +567,21 @@ class OperationRepository:
             row.lease_owner, row.heartbeat_at = owner, now
             row.lease_expires_at = now + timedelta(seconds=duration)
             return Lease(row.id, owner, _targets(row.targets or []), recovering)
+
+    def check_dispatch(self, lease, operation, *, storage=None):
+        """Authorize the next provider attempt without retaining a lock during HTTP."""
+        from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+
+        with (self._transaction() if storage is None else nullcontext(storage)) as storage:
+            expires = storage.scalar(select(JobExecution.lease_expires_at).where(
+                JobExecution.id == lease.operation_id, JobExecution.lease_owner == lease.owner,
+                JobExecution.state.in_(LEASED_STATES),
+            ))
+            if expires is None or expires <= self._now(storage):
+                raise LeaseLost("This operation's execution lease is no longer owned.")
+            control = read_control(storage, operation.workspace_id)
+            if control.blocks_spotify or control.generation != operation.control_generation:
+                raise SpotifyDispatchBlocked()
 
     def _leased_row(self, session, lease):
         row = session.scalar(select(JobExecution).where(

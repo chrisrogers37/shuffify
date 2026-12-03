@@ -1,0 +1,60 @@
+"""Context-local authorization immediately before Spotify HTTP attempts."""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from shuffify.spotify.exceptions import SpotifyAuthError
+
+
+class SpotifyDispatchBlocked(SpotifyAuthError):
+    def __init__(self):
+        super().__init__("Spotify access for this work has ended.")
+
+
+_guard = ContextVar("spotify_dispatch_guard", default=None)
+_locked_guard = ContextVar("spotify_locked_dispatch_guard", default=None)
+
+
+@contextmanager
+def guard_spotify_dispatch(check, *, under_lock=None):
+    token = _guard.set(check)
+    locked = _locked_guard.set(under_lock)
+    try:
+        yield
+    finally:
+        _locked_guard.reset(locked)
+        _guard.reset(token)
+
+
+def check_spotify_dispatch():
+    check = _guard.get()
+    if check is not None:
+        check()
+
+
+def check_spotify_under_lock(storage):
+    check = _locked_guard.get()
+    if check is not None:
+        check(storage)
+
+
+_wire_guard = ContextVar("spotify_wire_guard", default=None)
+
+
+@contextmanager
+def guard_spotify_wire(reserve):
+    token = _wire_guard.set(reserve)
+    try:
+        yield
+    finally:
+        _wire_guard.reset(token)
+
+
+@contextmanager
+def authorize_spotify_wire():
+    reserve = _wire_guard.get()
+    if reserve is None:
+        yield
+    else:
+        with reserve():
+            yield

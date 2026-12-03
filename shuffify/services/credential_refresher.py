@@ -50,6 +50,7 @@ def expired_token() -> TokenInfo:
 class _CredentialVersion:
     client_id: str
     generation: int
+    control_generation: int | None
 
 
 class _KeptToken:
@@ -127,13 +128,16 @@ def _locked_stored_token(storage: Session, connection_id: int, version: _Credent
     """Lock and match the app and generation before reading their refresh token."""
     # FOR NO KEY UPDATE serializes credential writers without blocking foreign-key checks.
     current = storage.execute(
-        select(SpotifyConnection.client_id, SpotifyConnection.credential_generation)
+        select(SpotifyConnection.client_id, SpotifyConnection.credential_generation,
+               SpotifyConnection.control_generation)
         .where(SpotifyConnection.id == connection_id)
         .with_for_update(key_share=True)
     ).one_or_none()
     if current is None:
         raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
-    if current != (version.client_id, version.generation):
+    if current[:2] != (version.client_id, version.generation) or (
+        version.control_generation is not None and current.control_generation != version.control_generation
+    ):
         raise SpotifyRefreshUnavailable("The Spotify connection changed. Refresh through a new client.")
     return storage.scalar(
         select(SpotifyConnection.encrypted_refresh_token).where(SpotifyConnection.id == connection_id)
@@ -198,11 +202,12 @@ class CredentialRefresher:
         *,
         client_id: str,
         credential_generation: int,
+        control_generation: int | None = None,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
     ):
         self._auth_manager = auth_manager
         self._connection_id = connection_id
-        self._version = _CredentialVersion(client_id, credential_generation)
+        self._version = _CredentialVersion(client_id, credential_generation, control_generation)
         self._on_typed_failure = on_typed_failure
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -243,6 +248,15 @@ class CredentialRefresher:
         return connection_id
 
     def _refresh(self) -> TokenInfo:
+        from shuffify.services.workspace_control import require_current_grant
+        from shuffify.spotify.dispatch_guard import (
+            check_spotify_dispatch,
+            check_spotify_under_lock,
+            guard_spotify_dispatch,
+            guard_spotify_wire,
+        )
+
+        check_spotify_dispatch()
         connection_id = self._row()
         rotated = None
         try:
@@ -253,7 +267,18 @@ class CredentialRefresher:
                     raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
                 kept = _kept_for(connection_id, stored, self._version)
                 presented = kept if kept is not None else _decrypt(stored, connection_id)
-                fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
+
+                def check_grant():
+                    require_current_grant(
+                        connection_id, self._version.generation, self._version.control_generation, storage=storage,
+                    )
+
+                check_spotify_under_lock(storage)
+                check_grant()
+                with guard_spotify_dispatch(check_grant), guard_spotify_wire(None):
+                    fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
+                check_spotify_under_lock(storage)
+                check_grant()
                 # Store what Spotify answered with whenever the stored token is
                 # behind it: after a rotation, or while a kept token stands in.
                 if kept is not None or fresh.refresh_token != presented:

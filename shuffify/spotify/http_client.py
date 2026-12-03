@@ -132,6 +132,8 @@ class SpotifyHTTPClient:
         access_token: str,
         on_token_refresh: Optional[Callable[[], str]] = None,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
+        before_dispatch: Optional[Callable[[], None]] = None,
+        reserve_dispatch=None,
     ):
         """
         Initialize the HTTP client.
@@ -148,6 +150,8 @@ class SpotifyHTTPClient:
         self._access_token = access_token
         self._on_token_refresh = on_token_refresh
         self._on_typed_failure = on_typed_failure
+        self._before_dispatch = before_dispatch
+        self._reserve_dispatch = reserve_dispatch
         self._session = requests.Session()
         self._session.headers.update(
             {
@@ -157,6 +161,7 @@ class SpotifyHTTPClient:
         )
         # The Bearer header goes as set, whatever a .netrc file holds.
         self._session.auth = UnchangedAuth()
+        self._session.max_redirects = 0
         adapter = get_shared_adapter()
         self._session.mount("https://", adapter)
         self._session.mount("http://", adapter)
@@ -263,13 +268,33 @@ class SpotifyHTTPClient:
 
     def _perform_request(self, method, url, **kwargs):
         """Fence and observe each actual mutation attempt without observing reads."""
+        from contextlib import nullcontext
+
+        from shuffify.spotify.dispatch_guard import check_spotify_dispatch, guard_spotify_wire
+
+        wire_scope = (
+            nullcontext() if self._reserve_dispatch is None else guard_spotify_wire(self._reserve_dispatch)
+        )
+
+        def authorize():
+            check_spotify_dispatch()
+            if self._before_dispatch is not None:
+                self._before_dispatch()
+
+        authorize()
         observer = current_observer() if method != "GET" else None
         if observer is None:
-            return self._session.request(method, url, **kwargs)
+            with wire_scope:
+                response = self._session.request(method, url, **kwargs)
+            if method == "GET":
+                authorize()
+            return response
         path = urlsplit(url).path.removeprefix(urlsplit(BASE_URL).path.rstrip("/"))
         ticket = observer.before_http(method, path, kwargs.get("json"))
         try:
-            response = self._session.request(method, url, **kwargs)
+            authorize()
+            with wire_scope:
+                response = self._session.request(method, url, **kwargs)
         except Exception as error:
             observer.http_failed(ticket, error)
             raise
