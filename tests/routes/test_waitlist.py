@@ -30,3 +30,10 @@ def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
     ).status_code == 403
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(WaitlistEntry)) == 0
+
+
+def test_waitlist_rate_limits_duplicate_submissions(app, client):
+    app.config["WAITLIST_ENABLED"] = True
+    for _ in range(5):
+        assert client.post("/api/waitlist", json={"email": "a@example.test"}).status_code == 202
+    assert client.post("/api/waitlist", json={"email": "a@example.test"}).status_code == 429

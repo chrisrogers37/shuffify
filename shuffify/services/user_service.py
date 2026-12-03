@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
+from shuffify.services import invitations
 from shuffify.services.auth_service import token_binding
 from shuffify.services.base import commit_failure, lock_workspace_inventory, safe_commit
 from shuffify.services.credential_refresher import bound_lock_wait
@@ -168,13 +169,14 @@ class UserService:
     """Service for the people who sign in and the workspaces they own."""
 
     @staticmethod
-    def sign_in_with_google(identity: GoogleIdentity) -> SignInResult:
+    def sign_in_with_google(identity: GoogleIdentity, *, invitation_token: Optional[str] = None) -> SignInResult:
         """
         Save a Google sign-in: the person, found by their Google subject, and their first workspace.
 
-        In production the owner must invite the subject before its first
-        sign-in. The first sign-in creates the person and a first workspace in one
-        transaction, then the workspace's default settings (best effort).
+        In production, first sign-in requires an allowlisted owner subject or
+        a valid verified-email invitation. Invited signup redeems the link,
+        creates the person and saves a first workspace in one transaction.
+        Default workspace settings are created afterwards (best effort).
         Every later sign-in counts the login and writes the name, picture and
         email address (with whether Google verified it) only when the token
         carries them, never clearing a stored one. Identity keys on the
@@ -192,12 +194,16 @@ class UserService:
         now = datetime.now(timezone.utc)
         person = User.query.filter_by(google_sub=identity.sub).first()
         if person is None:
-            if (
-                current_app.config["CONFIG_NAME"] == "production"
-                and identity.sub not in current_app.config.get("GOOGLE_SIGNUP_SUBJECTS", ())
-            ):
-                raise GoogleInvitationRequired()
-            workspace = UserService._create(identity, now)
+            config = current_app.config
+            owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
+            invitations_enabled = config["WAITLIST_INVITATIONS_ENABLED"]
+            gated = config["CONFIG_NAME"] == "production" or invitations_enabled
+            if gated and not owner:
+                if not invitations_enabled or not invitation_token:
+                    raise GoogleInvitationRequired()
+                workspace = UserService._create(identity, now, invitation_token=invitation_token)
+            else:
+                workspace = UserService._create(identity, now)
             if workspace is not None:
                 return SignInResult(workspace=workspace, is_new=True)
             # Another first sign-in of this person created them first.
@@ -214,7 +220,9 @@ class UserService:
         return SignInResult(workspace=workspace, is_new=False, previous_login_at=previous_login_at)
 
     @staticmethod
-    def _create(identity: GoogleIdentity, now: datetime) -> Optional[Workspace]:
+    def _create(
+        identity: GoogleIdentity, now: datetime, *, invitation_token: Optional[str] = None
+    ) -> Optional[Workspace]:
         """Create the person and their first workspace in one transaction.
 
         Returns None when another sign-in of the same person created them first.
@@ -229,7 +237,24 @@ class UserService:
             login_count=1,
         )
         workspace = Workspace(user=person)
-        db.session.add(workspace)
+        if invitation_token:
+            # Keep the workspace pending until the entry lock is held, so
+            # concurrent first sign-ins use a consistent lock order.
+            try:
+                with db.session.no_autoflush:
+                    db.session.add(workspace)
+                    invitations.redeem(invitation_token, identity, person)
+            except invitations.InvitationRefused:
+                db.session.rollback()
+                raise GoogleInvitationRequired() from None
+            except IntegrityError:
+                db.session.rollback()
+                return None
+            except SQLAlchemyError:
+                db.session.rollback()
+                raise commit_failure(UserServiceError, "save sign-in") from None
+        else:
+            db.session.add(workspace)
         if not _commit_or_none("save sign-in"):
             return None
         logger.info("Success: save sign-in")

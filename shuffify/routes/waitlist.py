@@ -1,11 +1,11 @@
 """Public JSON waitlist endpoints."""
 
-from flask import abort, current_app, jsonify, request
+from flask import abort, current_app, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import db
 from shuffify.routes import api_bp
-from shuffify.services import waitlist
+from shuffify.services import invitations, waitlist
 
 MAX_WAITLIST_BODY = 1024
 
@@ -40,3 +40,21 @@ def join_waitlist():
             current_app.logger.warning("Waitlist insert failed")
             abort(503)
     return jsonify(accepted=True), 202
+
+
+@api_bp.post("/waitlist/claim")
+def claim_waitlist_invitation():
+    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+        abort(404)
+    token = public_json().get("token")
+    try:
+        valid = invitations.probe(token)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.warning("Invitation lookup failed")
+        abort(503)
+    if not valid:
+        session.pop("pending_invitation_token", None)
+        return jsonify(accepted=False), 400, {"Cache-Control": "no-store"}
+    session["pending_invitation_token"] = token
+    return jsonify(accepted=True), 200, {"Cache-Control": "no-store"}

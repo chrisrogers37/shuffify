@@ -1603,3 +1603,54 @@ class WaitlistEntry(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(254), nullable=False, unique=True)
     created_at = db.Column(UTCDateTime, nullable=False)
+
+
+class WaitlistInvitation(db.Model):
+    __tablename__ = "waitlist_invitations"
+
+    id = db.Column(db.String(32), primary_key=True)
+    entry_id = db.Column(
+        db.Integer, db.ForeignKey("waitlist_entries.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at = db.Column(UTCDateTime, nullable=False)
+    revoked_at = db.Column(UTCDateTime)
+    consumed_at = db.Column(UTCDateTime)
+    consumed_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), index=True)
+
+
+class InvitationEmailOutbox(db.Model):
+    __tablename__ = "invitation_email_outbox"
+
+    invitation_id = db.Column(
+        db.String(32), db.ForeignKey("waitlist_invitations.id", ondelete="CASCADE"), primary_key=True
+    )
+    status = db.Column(db.String(16), nullable=False)
+    updated_at = db.Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "status IN ('pending', 'sending', 'sent', 'uncertain', 'cancelled')",
+            name="ck_invitation_email_outbox_status",
+        ),
+        db.Index("ix_invitation_email_outbox_status_updated_at", "status", "updated_at"),
+    )
+
+
+class WaitlistOperatorEmailOutbox(db.Model):
+    __tablename__ = "waitlist_operator_email_outbox"
+
+    id = db.Column(db.String(32), primary_key=True)
+    entry_id = db.Column(
+        db.Integer, db.ForeignKey("waitlist_entries.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    recipient = db.Column(db.String(254), nullable=False)
+    status = db.Column(db.String(16), nullable=False)
+    updated_at = db.Column(UTCDateTime, nullable=False)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "status IN ('pending', 'sending', 'sent', 'uncertain', 'cancelled')",
+            name="ck_waitlist_operator_email_outbox_status",
+        ),
+        db.Index("ix_waitlist_operator_email_outbox_status_updated_at", "status", "updated_at"),
+    )

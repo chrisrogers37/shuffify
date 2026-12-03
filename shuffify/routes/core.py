@@ -255,6 +255,11 @@ def login():
 
     state = secrets.token_urlsafe(32)
     session["google_state"] = state
+    invitation_token = session.pop("pending_invitation_token", None)
+    if invitation_token and current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+        session["google_invitation"] = {"state": state, "token": invitation_token}
+    else:
+        session.pop("google_invitation", None)
     logger.debug("Redirecting to Google")
     return redirect(
         google_oidc.authorization_url(
@@ -276,6 +281,7 @@ def google_callback():
     activity are best effort, and name the person by internal id only.
     """
     stored_state = session.pop("google_state", None)
+    invitation = session.pop("google_invitation", None)
     session.modified = True
     refusal = _callback_refusal("Google")
     if refusal is not None:
@@ -305,7 +311,10 @@ def google_callback():
         return redirect("/")
 
     try:
-        result = UserService.sign_in_with_google(identity)
+        if invitation and _state_matches(invitation["state"], stored_state):
+            result = UserService.sign_in_with_google(identity, invitation_token=invitation["token"])
+        else:
+            result = UserService.sign_in_with_google(identity)
     except GoogleInvitationRequired:
         _auth_notice("invitation_required", GOOGLE_SIGN_IN)
         return redirect("/")

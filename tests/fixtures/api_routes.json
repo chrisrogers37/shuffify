@@ -435,6 +435,20 @@
     "endpoint": "api.api_user_playlists"
   },
   {
+    "path": "/api/waitlist",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.join_waitlist"
+  },
+  {
+    "path": "/api/waitlist/claim",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.claim_waitlist_invitation"
+  },
+  {
     "path": "/api/workshop/<playlist_id>",
     "methods": [
       "GET"

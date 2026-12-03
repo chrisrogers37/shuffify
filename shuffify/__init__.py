@@ -197,6 +197,7 @@ def _signed_in_queue_request():
 # a budget at command capture so a route guard cannot intercept a replay or
 # key conflict.
 RATE_LIMITS = {
+    "api.claim_waitlist_invitation": ("10/minute", None, get_remote_address),
     "api.join_waitlist": ("5/minute; 30/day", None, get_remote_address),
     "auth.login": ("10/minute", None, get_remote_address),
     "auth.google_callback": ("10/minute", None, get_remote_address),
@@ -611,6 +612,7 @@ _SENTRY_REDACTED = "[Filtered]"
 _SENTRY_SECRET_CONFIG_ATTRS = (
     "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
+    "EMAIL_SMTP_PASSWORD",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
 )
@@ -1077,6 +1079,7 @@ def create_app(config_name=None):
 
     # Public waitlist POSTs take bounded JSON and check the browser origin.
     csrf.exempt(app.view_functions["api.join_waitlist"])
+    csrf.exempt(app.view_functions["api.claim_waitlist_invitation"])
     _apply_rate_limits(app, _limiter)
 
     # Register global error handlers

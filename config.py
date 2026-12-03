@@ -191,7 +191,16 @@ class Config:
 
     # Browser-facing origin when an HTTPS proxy rewrites the backend Host.
     PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "")
+
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
+    WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
+    WAITLIST_OPERATOR_EMAIL = os.getenv("WAITLIST_OPERATOR_EMAIL", "")
+    EMAIL_TRANSPORT_BACKEND = os.getenv("EMAIL_TRANSPORT_BACKEND", "disabled")
+    EMAIL_FROM = os.getenv("EMAIL_FROM", "")
+    EMAIL_SMTP_HOST = os.getenv("EMAIL_SMTP_HOST", "")
+    EMAIL_SMTP_PORT = os.getenv("EMAIL_SMTP_PORT", "465")
+    EMAIL_SMTP_USERNAME = os.getenv("EMAIL_SMTP_USERNAME", "")
+    EMAIL_SMTP_PASSWORD = os.getenv("EMAIL_SMTP_PASSWORD", "")
 
     # The largest body accepted other than a form, which is held to Flask's
     # MAX_FORM_MEMORY_SIZE (shuffify.BoundedRequest). A body that declares a
@@ -332,6 +341,10 @@ class TestConfig(Config):
     SENTRY_DSN = ""
     BLOCKING_INCIDENT_ALERTS_ENABLED = False
     TESTING = True
+    WAITLIST_ENABLED = False
+    WAITLIST_INVITATIONS_ENABLED = False
+    WAITLIST_OPERATOR_EMAIL = ""
+    EMAIL_TRANSPORT_BACKEND = "disabled"
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
     PUBLIC_ORIGIN = ""

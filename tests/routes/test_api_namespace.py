@@ -36,7 +36,10 @@ def test_api_rules_all_answer_with_uncached_envelopes(app):
         for method in sorted(rule.methods):
             response = client.open(path, method=method)
             assert_envelope(response)
-            assert response.status_code in (200, 401), (path, method, response.get_json())
+            expected = (200, 401)
+            if rule.endpoint in {"api.join_waitlist", "api.claim_waitlist_invitation"} and method == "POST":
+                expected = (404,)  # Public enrollment is disabled by default.
+            assert response.status_code in expected, (path, method, response.get_json())
 
 
 @pytest.mark.parametrize("path,method,status", [
