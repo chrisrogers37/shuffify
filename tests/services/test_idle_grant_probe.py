@@ -39,3 +39,20 @@ def test_revoked_grant_is_withdrawn_without_touching_another_workspace(db_app):
     db.session.expire_all()
     assert revoked.spotify_connection is None or revoked.spotify_connection.encrypted_refresh_token is None
     assert other.spotify_connection.encrypted_refresh_token
+
+
+def test_late_revocation_receipt_cannot_withdraw_replacement_grant(db_app):
+    now = datetime.now(timezone.utc)
+    workspace = new_workspace()
+    connection = workspace.spotify_connection
+    connection.grant_probe_at = now
+    db.session.add(workspace)
+    db.session.commit()
+    claimed = grant_probe.claim_due(now)
+    connection.client_id = "replacement-app"
+    connection.credential_generation += 1
+    db.session.commit()
+    grant_probe._withdraw_revoked(claimed)
+    db.session.expire_all()
+    assert connection.encrypted_refresh_token
+    assert connection.client_id == "replacement-app"

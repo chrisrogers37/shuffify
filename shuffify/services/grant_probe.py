@@ -1,5 +1,6 @@
 """Detect externally revoked grants even when a workspace has no scheduled work."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import or_, select, update
@@ -17,6 +18,27 @@ from shuffify.spotify.exceptions import SpotifyGrantRevoked
 
 PROBE_INTERVAL = timedelta(hours=12)
 RETRY_INTERVAL = timedelta(minutes=15)
+
+
+@dataclass(frozen=True)
+class RetainedGrant:
+    connection_id: int
+    workspace_id: int
+    client_id: str
+    generation: int
+    control_generation: int
+    created_at: datetime
+    already_revoked: bool
+
+    def matches(self):
+        return (
+            SpotifyConnection.id == self.connection_id,
+            SpotifyConnection.workspace_id == self.workspace_id,
+            SpotifyConnection.client_id == self.client_id,
+            SpotifyConnection.credential_generation == self.generation,
+            SpotifyConnection.control_generation == self.control_generation,
+            SpotifyConnection.created_at == self.created_at,
+        )
 
 
 def claim_due(now):
@@ -37,20 +59,23 @@ def claim_due(now):
         if connection is None:
             return None
         connection.grant_probe_at = now + RETRY_INTERVAL
-        return (
+        return RetainedGrant(
             connection.id, connection.workspace_id, connection.client_id, connection.credential_generation,
+            connection.control_generation, connection.created_at,
             connection.status == ConnectionStatus.BROKEN and connection.broken_reason == BrokenReason.ACCESS_REVOKED,
         )
 
 
-def _withdraw_revoked(connection_id, workspace_id, generation):
+def _withdraw_revoked(grant):
     from shuffify.services.workspace_control import disconnect_workspace, lock_control
 
     with Session(db.engine) as storage, storage.begin():
-        lock_control(storage, workspace_id)
-        connection = storage.get(SpotifyConnection, connection_id)
-        if connection and connection.credential_generation == generation and connection.client_id:
-            disconnect_workspace(storage, workspace_id)
+        # Check before and after locking, since the owner can close or rebind while a probe is in flight.
+        if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is None:
+            return
+        lock_control(storage, grant.workspace_id)
+        if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is not None:
+            disconnect_workspace(storage, grant.workspace_id)
 
 
 def probe_one(*, now=None):
@@ -58,11 +83,12 @@ def probe_one(*, now=None):
     claim = claim_due(now)
     if claim is None:
         return False
-    connection_id, workspace_id, client_id, generation, revoked = claim
+    revoked = claim.already_revoked
     if not revoked:
         refresher = CredentialRefresher(
-            SpotifyAuthManager(SpotifyCredentials(client_id)), connection_id,
-            client_id=client_id, credential_generation=generation,
+            SpotifyAuthManager(SpotifyCredentials(claim.client_id)), claim.connection_id,
+            client_id=claim.client_id, credential_generation=claim.generation,
+            control_generation=claim.control_generation, probe_retained_grant=True,
         )
         try:
             with spotify_deadline(15):
@@ -74,10 +100,10 @@ def probe_one(*, now=None):
             report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
             return True
     if revoked:
-        _withdraw_revoked(connection_id, workspace_id, generation)
+        _withdraw_revoked(claim)
     else:
         with Session(db.engine) as storage, storage.begin():
-            storage.execute(update(SpotifyConnection).where(
-                SpotifyConnection.id == connection_id, SpotifyConnection.credential_generation == generation,
-            ).values(grant_probe_at=now + PROBE_INTERVAL))
+            storage.execute(
+                update(SpotifyConnection).where(*claim.matches()).values(grant_probe_at=now + PROBE_INTERVAL)
+            )
     return True
