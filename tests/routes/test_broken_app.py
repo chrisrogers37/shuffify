@@ -56,9 +56,9 @@ def test_a_broken_connection_is_refused_before_any_spotify_client_is_built(auth_
 
     with patch(BUILD, autospec=True, side_effect=AssertionError("a Spotify client for a broken connection")):
         read = auth_client.get(api_path("/library"))
-        queued = auth_client.get(api_path("/operations/1"))
+        review = auth_client.get(api_path("/playlist/alicemix/operation-review"))
 
-    assert answer(read) == answer(queued) == (401, "spotify_app_broken", False)
+    assert answer(read) == answer(review) == (401, "spotify_app_broken", False)
 
 
 def test_a_migrated_binding_without_an_app_is_still_spotify_not_connected(auth_client):
@@ -78,12 +78,12 @@ def test_connect_and_the_session_answer_while_broken_and_a_connect_lets_the_sess
 
     assert auth_client.get(api_path("/session")).get_json()["setup"]["spotify_app"] == "broken"
     assert "/authorize?" in auth_client.get("/spotify/connect").headers["Location"]
-    assert answer(auth_client.get(api_path("/activity")))[:2] == (401, "spotify_app_broken")
+    assert answer(auth_client.get(api_path("/library")))[:2] == (401, "spotify_app_broken")
 
     spotify_callback(auth_client, profile={**PROFILE, "id": "user123"})
 
     with patch(BUILD, autospec=True, return_value=create_autospec(SpotifyAPI, instance=True)):
-        assert auth_client.get(api_path("/activity")).status_code == 200
+        assert auth_client.get(api_path("/library")).status_code == 200
 
 
 @pytest.fixture
@@ -126,7 +126,7 @@ def test_a_refusal_reaching_the_request_reports_the_current_connection_state(
             response = client.get(api_path("/playlist/alicemix/operation-review"))
         else:
             # No access token in the session: the client refreshes as require_auth builds it.
-            response = client.get(api_path("/activity"))
+            response = client.get(api_path("/library"))
 
     if reason == "access_revoked":
         assert answer(response) == (401, "spotify_not_connected", False)

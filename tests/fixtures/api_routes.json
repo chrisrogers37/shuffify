@@ -42,6 +42,13 @@
     "endpoint": "api.activity_context"
   },
   {
+    "path": "/api/activity/withdrawal",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.withdrawal_activity_context"
+  },
+  {
     "path": "/api/library",
     "methods": [
       "GET"
