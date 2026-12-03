@@ -101,10 +101,11 @@ class TestGetSpotifyApi:
         mock_api_instance = Mock()
         mock_api_class.return_value = mock_api_instance
         sentinel = object()
-        mock_get_cache.return_value = sentinel
+        mock_get_cache.return_value.for_grant.return_value = sentinel
 
         JobExecutorService._get_spotify_api(mock_workspace)
 
+        mock_get_cache.return_value.for_grant.assert_called_once_with(mock_workspace.spotify_connection.cache_scope)
         assert mock_api_class.call_args.kwargs["cache"] is sentinel
 
     def test_no_refresh_token_raises(self, mock_workspace):
