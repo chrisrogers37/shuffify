@@ -7,6 +7,8 @@ from shuffify.models.db import db
 # The tables whose rows a workspace owns.
 WORKSPACE_TABLES = {
     "workspace_settings",
+    "workspace_controls",
+    "spotify_grant_erasures",
     "workshop_sessions",
     "upstream_sources",
     "schedules",
@@ -26,8 +28,8 @@ def tables_with(column):
     return {name for name, table in db.metadata.tables.items() if column in table.columns}
 
 
-def test_only_workspaces_and_login_history_have_a_user_id_column():
-    assert tables_with("user_id") == {"workspaces", "login_history"}
+def test_only_account_scoped_tables_have_a_user_id_column():
+    assert tables_with("user_id") == {"workspaces", "login_history", "account_closures"}
 
 
 def test_the_product_tables_and_the_spotify_connection_have_a_workspace_id_column():

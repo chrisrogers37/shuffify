@@ -20,6 +20,7 @@ from shuffify.models.db import (
     RoutineActivationReceipt,
     Schedule,
     SpotifyConnection,
+    SpotifyGrantErasure,
     TrackLock,
     UpstreamSource,
     User,
@@ -28,6 +29,7 @@ from shuffify.models.db import (
     WorkspaceSettings,
     db,
 )
+from shuffify.models.workspace_control import WorkspaceControl
 from tests.isolation.test_scoping_columns import WORKSPACE_TABLES
 from tests.postgres_server import LOCAL_HOSTS
 
@@ -38,6 +40,8 @@ def owned_rows(workspace_id):
     """One row of each kind a workspace owns."""
     return [
         WorkspaceSettings(workspace_id=workspace_id),
+        WorkspaceControl(workspace_id=workspace_id, generation=1, state="disconnected", changed_at=NOW),
+        SpotifyGrantErasure(workspace_id=workspace_id, generation=1, observed_at=NOW),
         WorkshopSession(workspace_id=workspace_id, playlist_id="p1", session_name="Saved", track_uris_json="[]"),
         UpstreamSource(workspace_id=workspace_id, target_playlist_id="p1", source_type="own"),
         Schedule(workspace_id=workspace_id, job_type="shuffle", target_playlist_id="p1"),
