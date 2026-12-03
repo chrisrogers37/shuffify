@@ -68,22 +68,27 @@ def lifecycle_for(storage, user_id):
     return storage.get(AccountClosure, user_id, populate_existing=True)
 
 
-def status(workspace, lifecycle, now=None):
+def status(storage, workspace, lifecycle, now=None):
     now = now or utcnow()
-    paused = not workspace.user.is_active
-    settled = lifecycle.settled_at if paused and lifecycle else None
-    deadline = lifecycle.purge_at if paused and lifecycle else None
-    requested = lifecycle.requested_at if paused and lifecycle else None
+    account_paused = not workspace.user.is_active
+    settled = lifecycle.settled_at if account_paused and lifecycle else None
+    deadline = lifecycle.purge_at if account_paused and lifecycle else None
+    requested = lifecycle.requested_at if account_paused and lifecycle else None
     state = "active"
-    if paused:
+    if account_paused:
         state = "closing"
         if settled:
             state = "purge_due" if now >= deadline else "closed"
+    control_state = _controls().read_control(storage, workspace.id).state
     connection = workspace.spotify_connection
     return {
         "state": state,
-        "paused": paused,
-        "connected": bool(not paused and connection and connection.status == "ok"),
+        "paused": account_paused or control_state == "paused",
+        "connected": bool(
+            not account_paused
+            and control_state not in {"withdrawn", "disconnected"}
+            and connection and connection.status == "ok"
+        ),
         "requested_at": requested.isoformat() if requested else None,
         "settled_at": settled.isoformat() if settled else None,
         "purge_at": deadline.isoformat() if deadline else None,

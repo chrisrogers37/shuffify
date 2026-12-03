@@ -96,6 +96,25 @@ def test_account_browser_lifecycle_and_expired_google_return(app, monkeypatch, c
     assert stale.get("/api/account/status").status_code == 401
 
 
+def test_account_status_keeps_workspace_pause_independent_of_account_closure(app, controls):
+    with app.app_context():
+        workspace = _google_account(db.session)
+        workspace.spotify_connection = SpotifyConnection(
+            spotify_id="synthetic-spotify", encrypted_refresh_token="synthetic", status="ok",
+        )
+        values = session_values(workspace, access_token=None)
+        db.session.commit()
+    controls.read_control.side_effect = None
+    controls.read_control.return_value = SimpleNamespace(state="paused", generation=2)
+    browser = app.test_client()
+    with browser.session_transaction() as sess:
+        sess.update(values)
+    assert browser.get("/api/account/status").json == {
+        "success": True, "state": "active", "paused": True, "connected": True,
+        "requested_at": None, "settled_at": None, "purge_at": None,
+    }
+
+
 @pytest.mark.integration
 def test_purge_boundary_and_no_stale_google_fallthrough(app, postgres_repository, monkeypatch, controls):
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)

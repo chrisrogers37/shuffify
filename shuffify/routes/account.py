@@ -14,7 +14,7 @@ def account_status():
     if workspace is None:
         return json_error("Please sign in with Google.", 401)
     lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
-    return jsonify(account_closure.status(workspace, lifecycle))
+    return jsonify(account_closure.status(db.session, workspace, lifecycle))
 
 
 def _change(change):
@@ -33,7 +33,7 @@ def _change(change):
         session[key] = epoch
     session.pop("spotify_token", None)
     session.pop("google_state", None)
-    return jsonify(account_closure.status(workspace, lifecycle))
+    return jsonify(account_closure.status(db.session, workspace, lifecycle))
 
 
 @api_bp.post("/account/close")
