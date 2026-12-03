@@ -31,10 +31,9 @@ from shuffify.services import (
     LoginHistoryService,
     UserService,
     UserServiceError,
+    account_closure,
     google_oidc,
 )
-from shuffify.models.db import db
-from shuffify.services import account_closure
 from shuffify.services.auth_notice import (
     CONNECT_NOTICE,
     CONNECT_NOTICE_CODES,

@@ -28,7 +28,8 @@ def test_withdraw_and_restore_one_workspace_leaves_the_other_app_and_playlist_in
             break
         assert status["state"] == "closing" and monotonic() < deadline, status
         sleep(2)
-    assert datetime.fromisoformat(status["purge_at"]) - datetime.fromisoformat(status["settled_at"]) == timedelta(days=14)
+    settled = datetime.fromisoformat(status["settled_at"])
+    assert datetime.fromisoformat(status["purge_at"]) == settled + timedelta(days=14)
 
     restored = returning.ok("post", "/account/restore", json={})
     assert restored["state"] == "active"

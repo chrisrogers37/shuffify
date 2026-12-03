@@ -8,8 +8,18 @@ from redis.exceptions import RedisError
 from sqlalchemy import and_, delete, or_, select, text, update
 
 from shuffify.models.db import (
-    AccountClosure, AccountErasureFence, DeferredScheduleFire, RaidPlaylistLink, Schedule,
-    ScrapedPlaylistCache, SpotifyConnection, SpotifyGrantErasure, User, Workspace, WorkspaceSettings, db,
+    AccountClosure,
+    AccountErasureFence,
+    DeferredScheduleFire,
+    RaidPlaylistLink,
+    Schedule,
+    ScrapedPlaylistCache,
+    SpotifyConnection,
+    SpotifyGrantErasure,
+    User,
+    Workspace,
+    WorkspaceSettings,
+    db,
 )
 from shuffify.services.base import lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait

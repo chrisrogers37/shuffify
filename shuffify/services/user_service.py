@@ -7,7 +7,7 @@ workspace. A successful Spotify connect claims the app and binds the account.
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Callable, Dict, Optional
 
 from flask import current_app

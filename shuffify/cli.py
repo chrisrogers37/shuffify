@@ -138,7 +138,6 @@ def register_cli(app: Flask) -> None:
 
         click.echo(json.dumps(cleanup_page(db.engine, after_id=after_id, limit=limit)))
 
-
     from shuffify.services import account_closure
 
     @app.cli.command("maintain-accounts")

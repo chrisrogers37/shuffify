@@ -1,7 +1,7 @@
 """Store the account closure lifecycle and anonymous sign-in fence."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "123000000004"
 down_revision = "1230c07a001"

@@ -1,8 +1,8 @@
 """Local closure deadlines, purge scope and browser lifecycle fencing."""
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,7 +11,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import (
-    AccountClosure, LoginHistory, PlaylistPair, PlaylistSnapshot, Schedule, SpotifyConnection, User, Workspace, WorkspaceSettings, db,
+    AccountClosure,
+    LoginHistory,
+    PlaylistPair,
+    PlaylistSnapshot,
+    Schedule,
+    SpotifyConnection,
+    User,
+    Workspace,
+    WorkspaceSettings,
+    db,
 )
 from shuffify.services import account_closure as closure
 from shuffify.spotify.cache import SpotifyCache
@@ -29,19 +38,25 @@ def _google_account(storage, subject="closed-google"):
 
 @pytest.fixture
 def controls(monkeypatch):
-    """Stand in for P3, which lands in a separate integration commit."""
+    """Drive lifecycle boundary tests through a controllable workspace fence."""
+    from shuffify.services import workspace_control
+
     states = {}
-    controls = Mock()
+    controls = Mock(spec=workspace_control)
 
     def withdraw(storage, workspace_id):
         previous = states.get(workspace_id)
         if previous is None or previous.state != "withdrawn":
             generation = previous.generation + 1 if previous else 1
-            states[workspace_id] = SimpleNamespace(state="withdrawn", generation=generation, changed_at=closure.utcnow())
+            states[workspace_id] = SimpleNamespace(
+                state="withdrawn", generation=generation, changed_at=closure.utcnow(),
+            )
         return states[workspace_id]
 
     def reopen(storage, workspace_id):
-        states[workspace_id] = SimpleNamespace(state="disconnected", generation=states[workspace_id].generation + 1, changed_at=closure.utcnow())
+        states[workspace_id] = SimpleNamespace(
+            state="disconnected", generation=states[workspace_id].generation + 1, changed_at=closure.utcnow(),
+        )
 
     controls.states = states
     controls.withdraw_workspace.side_effect = withdraw
