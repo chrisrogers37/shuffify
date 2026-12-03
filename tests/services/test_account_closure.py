@@ -599,8 +599,7 @@ def test_independent_maintenance_commits_identity_and_admission_erasure_together
 
         with monkeypatch.context() as failure:
             failure.setattr(closure, "_erase", fail_after_deletes)
-            with pytest.raises(RuntimeError, match="synthetic failure"):
-                closure.maintain_page(maintenance)
+            assert closure.maintain_page(maintenance)["failed"] == 1
         with Session(db.engine) as reader:
             assert all(reader.get(model, key) is not None for model, key in rows)
 
@@ -635,6 +634,53 @@ def test_busy_grant_does_not_hold_up_following_erasures(postgres_repository, mon
         assert not closure.grant_erasure_complete(maintenance, first_id, 1)
     with Session(engine) as maintenance:
         assert closure.maintain_page(maintenance)["grants_erased"] == 1
+
+
+def test_a_failing_account_does_not_delay_the_closures_after_it(app, monkeypatch, controls, shuffify_logs):
+    with app.app_context():
+        failing, following = [_google_account(db.session, subject).user_id for subject in ("failing", "following")]
+        for user_id in (failing, following):
+            closure.request_close(db.session, user_id, None)
+        db.session.commit()
+        settle = closure._settle
+
+        def settle_unless_failing(storage, lifecycle):
+            if lifecycle.user_id == failing:
+                raise RuntimeError("synthetic failure naming person@example.test")
+            return settle(storage, lifecycle)
+
+        monkeypatch.setattr(closure, "_settle", settle_unless_failing)
+        result = closure.maintain_page(db.session, limit=1)
+        assert (result["failed"], result["next_after_id"]) == (1, failing)
+        assert closure.maintain_page(db.session, after_id=failing, limit=1)["settled"] == 1
+        assert db.session.get(AccountClosure, following).settled_at is not None
+        assert db.session.get(AccountClosure, failing).settled_at is None
+    assert f"failed for account {failing} (RuntimeError)" in shuffify_logs.text
+    assert '"incident_code": "server_failure"' in shuffify_logs.text
+    assert "person@example.test" not in shuffify_logs.text
+
+
+def test_a_failing_grant_erasure_does_not_delay_the_workspaces_after_it(app, monkeypatch, controls, shuffify_logs):
+    with app.app_context():
+        failing, following = [_google_account(db.session, subject).id for subject in ("failing", "following")]
+        db.session.commit()
+        for workspace_id in (failing, following):
+            controls.withdraw_workspace(db.session, workspace_id)
+        erase_grant_page = closure._erase_grant_page
+
+        def erase_unless_failing(storage, workspace_id, user_id, limit):
+            if workspace_id == failing:
+                raise RuntimeError("synthetic failure naming person@example.test")
+            return erase_grant_page(storage, workspace_id, user_id, limit)
+
+        monkeypatch.setattr(closure, "_erase_grant_page", erase_unless_failing)
+        result = closure.maintain_page(db.session, limit=1)
+        assert (result["grants_failed"], result["next_grant_after_id"]) == (1, failing)
+        assert closure.maintain_page(db.session, grant_after_id=failing, limit=1)["grants_erased"] == 1
+        assert closure.grant_erasure_complete(db.session, following, 1)
+        assert not closure.grant_erasure_complete(db.session, failing, 1)
+    assert f"failed for workspace {failing} (RuntimeError)" in shuffify_logs.text
+    assert "person@example.test" not in shuffify_logs.text
 
 
 def test_overtaken_settings_request_cannot_write_after_withdrawal(db_app, monkeypatch):

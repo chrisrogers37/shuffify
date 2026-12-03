@@ -648,7 +648,8 @@ def handle_rate_limit_exceeded(error):
     Retry-After gives the seconds until the broken limit resets, and is
     left out when no limit was broken.
     """
-    logger.warning("Rate limit exceeded on %s", request.path)
+    # INFO, not WARNING: Sentry records WARNING and up, and anyone can send one.
+    logger.info("Rate limit exceeded on %s", request.path)
     if isinstance(error, RateLimitExceeded) and error.response is not None:
         response = error.response
     else:

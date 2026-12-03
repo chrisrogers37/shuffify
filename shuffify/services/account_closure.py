@@ -1,5 +1,6 @@
 """Local Google account closure, restoration and erasure."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 
@@ -27,6 +28,7 @@ from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
 from shuffify.services.withdrawal_status import withdrawal_outcome_unknown
 
+logger = logging.getLogger(__name__)
 GRACE_PERIOD = timedelta(days=14)
 GRANT_ERASURE_LIMIT = timedelta(days=5)
 GOOGLE_RETURN_TTL = timedelta(minutes=10)
@@ -441,16 +443,28 @@ def _report_overdue_grants():
     report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
 
 
+def _report_failed_maintenance():
+    from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+
+    report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+
+
 def _retryable_maintenance_conflict(error):
     # A busy account must not keep later accounts behind the same page cursor.
-    return getattr(error.orig, "pgcode", None) in {"55P03", "40P01", "40001"}
+    return isinstance(error, DBAPIError) and getattr(error.orig, "pgcode", None) in {"55P03", "40P01", "40001"}
+
+
+def _log_failed_maintenance(kind, key, error):
+    # A failing account must not keep later accounts behind the page cursor either. Provider and
+    # SQL exception messages can contain personal information, so the log names the ID and type only.
+    logger.warning("Account maintenance step failed for %s %s (%s)", kind, key, type(error).__name__)
 
 
 def _maintain_grants(storage, after_id, limit):
     candidates = _grant_candidates(storage, after_id, limit)
     storage.rollback()
     result = {
-        "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0, "grants_contended": 0,
+        "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0, "grants_contended": 0, "grants_failed": 0,
         "retained_identifiers": [], "next_grant_after_id": None,
     }
 
@@ -471,14 +485,13 @@ def _maintain_grants(storage, after_id, limit):
             storage.commit()
             if outcome is not None:
                 report(outcome, details)
-        except DBAPIError as error:
+        except Exception as error:
             storage.rollback()
-            if not _retryable_maintenance_conflict(error):
-                raise
-            result["grants_contended"] += 1
-        except Exception:
-            storage.rollback()
-            raise
+            if _retryable_maintenance_conflict(error):
+                result["grants_contended"] += 1
+            else:
+                _log_failed_maintenance("workspace", workspace_id, error)
+                result["grants_failed"] += 1
     if result["grants_overdue"]:
         _report_overdue_grants()
     if len(candidates) == limit:
@@ -487,7 +500,11 @@ def _maintain_grants(storage, after_id, limit):
 
 
 def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
-    """Advance one page, each account in its own transaction."""
+    """Advance one page, each account in its own transaction.
+
+    An account or workspace whose step fails is rolled back, logged by ID and
+    counted, and the page continues past it.
+    """
     if not 1 <= limit <= MAX_PAGE:
         raise ValueError("Maintenance limit is out of range")
     candidates = list(storage.execute(select(AccountClosure.user_id, AccountClosure.purge_at).where(
@@ -496,7 +513,7 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
         or_(AccountClosure.purge_at.is_(None), AccountClosure.purge_at <= utcnow()),
     ).order_by(AccountClosure.user_id).limit(limit)))
     storage.rollback()
-    result = dict(settled=0, purged=0, pending=0, next_after_id=None, purged_without_grant_receipt=0)
+    result = dict(settled=0, purged=0, pending=0, failed=0, next_after_id=None, purged_without_grant_receipt=0)
     for user_id, purge_at in candidates:
         outcome = None
         missing_grant_receipt = False
@@ -524,18 +541,19 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
                 result[outcome] += 1
             if missing_grant_receipt:
                 result["purged_without_grant_receipt"] += 1
-        except DBAPIError as error:
+        except Exception as error:
             storage.rollback()
-            if not _retryable_maintenance_conflict(error):
-                raise
-            result["pending"] += 1
-        except Exception:
-            storage.rollback()
-            raise
+            if _retryable_maintenance_conflict(error):
+                result["pending"] += 1
+            else:
+                _log_failed_maintenance("account", user_id, error)
+                result["failed"] += 1
     if result["purged_without_grant_receipt"]:
         _report_overdue_grants()
     result["next_after_id"] = candidates[-1].user_id if len(candidates) == limit else None
     result.update(_maintain_grants(storage, grant_after_id, limit))
+    if result["failed"] or result["grants_failed"]:
+        _report_failed_maintenance()
     result["expired_public_cache"] = _delete_page(
         storage, ScrapedPlaylistCache.__table__, ScrapedPlaylistCache.expires_at <= utcnow(), limit,
     )
