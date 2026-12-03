@@ -118,10 +118,8 @@ def _sink_config(server):
 def _trigger_token_exchange_error():
     """Drive the real exchange_code failure path.
 
-    A malformed expires_in makes TokenInfo.from_dict raise, which lands in
-    the generic handler that logs at ERROR with exc_info=True. At that
-    moment the code, the PKCE verifier, token_data (a refresh token
-    included) and the credentials object are live locals.
+    A malformed expires_in makes TokenInfo.from_dict raise while OAuth
+    material is still in scope. The error log reports only the exception type.
     """
     credentials = SpotifyCredentials(
         client_id="test-client-id",
@@ -199,7 +197,8 @@ class TestSentryEgress:
 
         # The report must still be delivered — scrubbing is not silencing.
         assert payload, "no envelope was sent; the error path stopped reporting"
-        assert '"exception"' in payload
+        assert "Token exchange failed (TypeError)" in payload
+        assert '"exception"' not in payload
 
         for secret in ALL_SECRETS:
             assert secret not in payload, f"{secret[:24]}... egressed to Sentry"
@@ -224,13 +223,23 @@ class TestSentryEgress:
         with patch("sentry_sdk.init", side_effect=_init_with_locals):
             assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        _trigger_token_exchange_error()
+        def emit_with_locals(code, code_verifier, token_data, client_secret, diagnostic):
+            try:
+                raise RuntimeError("Simulated application failure")
+            except RuntimeError:
+                _emit_error("Simulated frame redaction check", exc_info=True)
+
+        emit_with_locals(
+            AUTH_CODE, SPOTIFY_VERIFIER, {"access_token": ACCESS_TOKEN, "refresh_token": REFRESH_TOKEN},
+            CLIENT_SECRET, "safe-frame-local-2e17",
+        )
         payload = _flush_and_read(sentry_sink)
 
         assert '"vars"' in payload, (
             "frame locals were not captured; this test no longer exercises "
             "the scrubber walk it exists to pin"
         )
+        assert "safe-frame-local-2e17" in payload
         for secret in ALL_SECRETS:
             assert secret not in payload, f"{secret[:24]}... survived scrubbing"
 

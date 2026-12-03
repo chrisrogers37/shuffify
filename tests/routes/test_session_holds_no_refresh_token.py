@@ -54,7 +54,7 @@ class Spotify:
         # Patched onto requests.Session as a bound method, so the session is not passed.
         if url.endswith("/api/token"):
             return self.token(url, **kwargs)
-        if url.endswith("/me/playlists"):
+        if url.endswith("/v1/me/playlists"):
             return reply(200, {"items": [], "next": None})
         return self.web_api()
 
@@ -121,7 +121,7 @@ def test_a_connect_stores_the_refresh_token_in_the_connection_row_only(spotify_a
     assert "spotify_token" not in session_of(client)
     assert stored() == "refresh-1"
 
-    assert client.get(api_path("/activity")).status_code == 200
+    assert client.get(api_path("/library")).status_code == 200
 
     assert spotify.presented == ["refresh-1"]
     token = session_of(client)["spotify_token"]
