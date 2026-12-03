@@ -19,7 +19,7 @@ from tests.services.operations.test_repository import postgres_repository as pos
 from tests.services.operations.test_repository import race
 from tests.services.operations.test_repository import repository as repository
 from tests.services.operations.test_scheduled_admission import submit
-from tests.workspaces import new_workspace, workspace_of
+from tests.workspaces import add_owners, new_workspace, workspace_of
 
 
 @pytest.mark.parametrize("submission", ["manual", "scheduled"])
@@ -156,6 +156,7 @@ def test_confirmed_write_keeps_its_reservation_across_worker_loss(accounts, monk
         patch.setattr(repo, "checkpoint", stop_after_ack)
         with pytest.raises(Crash):
             runner.run_once(first.id)
+    add_owners(repo.engine, [3])
     with pytest.raises(BusyOperation) as error:
         repo.enqueue(kind="add", workspace_id=3, targets=["target"], payload={})
     assert error.value.operation_id == first.id
@@ -211,6 +212,7 @@ def test_crash_before_permission_check_resumes_without_blocking_admission(accoun
 
 
 def test_sqlite_workers_with_independent_target_locks_open_only_one_journal(repository):
+    add_owners(repository.engine, [1, 2])
     rows = [repository.enqueue(kind="add", workspace_id=i, targets=["target"], payload={}) for i in (1, 2)]
     leases = [repository.claim(operation_id=row.id) for row in rows]
     # Separate processes cannot see each other's in-memory target locks. Exercise

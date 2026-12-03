@@ -93,10 +93,13 @@ def status(storage, workspace, lifecycle, now=None):
         state = "closing"
         if settled:
             state = "purge_due" if now >= deadline else "closed"
-    control_state = _controls().read_control(storage, workspace.id).state
+    controls = _controls()
+    control = controls.read_control(storage, workspace.id)
+    control_state = control.state
     connection = workspace.spotify_connection
     return {
         "state": state,
+        "reconnect_ready": bool(not account_paused and controls.can_start_connect(storage, workspace.id, control)),
         "paused": account_paused or control_state == "paused",
         "connected": bool(
             not account_paused
