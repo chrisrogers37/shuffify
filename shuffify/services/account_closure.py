@@ -339,12 +339,17 @@ def _erase(storage, user, lifecycle, now):
 def _grant_candidates(storage, after_id, limit):
     from shuffify.models.workspace_control import WorkspaceControl
 
+    completed = select(SpotifyGrantErasure.workspace_id).where(
+        SpotifyGrantErasure.workspace_id == Workspace.id,
+        SpotifyGrantErasure.generation == WorkspaceControl.generation,
+        SpotifyGrantErasure.erased_at.is_not(None),
+    ).exists()
     return list(storage.execute(select(Workspace.id, Workspace.user_id).join(
         WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id,
     ).outerjoin(SpotifyConnection).where(
         Workspace.id > after_id,
         or_(
-            WorkspaceControl.state == "withdrawn",
+            and_(WorkspaceControl.state == "withdrawn", ~completed),
             and_(WorkspaceControl.state == "disconnected", SpotifyConnection.spotify_id.is_not(None)),
         ),
     ).order_by(Workspace.id).limit(limit)))
@@ -391,21 +396,26 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
     """Advance one page, each account in its own transaction."""
     if not 1 <= limit <= MAX_PAGE:
         raise ValueError("Maintenance limit is out of range")
-    ids = list(storage.scalars(select(AccountClosure.user_id).where(
-        AccountClosure.user_id > after_id, AccountClosure.requested_at.is_not(None),
+    candidates = list(storage.execute(select(AccountClosure.user_id, AccountClosure.purge_at).where(
+        AccountClosure.user_id > after_id,
+        AccountClosure.requested_at.is_not(None),
+        or_(AccountClosure.purge_at.is_(None), AccountClosure.purge_at <= utcnow()),
     ).order_by(AccountClosure.user_id).limit(limit)))
     storage.rollback()
     result = dict(settled=0, purged=0, pending=0, next_after_id=None)
-    for user_id in ids:
+    for user_id, purge_at in candidates:
         try:
-            lock_sign_in(storage)
+            # Purge and sign-in acquire locks in the same order. Settlement
+            # needs only the per-account lock and cannot erase an identity.
+            if purge_at is not None:
+                lock_sign_in(storage)
             user = lock_account(storage, user_id)
             lifecycle = lifecycle_for(storage, user_id) if user else None
             if lifecycle is not None and lifecycle.requested_at is not None:
                 now = utcnow()
                 if lifecycle.purge_at is None:
                     result["settled" if _settle(storage, lifecycle) else "pending"] += 1
-                elif now >= lifecycle.purge_at:
+                elif purge_at is not None and now >= lifecycle.purge_at:
                     if _account_grants_erased(storage, user_id):
                         _erase(storage, user, lifecycle, now)
                         result["purged"] += 1
@@ -415,7 +425,7 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
         except Exception:
             storage.rollback()
             raise
-    result["next_after_id"] = ids[-1] if len(ids) == limit else None
+    result["next_after_id"] = candidates[-1].user_id if len(candidates) == limit else None
     result.update(_maintain_grants(storage, grant_after_id, limit))
     result["expired_public_cache"] = _delete_page(
         storage, ScrapedPlaylistCache.__table__, ScrapedPlaylistCache.expires_at <= utcnow(), limit,

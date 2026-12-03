@@ -65,7 +65,10 @@ def controls(monkeypatch):
     controls.withdrawal_is_settled.return_value = True
 
     def candidates(storage, after_id, limit):
-        withdrawn = [ws for ws, control in states.items() if control.state == "withdrawn"]
+        withdrawn = [
+            ws for ws, control in states.items()
+            if control.state == "withdrawn" and not closure.grant_erasure_complete(storage, ws, control.generation)
+        ]
         disconnected = [ws for ws, control in states.items() if control.state == "disconnected"]
         withdrawn.extend(storage.scalars(select(SpotifyConnection.workspace_id).where(
             SpotifyConnection.workspace_id.in_(disconnected), SpotifyConnection.spotify_id.is_not(None),
@@ -357,3 +360,35 @@ def test_overdue_erasure_uses_original_withdrawal_and_reports_retained_field_nam
         }]
         assert "private-spotify-id" not in str(result)
         report.assert_called_once_with()
+
+
+@pytest.mark.integration
+def test_maintenance_filters_idle_closures_before_locking(postgres_repository, controls, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    sign_in_lock = Mock(wraps=closure.lock_sign_in)
+    monkeypatch.setattr(closure, "lock_sign_in", sign_in_lock)
+    monkeypatch.setattr(closure, "_erase_admissions", lambda user: None)
+
+    with Session(postgres_repository.engine) as storage:
+        idle = _google_account(storage, "idle").user_id
+        due = _google_account(storage, "due").user_id
+        for user_id in (idle, due):
+            closure.request_close(storage, user_id, None)
+        storage.commit()
+
+        assert closure.maintain_page(storage)["settled"] == 2
+        sign_in_lock.assert_not_called()
+        # The lower-ID idle closure cannot consume the sole page slot.
+        due_record = storage.get(AccountClosure, due)
+        due_record.purge_at = now
+        due_record.requested_at = due_record.settled_at = now - timedelta(days=14)
+        storage.commit()
+        result = closure.maintain_page(storage, limit=1)
+        assert result["purged"] == 1
+        assert result["next_after_id"] == due
+        assert storage.get(User, idle) is not None
+        sign_in_lock.assert_called_once_with(storage)
+        sign_in_lock.reset_mock()
+        assert closure.maintain_page(storage, limit=1)["next_after_id"] is None
+        sign_in_lock.assert_not_called()
