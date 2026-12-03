@@ -283,16 +283,13 @@ together.
   (from 06) break the app; `/api/session` says `broken` with the reason, an
   ordinary call gets the 401, and the fix resumes the schedules. The page
   appearing is phase 07's harness e2e.
-- **On staging:** the owner breaks the app for real (reset or remove the
-  account's grant, remove the account from User Management) and confirms the
-  server side as the harness e2e does: `/api/session` says `broken` with the
-  reason, an ordinary call gets the 401, and the fix resumes the schedules;
-  the page on real Spotify is phase 07's staging walk. Removing the account
-  from User Management is the case that a service can swallow, so watch that
-  an ordinary call still gets the 401 on the next
-  request. **Each of these also stops production,** because staging shares
-  the owner's app and account with it (overview, Staging): after the drill,
-  sign in again on production and watch its next scheduled run.
+- **On real Spotify:** after the cutover, phase 09 step 13's drill breaks
+  the owner's app for real (Raccoon's access removed in the Spotify account)
+  and confirms the server side as the harness e2e does: `/api/session` says
+  `broken` with the reason, an ordinary call gets the 401, and the fix
+  resumes the schedules. Removing the account from User Management is the
+  case that a service can swallow: if a drill uses it, watch that an
+  ordinary call still gets the 401 on the next request.
 
 ## Verification Checklist
 - [ ] `pytest tests/services/test_spotify_connection_health.py tests/services/test_scheduled_admission_broken.py`
@@ -305,7 +302,6 @@ together.
       `schedules` table has no pause column, and that `is_enabled` is
       unchanged by `mark_broken` and `mark_ok`. (A grep for `paused_reason`
       would pass today, so it proves nothing.)
-- [ ] The staging drill passes.
 - [ ] CI is green on `feat/workspaces`.
 
 ## What NOT To Do

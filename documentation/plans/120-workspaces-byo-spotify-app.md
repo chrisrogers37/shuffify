@@ -1,6 +1,6 @@
 # Workspaces and bring-your-own Spotify app
 
-Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, staging, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) · Build plan: [`120-build/`](120-build/00_overview.md)
+Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) and 2026-12-02 (no staging environment) · Build plan: [`120-build/`](120-build/00_overview.md)
 
 The product is being renamed Raccoon, at raccoon.fm (#122). This doc uses the
 new name. The rename of what users see ships before this project's code does,
@@ -158,9 +158,9 @@ These amend the decisions above.
      (`TOKEN_ENCRYPTION_KEY`).
    - A keyring and a rotate command for secrets would repeat what PR #44
      (d30081a) removed for the token key; PKCE avoids bringing them back.
-3. **Staging runs `feat/workspaces` against real Spotify and Google from
-   phase 06 onward**, so the first real-service run isn't the wipe. See the
-   build plan's Staging section.
+3. **There is no staging environment** (build plan fork F10): the cutover
+   is the first run against real Spotify and Google, and every failure is
+   fixed forward. See the build plan's Staging section.
 4. **The domain moves early, on main.** raccoon.fm serves the current site,
    `PUBLIC_ORIGIN` and `SPOTIFY_REDIRECT_URI` switch to it, the new
    `https://raccoon.fm/spotify/callback` redirect URL is added to the current
@@ -269,10 +269,11 @@ These amend the decisions above.
 
 ## Cutover
 
-The domain has already moved (phase 01b), the pre-deploy script already knows
-how to build a new database (phase 06), and the project has run on staging
-against real Spotify and Google. The owner is the only user, so cutover is one
-sitting: wipe, merge, then set up from scratch.
+The domain has already moved (phase 01b) and the pre-deploy script already
+knows how to build a new database (phase 06). There is no staging
+environment, so the cutover is the project's first run against real Spotify
+and Google. The owner is the only user, so cutover is one sitting: wipe,
+merge, then set up from scratch.
 
 1. Before the switch, the owner clears their raid inbox and notes their
    schedule settings. Playlists and archive playlists live on Spotify and are
@@ -288,8 +289,7 @@ sitting: wipe, merge, then set up from scratch.
 4. The owner rebuilds their schedules and routines through the product, then
    watches the first scheduled run of each routine and restores one from its
    snapshot. This is the acceptance test.
-5. The retired Spotify settings are removed from Railway and the staging
-   environment is deleted.
+5. The retired Spotify settings are removed from Railway.
 
 Other people who had accounts sign up fresh like anyone else.
 

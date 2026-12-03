@@ -22,9 +22,11 @@ Read it first: it holds the what and the why, and the ratified decisions
   (02a the credential seam, 02b the refresh-token move) with a check of real
   Spotify's PKCE behaviour between them;
 - six phases on an integration branch that build the new model and sign-in,
-  run against real Spotify and Google on staging from phase 06;
-- the cutover, one sitting: it wipes production, merges that branch, and the
-  owner deletes their old Spotify app and sets up from scratch through the
+  tested against fakes of Spotify and Google, with no staging environment
+  (F10);
+- the cutover, one sitting, which is the new code's first run against real
+  Spotify and Google: it wipes production, merges that branch, and the owner
+  deletes their old Spotify app and sets up from scratch through the
   in-product guide, timed.
 
 There is no rollback at any step: every failure is fixed forward (phase 09,
@@ -172,9 +174,7 @@ larger moves since b65d2d9, at dc4ec8b:
   - CSP `form-action` allows only `accounts.spotify.com`
     (`web/security-headers.ts:13`).
   - Preview deployments forward to the production API today
-    (`documentation/guides/production.md`), and `.railway/README.md:9` says
-    a nonproduction environment needs its own Neon branch and never the
-    production URL.
+    (`documentation/guides/production.md`).
 - **Every merge to main deploys production:** the Railway api and worker,
   and Vercel. Both Railway services build from `main`: the branch is the
   `SHUFFIFY_RAILWAY_GITHUB_BRANCH` input given when the config was last
@@ -187,12 +187,6 @@ larger moves since b65d2d9, at dc4ec8b:
   that has to be deployed. So a change to `.railway/railway.ts` reaches a
   service only through `railway config apply` (Railway's documentation,
   read 2026-11-20).
-- **Staging has existed before.** A Railway and Neon staging copy supported
-  the 2026-10-17 cutover and was removed on 2026-10-18.
-  `documentation/guides/production.md` and `.railway/README.md:9` therefore
-  say there is no staging environment. This plan stands one up for the
-  duration of the work and tears it down in phase 09; those two sentences are
-  correct again afterwards, so they are not edited.
 - **Schema.**
   - `flask create-schema` (`shuffify/cli.py:15-53`) builds a fresh
     database and stamps head. It leaves a database that already has a
@@ -200,15 +194,15 @@ larger moves since b65d2d9, at dc4ec8b:
   - `migrations/env.py:54-66` refuses `upgrade` on a database with no
     revision. Today's pre-deploy therefore refuses an empty database, so the
     script gains a `create-schema` step in phase 06 (not at cutover) that
-    runs only while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set on the api, and
-    staging's first deploys rehearse it.
+    runs only while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set on the api. Its
+    first real run is the cutover's build (phase 09 step 9).
   - `scripts/pre-deploy.sh` runs `flask db upgrade` with
     `SHUFFIFY_MIGRATION_STEP=1`; the app's startup schema check
     (`shuffify/__init__.py:214, 284`) otherwise refuses a database not at
     head. Gating the `create-schema` step behind the variable keeps a rule
     pinned since the split runtime (05d4262), that an empty database fails
-    the deploy, wherever the variable isn't set. It is set only on staging's
-    api and on production's api from phase 09 step 3 to step 11; phase 06
+    the deploy, wherever the variable isn't set. It is set only on
+    production's api, from phase 09 step 3 to step 11; phase 06
     step 7 records the decision and names the tests and docs that state the
     rule.
 - **The harness signs in through a fake Spotify** (`harness/fake_spotify/app.py`).
@@ -247,7 +241,7 @@ larger moves since b65d2d9, at dc4ec8b:
   finds two heads), re-parent the branch's first revision onto main's new
   head, so main's revisions sit beneath the branch's. Don't add an Alembic
   merge revision: it gives no order between main's revision and phase 04's
-  renames. Then rebuild the branch's development databases and staging with
+  renames. Then rebuild the branch's development databases with
   `flask create-schema` (a database already stamped at a branch revision would
   skip the re-parented migration), and update the four tests that pin the
   head: `tests/models/test_drop_apscheduler_jobs_schema.py`,
@@ -279,7 +273,7 @@ larger moves since b65d2d9, at dc4ec8b:
 | 06 | [Attach a Spotify app; connect Spotify through it with PKCE](06_byo-app-and-connect.md) | integration | XL |
 | 07 | [Guided setup in the web app](07_setup-wizard.md) | integration | M |
 | 08 | [Broken app: detect, pause, guide, resume](08_broken-app.md) | integration | M |
-| 09 | [Cutover: wipe, merge, owner sets up from scratch, staging teardown](09_cutover.md) | main | S |
+| 09 | [Cutover: wipe, merge, owner sets up from scratch](09_cutover.md) | main | S |
 
 Phase 01b is a second main-branch phase rather than a second PR of 01. The
 rename has no external dependency and should merge as soon as it's ready;
@@ -294,7 +288,7 @@ refresh-token move) changes how the live site's web requests stay signed in, so
 it lands separately and can be reverted without touching 02a. Between them the
 owner runs a throwaway script against the existing Spotify app to see how real
 Spotify handles a client-ID-only exchange and refresh, so F8 and F14 aren't
-first tested on staging in phase 06.
+first tested at the cutover.
 
 **Phase 03 is purely additive and phase 04 owns the move.** 03 adds the new
 tables and two person columns, and `users` keeps its Spotify columns. 04's
@@ -428,114 +422,11 @@ There is no client secret column and no secret key.
 
 ## Staging
 
-From phase 06 onward, `feat/workspaces` runs on a staging environment
-against real Spotify and real Google, so the first real-service run isn't the
-wipe. The owner sets it up in phase 06 step 8 and tears it down in phase 09
-step 14, once acceptance has finished.
-
-**This reverses a recorded decision, for a reason.** A staging environment
-existed on 2026-10-17 and was removed on 2026-10-18, and
-`documentation/guides/production.md` and `.railway/README.md:9` say there is
-none. While this plan's staging exists, this section is the guidance and those
-two sentences are superseded; they are correct again once it is torn down, so
-neither file is edited. The precedent is to remove staging once the cutover it
-served is done, and phase 09 does.
-
-- **Address:** `staging.raccoon.fm`, a custom domain on the Vercel project,
-  assigned to the `feat/workspaces` branch, with a `staging` record in
-  raccoon.fm's DNS. It needs raccoon.fm to be bought, but not phase 01b's
-  flip. Vercel's own branch URL is not an option: the project's protection is
-  `all_except_custom_domains` (Vercel's Standard Protection), so a branch URL
-  sits behind a Vercel login, which Google and Spotify redirects and any
-  tester can't pass. **A custom domain assigned to a branch doesn't escape
-  that by itself:** Standard Protection exempts production domains only, and a
-  domain assigned to a branch is a Preview domain. So add
-  `staging.raccoon.fm` to the project's Deployment Protection Exceptions
-  (phase 06 step 8; phase 09 step 14 removes it). Open
-  `https://staging.raccoon.fm` in a private window to confirm there is no
-  Vercel login, and run that check as soon as raccoon.fm is bought, not at
-  phase 06. With the exception in place, staging is reachable by anyone.
-- **Neon:** a database that has never held production's data: a schema-only
-  branch of `shuffify-db` if the project offers one, otherwise a separate Neon
-  project. `DATABASE_URL` is set to **its pooled host**, the host type
-  production's api and worker use today (checked read-only 2026-11-10; the
-  api's pre-deploy reads the same shared variable). The guides describe the
-  direct host, and both work (the worker strips `-pooler` for LISTEN and for
-  the scheduler lock), so re-check production's host type when staging is set
-  up and again at cutover step 6. Staging then differs from production in
-  data, not topology: the first real PKCE rotation through the row-locked
-  refresher runs through the pooler here, not on cutover day. Staging's schema
-  is built through the pre-deploy script once
-  `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set on staging's api (phase 06 steps 7
-  and 8), and the cutover's dress rehearsal (phase 09 step 1) later wipes and
-  rebuilds it with the cutover's own statements. Verify the database's identity from
-  Neon's metadata before any migration (`.railway/README.md`).
-- **Railway:** not a separate project: a `staging` environment inside the
-  existing project `shuffify`, for the same `api` and `worker` services, with
-  its own variables and its own `redis`, deploying from `feat/workspaces`.
-  `.railway/railway.ts` is written for production and refuses to evaluate
-  without its source inputs, so link the environment and plan with
-  `SHUFFIFY_RAILWAY_GITHUB_REPO=chrisrogers37/shuffify` and
-  `SHUFFIFY_RAILWAY_GITHUB_BRANCH=feat/workspaces`, inspect the plan, and
-  apply it to the staging environment only
-  (`railway link --project shuffify --environment staging`). The file runs
-  unchanged; any edit it needs is made in phase 06 step 8 and must leave
-  production's plan output the same.
-  - **Create the environment empty,** not by duplicating production, and set
-    every shared variable by hand: duplicating would copy `DATABASE_URL`, and
-    the api's pre-deploy would then run against production.
-  - **Order matters, because the apply is the first deploy:**
-    `railway config apply` creates the services. Before it, set and read back
-    staging's variables (`DATABASE_URL` is the staging database's host) and
-    have the empty staging database ready. Confirm the link with
-    `railway status`, and check that the plan proposes only creations in the
-    staging environment: an apply with the branch input set while linked to
-    production would point production's services at the branch.
-  - Its own `PUBLIC_ORIGIN` and `GOOGLE_REDIRECT_URI` on
-    `staging.raccoon.fm` (the Spotify redirect URL is `PUBLIC_ORIGIN` plus
-    `/spotify/callback`), and its own `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`
-    and `WORKER_CONTROL_TOKEN`. It never uses the production URL.
-  - **Staging's scheduler stays off at all times.** The shared block of
-    `.railway/railway.ts` sets `SCHEDULER_ENABLED` to `true`, and the file has
-    to stay production's, so override it to `false` on staging's worker
-    service as soon as the apply has created it (phase 06 step 8).
-- **Vercel:** the build reads `RAILWAY_API_URL` when it runs
-  (`web/scripts/build-vercel-output.mjs:13-22, 74`), and today every preview
-  forwards to the production API (`documentation/guides/production.md`). Set
-  `RAILWAY_API_URL` to the staging API scoped to the `feat/workspaces` branch
-  only, and check that the branch's build output rewrites to the staging API
-  and that `https://staging.raccoon.fm` reaches it (the staging api's logs
-  show the request, production's don't). A staging preview that forwarded to
-  the production API would sign people in against production.
-- **Spotify:** staging reuses the owner's existing app. The staging callback
-  (`https://staging.raccoon.fm/spotify/callback`) is added to its redirect URIs; an
-  app can have several. Spotify allows one development-mode app per
-  developer, so a second app on the owner's account isn't an option.
-  **Staging therefore shares that app, the owner's Spotify account and the
-  owner's playlists with production:**
-  - staging routines use copies of playlists only. A staging run writes to
-    real Spotify, and no database restore undoes that;
-  - a drill that resets or removes the account's grant, or takes the account
-    off the app's User Management list, stops production too: Spotify
-    invalidates every refresh token the app holds for that user, and the old
-    code has no broken-app handling, so production's scheduled runs fail at
-    every slot. After any such drill, sign in again on production and watch
-    its next scheduled run.
-- **Google:** an OAuth client with the staging redirect URI, **in its own
-  Google Cloud project**. Staging's API needs the owner's Google subject in
-  `GOOGLE_SIGNUP_SUBJECTS` for first sign-in.
-- **Tear-down (phase 09 step 14, after acceptance):** delete the `staging`
-  environment in Railway, staging's Neon branch or project, the Vercel branch
-  variable and the Deployment Protection Exception, the `staging` DNS record
-  and then the `staging.raccoon.fm` domain in Vercel (the record first), and
-  the staging Google client with its project. The cutover deletes the old
-  Spotify app that staging uses, so staging would only show `app_rejected`
-  afterwards.
-
-The staging checks are part of the acceptance of phases 06, 07 and 08, and a
-gate in the cutover. The gate includes a dress rehearsal of the cutover's
-runbook on staging, and a run of setup step 1 from scratch with the owner's
-second Spotify account, which gates the cutover only (phase 09 step 1).
+There is no staging environment (F10). Nothing in this plan runs against
+real Spotify and Google before the cutover, except phase 02's check of real
+Spotify's PKCE behaviour against the owner's existing app. Phase 09 step 1
+lists what stands in for a staging run, and anything the cutover finds is
+fixed forward.
 
 ## Decision Forks
 
@@ -547,8 +438,8 @@ here.
 - **Options:**
   - **(a) An integration branch;** one merge to main is the cutover. Nothing
     half-built deploys, and each phase gets full CI, but the branch drifts
-    from main (merged in at every phase) and the real-service run needs a
-    staging environment.
+    from main (merged in at every phase) and its first real-service run is
+    the cutover.
   - **(b) A feature flag on main.** Every phase deploys and the old site keeps
     running, but the flag threads through every route and query the re-key
     touches, and the flag's off state would have to keep the old model
@@ -598,8 +489,8 @@ here.
 - **Context:** The identity tables and the re-key change the schema a great deal, and production is wiped rather than migrated. The repo's chain tests and drift checks assume an ordinary migration chain.
 - **Options:**
   - **(a) Ordinary migrations on the existing chain.** The chain tests and
-    drift checks keep working, and databases that aren't wiped (development,
-    the staging branch before it is emptied) can still upgrade. The
+    drift checks keep working, and databases that aren't wiped (development
+    ones) can still upgrade. The
     migrations are never run on production, which is built by
     `create-schema`.
   - **(b) A fresh base revision** replacing the chain. Smaller, with nothing
@@ -724,13 +615,12 @@ here.
     meaning of the path lingers and the Spotify sign-in code and the connect
     code would share one route during the rewrite.
   - **(b) A new path, `/spotify/callback`.** Every Spotify app (the owner's
-    existing one, staging, every person's guide copy) gets the new redirect
+    existing one, every person's guide copy) gets the new redirect
     URL, and the path needs forwarding added, but the connect flow has its own
     route and the old `/callback`, with its `session.clear()`, can be deleted
     cleanly.
-- **Decision:** (b). The redirect URL is `https://raccoon.fm/spotify/callback`
-  (staging: `https://staging.raccoon.fm/spotify/callback`), which is
-  `PUBLIC_ORIGIN` plus the path, so the `SPOTIFY_REDIRECT_URI` setting is
+- **Decision:** (b). The redirect URL is `https://raccoon.fm/spotify/callback`,
+  which is `PUBLIC_ORIGIN` plus the path, so the `SPOTIFY_REDIRECT_URI` setting is
   retired with the site app's ID and secret (phase 06). Phase 01b adds the new
   URL to the owner's current app. Phase 05 adds `/spotify/callback` to the
   Vercel forwarding rule and the harness preview proxy with the other new
@@ -786,27 +676,24 @@ here.
 | The phase 04 re-key misses a query, so one workspace sees another's data | Cross-workspace data leak | Phase 04 adds a two-workspace isolation test per service and a test that only `workspaces` and `login_history` keep a `user_id` column |
 | The three broken-app cases look alike to a person | The wrong fix is tried | Phase 08's matrix gives each reason its own fix and says what a successful fix looks like; `invalid_client` after a first connect means the app is gone, and the page says so |
 | A wrong client ID, or a missing or wrong redirect URL, never returns to Raccoon: both stop on a Spotify page that begins "INVALID_CLIENT" | The person is stranded on Spotify's page, or sent to fix the wrong thing | The format check catches typos; setup step 4, where the person presses Connect, quotes both pages in full with the fix for each, and steps 2 and 3 quote them too (phase 07) |
-| A PKCE refresh rotates the token and a second refresher uses the old one | Spurious `invalid_grant`, an app wrongly marked broken | One home for the refresh token, refreshed in a short row-locked transaction (`FOR NO KEY UPDATE`, transaction-local `lock_timeout`) that is correct through Neon's pooled host (phase 02b). A lock timeout is `SpotifyRefreshUnavailable`, a transient: a 503 on the web (inside the 401 retry too) and a deferral in the worker, never a sign-out. A rotated token whose save failed is kept in memory, per process. The owner's throwaway script checks real Spotify's rotation before 02b is built, and staging runs it through the pooled host. 02b is its own PR and reverts alone |
+| A PKCE refresh rotates the token and a second refresher uses the old one | Spurious `invalid_grant`, an app wrongly marked broken | One home for the refresh token, refreshed in a short row-locked transaction (`FOR NO KEY UPDATE`, transaction-local `lock_timeout`) that is correct through Neon's pooled host (phase 02b). A lock timeout is `SpotifyRefreshUnavailable`, a transient: a 503 on the web (inside the 401 retry too) and a deferral in the worker, never a sign-out. A rotated token whose save failed is kept in memory, per process. The owner's throwaway script checks real Spotify's rotation before 02b is built. 02b is its own PR and reverts alone |
 | A failure that started before a reconnect marks the fresh connection broken | Schedules paused again right after the fix | A credential generation bumped on every connect and replacement; the client captures it when it is built and `mark_broken` applies only if it is still current (phases 03, 08) |
 | A typed failure is swallowed by a service that catches 403s or Spotify errors broadly, or read as "log in again" | The app is never marked broken, or the person is told a fix that can't help | Detection is at the client boundary: a hook where the failure is raised, built with the generation captured when the client was built. A handler only chooses the response, and `require_auth` refuses a `broken` connection (phases 02, 08) |
 | A bad or reused code at the connect callback marks a healthy app broken | Schedules paused by mistake | `invalid_grant` at the exchange is only an `oauth_failed` notice, in every status, and the callback builds its clients without the hook (phases 06, 08) |
 | The wrong Spotify account is bound for good | The workspace's data points at another account | Every authorize URL carries `show_dialog=true`; the bound account is checked on reconnect |
 | A Google client secret leaks into logs or Sentry | Credential exposure | `GOOGLE_CLIENT_SECRET` is registered in `_SENTRY_SECRET_CONFIG_ATTRS` and covered by a `_strip_pii` test (phase 05) |
-| The cutover runs in the wrong order | The deploy fails, or the new migrations run over production's old data | Phase 09's runbook orders it (stop the old worker and api, snapshot, wipe and merge back to back, check, redeploy the worker), runs `create-schema` through the pre-deploy script that phase 06 ships, with its variable set on production's api from step 3, and is rehearsed end to end on staging at the candidate SHA. Phase 04's migration refuses a database that has rows, so a merge that lands before the wipe fails its deploy and leaves the data alone. Production's services get the `GOOGLE_*` references before the day, and what each service resolves is read back before the wipe |
+| The cutover runs in the wrong order | The deploy fails, or the new migrations run over production's old data | Phase 09's runbook orders it (stop the old worker and api, snapshot, wipe and merge back to back, check, redeploy the worker) and runs `create-schema` through the pre-deploy script that phase 06 ships, with its variable set on production's api from step 3. A second person reads its command file through before the day, and CI's harness builds a new database the same way at the candidate SHA (phase 09 steps 1 and 6). Phase 04's migration refuses a database that has rows, so a merge that lands before the wipe fails its deploy and leaves the data alone. Production's services get the `GOOGLE_*` references before the day, and what each service resolves is read back before the wipe |
 | The merge builds a new worker before the api has built the schema | The new worker refuses on its startup schema check and uses up its restart retries (the deployment shows FAILED); it can't run against the wrong schema | The old worker's deployment is removed first, and the new one is redeployed by hand once the api is at head (phase 09 step 11) |
-| Pre-deploy can build a new database while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set | The id names the endpoint, not the database, so an empty database on that same endpoint could still be built while the variable is set | The variable holds the Neon endpoint id of the database being built, and `create-schema` refuses a database that isn't on that endpoint; it is set only on staging's api and on production's api from phase 09 step 3 to step 11, so everywhere else an empty database fails the deploy, as the repo's rule says; `create-schema` builds only with no revision and no tables, an empty version table aside, and refuses any other table without a revision; the Neon branch identity is verified from Neon's metadata before staging's first deploy and the cutover (Staging, above, and phase 09 step 6) |
-| The owner deletes their only Spotify app on cutover day, and the dashboard or the copy then blocks app creation | A wiped database and no app, with no way back | Accepted by the owner (2026-11-10): sole user, one sitting. Staging walks the guide against the existing app first, and the owner's second Spotify account runs setup step 1 from scratch on staging, a gate for the cutover only (phase 09 step 1). There is no rollback: a failure is fixed forward (phase 09) |
+| Pre-deploy can build a new database while `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` is set | The id names the endpoint, not the database, so an empty database on that same endpoint could still be built while the variable is set | The variable holds the Neon endpoint id of the database being built, and `create-schema` refuses a database that isn't on that endpoint; it is set only on production's api, from phase 09 step 3 to step 11, so everywhere else an empty database fails the deploy, as the repo's rule says; `create-schema` builds only with no revision and no tables, an empty version table aside, and refuses any other table without a revision; the Neon branch identity is verified from Neon's metadata before the cutover (phase 09 step 6) |
+| The owner deletes their only Spotify app on cutover day, and the dashboard or the copy then blocks app creation | A wiped database and no app, with no way back | Accepted by the owner (2026-11-10): sole user, one sitting. With no staging environment, the cutover's timed setup is the guide's first run against Spotify's live dashboard (phase 09 step 12). There is no rollback: a failure is fixed forward (phase 09) |
 | Acceptance never exercises restore | The epic's differentiator could be broken by the credential path and nobody would know | The first scheduled run's snapshot is restored through the workspace's app (phase 09 step 13) |
 | Harness work (fake Google, several fake Spotify apps with PKCE, error injection) is bigger than it looks | Phases slip | Fake Google lands in phase 05 and fake apps in phase 06, each with its phase |
-| Staging hides a real-service problem until phase 06 | A late Google or Spotify surprise | Staging stands up in phase 06, as soon as real Spotify is involved; phase 05's fake-Google tests run against Google's documented behaviour, and the first real Google sign-in is the first staging check |
-| Staging can't be deployed as the repo stands, or reaches production | A stalled phase 06, or staging signing people in against production | `staging.raccoon.fm` (a custom domain with a Deployment Protection Exception, checked as soon as the domain is bought), its own Railway environment created empty with its own `DATABASE_URL`, its own Neon database on the pooled host, like production, and a branch-scoped Vercel variable checked against the staging API |
-| Staging is left running after it has served | Cost, a second place secrets live, and a dead app that shows `app_rejected` | Phase 09 deletes the `staging` environment once acceptance has finished (step 14) |
+| A real-service problem first shows at the cutover | A Google or Spotify surprise after production is wiped | There is no staging environment (F10). The fakes follow Google's and Spotify's documented behaviour, phase 02's check ran against real Spotify, and the first real Google sign-in comes before the old Spotify app is deleted (phase 09 steps 10 and 12); anything found is fixed forward |
 | Anyone can authorize the basic Google sign-in scopes, including in Testing mode | Unwanted accounts, load | Production's API checks the owner's `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace |
 | The domain move changes the origin the CSRF check accepts | Writes on the old domain are refused for a moment | Phase 01b flips the variables and the redirect together on a quiet moment |
 | A refresh token reaches its long lifetime and stops working | A workspace's schedules pause with no warning | It surfaces through phase 08 as the access-removed case with a reconnect fix. #141 (the reminder) stays a separate issue, not built now: the owner is the only user |
 | A broken app pauses a workspace and nobody is told | Schedules stop until the person's next visit | Accepted for now (phase 08): the owner finds it on their next visit, and an email notice comes once there are users to tell (Google sign-in gives a verified address) |
 | `.railway/railway.ts` changes on the branch are never applied to production, or the merged file is applied too early | The new api refuses to start after the wipe for want of `GOOGLE_*`; or the old code loses the `SPOTIFY_*` references it still reads | Phase 09's config sequence: a superset applied before the day and read back per service, and the merged file applied once the new api and worker are up (step 11), which also takes the old client secret out of Railway |
-| Staging shares the owner's Spotify app, account and playlists with production | A staging drill on the grant or the allow-list stops production's runs, and a staging routine writes to real playlists | Staging routines use copies of playlists; staging's scheduler stays off at all times; after a drill the owner signs in again on production and watches its next scheduled run (Staging) |
 | Main gains a commit between the last sync and the cutover merge | The merge result differs from what CI passed; a migration on main gives it two heads, and the pre-deploy fails on the wiped database | Main is frozen from phase 09 step 5 through step 11, every merge included, and the freeze is announced before step 5. If main moves anyway, phase 09 merges it into the branch again, runs the chain check and merges only on a green CI for that exact result (phase 09 step 5) |
 
 ## Complexity and Sequencing
@@ -819,7 +706,7 @@ here.
 | 03 Identity schema (additive) | S | 02 (the branch is cut when 02 has landed and 02b's day of logs is clean) | none |
 | 04 Re-key to workspace, and the Spotify account off `users` | XL | 03, and 02b (it re-points that refresher) | none |
 | 05 Google sign-in | L | 04 | none |
-| 06 BYO app + connect (PKCE) + pre-deploy build + staging | XL | 02, 05 (step 8, staging, also needs raccoon.fm bought) | 07 (on fixtures) |
+| 06 BYO app + connect (PKCE) + pre-deploy build | XL | 02, 05 | 07 (on fixtures) |
 | 07 Setup wizard | M | 05 (session shape), 06 (endpoints, redirect URL), 08 (`/api/session`'s broken state and `setup.enabled_schedule_count`, the `spotify_app_broken` refusal) | 06, 08 (built on fixtures; merges after 08) |
 | 08 Broken app | M | 02, 06 | 07 (on fixtures) |
 | 09 Cutover | S | 01, 01b, 03 to 08 | none |
@@ -836,9 +723,6 @@ what a signed-in person sees on the branch, and 06 and 07 each build part of
 those tables. Phase 06 changes the web contract (the notice codes and the
 session schema), although 07 is the web phase.
 
-**Outside steps with their own clocks start early:** the staging address
-check, as soon as raccoon.fm is bought (Staging).
-
 ## Test Plan
 
 - Each phase brings its own tests.
@@ -848,12 +732,11 @@ check, as soon as raccoon.fm is bought (Staging).
   broken-app reason.
 - A two-workspace isolation suite proves that one workspace can't read or
   change another's data.
-- From phase 06, the owner runs the same flows on staging against real
-  Spotify and Google.
-- The owner's acceptance pass is in phase 09: on cutover day, the owner
-  deletes the old Spotify app and creates a new one from the in-product guide
-  alone, timed against a 15-minute threshold, rebuilds their routines, and
-  restores a playlist from the first scheduled run's snapshot.
+- The owner's acceptance pass is in phase 09, the first run against real
+  Spotify and Google: on cutover day, the owner deletes the old Spotify app
+  and creates a new one from the in-product guide alone, timed against a
+  15-minute threshold, rebuilds their routines, and restores a playlist from
+  the first scheduled run's snapshot.
 
 ## Verification Checklist
 
@@ -867,18 +750,15 @@ check, as soon as raccoon.fm is bought (Staging).
 - [ ] `git grep -n "from_env\|from_flask_config" -- shuffify` returns nothing
       after phase 06.
 - [ ] The two-workspace isolation suite passes.
-- [ ] Staging has run phases 06 to 08 against real Spotify and Google.
 - [ ] Phase 09's runbook has run: the owner signed up on raccoon.fm, created
       a new Spotify app from the in-product guide in under 15 minutes,
       connected, rebuilt their routines and restored the first scheduled run
-      from its snapshot, and staging, the pre-deploy variable and both
-      backups were deleted.
+      from its snapshot, and the pre-deploy variable and both backups were
+      deleted.
 - [ ] Phase 02's two PRs merged separately, the throwaway PKCE check against
       the owner's existing app was run between them, and 02b's revert was
       checked.
-- [ ] Staging ran the dress rehearsal of the cutover runbook at the candidate
-      SHA, and the owner's second Spotify account ran setup step 1 from
-      scratch there.
+- [ ] Phase 09's gate passed at the candidate SHA (phase 09 step 1).
 - [ ] Production's services resolved `GOOGLE_CLIENT_ID`,
       `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`, and the api
       `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA`, before the wipe, read back per

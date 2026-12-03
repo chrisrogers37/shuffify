@@ -1,5 +1,5 @@
 ---
-title: "[plan] Attach a Spotify app; connect Spotify through it with PKCE (routes, credentials, harness, staging)"
+title: "[plan] Attach a Spotify app; connect Spotify through it with PKCE (routes, credentials, harness)"
 type: plan
 status: draft
 owner: chrisrogers37
@@ -28,8 +28,7 @@ account through that app using Authorization Code with PKCE. There is no
 client secret anywhere (F8). Every Spotify call then uses the workspace's
 app, and the site-wide Spotify app settings are removed. The phase also
 makes the pre-deploy script able to build a new database while a variable is
-set, and stands up staging, so the first real Spotify and real Google runs
-happen here.
+set.
 
 It is XL because it holds six separate pieces of work: the PKCE changes, the
 save-app and connect endpoints, the stopgaps' removal with its migration, a
@@ -38,9 +37,8 @@ per-app registry that enforces PKCE and rotates tokens, retiring the site
 credentials (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` and `client_secret`
 appear in 44 tracked files: 38 of code, config and tests, 24 of them under
 `tests/`, and six documentation files, these plans among them), and the pre-deploy
-script's database build (step 7), plus the owner's staging setup. It is one
-phase and still lands as several PRs where the builder finds a clean seam (for
-example the fake Spotify first).
+script's database build (step 7). It is one phase and still lands as several
+PRs where the builder finds a clean seam (for example the fake Spotify first).
 
 ## Evidence
 
@@ -64,22 +62,13 @@ example the fake Spotify first).
   L244-250, L372), `.railway/railway.ts`, `.env.example`, `README.md`,
   `.github/workflows/ci.yml:73-75, 143-145`, `live-integration.yml`,
   `scripts/harness.sh:213-214, 568` and many tests.
-- `.railway/README.md:9` requires a nonproduction environment to have its own
-  Neon branch and never the production URL.
 
 ## Implementation Plan
 
 ### Dependencies
 02, 05. It does not depend on 01b: the redirect URL comes from
 `/api/session`, the harness uses loopback, and nothing in the code needs the
-domain move. Only step 8 (staging) needs raccoon.fm to be bought, because
-staging lives at `staging.raccoon.fm`; if the owner hasn't bought it yet, the
-code, including step 7's pre-deploy change, lands without step 8 and the
-staging checks wait, and phase 09's gate requires them. Phase 09 is the only
-phase that depends on 01b.
-
-The owner, for staging: access to Railway, Neon, Vercel, Google Cloud, the
-Spotify dashboard and raccoon.fm's DNS.
+domain move. Phase 09 is the only phase that depends on 01b.
 
 ### Blocks
 07 (the setup page calls these endpoints), 08, 09.
@@ -144,8 +133,8 @@ Spotify dashboard and raccoon.fm's DNS.
      lowercase, so a URL, a stray space or a typo is refused with a message.
      **The format can't tell a client ID from a client secret:** Spotify
      shows both on the app's Settings page, and the secret is understood to
-     have the same 32-hex shape (confirm it on the owner's app during the
-     staging checks). So the format check is not what keeps a secret out; the
+     have the same 32-hex shape. So the format check is not what keeps a
+     secret out; the
      setup copy is (phase 07 step 3), and the error text doesn't claim that a
      pasted secret would be caught;
    - **saving the client ID the connection already has is a no-op** that
@@ -162,8 +151,8 @@ Spotify dashboard and raccoon.fm's DNS.
    stopgap (step 5). **The migration first deletes every
    `spotify_connections` row**: until this phase only the stopgap creates
    them, and it gives each one the site app's client ID, so two of them would
-   fail the constraint. Development and staging databases therefore lose
-   their connections and connect again; production is built fresh by the
+   fail the constraint. Development databases therefore lose their
+   connections and connect again; production is built fresh by the
    cutover. A `client_id` already used by another workspace returns
    `app_in_use_elsewhere`: the save checks first, and the request that loses
    a check-then-write race catches the `IntegrityError` by the constraint's
@@ -179,9 +168,8 @@ Spotify dashboard and raccoon.fm's DNS.
    **A pasted client secret is accepted for now.** If it has the client ID's
    shape it saves, and Connect then stops on Spotify's "INVALID_CLIENT:
    Invalid client" page, which setup step 4 quotes with its fix (phase 07).
-   The staging checks confirm the secret's shape on the owner's app, and a
-   probe that tells the two apart is revisited only if someone reaches that
-   dead end.
+   A probe that tells the two apart is revisited only if someone reaches
+   that dead end.
 4. **Connect Spotify.**
    - `GET /spotify/connect` requires a signed-in person and a workspace that
      has a connection with a client ID, in any status. It refuses a request
@@ -252,8 +240,9 @@ Spotify dashboard and raccoon.fm's DNS.
      `/spotify/callback`: Spotify stops on its own page, and both pages begin
      "INVALID_CLIENT". The fake's texts are "INVALID_CLIENT: Invalid client"
      for an unknown client ID and "INVALID_CLIENT: Invalid redirect URI" for
-     an unregistered redirect URI (`harness/fake_spotify/app.py:259, 262`);
-     confirm Spotify's live wording on staging. There is no notice for
+     an unregistered redirect URI (`harness/fake_spotify/app.py:259, 262`).
+     Spotify's live wording isn't confirmed before the cutover; phase 09
+     step 12 records any difference the owner meets. There is no notice for
      either. Setup step 4, where the person presses Connect, quotes both
      pages with the fix for each, and steps 2 and 3 quote them too (phase
      07).
@@ -315,9 +304,8 @@ Spotify dashboard and raccoon.fm's DNS.
    is registered with the fake. `check_login` and `App._log_in` become: fake
    Google, save the fake app's client ID, connect as `fake_user`.
 7. **Make the pre-deploy script able to build a new database, only while a
-   variable is set.** This is the change production's cutover depends on, so
-   staging's first deploys exercise it, with the variable and without it (it
-   lands on `feat/workspaces` before staging stands up).
+   variable is set.** This is the change production's cutover depends on, and
+   the cutover's build (phase 09 step 9) is its first real run.
    - `scripts/pre-deploy.sh` runs `flask create-schema` before
      `flask db upgrade`, with the same
      `SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1` prefix, **only while
@@ -326,8 +314,8 @@ Spotify dashboard and raccoon.fm's DNS.
      database that isn't on that endpoint. Without it, pre-deploy runs only
      `flask db upgrade`, as today, so a database with no revision still
      fails the deploy (`migrations/env.py:54-66`). The
-     variable is set only on staging's api (step 8) and on production's api
-     from phase 09 step 3 to step 11, where it goes.
+     variable is set only on production's api, from phase 09 step 3 to step
+     11, where it goes.
    - `flask create-schema` (`shuffify/cli.py:15-53`) builds the schema and
      stamps head **only when the database has no Alembic revision and no
      tables, an empty version table aside**. Today it refuses only when the
@@ -349,7 +337,7 @@ Spotify dashboard and raccoon.fm's DNS.
      (`migrations/env.py:54-66`). The cutover can't work that way: production
      is wiped and rebuilt by its deploy. **Decision: pre-deploy builds an
      empty database only while the variable is set.** The variable is the
-     explicit bootstrap, set for the two databases that need one, and the
+     explicit bootstrap, set for the one database that needs one, and the
      rule holds everywhere else, production after phase 09 step 11 included.
      While it is set, the variable names one Neon endpoint, so pre-deploy
      builds only on that endpoint, only an empty database, and refuses one
@@ -375,55 +363,7 @@ Spotify dashboard and raccoon.fm's DNS.
      revision and no tables, an empty version table aside, leaves one that
      has a revision to the upgrade, and refuses one that has any other table
      and no revision; the variable is set only while a new database is being
-     built. (The "no staging environment"
-     sentences are the ones left for phase 09.)
-8. **Stand up staging** (the owner, with the overview's Staging section), in
-   this order, because `railway config apply` creates the services and that
-   is the first deploy:
-   1. the staging database, holding no production data, on its pooled host
-      (as production's api and worker use; re-check production's host type
-      now);
-   2. the Railway `staging` environment, created empty, with every shared
-      variable set by hand and read back;
-   3. `staging.raccoon.fm` on Vercel with its DNS record, the Vercel branch
-      variable, and **`staging.raccoon.fm` added to the project's Deployment
-      Protection Exceptions** (without it the domain sits behind a Vercel
-      login); confirm in a private window;
-   4. the Spotify redirect URI on the owner's existing app (the
-      `/spotify/callback` URL), and a Google client for staging in its own
-      Google Cloud project. Put the owner's Google subject in staging's
-      `GOOGLE_SIGNUP_SUBJECTS` for first sign-in;
-   5. confirm the link with `railway status`, check that the plan proposes
-      only creations in the staging environment, and apply. The apply
-      creates the api and the worker, so their first deploys run without
-      staging's own settings: step 7's pre-deploy refuses the empty database
-      and the api's deploy fails, as the rule says, and the worker refuses to
-      start on a database with no schema (phase 09, Evidence), so its
-      scheduler can't run. A worker restart that outlasts the schema build
-      finds no schedules in the new database, so it has nothing to fire.
-      Right after the apply, and before the worker's redeploy, set
-      `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` on staging's api to the staging
-      database's Neon endpoint id, read from Neon's metadata and not from
-      `DATABASE_URL`, and `SCHEDULER_ENABLED=false` on its worker, so the
-      scheduler stays off at all times (overview, Staging), and deploy the
-      staged changes:
-      pre-deploy builds the schema and stamps head. Redeploy the worker once
-      the api is at head. A later apply to staging can undo either setting,
-      so read both back after any apply.
-
-   Then run the checks below. Until phase 07's pages are on staging there is
-   no page that saves a client ID, and the save is a `PUT` with CSRF that is
-   accepted only from `PUBLIC_ORIGIN`. Do it from the browser console on
-   `https://staging.raccoon.fm`, signed in: read `csrf_token` from
-   `GET /api/session`, send the `PUT` to `/api/workspace/spotify-app` with
-   `{client_id}` and that token in the header the web client sends
-   (`web/src/api/client.ts`), then open `/spotify/connect` in the same tab.
-   A `fetch()` from that console carries the cookie and the right Origin.
-
-   The two lines about staging in `documentation/guides/production.md` and
-   `.railway/README.md` ("no staging environment") are superseded for as long
-   as staging exists; the overview's Staging section is the guidance, and
-   phase 09 tears it down.
+     built.
 
 ## Test Plan
 - **Route tests:**
@@ -487,32 +427,10 @@ Spotify dashboard and raccoon.fm's DNS.
   the person's own playlists.
 - **Isolation:** two workspaces with two fake apps; each one's Spotify calls
   use its own client ID (the fake records which client called).
-- **On staging, against real Spotify and Google** (the owner):
-  - the first deploy onto the empty database failed at pre-deploy, and the
-    deploy after `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` was set built the schema
-    and stamped head (the api log says which revision, and which Neon
-    endpoint);
-  - a Vercel preview other than `feat/workspaces` still behaves as before,
-    and `https://staging.raccoon.fm` reaches the staging API, not production's
-    (overview, Staging);
-  - sign in with Google;
-  - **the per-address limit, as phase 05's test asserts it in the harness:**
-    the 11th request in a minute to `/login` from one network is refused, and
-    a request from a different network in that same minute is not. If staging
-    disagrees with the harness, fix it, with a test, before phase 09 step 2;
-  - save the existing app's client ID (by step 8's console recipe until
-    phase 07's pages are on staging), connect and confirm the playlists load,
-    with Spotify's account dialog shown;
-  - let a token refresh and confirm the stored token rotated, through the
-    pooled host (phase 02's script already showed how real Spotify rotates;
-    this confirms the row-locked refresher against it, on the topology
-    production has);
-  - run a routine once, by hand, on a copy of a playlist: staging shares the
-    owner's Spotify account and playlists with production (overview,
-    Staging);
-  - write down, for phase 07's copy: the live wording of Spotify's two
-    "INVALID_CLIENT" pages, and whether a client secret has the same shape as
-    a client ID (the app's Settings page shows both).
+- **Against real Spotify and Google:** none before the cutover (overview,
+  Staging). The owner's first sign-in and connect are phase 09's steps 10
+  and 12, and step 12 records where Spotify's live dashboard differs from the
+  copy.
 
 ## Verification Checklist
 - [ ] `git grep -n "SPOTIFY_CLIENT_ID\|SPOTIFY_CLIENT_SECRET\|SPOTIFY_REDIRECT_URI" -- shuffify config.py scripts harness .railway .github .env.example README.md tests`
@@ -531,7 +449,6 @@ Spotify dashboard and raccoon.fm's DNS.
       `git grep -n "SHUFFIFY_PREDEPLOY_CREATE_SCHEMA" -- scripts/pre-deploy.sh README.md .railway/README.md`
       lists all three files.
 - [ ] The harness e2e first-run test passes.
-- [ ] The staging checks above pass.
 - [ ] CI is green on `feat/workspaces`.
 
 ## What NOT To Do
@@ -543,7 +460,6 @@ Spotify dashboard and raccoon.fm's DNS.
 - Don't keep the old `/callback` route or its forwarding.
 - Don't add a notice for a redirect URL mismatch; it never arrives.
 - Don't fall back to any default client ID, including in the harness.
-- Don't point staging at the production database, Redis or URL.
 - Don't let `create-schema` build on a database that has no revision and
   any table but an empty version table.
 - Don't let pre-deploy build a database unless
