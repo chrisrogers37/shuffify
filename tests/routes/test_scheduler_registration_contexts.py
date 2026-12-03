@@ -79,3 +79,33 @@ def test_setup_context_batches_and_activation_direct_writes_emit_postcommit_hint
         },
     )
     assert status == 200 and sent == [True, True] and poked == [True, True]
+
+
+def test_workspace_pause_masks_stale_worker_registration(auth_client, context_api, db_app, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from shuffify.services.schedule_utils import schedule_revision
+
+    context_api.get_user_playlists.return_value = []
+    _, (enabled, disabled) = rows()
+    next_run = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    monkeypatch.setattr("shuffify.services.worker_control.WorkerControlClient.registrations", lambda self, ids: {
+        "leader": True, "scheduler_running": True, "generation": "stale-worker",
+        "effective_timezone": "UTC", "registrations": {str(enabled.id): {
+            "installed_revision": schedule_revision(enabled), "effective_timezone": "UTC",
+            "next_run_at": next_run,
+        }},
+    })
+
+    def listed():
+        return {row["schedule_id"]: row for row in auth_client.get("/api/routines").json["routines"]}
+
+    assert listed()[enabled.id]["state"] == "active"
+    assert auth_client.post("/api/account/pause", json={"paused": True}).status_code == 200
+    current = listed()
+    assert current[enabled.id]["state"] == "workspace_paused"
+    assert current[enabled.id]["state_label"] == "Workspace paused"
+    assert current[enabled.id]["registration"]["next_run_at"] is None
+    assert current[enabled.id]["schedule"]["is_enabled"] is True
+    assert current[disabled.id]["state"] == "paused"
+    assert current[disabled.id]["schedule"]["is_enabled"] is False

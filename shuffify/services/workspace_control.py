@@ -73,6 +73,8 @@ def _set_control(storage, workspace_id, state, generation, *, current):
 
 
 def set_workspace_paused(storage, workspace_id, paused):
+    from shuffify.services.schedule_notifications import invalidate_on_commit
+
     current = lock_control(storage, workspace_id)
     state = "paused" if paused else "active"
     if current.blocks_spotify or current.state == state:
@@ -80,6 +82,7 @@ def set_workspace_paused(storage, workspace_id, paused):
     status = _set_control(storage, workspace_id, state, current.generation, current=current)
     if paused:
         cancel_queued(storage, workspace_id, status.changed_at, pause_cancellation())
+    invalidate_on_commit(storage)
     return status
 
 

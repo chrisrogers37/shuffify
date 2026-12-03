@@ -116,7 +116,7 @@ def eligibility_floor(schedule, activation_at=None):
     return max(floor, utc(activation_at)) if activation_at is not None else floor
 
 
-def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None):
+def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None, active_since=None):
     """Coalesce to the latest eligible slot, never to a new admission-time identity.
 
     A persisted start and current definition/activation floors bound catch-up;
@@ -124,6 +124,8 @@ def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, acti
     """
     now = utc(now)
     floor = max(eligibility_floor(schedule, activation_at), now - timedelta(seconds=grace_seconds))
+    if active_since is not None:
+        floor = max(floor, utc(active_since))
     if isinstance(cadence.trigger, IntervalTrigger):
         # The anchor defines cadence phase; the first run follows one full interval.
         floor = max(floor, utc(cadence.trigger.start_date) + cadence.trigger.interval)

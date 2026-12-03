@@ -62,6 +62,7 @@
           "enum": [
             "active",
             "paused",
+            "workspace_paused",
             "needs_attention"
           ]
         },
@@ -70,6 +71,7 @@
           "enum": [
             "Active",
             "Paused",
+            "Workspace paused",
             "Saved—registration needs attention"
           ]
         }
@@ -601,6 +603,7 @@
           "enum": [
             "unavailable",
             "paused",
+            "workspace_paused",
             "registered",
             "needs_attention"
           ]

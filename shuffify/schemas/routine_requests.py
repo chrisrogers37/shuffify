@@ -30,6 +30,7 @@ class RoutineReviewRequest(_Strict):
     expected_revision: str | None = None
     desired_enabled: bool | None = None
     create_another: bool = False
+    rebind_target: bool = False
 
 
 class RoutineActivateRequest(_Strict):
@@ -41,6 +42,7 @@ class RoutineActivateRequest(_Strict):
     expected_revision: str | None = None
     desired_enabled: bool | None = None
     create_another: bool = False
+    rebind_target: bool = False
 
 
 class RoutineStateRequest(_Strict):

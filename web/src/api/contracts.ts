@@ -358,7 +358,7 @@ export interface WeeklyTiming extends TimingBase {
 export interface AdvancedTiming extends TimingBase { kind: 'advanced'; expression: string }
 export type RoutineTiming = IntervalTiming | DailyTiming | WeeklyTiming | AdvancedTiming;
 export interface RoutineRegistration {
-  status: 'unavailable' | 'paused' | 'registered' | 'needs_attention';
+  status: 'unavailable' | 'paused' | 'workspace_paused' | 'registered' | 'needs_attention';
   next_run_at: Timestamp | null;
   effective_timezone: string | null;
 }
@@ -369,8 +369,8 @@ export interface RoutineRow {
   schedule_revision: string;
   timing: RoutineTiming;
   registration: RoutineRegistration;
-  state: 'active' | 'paused' | 'needs_attention';
-  state_label: 'Active' | 'Paused' | 'Saved—registration needs attention';
+  state: 'active' | 'paused' | 'workspace_paused' | 'needs_attention';
+  state_label: 'Active' | 'Paused' | 'Workspace paused' | 'Saved—registration needs attention';
 }
 export interface RoutinesContext extends SuccessEnvelope { routines: RoutineRow[]; playlists: PlaylistRef[] }
 /** Navigation intent crosses the API boundary as a code, never as a URL. */

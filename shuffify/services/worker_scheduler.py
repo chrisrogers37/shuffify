@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
+from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
 from shuffify.services.operations.wake import direct_url
@@ -333,21 +334,29 @@ class WorkerScheduler:
             request, generation = self._requested, self._generation
         specs = {}
         with Session(self.repository.engine) as storage:
-            schedules = list(storage.scalars(select(Schedule).where(Schedule.is_enabled.is_(True))))
+            eligible = storage.execute(
+                select(Schedule, WorkspaceControl.changed_at)
+                .outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Schedule.workspace_id)
+                .where(
+                    Schedule.is_enabled.is_(True), Schedule.target_playlist_id != "",
+                    WorkspaceControl.state.is_(None) | (WorkspaceControl.state == "active"),
+                )
+            ).all()
             pending = storage.execute(select(
                 DeferredScheduleFire.schedule_id, DeferredScheduleFire.cadence, DeferredScheduleFire.scheduled_for,
                 DeferredScheduleFire.blocking_operation_id,
             )).all()
-            fires, activations = recovery_evidence(storage, schedules)
+            fires, activations = recovery_evidence(storage, [row for row, _ in eligible])
             now = utc(self.clock())
-            for schedule in schedules:
+            for schedule, active_since in eligible:
                 try:
                     cadence = build_cadence(schedule, self.timezone)
                     missed = recoverable_fire(
                         schedule, cadence, now, latest=fires.get(schedule.id),
                         activation_at=activations.get(schedule.id), grace_seconds=GRACE_SECONDS,
+                        active_since=active_since,
                     )
-                    specs[schedule.id] = (schedule_revision(schedule), cadence, missed)
+                    specs[schedule.id] = (schedule_revision(schedule), cadence, missed, active_since)
                 except (ValueError, TypeError, ZoneInfoNotFoundError):
                     self._emit("invalid_schedules")
         if not self._probe(generation):
@@ -361,7 +370,7 @@ class WorkerScheduler:
                 if job.id.startswith("schedule_") and job.id not in expected_ids:
                     self._scheduler.remove_job(job.id)
             installed = {}
-            for schedule_id, (revision, cadence, missed) in specs.items():
+            for schedule_id, (revision, cadence, missed, active_since) in specs.items():
                 job_id = f"schedule_{schedule_id}"
                 job = self._scheduler.get_job(job_id)
                 args = (schedule_id, cadence.fingerprint, generation)
@@ -369,6 +378,7 @@ class WorkerScheduler:
                     job is None
                     or tuple(job.args) != args
                     or job.next_run_time is None
+                    or self._installed.get(schedule_id, {}).get("active_since") != active_since
                     or _trigger_identity(job.trigger) != _trigger_identity(cadence.trigger)
                 ):
                     next_fire = missed or cadence.trigger.get_next_fire_time(
@@ -384,6 +394,7 @@ class WorkerScheduler:
                     )
                 installed[schedule_id] = {
                     "installed_revision": revision,
+                    "active_since": active_since,
                     "cadence_fingerprint": cadence.fingerprint,
                     "trigger_identity": _trigger_identity(cadence.trigger),
                 }

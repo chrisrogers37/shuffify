@@ -37,6 +37,7 @@ import {
 } from "./model";
 import type { RunReview } from "./model";
 import { OperationView } from "./OperationView";
+import { RoutineTargetTask } from "./RoutineTargetTask";
 import {
   HistoricalOperationRestoration,
   OperationRestoration,
@@ -582,6 +583,7 @@ export function RoutinesPage() {
                     <option value="">All states</option>
                     <option value="active">Active</option>
                     <option value="paused">Paused</option>
+                    <option value="workspace_paused">Workspace paused</option>
                     <option value="needs_attention">Needs attention</option>
                   </Select>
                 </div>
@@ -603,7 +605,8 @@ export function RoutinesPage() {
               )}
               <div className="sh-routine-list">
                 {rows.map((row) => {
-                  const current = [...entries.values()]
+                  const bound = Boolean(row.schedule.target_playlist_id),
+                    current = [...entries.values()]
                       .filter((value) =>
                         value.operation?.targets.includes(
                           row.schedule.target_playlist_id,
@@ -661,8 +664,9 @@ export function RoutinesPage() {
                           id={description}
                           tabIndex={-1}
                         >
-                          {row.schedule.target_playlist_name ??
-                            "Playlist name unavailable"}
+                          {bound
+                            ? row.schedule.target_playlist_name ?? "Playlist name unavailable"
+                            : "No playlist selected"}
                         </h2>
                         <span className="sh-badge">{row.state_label}</span>
                       </div>
@@ -674,12 +678,19 @@ export function RoutinesPage() {
                       {row.timing.legacy && (
                         <p>{legacyTimingNote(row.timing)}</p>
                       )}
-                      <p className="sh-caption">
-                        Next run:{" "}
-                        {row.registration.next_run_at
-                          ? formatNextRun(row.registration.next_run_at)
-                          : "Unavailable"}
-                      </p>
+                      {row.state === "workspace_paused" ? (
+                        <p className="sh-caption">
+                          Enabled for when the workspace resumes.{" "}
+                          <Link to="/settings">Workspace settings</Link>
+                        </p>
+                      ) : bound && (
+                        <p className="sh-caption">
+                          Next run:{" "}
+                          {row.registration.next_run_at
+                            ? formatNextRun(row.registration.next_run_at)
+                            : row.state === "paused" ? "Paused" : "Unavailable"}
+                        </p>
+                      )}
                       {latestRecord === null ? (
                         <p>Never run.</p>
                       ) : latestRecord && typeof latestRecord === "object" ? (
@@ -708,7 +719,44 @@ export function RoutinesPage() {
                         </p>
                       )}
                       <div className="sh-routine-actions">
-                        {!blocked && !uncertain ? (
+                        {!bound ? (
+                          <Button
+                            variant="secondary"
+                            aria-describedby={description}
+                            onClick={(event) => {
+                              const saveStatus = { current: "idle" } as {
+                                current: "idle" | "saving" | "unknown";
+                              };
+                              void tasks.openTask({
+                                id: `target-${row.schedule_id}`,
+                                title: `Choose a playlist for routine #${row.schedule_id}`,
+                                trigger: event.currentTarget,
+                                fallback: heading.current,
+                                beforeClose: () => {
+                                  if (saveStatus.current === "unknown")
+                                    return confirm({
+                                      title: "Leave this routine?",
+                                      message: "The playlist save may already be accepted. Reload routines to check.",
+                                      confirmLabel: "Leave routine",
+                                    });
+                                  return saveStatus.current !== "saving";
+                                },
+                                content: (
+                                  <RoutineTargetTask
+                                    row={row}
+                                    playlists={context.playlists}
+                                    client={client}
+                                    actor={actor}
+                                    saveStatus={saveStatus}
+                                    onSaved={refresh}
+                                  />
+                                ),
+                              });
+                            }}
+                          >
+                            Edit this routine
+                          </Button>
+                        ) : !blocked && !uncertain ? (
                           <Link
                             aria-describedby={description}
                             className="sh-button-secondary"
@@ -729,6 +777,7 @@ export function RoutinesPage() {
                           variant="secondary"
                           aria-describedby={description}
                           busy={pending.has(row.schedule_id)}
+                          disabled={!bound}
                           onClick={() => void stateAction(row)}
                         >
                           {row.schedule.is_enabled ? "Pause" : "Resume"}
@@ -743,6 +792,7 @@ export function RoutinesPage() {
                           variant="secondary"
                           aria-describedby={description}
                           disabled={
+                            !bound ||
                             !!blocked ||
                             (!!uncertain && !ownUnknown) ||
                             !!sharedClaim

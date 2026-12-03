@@ -27,6 +27,7 @@ export const playlistPath = (target: string) =>
 export const stateLabels = {
   active: "Active",
   paused: "Paused",
+  workspace_paused: "Workspace paused",
   needs_attention: "Saved—registration needs attention",
   deleted: "Deleted",
 } as const satisfies Record<RoutineRow["state"], RoutineRow["state_label"]> & {
@@ -152,6 +153,7 @@ export interface ReviewRequest {
   expected_revision?: string | null;
   desired_enabled?: boolean;
   create_another: boolean;
+  rebind_target?: boolean;
 }
 export interface RoutineReview {
   success: true;

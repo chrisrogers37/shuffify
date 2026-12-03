@@ -770,3 +770,56 @@ test("history shows the reason and original time of a skipped fire", async ({ pa
   await expect(row).toContainText(reason);
   await expect(row.locator("time")).toHaveAttribute("datetime", scheduled);
 });
+
+test("restored Edit reviews a new target for the same routine and leaves Resume explicit", async ({ page }) => {
+  const { calls, unexpected } = await setup(page, "/routines", "routines-restored");
+  const restored = card(page, 2);
+  await expect(restored.getByRole("heading")).toHaveText("No playlist selected");
+  await expect(restored.getByRole("button", { name: "Resume", exact: true })).toBeDisabled();
+  await expect(card(page, 1).getByRole("link", { name: "Edit this routine" })).toHaveAttribute(
+    "href", "/playlist/target1/routines/new?schedule_id=1&origin=routines",
+  );
+
+  await restored.getByRole("button", { name: "Edit this routine" }).click();
+  const picker = page.getByRole("region", { name: "Choose a playlist for routine #2" });
+  await expect(picker).toBeVisible();
+  await picker.getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await page.getByRole("button", { name: "Review playlist" }).click();
+  await expect(page.getByText("Save Evening collection for routine #2. The routine will stay paused.")).toBeVisible();
+  expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([
+    "/api/playlist/target1/routines/review",
+  ]);
+
+  await page.getByRole("button", { name: "Save playlist" }).click();
+  await expect(page.getByText("Playlist saved. The routine is paused.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(restored.locator(".sh-badge")).toHaveText("Paused");
+  await expect(page.locator(".sh-routine-card")).toHaveCount(3);
+  await expect(restored.getByRole("link", { name: "Edit this routine" })).toHaveAttribute(
+    "href", "/playlist/target1/routines/new?schedule_id=2&origin=routines",
+  );
+  const save = calls.find((call) => call.path.endsWith("/routines/activate"));
+  expect(save?.body).toMatchObject({ schedule_id: 2, rebind_target: true, create_another: false });
+  expect(save?.body).not.toHaveProperty("desired_enabled");
+  expect(calls.filter((call) => call.method === "PUT")).toHaveLength(0);
+  await restored.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(restored.locator(".sh-badge")).toHaveText("Active");
+  expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+    path: "/api/routines/2/state", body: { desired_enabled: true },
+  });
+  expect(unexpected).toEqual([]);
+});
+
+test("workspace-paused routine shows its saved enable and hides the next run", async ({ page }) => {
+  await setup(page, "/routines", "routines-happy", false, ({ routines }) => {
+    routines[0].state = "workspace_paused";
+    routines[0].registration.status = "workspace_paused";
+    routines[0].registration.next_run_at = null;
+  });
+  await page.getByLabel("State", { exact: true }).selectOption("workspace_paused");
+  await expect(page.locator(".sh-routine-card")).toHaveCount(1);
+  await expect(card(page, 1).locator(".sh-badge")).toHaveText("Workspace paused");
+  await expect(card(page, 1)).toContainText("Enabled for when the workspace resumes.");
+  await expect(card(page, 1).getByText(/^Next run:/)).toHaveCount(0);
+  await expect(card(page, 1).getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+});
