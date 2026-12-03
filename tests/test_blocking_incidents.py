@@ -3,7 +3,7 @@
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -56,6 +56,7 @@ def test_anonymous_first_blocker_is_durable_and_grouped_across_reporter_instance
     with app.app_context():
         row = db.session.get(BlockingIncidentAlert, 1)
         row.created_at -= timedelta(minutes=15)
+        row.state = "sent"
         db.session.commit()
     assert app.test_client().get("/public/another").status_code == 503
     assert len(alerts(app)) == 2
@@ -251,3 +252,138 @@ def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced
     ]
     assert [row.state for row in alerts(app)] == ["unknown", "sent"]
     assert "sensitive@example.test" not in caplog.text
+
+
+def test_waiting_alert_groups_retries_until_it_can_be_delivered(app):
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    with app.app_context():
+        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
+        row = db.session.get(BlockingIncidentAlert, 1)
+        row.created_at -= timedelta(minutes=16)
+        db.session.commit()
+        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
+    assert [(row.id, row.state) for row in alerts(app)] == [(1, "pending")]
+
+
+def test_drain_expires_old_alerts_and_can_pass_a_code_from_a_newer_release(alert_database):
+    from shuffify.services.incident_email import drain_incident_alerts
+
+    received = []
+    app = Flask("incident-retention")
+    app.config.update(
+        **alert_database,
+        BLOCKING_INCIDENT_ALERTS_ENABLED=True,
+        BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
+        EMAIL_TRANSPORT=received.append,
+    )
+    db.init_app(app)
+    with app.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+        now = datetime.now(timezone.utc)
+        db.session.add_all(
+            BlockingIncidentAlert(incident_code="server_failure", created_at=now - timedelta(days=31), state=state)
+            for state in ("pending", "unknown", "sent")
+        )
+        db.session.add_all([
+            BlockingIncidentAlert(incident_code="future_code", created_at=now, state="pending"),
+            BlockingIncidentAlert(incident_code="spotify_unavailable", created_at=now, state="pending"),
+        ])
+        db.session.commit()
+        assert drain_incident_alerts(5) == {"sent": 1, "unknown": 0}
+
+    assert [(row.incident_code, row.state) for row in alerts(app)] == [
+        ("future_code", "pending"), ("spotify_unavailable", "sent"),
+    ]
+    assert [mail.delivery_id for mail in received] == ["blocking-incident-5"]
+
+
+def test_request_alert_never_commits_unfinished_sqlite_work(app):
+    from shuffify.models.db import User
+
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+
+    def fail_after_flush():
+        db.session.add(User(google_sub="synthetic-uncommitted-user"))
+        db.session.flush()
+        return "", 503
+
+    app.add_url_rule("/pending-write", view_func=fail_after_flush)
+    assert app.test_client().get("/pending-write").status_code == 503
+    assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+    with app.app_context():
+        assert db.session.scalar(select(User.id)) is None
+
+
+def test_internal_server_failure_does_not_log_request_or_exception_text(app, caplog):
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+
+    def fail(private):
+        raise RuntimeError("private payload synthetic-playlist-content")
+
+    app.add_url_rule("/public/<private>", view_func=fail)
+    assert app.test_client().get("/public/private-path?code=synthetic-code").status_code == 500
+    assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+    assert all(value not in caplog.text for value in ("private-path", "synthetic-code", "synthetic-playlist-content"))
+
+
+def test_spotify_request_reports_fresh_provider_refusal_but_not_expected_disconnect(auth_client, monkeypatch):
+    from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyGrantRevoked
+
+    app = auth_client.application
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+
+    def reject(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr("shuffify.routes.AuthService.get_authenticated_api", reject)
+    failure = SpotifyGrantRevoked("synthetic revoked grant")
+    response = auth_client.get("/api/activity")
+    assert response.status_code == 401
+    assert response.json["error_code"] == "spotify_not_connected"
+    assert alerts(app) == []
+
+    failure = SpotifyAppRejected("synthetic invalid client")
+    response = auth_client.get("/api/activity")
+    assert response.status_code == 401
+    assert response.json["error_code"] == "spotify_app_broken"
+    assert [row.incident_code for row in alerts(app)] == ["spotify_unavailable"]
+
+
+def test_successful_send_with_failed_receipt_write_is_not_replayed(app, caplog):
+    from sqlalchemy import event
+
+    from shuffify.services.incident_email import drain_incident_alerts
+
+    received = []
+
+    def transport(message):
+        assert [row.state for row in alerts(app)] == ["unknown"]
+        received.append(message)
+
+    def fail_receipt(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE blocking_incident_alerts") and "sent" in parameters:
+            raise SQLAlchemyError("synthetic private receipt details")
+
+    caplog.set_level(logging.INFO)
+    app.config.update(
+        BLOCKING_INCIDENT_ALERTS_ENABLED=True,
+        BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
+        EMAIL_TRANSPORT=transport,
+    )
+    with app.app_context():
+        report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+        engine = db.engine
+        event.listen(engine, "before_cursor_execute", fail_receipt)
+        try:
+            assert drain_incident_alerts(1) == {"sent": 0, "unknown": 1}
+        finally:
+            event.remove(engine, "before_cursor_execute", fail_receipt)
+        assert drain_incident_alerts(1) == {"sent": 0, "unknown": 0}
+
+    assert [row.state for row in alerts(app)] == ["unknown"]
+    assert len(received) == 1
+    assert events(caplog)[-1] == {
+        "event": "blocking_incident", "incident_code": "server_failure",
+        "alert_outcome": "delivery_unconfirmed", "alert_id": 1,
+    }
+    assert "synthetic private receipt details" not in caplog.text

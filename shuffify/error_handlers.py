@@ -169,6 +169,8 @@ def handle_spotify_app_broken(error: Exception):
     this answers only: not retryable, and the page reads the session again,
     which names the reason and its fix. Signing in again can't fix it.
     """
+    if isinstance(error, SPOTIFY_FAILURES):
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     return json_error_response(
         "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
     )
@@ -391,7 +393,7 @@ def handle_spotify_refresh_unavailable(
     """
     report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     # The refresher has logged the database error's type and the row.
-    logger.warning("Spotify token refresh unavailable on %s", request.path)
+    logger.warning("Spotify token refresh unavailable")
     response, status = json_error_response(
         "Raccoon couldn't reach your Spotify sign-in just now. Please try again in a moment.",
         503,
@@ -406,7 +408,7 @@ def handle_spotify_quota_exceeded(
 ):
     """Handle Spotify's quota 429, which no short wait will clear."""
     report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
-    logger.warning(f"Spotify quota exceeded: {error}")
+    logger.warning("Spotify quota exceeded")
     response, status = json_error_response(
         "Raccoon has used up its Spotify request quota for now. Please try again later.",
         429,
@@ -439,13 +441,15 @@ def handle_spotify_api_error(
     error: SpotifyAPIError,
 ):
     """Handle general Spotify API errors."""
-    logger.error(f"Spotify API error: {error}")
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    logger.error("Spotify API error (%s)", type(error).__name__)
     return json_error_response("Spotify API error. Please try again.", 500)
 
 
 def handle_spotify_error(error: SpotifyError):
     """Handle any other Spotify errors."""
-    logger.error(f"Spotify error: {error}")
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    logger.error("Spotify error (%s)", type(error).__name__)
     return json_error_response(
         "A Spotify error occurred. Please try again.",
         500,
@@ -604,12 +608,9 @@ def handle_unexpected_error(error):
 def handle_internal_error(error):
     """Handle 500 Internal Server Error."""
     logger.error(
-        "Internal server error on %s %s: %s [type=%s]",
-        request.method,
-        request.path,
-        error,
+        "Internal server error in %s (%s)",
+        request.endpoint,
         type(error).__name__,
-        exc_info=True,
     )
     return json_error_response("An unexpected error occurred.", 500)
 

@@ -1,12 +1,18 @@
 """Dispatch durable operator alerts through the shared email adapter."""
 
 from flask import current_app
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
 from shuffify.services.base import begin_sqlite_write
-from shuffify.services.blocking_incidents import BlockingIncident, log_incident
+from shuffify.services.blocking_incidents import (
+    ALERT_RETENTION,
+    BlockingIncident,
+    alert_queue_time,
+    log_incident,
+    prune_expired_alerts,
+)
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
@@ -16,6 +22,9 @@ def drain_incident_alerts(limit):
     counts = {"sent": 0, "unknown": 0}
     if not current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
         return counts
+    with Session(db.engine) as storage, storage.begin():
+        prune_expired_alerts(storage, alert_queue_time(storage))
+
     recipient = normalize_email(current_app.config.get("BLOCKING_INCIDENT_OPERATOR_EMAIL"))
     if not recipient:
         return counts
@@ -37,26 +46,33 @@ def drain_incident_alerts(limit):
         try:
             transport(message)
             with Session(db.engine) as storage, storage.begin():
-                storage.get(BlockingIncidentAlert, alert_id).state = "sent"
+                receipt_recorded = storage.execute(update(BlockingIncidentAlert).where(
+                    BlockingIncidentAlert.id == alert_id,
+                    BlockingIncidentAlert.state == "unknown",
+                ).values(state="sent")).rowcount == 1
         except Exception:
-            # The durable claim is already unknown. Never automatically replay
-            # it, including when the provider accepted but the receipt write failed.
-            counts["unknown"] += 1
-            log_incident(incident, "delivery_unconfirmed")
-        else:
+            # The durable claim is already fenced, even if saving the receipt fails.
+            receipt_recorded = False
+        if receipt_recorded:
             counts["sent"] += 1
+        else:
+            counts["unknown"] += 1
+            log_incident(incident, "delivery_unconfirmed", alert_id=alert_id)
     return counts
 
 
 def _claim():
     with Session(db.engine) as storage, storage.begin():
-        statement = select(BlockingIncidentAlert).where(
-            BlockingIncidentAlert.state == "pending"
-        ).order_by(BlockingIncidentAlert.id).limit(1)
-        if db.engine.dialect.name == "postgresql":
-            statement = statement.with_for_update(skip_locked=True)
-        else:
+        postgres = db.engine.dialect.name == "postgresql"
+        if not postgres:
             begin_sqlite_write(storage)
+        statement = select(BlockingIncidentAlert).where(
+            BlockingIncidentAlert.state == "pending",
+            BlockingIncidentAlert.incident_code.in_([incident.value for incident in BlockingIncident]),
+            BlockingIncidentAlert.created_at > alert_queue_time(storage) - ALERT_RETENTION,
+        ).order_by(BlockingIncidentAlert.id).limit(1)
+        if postgres:
+            statement = statement.with_for_update(skip_locked=True)
         row = storage.scalar(statement)
         if row is None:
             return None

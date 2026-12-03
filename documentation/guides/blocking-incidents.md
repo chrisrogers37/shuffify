@@ -14,22 +14,26 @@ from shuffify.services.blocking_incidents import BlockingIncident, report_blocki
 report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
 ```
 
-An explicit report takes precedence over the generic 5xx fallback in the
-same request. Use the closest fixed incident code for a known blocker.
-Routine validation failures, expected access denials and ordinary
-throttling continue through their existing handling. Incident records and INFO
-JSON logs contain only fixed codes, delivery state and database-generated
-metadata. The email contains a fixed subject and body with the incident code.
+The first explicit report takes precedence over the generic 5xx fallback.
+Request reports are queued at teardown, after Flask saves the browser session.
+Worker and CLI reports run immediately. Use the closest fixed incident code
+for a known blocker. Routine validation failures, expected access denials and
+ordinary throttling continue through their existing handling. Incident records
+and INFO JSON logs contain only fixed codes, delivery state and
+database-generated metadata. The email contains a fixed subject and body with
+the incident code.
 
 ## Queue and delivery
 
 `BLOCKING_INCIDENT_ALERTS_ENABLED` defaults to false. While disabled, the
 first event per code is logged in each process in a rolling 15-minute
-window. With alerts enabled, the database serializes checks per code and
-commits the first pending intent in an independent transaction. Redis is
-outside this path. After a database error, the app preserves the request
-or worker outcome and logs `enqueue_failed` without exception details.
-A subsequent incident can retry enqueue. Existing diagnostic and Sentry
+window. With alerts enabled, the database serializes checks per code across
+workspaces and commits the first pending intent in an independent transaction.
+Retries share an alert for 15 minutes from its creation. An unsent pending row
+continues to group retries while it waits for a drainer. After a database
+error, the app preserves the request or worker outcome and logs
+`enqueue_failed` without exception details. A subsequent incident can retry
+enqueue. Existing diagnostic and Sentry
 logging policies apply independently.
 
 Operator alerts keep their own privacy-safe queue rows and use the same
@@ -37,14 +41,20 @@ Operator alerts keep their own privacy-safe queue rows and use the same
 recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. With alerting enabled and a
 shared transport configured, the operation worker's email thread drains up to
 five alerts about every 30 seconds. To drain by hand, run
-`flask drain-incident-alerts --limit 25`. Draining leaves pending rows intact
-while alerting, the recipient, or the transport is disabled. The command
-reports counts only. A delivery claim is persisted as
+`flask drain-incident-alerts --limit 25`. Sending requires alerting to be
+enabled and a configured recipient and transport. The command reports counts
+only. A delivery claim is persisted as
 `unknown` before contacting the adapter. A confirmed adapter return is
-recorded as `sent`. A process crash, provider exception, or uncertainty
-persisting the receipt leaves an unknown outcome for operator review. The
-drain processes pending rows only, so an unconfirmed attempt cannot be
-automatically replayed.
+recorded as `sent`. A process crash, provider exception, or failed receipt
+write can leave an unknown outcome for operator review. The drain sends only
+pending alerts whose codes it recognizes, so an unconfirmed attempt cannot be
+automatically replayed and newer codes can wait for a compatible worker.
+
+Alert rows expire 30 days after creation. Enqueue and enabled drain runs
+prune expired rows in pages of up to 100. Expired pending alerts are ineligible
+for delivery. Operators can reconcile an unknown row using its ID, code and
+creation time in `blocking_incident_alerts` and the adapter delivery ID
+`blocking-incident-<id>`. Review these rows before they expire.
 
 ## Local release checks
 
