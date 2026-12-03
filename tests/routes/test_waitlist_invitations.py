@@ -6,7 +6,15 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from shuffify.models.db import InvitationEmailOutbox, User, WaitlistEntry, WaitlistInvitation, Workspace, db
+from shuffify.models.db import (
+    InvitationEmailOutbox,
+    User,
+    WaitlistEntry,
+    WaitlistInvitation,
+    WaitlistOperatorEmailOutbox,
+    Workspace,
+    db,
+)
 from shuffify.services import google_oidc, invitations, waitlist
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.user_service import GoogleInvitationRequired, UserService, UserServiceError
@@ -215,8 +223,6 @@ def test_postgres_parallel_claims_can_create_only_one_workspace(postgres_app):
 
 
 def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitations(app, client):
-    from shuffify.models.db import WaitlistOperatorEmailOutbox
-
     app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL=" Operator@example.test ")
     for email in [EMAIL, EMAIL.upper()]:
         assert client.post("/api/waitlist", json={"email": email}).status_code == 202

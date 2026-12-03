@@ -271,12 +271,12 @@ class UserService:
             db.session.add(AccountClosure(
                 user=person, changed_at=now, session_epoch=account_closure.new_epoch(),
             ))
+        db.session.add(workspace)
         if invitation_token:
             # Keep the workspace pending until the entry lock is held, so
             # concurrent first sign-ins use a consistent lock order.
             try:
                 with db.session.no_autoflush:
-                    db.session.add(workspace)
                     invitations.redeem(invitation_token, identity, person)
             except invitations.InvitationRefused:
                 db.session.rollback()
@@ -287,8 +287,6 @@ class UserService:
             except SQLAlchemyError:
                 db.session.rollback()
                 raise commit_failure(UserServiceError, "save sign-in") from None
-        else:
-            db.session.add(workspace)
         if not _commit_or_none("save sign-in"):
             return None
         logger.info("Success: save sign-in")

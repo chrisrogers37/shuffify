@@ -285,6 +285,18 @@ def login():
     )
 
 
+def _lock_signed_in_account(user_id, account_epoch):
+    """Lock the account if it is still the one that signed in, else roll back."""
+    current = account_closure.lock_account(db.session, user_id)
+    lifecycle = account_closure.lifecycle_for(db.session, user_id) if current else None
+    if current is None or not current.is_active or account_epoch != (
+        lifecycle.session_epoch if lifecycle else None
+    ):
+        db.session.rollback()
+        return False
+    return True
+
+
 @auth_bp.route("/auth/google/callback")
 def google_callback():
     """Finish Google sign-in.
@@ -369,12 +381,7 @@ def google_callback():
     session["previous_login_at"] = previous.isoformat() if previous else None
 
     try:
-        current = account_closure.lock_account(db.session, person.id)
-        lifecycle = account_closure.lifecycle_for(db.session, person.id) if current else None
-        if current is None or not current.is_active or result.account_epoch != (
-            lifecycle.session_epoch if lifecycle else None
-        ):
-            db.session.rollback()
+        if not _lock_signed_in_account(person.id, result.account_epoch):
             return redirect("/")
         LoginHistoryService.record_login(
             user_id=person.id,
@@ -389,12 +396,7 @@ def google_callback():
             e,
         )
 
-    current = account_closure.lock_account(db.session, person.id)
-    lifecycle = account_closure.lifecycle_for(db.session, person.id) if current else None
-    if current is None or not current.is_active or result.account_epoch != (
-        lifecycle.session_epoch if lifecycle else None
-    ):
-        db.session.rollback()
+    if not _lock_signed_in_account(person.id, result.account_epoch):
         return redirect("/")
     log_activity(
         workspace_id=workspace.id,
@@ -472,7 +474,6 @@ def spotify_callback():
     workspace_id = workspace.id
     store = SpotifyConnectFlow(workspace_id)
     version, status = None, None
-    credential_control_generation = None
     try:
         with store.locked() as flow:
             pending = flow.get("attempt")

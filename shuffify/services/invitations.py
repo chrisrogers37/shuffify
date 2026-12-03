@@ -46,13 +46,16 @@ def _read_token(token):
     return invitation_id if isinstance(invitation_id, str) and _INVITATION_ID.fullmatch(invitation_id) else None
 
 
+def invitation_state(invitation, now):
+    if invitation.consumed_at is not None:
+        return "redeemed"
+    if invitation.revoked_at is not None:
+        return "revoked"
+    return "expired" if invitation.expires_at <= now else "active"
+
+
 def _live(invitation, now):
-    return (
-        invitation is not None
-        and invitation.revoked_at is None
-        and invitation.consumed_at is None
-        and invitation.expires_at > now
-    )
+    return invitation is not None and invitation_state(invitation, now) == "active"
 
 
 def probe(token):
@@ -68,11 +71,11 @@ def _lock_entry(entry_id):
     ).rowcount == 1
 
 
-def _cancel_pending(invitation_ids, now):
+def _cancel_pending(invitation_id, now):
     db.session.execute(
         db.update(InvitationEmailOutbox)
         .where(
-            InvitationEmailOutbox.invitation_id.in_(invitation_ids),
+            InvitationEmailOutbox.invitation_id == invitation_id,
             InvitationEmailOutbox.status == "pending",
         )
         .values(status="cancelled", updated_at=now)
@@ -133,7 +136,7 @@ def _issue_one(entry_id, *, resend):
             raise InvitationRefused("At most three resends are allowed in a rolling 24 hours")
         if recent and recent[0] > now - RESEND_COOLDOWN:
             raise InvitationRefused("Wait one hour between resends")
-        _cancel_pending([current.id], now)
+        _cancel_pending(current.id, now)
         current.revoked_at = now
 
     invitation_id = secrets.token_hex(16)
@@ -162,7 +165,7 @@ def redeem(token, identity, person):
     db.session.flush()
     invitation.consumed_at = now
     invitation.consumed_user_id = person.id
-    _cancel_pending([invitation_id], now)
+    _cancel_pending(invitation_id, now)
 
 
 def erase_waitlist_data(user_id, verified_email):

@@ -1069,7 +1069,6 @@ def test_disconnect_during_exchange_blocks_grant_storage(auth_client, public_ori
     def exchange(*args, **kwargs):
         from sqlalchemy.orm import Session
 
-        from shuffify.models.db import db
         from shuffify.services.workspace_control import withdraw_workspace
 
         with Session(db.engine) as storage, storage.begin():

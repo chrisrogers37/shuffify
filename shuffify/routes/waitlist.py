@@ -26,6 +26,14 @@ def public_json():
     return body if isinstance(body, dict) else {}
 
 
+def _unavailable(message):
+    """Report a storage failure and answer 503."""
+    db.session.rollback()
+    current_app.logger.warning(message)
+    report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
+    abort(503)
+
+
 @api_bp.get("/waitlist")
 def waitlist_status():
     return jsonify(open=current_app.config["WAITLIST_ENABLED"])
@@ -42,10 +50,7 @@ def join_waitlist():
         try:
             waitlist.join(email)
         except SQLAlchemyError:
-            db.session.rollback()
-            current_app.logger.warning("Waitlist insert failed")
-            report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
-            abort(503)
+            _unavailable("Waitlist insert failed")
     return jsonify(accepted=True), 202
 
 
@@ -57,10 +62,7 @@ def claim_waitlist_invitation():
     try:
         valid = invitations.probe(token)
     except SQLAlchemyError:
-        db.session.rollback()
-        current_app.logger.warning("Invitation lookup failed")
-        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
-        abort(503)
+        _unavailable("Invitation lookup failed")
     if not valid:
         session.pop("pending_invitation_token", None)
         return jsonify(accepted=False), 400, {"Cache-Control": "no-store"}
