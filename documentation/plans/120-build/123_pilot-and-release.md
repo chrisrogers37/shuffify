@@ -77,3 +77,24 @@ and participant identifiers.
   Once the connected gates pass, invite eligible waitlisted owners who can
   supply independently owned apps, within the pilot-proven support
   capacity. Keep other entries on the waitlist.
+
+## Two-workspace capacity rehearsal
+
+Start with two workspaces. Submit five independent operations from one and one
+from the other. Repeat with a scheduled fire for the second workspace. Record
+the maximum admission-to-claim delay for **each** workspace, scheduled lateness,
+and terminal failures. Use the following initial limits before adding invitees.
+
+| Measure | Hold the next invitation batch when |
+| --- | --- |
+| Individual queue delay | Any operation waits more than 30 seconds for a claim |
+| Scheduled lateness | A due routine starts more than 60 seconds late |
+| Failures | Any unexpected terminal failure or unconfirmed write occurs |
+| Cost | Incremental hosting and email cost exceeds US $5 in a day |
+
+Run the local rehearsal with
+`MEASURE_PILOT_QUEUE=1 python -m pytest -s tests/routes/test_worker_claim_fairness.py`.
+It uses local fakes and has a zero external-spend budget. For the connected
+pilot, measure actual usage against the hosting and mail provider records over
+the same window. Record the first operator alert receipt and review pending or
+uncertain email deliveries before approving the next batch.
