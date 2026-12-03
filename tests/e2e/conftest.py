@@ -166,12 +166,12 @@ class App:
     """A browser session with the harness app: signed in through the fake Google, then the person's own
     Spotify app saved and connected through the fake Spotify."""
 
-    def __init__(self, user: str, display_name: str, *, connect: bool = True):
+    def __init__(self, user: str, display_name: str, *, connect: bool = True, landing: str = "/"):
         """Sign in as ``user``; then, unless ``connect`` is False, save their app and connect through it."""
         self.http = requests.Session()
         self.user = user
         self.client_id = person_app(user)
-        self._round_trip("/login?legal_consent=true", f"{FAKE_GOOGLE}/o/oauth2/v2/auth", user)
+        self._round_trip("/login?legal_consent=true", f"{FAKE_GOOGLE}/o/oauth2/v2/auth", user, landing=landing)
         session = self._session()
         assert session["signed_in"] is True
         assert session["user"]["display_name"] == display_name
@@ -190,7 +190,7 @@ class App:
             url = f"{APP}{url}"
         return self.http.request(method, url, timeout=120, **kwargs)
 
-    def _round_trip(self, start: str, authorize_url: str, user: str) -> None:
+    def _round_trip(self, start: str, authorize_url: str, user: str, *, landing: str = "/") -> None:
         """One OAuth hop: the app's start path, the fake's page as ``user``, the app's callback, then home."""
         consent = self.request("GET", start, allow_redirects=False)
         authorize = consent.headers.get("Location", "")
@@ -199,7 +199,7 @@ class App:
         assert callback, f"{authorize_url} did not redirect back to the app"
         landed = self.request("GET", callback, allow_redirects=False)
         home_url = urljoin(callback, landed.headers.get("Location", ""))
-        assert home_url == f"{APP}/", f"{callback} sent the browser to {home_url!r}, not the frontend"
+        assert home_url == f"{APP}{landing}", f"{callback} sent the browser to {home_url!r}, not the frontend"
 
     def _session(self) -> dict:
         response = self.request("GET", "/api/session")

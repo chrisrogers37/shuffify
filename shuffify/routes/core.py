@@ -347,7 +347,7 @@ def google_callback():
     if result.account_epoch is not None:
         session[account_closure.SESSION_EPOCH_KEY] = result.account_epoch
     if result.paused:
-        return redirect("/")
+        return redirect("/settings")
     previous = result.previous_login_at
     session["previous_login_at"] = previous.isoformat() if previous else None
 

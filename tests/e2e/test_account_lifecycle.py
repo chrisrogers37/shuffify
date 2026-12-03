@@ -20,7 +20,7 @@ def test_withdraw_and_restore_one_workspace_leaves_the_other_app_and_playlist_in
     alice.http.close()
 
     # No open browser session or scheduled routine is needed for the worker to settle.
-    returning = App("alice", fake.display_name("alice"), connect=False)
+    returning = App("alice", fake.display_name("alice"), connect=False, landing="/settings")
     deadline = monotonic() + 150
     while True:
         status = returning.ok("get", "/account/status")

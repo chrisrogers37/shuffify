@@ -76,7 +76,7 @@ def session_context():
     connection can't act.
     """
     notice = auth_notice(session.pop("auth_notice", None))
-    workspace = get_db_workspace()
+    workspace = get_db_workspace(allow_paused=True)
     if workspace is None:
         return json_success("Session loaded.", signed_in=False, user=None, workspace=None, setup=None, notice=notice)
     person, connection = workspace.user, workspace.spotify_connection
