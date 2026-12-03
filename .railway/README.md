@@ -22,6 +22,8 @@ The worker starts one replica and uses its private control listener for health c
 
 Set these shared variable names in Railway before provisioning the services: `DATABASE_URL`, `PUBLIC_ORIGIN`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_SIGNUP_SUBJECTS`, `WORKER_CONTROL_TOKEN`. Values remain in the platform. The configuration references them, the owner-set database and the Redis variables, and connects the API to the worker's private hostname. Keep both services in the same environment.
 
+The project's `variables.ignore` names the optional service variables the app reads that this file does not set, such as `SENTRY_DSN` and `GIT_SHA`. `railway config plan` leaves those alone and proposes deleting any other service variable the file does not declare, so a variable set by hand on a service needs its name declared or ignored here.
+
 ## Optional waitlist and incident email
 
 The default `SHUFFIFY_RAILWAY_EMAIL_MODE=disabled` deploys with waitlist

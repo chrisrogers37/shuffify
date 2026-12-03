@@ -49,6 +49,16 @@ function nativeEvaluation(inputs) {
   ], { encoding: "utf8", env: authoringEnvironment(inputs) });
 }
 
+// The CLI's variables.ignore matching: an optional "service/" prefix limits a pattern to one service, and the rest
+// matches the whole key, case-sensitively, with `*` standing for any run of characters.
+function ignores(pattern, serviceName, key) {
+  const slash = pattern.indexOf("/");
+  if (slash >= 0 && pattern.slice(0, slash) !== serviceName) return false;
+  const glob = pattern.slice(slash + 1);
+  const source = glob.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/g, "\\$&")).join(".*");
+  return new RegExp(`^${source}$`).test(key);
+}
+
 const plan = await evaluate();
 const resources = new Map(
   plan.resources.map((resource) => [resource.name, resource]),
@@ -112,6 +122,42 @@ test("both processes share durable infrastructure and reference credentials with
 
 test("the project declares only the cache and the two services, so no plan recreates the retired Railway PostgreSQL", () => {
   assert.deepEqual(plan.resources.map((resource) => resource.name).sort(), ["api", "redis", "worker"]);
+});
+
+test("config plans leave alone the optional variables the app reads and the file does not set", () => {
+  const { managed, ignore } = plan.variables ?? {};
+  assert.notEqual(managed, false);
+  assert.ok(Array.isArray(ignore), "the project declares variables.ignore");
+  for (const service of [api, worker]) {
+    for (const name of [
+      "GIT_SHA",
+      "SCHEDULER_THREAD_POOL_SIZE",
+      "SENTRY_DSN",
+      "SENTRY_ENVIRONMENT",
+      "SENTRY_PROFILES_SAMPLE_RATE",
+      "SENTRY_TRACES_SAMPLE_RATE",
+      "SESSION_COOKIE_NAME",
+      "SOURCE_RESOLVER_TIMEOUT",
+      "WORKER_CONTROL_TIMEOUT",
+    ]) {
+      assert.equal(service.variables[name], undefined);
+      assert.ok(ignore.some((pattern) => ignores(pattern, service.name, name)), `${service.name}.${name}`);
+    }
+  }
+});
+
+test("in every email mode, no ignore pattern matches a variable the file declares, which the CLI refuses", async () => {
+  for (const mode of ["disabled", "smtp", "smtp-auth"]) {
+    const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
+    const declared = graph.resources.flatMap((resource) =>
+      Object.keys(resource.variables ?? {}).map((key) => [resource.name, key]));
+    assert.ok(declared.length > 0);
+    for (const pattern of graph.variables?.ignore ?? []) {
+      for (const [serviceName, key] of declared) {
+        assert.equal(ignores(pattern, serviceName, key), false, `${mode}: "${pattern}" matches ${serviceName}.${key}`);
+      }
+    }
+  }
 });
 
 test("the API and the worker's invitation sender get the same public origin", () => {
