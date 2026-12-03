@@ -38,7 +38,8 @@ def _signer():
 
 
 def _read_token(token):
-    if not isinstance(token, str) or not 1 <= len(token) <= 256:
+    # A signed token is ASCII. The signer encodes strictly and would raise on a lone surrogate.
+    if not isinstance(token, str) or not token.isascii() or not 1 <= len(token) <= 256:
         return None
     try:
         invitation_id = _signer().loads(token)
@@ -213,68 +214,105 @@ def dispatch(limit):
 
     counts = {"sent": 0, "uncertain": 0, "cancelled": 0}
     origin = current_app.config["PUBLIC_ORIGIN"].rstrip("/")
-    _dispatch_pending(WaitlistOperatorEmailOutbox, WaitlistOperatorEmailOutbox.id, limit, origin, transport, counts)
+    _dispatch_operator_digests(limit, transport, counts)
     if current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
         if not origin:
             raise InvitationRefused("PUBLIC_ORIGIN is required to dispatch invitations")
-        _dispatch_pending(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id, limit, origin, transport, counts)
+        _dispatch_invitations(limit, origin, transport, counts)
     if counts["uncertain"]:
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
     return counts
 
 
-def _dispatch_pending(model, key, limit, origin, transport, counts):
-    pending = db.session.scalars(
-        db.select(key).where(model.status == "pending").order_by(model.updated_at, key).limit(limit)
+def _dispatch_operator_digests(limit, transport, counts):
+    """Send each operator one notice covering up to ``limit`` new entries, in entry order."""
+    outbox = WaitlistOperatorEmailOutbox
+    pending = (
+        db.select(outbox.id)
+        .where(outbox.status == "pending")
+        .order_by(outbox.updated_at, outbox.entry_id)
+        .limit(limit)
+    )
+    claimed = db.session.execute(
+        db.update(outbox)
+        .where(outbox.id.in_(pending), outbox.status == "pending")
+        .values(status="sending", updated_at=now_utc())
+        .returning(outbox.recipient, outbox.entry_id, outbox.id)
     ).all()
-    for row_id in pending:
+    if not claimed:
+        return
+    db.session.commit()
+    digests = {}
+    for recipient, entry_id, row_id in sorted(tuple(row) for row in claimed):
+        digests.setdefault(recipient, []).append((entry_id, row_id))
+    for recipient, notices in digests.items():
+        first_entry, first_row = notices[0]
+        message = EmailMessage(
+            recipient=recipient,
+            subject="New Raccoon waitlist entries",
+            body=(
+                f"New waitlist entries ready for review: {len(notices)}. "
+                f"Run flask waitlist review --after {first_entry - 1} to see them."
+            ),
+            delivery_id=f"raccoon-waitlist-{first_row}",
+        )
+        status = _send(transport, message)
+        counts[_record_outcome(outbox, outbox.id, [row_id for _, row_id in notices], status)] += 1
+
+
+def _dispatch_invitations(limit, origin, transport, counts):
+    outbox = InvitationEmailOutbox
+    pending = db.session.scalars(
+        db.select(outbox.invitation_id)
+        .where(outbox.status == "pending")
+        .order_by(outbox.updated_at, outbox.invitation_id)
+        .limit(limit)
+    ).all()
+    for invitation_id in pending:
         claimed = db.session.execute(
-            db.update(model)
-            .where(key == row_id, model.status == "pending")
+            db.update(outbox)
+            .where(outbox.invitation_id == invitation_id, outbox.status == "pending")
             .values(status="sending", updated_at=now_utc())
         ).rowcount
         db.session.commit()
         if claimed:
-            status = _deliver(model, row_id, origin, transport)
-            counts[status] += 1
+            counts[_deliver(invitation_id, origin, transport)] += 1
 
 
-def _deliver(model, row_id, origin, transport):
+def _deliver(invitation_id, origin, transport):
     # Recheck after the durable dispatch marker. Holding the entry lock
     # through transport keeps resend and erasure ordered with this attempt.
-    parent = WaitlistOperatorEmailOutbox if model is WaitlistOperatorEmailOutbox else WaitlistInvitation
-    entry_id = db.select(parent.entry_id).where(parent.id == row_id).scalar_subquery()
+    entry_id = db.select(WaitlistInvitation.entry_id).where(WaitlistInvitation.id == invitation_id).scalar_subquery()
     if not _lock_entry(entry_id):
         db.session.rollback()
         return "cancelled"
 
-    delivery = db.session.get(model, row_id)
-    if model is WaitlistOperatorEmailOutbox:
-        message = EmailMessage(
-            recipient=delivery.recipient,
-            subject="New Raccoon waitlist entry",
-            body=f"Waitlist entry {delivery.entry_id} is ready for review. Run flask waitlist review to see it.",
-            delivery_id=f"raccoon-waitlist-{row_id}",
-        )
-    else:
-        message = _invitation_email(row_id, origin)
+    message = _invitation_email(invitation_id, origin)
+    status = "cancelled" if message is None else _send(transport, message)
+    return _record_outcome(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id, [invitation_id], status)
 
-    status = "cancelled"
-    if message is not None:
-        try:
-            transport(message)
-        except Exception:
-            current_app.logger.warning("Waitlist email delivery outcome is uncertain")
-            status = "uncertain"
-        else:
-            status = "sent"
-    delivery.status = status
-    delivery.updated_at = now_utc()
+
+def _send(transport, message):
     try:
+        transport(message)
+    except Exception:
+        current_app.logger.warning("Waitlist email delivery outcome is uncertain")
+        return "uncertain"
+    return "sent"
+
+
+def _record_outcome(model, key, row_ids, status):
+    """Write a delivery outcome to the rows the dispatch claimed; a send whose receipt is lost is uncertain."""
+    try:
+        db.session.execute(
+            db.update(model)
+            .where(key.in_(row_ids), model.status == "sending")
+            .values(status=status, updated_at=now_utc())
+        )
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        if message is None:
+        if status == "cancelled":
             raise
         # The committed "sending" claim survives a failed receipt write and
         # stays out of future dispatches while the operator reconciles it.

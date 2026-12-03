@@ -85,7 +85,7 @@ def register_waitlist_cli(app):
     @waitlist_group.command("dispatch")
     @click.option("--limit", type=click.IntRange(1, 100), default=10)
     def dispatch(limit):
-        """Deliver pending messages, up to LIMIT per email category."""
+        """Deliver up to LIMIT invitations and one notice per operator covering up to LIMIT new entries."""
         try:
             counts = invitations.dispatch(limit)
         except (invitations.InvitationRefused, EmailTransportError) as error:

@@ -338,6 +338,68 @@ def test_missing_invitation_origin_surfaces_without_holding_operator_mail(app, c
     assert [message.recipient for message in sent] == ["operator@example.test", EMAIL]
 
 
+def _queue_operator_notices(app, count):
+    app.config["WAITLIST_OPERATOR_EMAIL"] = "operator@example.test"
+    with app.app_context():
+        for index in range(count):
+            waitlist.join(f"notice-{index}@example.test")
+        return db.session.scalars(db.select(WaitlistEntry.id).order_by(WaitlistEntry.id)).all()
+
+
+def _notice_statuses(app):
+    with app.app_context():
+        return {row.status for row in db.session.scalars(db.select(WaitlistOperatorEmailOutbox))}
+
+
+def test_each_dispatch_sends_one_digest_of_up_to_limit_new_entries(app):
+    entries = _queue_operator_notices(app, 3)
+    sent = []
+    app.config["EMAIL_TRANSPORT"] = sent.append
+    assert "sent=1" in _cli(app, "dispatch", "--limit", "2").output
+    assert "sent=1" in _cli(app, "dispatch", "--limit", "2").output
+    assert "sent=0" in _cli(app, "dispatch").output
+    assert [message.recipient for message in sent] == ["operator@example.test"] * 2
+    assert "ready for review: 2." in sent[0].body and f"--after {entries[0] - 1} " in sent[0].body
+    assert "ready for review: 1." in sent[1].body and f"--after {entries[2] - 1} " in sent[1].body
+    assert sent[0].delivery_id != sent[1].delivery_id
+    assert not any("notice-" in message.body for message in sent)
+    assert _notice_statuses(app) == {"sent"}
+
+
+def test_an_uncertain_digest_leaves_each_entry_it_covers_for_review(app):
+    _queue_operator_notices(app, 2)
+    attempted = []
+
+    def uncertain(message):
+        attempted.append(message)
+        raise TimeoutError("synthetic receipt lost")
+
+    app.config["EMAIL_TRANSPORT"] = uncertain
+    assert "uncertain=1" in _cli(app, "dispatch").output
+    assert "uncertain=0" in _cli(app, "dispatch").output
+    assert len(attempted) == 1
+    assert _notice_statuses(app) == {"uncertain"}
+
+
+def test_a_lost_digest_receipt_keeps_its_entries_claimed(app, monkeypatch):
+    _queue_operator_notices(app, 2)
+    sent = []
+    app.config["EMAIL_TRANSPORT"] = sent.append
+    commit = db.session.commit
+
+    def commit_until_sent():
+        if sent:
+            raise SQLAlchemyError("synthetic receipt commit failure")
+        commit()
+
+    with monkeypatch.context() as failure:
+        failure.setattr(db.session, "commit", commit_until_sent)
+        assert "uncertain=1" in _cli(app, "dispatch").output
+    assert _notice_statuses(app) == {"sending"}
+    assert "sent=0" in _cli(app, "dispatch").output
+    assert len(sent) == 1
+
+
 def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, client, invitations_enabled):
     with app.app_context():
         first_id = invitations.issue(invitations_enabled)
@@ -360,6 +422,15 @@ def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, clien
         assert db.session.get(WaitlistInvitation, first_id).consumed_at is None
         assert db.session.get(WaitlistInvitation, second_id).consumed_at is None
         assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
+
+
+def test_claim_refuses_a_token_that_cannot_be_encoded_and_clears_the_cookie(client, invitations_enabled):
+    client.set_cookie(INVITATION_COOKIE, "earlier", path=INVITATION_COOKIE_PATH)
+    # JSON can carry a lone surrogate, which no signed token contains.
+    response = client.post(CLAIM, data='{"token":"\\ud800"}', content_type="application/json")
+    assert response.status_code == 400
+    assert response.json["accepted"] is False
+    assert client.get_cookie(INVITATION_COOKIE, path=INVITATION_COOKIE_PATH) is None
 
 
 def _invitation_state():
