@@ -20,7 +20,7 @@ def upgrade():
         ),
     )
     for table in ("job_executions", "spotify_connections"):
-        op.add_column(table, sa.Column("control_generation", sa.Integer(), nullable=False, server_default="0"))
+        op.add_column(table, sa.Column("control_generation", sa.Integer(), nullable=False, server_default=sa.text("0")))
 
 
 def downgrade():

@@ -55,11 +55,18 @@ def test_a_broken_app_pauses_the_workspace_until_the_fix_for_its_reason(alice, f
     else:
         register(alice.client_id, redirect_url, allowed_users=["bob"])
 
+    before = fake.uris(LONG_HAUL)
     run = alice.post(api_path(f"/schedules/{schedule_id}/run"))
     assert run.status_code == 202, run.text
     wait_for_queued_operations()
 
     setup = alice.ok("get", "/session")["setup"]
+    if reason == "access_revoked":
+        assert setup["spotify_connected"] is False
+        assert alice.ok("get", "/account/status")["connected"] is False
+        assert alice.get(api_path("/library")).status_code == 401
+        assert fake.uris(LONG_HAUL) == before
+        return
     assert (setup["spotify_app"], setup["broken_reason"], setup["enabled_schedule_count"]) == ("broken", reason, 1)
     refused = alice.get(api_path("/library"))
     assert (refused.status_code, refused.json()["error_code"], refused.json()["retryable"]) == (
