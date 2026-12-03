@@ -219,6 +219,7 @@ def _locked_dispatch(engine, workspace_id):
 def reserve_attempt_dispatch(workspace_id, generation):
     with _locked_dispatch(db.engine, workspace_id) as (storage, current):
         _check_attempt(storage, workspace_id, current, generation)
+        check_spotify_under_lock(storage)
         yield
 
 

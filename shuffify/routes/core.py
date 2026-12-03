@@ -16,10 +16,11 @@ from flask import (
     request,
     session,
 )
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ActivityType, ConnectionStatus
-from shuffify.models.db import db
+from shuffify.models.db import SpotifyConnection, db
 from shuffify.routes import (
     auth_bp,
     get_db_workspace,
@@ -542,9 +543,16 @@ def spotify_callback():
             if not store.is_current(version):
                 raise SpotifyDispatchBlocked()
 
+        def check_attempt_under_lock(storage):
+            current = storage.scalar(
+                select(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id)
+            )
+            if connection_version(current) != (previous_client_id, generation) or not store.is_current(version):
+                raise SpotifyDispatchBlocked()
+
         check_attempt()
         reserve = partial(reserve_attempt_dispatch, workspace_id, control_generation)
-        with guard_spotify_dispatch(check_attempt), guard_spotify_wire(reserve):
+        with guard_spotify_dispatch(check_attempt, under_lock=check_attempt_under_lock), guard_spotify_wire(reserve):
             token_data, profile = AuthService.exchange_code_for_account(
                 SpotifyCredentials(client_id),
                 code,

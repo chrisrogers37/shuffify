@@ -6,6 +6,7 @@ workspace. A successful Spotify connect claims the app and binds the account.
 """
 
 import logging
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional
@@ -19,7 +20,7 @@ from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConne
 from shuffify.services import account_closure, invitations
 from shuffify.services.auth_service import token_binding
 from shuffify.services.base import commit_failure, lock_workspace_inventory
-from shuffify.services.credential_refresher import bound_lock_wait
+from shuffify.services.credential_refresher import bound_lock_wait, serialize_refresh
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.services.workspace_control import accept_connect
@@ -341,11 +342,10 @@ class UserService:
     ) -> dict:
         """Claim an app and account after PKCE and /me succeed, in one transaction.
 
-        Check the previously observed connection under the refresh writer's
-        lock. A first connect also locks the workspace, since there is no
-        connection row to lock yet. Database uniqueness arbitrates concurrent
-        claims by different workspaces. Return the session token binding
-        produced by this write.
+        Reserve refresh rotation before the workspace when keeping its token.
+        Check the previously observed connection under the row lock. Database
+        uniqueness arbitrates concurrent claims by different workspaces.
+        Return the session token binding produced by this write.
         """
         if not client_id:
             raise UserServiceError("The verified grant must name a Spotify app")
@@ -365,9 +365,22 @@ class UserService:
                 raise SpotifyConnectionChanged("Another connect finished first")
             check_claims()
 
+        retaining_token = stored_token is None and expected_version[0] == client_id
+        connection_id = None
+        locks = ExitStack()
         try:
+            if retaining_token:
+                connection_id = db.session.scalar(
+                    select(SpotifyConnection.id).where(SpotifyConnection.workspace_id == workspace_id)
+                )
+                if connection_id is None:
+                    raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
+                locks.enter_context(serialize_refresh(db.engine, connection_id))
             bound_lock_wait(db.session)
-            if control_generation is not None or attempt_is_current is not None or expected_version == (None, None):
+            if (
+                retaining_token or control_generation is not None or attempt_is_current is not None
+                or expected_version == (None, None)
+            ):
                 lock_workspace_inventory(workspace_id)
             active = db.session.scalar(select(User.is_active).join(Workspace).where(Workspace.id == workspace_id))
             if not active:
@@ -378,7 +391,9 @@ class UserService:
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             )
-            if connection_version(connection) != expected_version:
+            if connection_version(connection) != expected_version or (
+                retaining_token and (connection is None or connection.id != connection_id)
+            ):
                 raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
             if attempt_is_current is not None and not attempt_is_current():
                 raise SpotifyConnectionChanged("The Spotify authorization attempt was superseded or expired")
@@ -412,3 +427,5 @@ class UserService:
         except Exception:
             db.session.rollback()
             raise
+        finally:
+            locks.close()

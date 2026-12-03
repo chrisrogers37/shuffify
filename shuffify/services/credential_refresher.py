@@ -192,12 +192,12 @@ def _serialize_sqlite_refresh(engine):
             _memory_refresh_lock.release()
         return
 
-    # flock is independent of SQLite's byte-range locks. Lock the database
-    # file across processes without opening a SQLite transaction during HTTP.
+    # Use a separate file so SQLite's VFS can lock its own database file,
+    # including on platforms where the VFS uses flock.
     from fcntl import LOCK_EX, LOCK_NB, flock
 
     deadline = monotonic() + LOCK_TIMEOUT_SECONDS
-    with open(database, "rb") as handle:
+    with open(f"{database}.spotify-refresh.lock", "ab") as handle:
         while True:
             try:
                 flock(handle, LOCK_EX | LOCK_NB)
@@ -212,7 +212,8 @@ def _serialize_sqlite_refresh(engine):
 
 
 @contextmanager
-def _serialize_refresh(engine, connection_id):
+def serialize_refresh(engine, connection_id):
+    """Serialize callers that use or retain the connection's rotating refresh token."""
     with Session(engine) as storage:
         if engine.dialect.name == "postgresql":
             with storage.begin():
@@ -376,7 +377,7 @@ class CredentialRefresher:
         connection_id = self._row()
         rotated = None
         try:
-            with _serialize_refresh(db.engine, connection_id) as storage:
+            with serialize_refresh(db.engine, connection_id) as storage:
                 postgres = storage.get_bind().dialect.name == "postgresql"
                 workspace_id = _workspace_for_refresh(storage, connection_id)
                 if not postgres:
@@ -454,7 +455,7 @@ class CredentialRefresher:
         from shuffify.services.workspace_control import lock_dispatch_control
 
         try:
-            with _serialize_refresh(db.engine, connection_id) as storage, (
+            with serialize_refresh(db.engine, connection_id) as storage, (
                 nullcontext() if storage.in_transaction() else storage.begin()
             ):
                 lock_dispatch_control(storage, _workspace_for_refresh(storage, connection_id))
