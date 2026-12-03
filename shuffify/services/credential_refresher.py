@@ -1,6 +1,6 @@
 """Refresh a workspace's Spotify access token from the refresh token stored on its Spotify connection.
 
-The connection row is the refresh token's only home: the session keeps none,
+The connection row is the refresh token's only durable home: the session keeps none,
 and the web and the worker both refresh through ``CredentialRefresher``. Spotify may
 answer a refresh with a new refresh token and stop accepting the one it
 replaced, so a refresh reads the stored token, refreshes and stores the new
@@ -88,7 +88,7 @@ _kept: dict = {}
 _kept_lock = threading.Lock()
 
 
-def _kept_for(connection_id: int, stored: str, version: _CredentialVersion) -> Optional[str]:
+def _kept_for(connection_id: int, stored: Optional[str], version: _CredentialVersion) -> Optional[_KeptToken]:
     """The kept token for this row while it still replaces ``stored``; a stale one is dropped."""
     with _kept_lock:
         kept = _kept.get(connection_id)
@@ -97,7 +97,7 @@ def _kept_for(connection_id: int, stored: str, version: _CredentialVersion) -> O
         ):
             _drop_kept(connection_id, kept)
             kept = None
-        return kept.token if kept is not None else None
+        return kept
 
 
 def _drop_kept(connection_id: int, kept: _KeptToken) -> None:
@@ -140,6 +140,23 @@ def _forget(connection_id: int, kept: _KeptToken) -> None:
     with _kept_lock:
         if _kept.get(connection_id) is kept:
             _drop_kept(connection_id, kept)
+
+
+@contextmanager
+def preserve_kept_rotation(connection: SpotifyConnection):
+    """Carry an unsaved rotation forward while consent renews the same grant.
+
+    The caller holds the rotation and row locks and commits inside this block.
+    A rollback leaves the token available for the unchanged credential version.
+    """
+    connection_id = connection.id
+    version = _CredentialVersion(connection.client_id, connection.credential_generation, connection.control_generation)
+    kept = _kept_for(connection_id, connection.encrypted_refresh_token, version)
+    if kept is not None:
+        connection.encrypted_refresh_token = TokenService.encrypt_token(kept.token)
+    yield
+    if kept is not None:
+        _forget(connection_id, kept)
 
 
 def bound_lock_wait(storage: Session) -> None:
@@ -399,7 +416,7 @@ class CredentialRefresher:
                     check_spotify_under_lock(storage)
                     check_grant()
                     kept = _kept_for(connection_id, stored, self._version)
-                    presented = kept if kept is not None else _decrypt(stored, connection_id)
+                    presented = kept.token if kept is not None else _decrypt(stored, connection_id)
 
                 @contextmanager
                 def reserve():

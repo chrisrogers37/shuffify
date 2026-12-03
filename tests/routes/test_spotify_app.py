@@ -11,6 +11,9 @@ from uuid import uuid4
 import pytest
 from flask_session.redis import RedisSessionInterface
 from redis import Redis
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from config import TestConfig
 from shuffify import create_app
@@ -21,7 +24,7 @@ from shuffify.services.token_service import TokenService
 from shuffify.services.user_service import UserService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.dispatch_guard import authorize_spotify_wire
-from shuffify.spotify.exceptions import SpotifyAppRejected
+from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyRefreshUnavailable
 from tests.paths import api_path
 from tests.routes.test_core_routes import (
     EXCHANGE,
@@ -33,6 +36,7 @@ from tests.routes.test_core_routes import (
     start_connect,
 )
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.services.test_credential_refresher import RotatingSpotify, failing_commits
 from tests.services.test_scheduler_state_lock import threaded_app as threaded_app
 from tests.workspaces import make_workspace, session_values
 
@@ -473,3 +477,70 @@ def test_same_app_callback_waits_for_refresh_rotation(flow_race_app, monkeypatch
     assert current["credential_generation"] == original["credential_generation"] + 1
     with app.app_context():
         assert TokenService.decrypt_token(current["encrypted_refresh_token"]) == "rotated"
+
+
+@pytest.mark.parametrize("callback_commits", [True, False], ids=["commit", "rollback"])
+def test_same_app_callback_preserves_unsaved_rotation(flow_race_app, callback_commits):
+    app = flow_race_app
+    with app.app_context():
+        ciphertext = TokenService.encrypt_token("test-refresh-token")
+    client = signed_in(app, client_id=APP, encrypted_refresh_token=ciphertext)
+    original = connection_of(app, client)
+    pending = start_connect(client)
+    spotify = RotatingSpotify("test-refresh-token")
+
+    def refresh(connection):
+        with app.app_context():
+            return CredentialRefresher(
+                spotify, connection["id"], client_id=APP,
+                credential_generation=connection["credential_generation"],
+                control_generation=connection["control_generation"],
+            ).refresh_token()
+
+    with app.app_context():
+        fail_rotation = failing_commits(2)
+        try:
+            refresh(original)
+        finally:
+            event.remove(Session, "before_commit", fail_rotation)
+    assert connection_of(app, client) == original
+    assert spotify.live == {"refresh-2"}
+
+    def refuse_callback_commit(storage):
+        assert storage is db.session()
+        raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    token, profile = exchanged({**PROFILE, "id": original["spotify_id"]})
+    token.pop("refresh_token")
+    query = {"state": pending["state"], "code": "fixture"}
+    if not callback_commits:
+        event.listen(Session, "before_commit", refuse_callback_commit, once=True)
+    try:
+        with patch(EXCHANGE, return_value=(token, profile)):
+            response = client.get("/spotify/callback", query_string=query)
+    finally:
+        if not callback_commits:
+            event.remove(Session, "before_commit", refuse_callback_commit)
+
+    current = connection_of(app, client)
+    if callback_commits:
+        assert response.location == "/"
+        assert current["credential_generation"] == original["credential_generation"] + 1
+        with pytest.raises(SpotifyRefreshUnavailable):
+            refresh(original)
+        with app.app_context():
+            assert TokenService.decrypt_token(current["encrypted_refresh_token"]) == "refresh-2"
+    else:
+        assert response.location == "/setup/4"
+        assert flow_of(client)["connect_notice"] == "authentication_failed"
+        assert current == original
+
+    with patch(EXCHANGE) as exchange:
+        assert client.get("/spotify/callback", query_string=query).location == "/setup/4"
+        exchange.assert_not_called()
+    assert connection_of(app, client) == current
+    refresh(current)
+    assert spotify.presented == ["test-refresh-token", "refresh-2"]
+    refreshed = connection_of(app, client)
+    with app.app_context():
+        assert TokenService.decrypt_token(refreshed["encrypted_refresh_token"]) == "refresh-3"

@@ -6,7 +6,7 @@ workspace. A successful Spotify connect claims the app and binds the account.
 """
 
 import logging
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional
@@ -20,7 +20,7 @@ from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConne
 from shuffify.services import account_closure, invitations
 from shuffify.services.auth_service import token_binding
 from shuffify.services.base import commit_failure, lock_workspace_inventory
-from shuffify.services.credential_refresher import bound_lock_wait, serialize_refresh
+from shuffify.services.credential_refresher import bound_lock_wait, preserve_kept_rotation, serialize_refresh
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.services.workspace_control import accept_connect
@@ -420,8 +420,6 @@ class UserService:
 
             if connection.spotify_id is None:
                 connection.cache_scope = account_closure.new_epoch()
-            connection.control_generation = control.generation
-            connection.client_id = client_id
             connection.spotify_id = spotify_id
             connection.spotify_display_name = profile.get("display_name")
             connection.spotify_uri = profile.get("uri")
@@ -432,9 +430,12 @@ class UserService:
                 connection.spotify_product = profile["product"]
             if stored_token is not None:
                 connection.encrypted_refresh_token = stored_token
-            SpotifyConnectionHealth.mark_ok(connection)
-            connection.credential_generation += 1
-            return _commit_connection(connection, recheck_conflicts)
+            with preserve_kept_rotation(connection) if retaining_token else nullcontext():
+                connection.control_generation = control.generation
+                connection.client_id = client_id
+                SpotifyConnectionHealth.mark_ok(connection)
+                connection.credential_generation += 1
+                return _commit_connection(connection, recheck_conflicts)
         except Exception:
             db.session.rollback()
             raise
