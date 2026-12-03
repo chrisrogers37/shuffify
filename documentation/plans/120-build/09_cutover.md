@@ -91,8 +91,16 @@ deploy after one wouldn't go live.
 - DNS is on DigitalOcean. By this phase raccoon.fm serves the site and
   shuffify.app redirects to it (01b). Vercel serves the web app, Railway the
   API, and production uses Neon branch `production`.
-- Sessions and worker coordination live in Redis, so wiped users would leave
-  sessions that point at rows that no longer exist.
+- Worker coordination and locks are in PostgreSQL, not Redis. The new code
+  keeps sessions in Redis under the key prefix `shuffify:login:`
+  (`SESSION_KEY_PREFIX` in `config.py`) and the old code under
+  `shuffify:session:`, so the new api reads no session from before the
+  wipe, and none can point at a row of the rebuilt database: a cookie that
+  names an old session gets a new, empty one. Nothing else the old code
+  wrote to Redis names a database row, and everything it left there expires
+  on its own: rate-limit counters within a minute, cached Spotify reads
+  (keyed by Spotify ids or search queries) within ten minutes, and the old
+  sessions an hour after their last save. Redis needs no step on the day.
 
 ## Implementation Plan
 
@@ -185,9 +193,9 @@ depends on 01b.
      landed on main in the gap would give the merge two Alembic heads, and
      `create-schema` fails on two heads, on the wiped database.
 6. **Stage the commands** in a scratch file: the Neon identity check, the
-   wipe statements, the Redis flush, the removal of the old worker's and
-   api's deployments, how step 9's new keys are set and deployed with the
-   merge, and the new worker's redeploy.
+   wipe statements, the removal of the old worker's and api's deployments,
+   how step 9's new keys are set and deployed with the merge, and the new
+   worker's redeploy.
    Verify the Neon branch's identity from Neon's metadata
    (`.railway/README.md`), not from a remembered id, and re-check whether
    production's `DATABASE_URL` is the pooled or the direct host. Nothing in
@@ -215,12 +223,9 @@ depends on 01b.
      brings back, would make step 9's pre-deploy refuse with the site down: if
      the read finds one, settle it in the file, so that the wipe drops that
      schema too or that extension isn't recreated.
-   - **The Redis flush:** `FLUSHDB` on database 0 of `REDIS_URL` (the app
-     uses one URL and one database). Redis is a private Railway service, so
-     the command has to run inside the project: for example through
-     `railway ssh` into a running service, or a one-off command that uses
-     `REDIS_URL`. The file fixes which, given that step 7 removes the api's
-     deployment. Remove any TCP proxy added for it afterwards.
+   - **Redis needs no command:** the new api reads no session from before
+     the wipe, and everything the old code left there expires on its own
+     (Evidence, Hosting), so the file needs no access to Redis.
    - **Read back the variables the new api needs before it will start,** next
      to the Neon identity check. The new api refuses to start without
      `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
@@ -258,13 +263,13 @@ for a few hours.
    command), and note its id. It is kept only for step 14's check of the
    rebuilt configuration.
 9. **Wipe and merge, back to back.**
-   1. Run the staged wipe statements on `production` and flush the
-      production Redis (step 6).
+   1. Run the staged wipe statements on `production` (step 6). Redis is
+      left as it is (Evidence, Hosting).
    2. Give production new `TOKEN_ENCRYPTION_KEY` and `SECRET_KEY` values,
       taking effect with the new code's deploy. The wipe leaves nothing
-      encrypted and the flush ends every session, so nothing has to be
-      carried across. Step 6's file settles how the change is staged and
-      deployed with the merge.
+      encrypted and the new api reads no session from before the wipe, so
+      nothing has to be carried across. Step 6's file settles how the change
+      is staged and deployed with the merge.
    3. Merge `feat/workspaces` into main straight away (squash). The site
       serves errors until the new api is up: that is the downtime.
    4. Railway builds the api; its pre-deploy, with
