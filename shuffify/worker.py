@@ -640,6 +640,7 @@ class OperationWorker:
 
     def serve(self):
         """Own queue, memory scheduler and private control until graceful drain ends."""
+        from shuffify.services.account_maintenance import account_maintenance
         from shuffify.services.operations.wake import PostgresWakeListener
         from shuffify.services.worker_control import WorkerControlServer
         from shuffify.services.worker_scheduler import WorkerScheduler
@@ -655,7 +656,7 @@ class OperationWorker:
         )
         self._serving = True
         try:
-            with controller, self._control_server, PostgresWakeListener(
+            with controller, self._control_server, account_maintenance(self.app), PostgresWakeListener(
                 self.repository, self.wake, schedule_callback=controller.request_refresh,
                 completion_callback=controller.blockers_finished,
             ):

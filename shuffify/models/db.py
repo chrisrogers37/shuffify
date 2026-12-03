@@ -6,7 +6,7 @@ Supports PostgreSQL (production) and SQLite (development/testing).
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 from flask_sqlalchemy import SQLAlchemy
@@ -364,6 +364,9 @@ class SpotifyConnection(db.Model):
         UTCDateTime,
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
+    )
+    grant_probe_at = db.Column(
+        UTCDateTime, nullable=True, index=True, default=lambda: datetime.now(timezone.utc) + timedelta(hours=12),
     )
     credential_generation = db.Column(
         db.Integer, nullable=False, default=0, server_default=db.text("0")
