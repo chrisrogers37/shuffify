@@ -5,6 +5,7 @@ import { createRoutinesFixtures, routinesScenarios } from "./routines.ts";
 import { createLibraryFixtures, libraryScenarios } from "./library.ts";
 import { createActivityFixtures, activityScenarios } from "./activity.ts";
 import { createSettingsFixtures, settingsScenarios } from "./settings.ts";
+import { createSetupFixtures, setupScenarios } from "./setup.ts";
 import signedIn from "../../fixtures/valid/session-signed-in.json";
 import signedOut from "../../fixtures/valid/session-signed-out.json";
 import signedOutNotice from "../../fixtures/valid/session-signed-out-notice.json";
@@ -20,6 +21,7 @@ const scenarios = [
   ...routinesScenarios,
   ...settingsScenarios,
   ...activityScenarios,
+  ...setupScenarios,
   "workshop-source-http",
   "happy",
   "signed-out",
@@ -61,6 +63,7 @@ export function createFixtureTransport(scenario: Scenario): Transport {
   const activity = createActivityFixtures(scenario);
   const libraryFixture = createLibraryFixtures(scenario);
   const routines = createRoutinesFixtures(scenario);
+  const setup = createSetupFixtures(scenario);
   let sessionCalls = 0,
     polls = 0,
     accepted = false;
@@ -68,6 +71,8 @@ export function createFixtureTransport(scenario: Scenario): Transport {
     if (init?.signal?.aborted) throw init.signal.reason;
     const path = String(input),
       method = init?.method ?? "GET";
+    const setupResponse = await setup(path, method, init);
+    if (setupResponse) return setupResponse;
     const sourcesResponse = await sources(path, method, init);
     if (sourcesResponse) return sourcesResponse;
     const toolsResponse = await workshopTools(path, method, init);

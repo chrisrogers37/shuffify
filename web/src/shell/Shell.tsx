@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigationType } from "react-router";
+import { LogoutForm } from "../auth/LogoutForm";
+import { useSession } from "../auth/SessionProvider";
 import { copyrightYear, publicPage } from "../pages/public/meta";
 const destinations = [
   ["Library", "/library"],
@@ -151,6 +153,46 @@ export function AppShell({ children }: { children: ReactNode }) {
         Skip to main content
       </a>
       <Navigation />
+      <main id="main-content" tabIndex={-1}>
+        {children}
+      </main>
+      <Footer />
+      <RouteFocus />
+    </div>
+  );
+}
+function SetupAccount() {
+  const snapshot = useSession();
+  if (snapshot.status !== "ready" || !snapshot.session.signed_in) return null;
+  return (
+    <div className="sh-spotify-setup-account">
+      <p>{snapshot.session.user.display_name || "Signed in with Google"}</p>
+      <LogoutForm />
+    </div>
+  );
+}
+/** Setup's pages: the brand as text, whose workspace this is and Log out, with no app navigation. */
+export function SetupShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="sh-shell sh-spotify-setup-shell">
+      <a className="sh-skip-link" href="#main-content">
+        Skip to main content
+      </a>
+      <header className="sh-spotify-setup-header">
+        <div className="sh-container sh-spotify-setup-header-inner">
+          <span className="sh-brand">
+            <img
+              className="sh-brand-mark"
+              src="/images/favicon.svg"
+              width="32"
+              height="32"
+              alt=""
+            />
+            <Wordmark />
+          </span>
+          <SetupAccount />
+        </div>
+      </header>
       <main id="main-content" tabIndex={-1}>
         {children}
       </main>

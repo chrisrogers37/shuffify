@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { resolveSetupRoute, setupState } from "../../app/setup-routing";
 import { useSession } from "../../auth/SessionProvider";
 import { Button, ConsentCheckbox } from "../../components/ui/controls";
 import { ShuffleDemo } from "./ShuffleDemo";
@@ -54,8 +55,9 @@ export function LandingPage() {
   const session = useSession(),
     navigate = useNavigate();
   useEffect(() => {
-    if (session.status === "ready" && session.session.signed_in)
-      void navigate("/library", { replace: true });
+    if (session.status !== "ready") return;
+    const target = resolveSetupRoute(setupState(session.session), "/");
+    if (target) void navigate(target, { replace: true });
   }, [session, navigate]);
   return (
     <div className="sh-landing">

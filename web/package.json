@@ -25,6 +25,8 @@
     "test:public-browser": "playwright test --config playwright.public.config.ts",
     "test:settings-browser": "playwright test --config playwright.settings.config.ts",
     "test:settings-fixtures": "SETTINGS_FIXTURE_BUILD=1 playwright test --config playwright.settings.config.ts",
+    "test:setup-browser": "playwright test --config playwright.setup.config.ts",
+    "test:setup-fixtures": "SETUP_FIXTURE_BUILD=1 playwright test --config playwright.setup.config.ts",
     "test:activity-browser": "playwright test --config playwright.activity.config.ts",
     "test:activity-fixtures": "ACTIVITY_FIXTURE_BUILD=1 playwright test --config playwright.activity.config.ts",
     "test:library-browser": "playwright test --config playwright.library.config.ts",

@@ -3,8 +3,9 @@
 Headless Chromium (Playwright) visits each page logged out, then as alice,
 signed in the way a person does: the landing page's consent box and button,
 the fake Google's account chooser, then, when her workspace has no Spotify
-connection yet, her own Spotify app saved, the Connect Spotify button and the
-fake Spotify's consent page. Library, Routines and Activity are
+connection yet, the four setup steps (her own app's dashboard URL saved in
+step 3, Connect Spotify in step 4) and the fake Spotify's consent page.
+Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -135,14 +136,12 @@ class Visit:
         self.page.click("#login-button")
         self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
         self.page.click(f"a.user[data-user={user}]")
-        self.page.wait_for_url(f"{APP}/library")
         library = self.page.get_by_role("heading", name="Your playlists", exact=True)
-        connect = self.page.get_by_role("button", name="Connect Spotify", exact=True)
-        library.or_(connect).wait_for()
-        # A workspace another session already connected opens the Library at once.
-        if connect.is_visible():
-            connect.click()
-            self.save_app(user, review_setup)
+        first_step = self.page.get_by_role("heading", name="Create a Spotify app", exact=True)
+        library.or_(first_step).wait_for()
+        # A workspace another session already connected opens the Library at once; a new one starts setup.
+        if first_step.is_visible():
+            self.set_up_app(user, review_setup)
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")
             self.page.wait_for_url(f"{APP}/library")
@@ -150,25 +149,31 @@ class Visit:
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
 
-    def save_app(self, user: str, review_setup: bool) -> None:
-        """Register the person's app with the fake and save it in this browser's session, as setup step 3
-        does, so Connect goes through it."""
+    def set_up_app(self, user: str, review_setup: bool) -> None:
+        """Register the person's app with the fake, then walk setup steps 1 to 4 as a person does: step 3
+        saves the app's dashboard URL, and step 4's Connect Spotify goes through it."""
         session = self.page.request.get(f"{APP}/api/session").json()
         client_id = person_app(user)
         registered = self.page.request.post(
             f"{FAKE}/_fake/apps", data={"client_id": client_id, "redirect_uris": [session["setup"]["redirect_url"]]}
         )
         assert registered.status == 201, registered.text()
+        self.page.get_by_role("link", name="Continue", exact=True).click()
+        self.page.get_by_role("checkbox", name="I've done both").check()
+        self.page.get_by_role("button", name="Continue", exact=True).click()
         self.page.wait_for_url(f"{APP}/setup/3")
-        field = self.page.get_by_label("Dashboard app URL")
+        field = self.page.get_by_role("textbox", name="App URL")
+        save = self.page.get_by_role("button", name="Save app")
         if review_setup:
             field.fill("sample-only")
-            self.page.get_by_role("button", name="Continue to Spotify").click()
-            self.page.get_by_role("alert").wait_for()
-            assert field.input_value() == ""
+            save.click()
+            self.page.locator("#dashboard-url-error").wait_for()
             self.check({"spotify-setup": "/setup/3"})
         field.fill(f"https://developer.spotify.com/dashboard/{client_id}")
-        self.page.get_by_role("button", name="Continue to Spotify").click()
+        save.click()
+        self.page.get_by_role("link", name="Continue", exact=True).click()
+        self.page.wait_for_url(f"{APP}/setup/4")
+        self.page.get_by_role("button", name="Connect Spotify", exact=True).click()
 
     def check(self, pages: dict) -> None:
         for name, path in pages.items():
