@@ -13,7 +13,7 @@ is gone.
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
 | Redis | Same environment, service `redis` | Sessions, short-lived Spotify authorization state, rate-limit counters and Spotify caching. |
-| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
+| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection, scheduler lock and operation target locks use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 

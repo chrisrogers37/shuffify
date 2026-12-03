@@ -1,6 +1,7 @@
 """Queue admission and lease fencing use independent database transactions."""
 
 import json
+import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
@@ -10,9 +11,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, event, select, text, update
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from shuffify.models.db import JobExecution, Schedule, db
+from shuffify.services import workspace_control
 from shuffify.services.operations.repository import (
     BusyOperation,
     LeaseLost,
@@ -21,7 +24,8 @@ from shuffify.services.operations.repository import (
     PlaylistNeedsReview,
     RequestKeyConflict,
 )
-from shuffify.services.playlist_lock import playlist_lock
+from shuffify.services.operations.wake import direct_url
+from shuffify.services.playlist_lock import _playlist_lock_key, playlist_lock
 from tests.workspaces import add_owners, new_workspace
 
 
@@ -348,6 +352,21 @@ def test_target_locks_are_reentrant_with_existing_domain_service_locks(repositor
     assert try_lock(repository, ["a"]) is True
 
 
+def test_postgres_target_locks_use_one_unpooled_engine_on_the_direct_host():
+    engine = create_engine("postgresql+psycopg2://u:p@ep-foo-123-pooler.us-east-2.aws.neon.tech/db")
+    repository = OperationRepository(engine)
+    try:
+        lock_engine = repository._target_lock_engine()
+        assert lock_engine is repository._target_lock_engine()
+        assert isinstance(lock_engine.pool, NullPool)
+        assert lock_engine.url.host == "ep-foo-123.us-east-2.aws.neon.tech"
+        # Nothing left to lock opens no connection.
+        with repository.target_locks([], timeout_s=0) as acquired:
+            assert acquired is True
+    finally:
+        engine.dispose()
+
+
 def test_result_detail_storage_uses_existing_bounded_projection(repository):
     operation = enqueue(repository)
     lease = repository.claim()
@@ -392,6 +411,26 @@ def race(function, count=2):
 def try_lock(repository, targets):
     with repository.target_locks(targets, timeout_s=0) as acquired:
         return acquired
+
+
+def advisory_holders(engine, target):
+    """The backends that pg_locks shows holding a target's bigint advisory lock."""
+    with engine.connect() as connection:
+        return connection.execute(text(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1"
+            " AND ((classid::bigint << 32) | objid::bigint) = :key"
+        ), {"key": _playlist_lock_key(target)}).scalars().all()
+
+
+def opened_connections(monkeypatch, engine):
+    opened, connect = [], engine.connect
+
+    def record():
+        opened.append(connect())
+        return opened[-1]
+
+    monkeypatch.setattr(engine, "connect", record)
+    return opened
 
 
 @pytest.mark.integration
@@ -512,6 +551,29 @@ def test_postgres_claim_rotates_after_a_committed_turn(postgres_repository):
 
 
 @pytest.mark.integration
+def test_postgres_claim_passes_over_a_workspace_another_transaction_keeps_locked(postgres_repository, monkeypatch):
+    monkeypatch.setattr(workspace_control, "CLAIM_LOCK_TIMEOUT_SECONDS", 0.2)
+    add_owners(postgres_repository.engine, [1, 2])
+    repository = postgres_repository
+    busy = enqueue(repository)
+    other = repository.enqueue(kind="example", workspace_id=2, targets=["other"], payload={})
+    with Session(repository.engine) as holder, holder.begin():
+        workspace_control.lock_control(holder, 1)
+        started = monotonic()
+        assert repository.claim() is None
+        assert monotonic() - started < 5
+        row = repository.get(busy.id)
+        assert (row.state, row.lease_owner) == ("queued", None)
+        assert row.lease_expires_at is not None and row.last_claimed_at is not None
+        assert repository.claim().operation_id == other.id
+    with repository.engine.begin() as connection:
+        connection.execute(update(JobExecution).where(JobExecution.id == busy.id).values(
+            lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+        ))
+    assert repository.claim().operation_id == busy.id
+
+
+@pytest.mark.integration
 def test_postgres_second_claimer_can_finish_before_the_first_claim_commits(postgres_repository):
     add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
@@ -572,3 +634,34 @@ def test_postgres_partial_target_lock_failure_releases_already_acquired_locks(po
         with ThreadPoolExecutor(max_workers=1) as executor:
             assert executor.submit(try_lock, repository, ["a", "z"]).result(timeout=5) is False
             assert executor.submit(try_lock, repository, ["a"]).result(timeout=5) is True
+
+
+@pytest.mark.integration
+def test_postgres_target_locks_hold_a_direct_connection_of_their_own_until_release(postgres_repository, monkeypatch):
+    repository = postgres_repository
+    lock_engine = repository._target_lock_engine()
+    assert isinstance(lock_engine.pool, NullPool)
+    assert lock_engine.url == direct_url(repository.engine.url)
+    opened = opened_connections(monkeypatch, lock_engine)
+    with repository.target_locks(["z", "a"], timeout_s=0) as acquired:
+        assert acquired is True
+        [connection] = opened
+        backend = connection.connection.driver_connection.get_backend_pid()
+        assert advisory_holders(repository.engine, "a") == advisory_holders(repository.engine, "z") == [backend]
+    assert connection.closed
+    assert advisory_holders(repository.engine, "a") == advisory_holders(repository.engine, "z") == []
+
+
+@pytest.mark.integration
+def test_postgres_a_target_lock_missing_at_release_is_logged(postgres_repository, monkeypatch, caplog):
+    repository = postgres_repository
+    opened = opened_connections(monkeypatch, repository._target_lock_engine())
+    with caplog.at_level(logging.WARNING, logger="shuffify.services.operations.repository"):
+        with repository.target_locks(["a"], timeout_s=0) as acquired:
+            assert acquired is True
+            [connection] = opened
+            with connection.begin():
+                assert connection.scalar(text("SELECT pg_advisory_unlock(:key)"), {"key": _playlist_lock_key("a")})
+    assert "Operation target lock a was missing at release" in caplog.text
+    assert connection.closed
+    assert advisory_holders(repository.engine, "a") == []

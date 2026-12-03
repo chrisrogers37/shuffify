@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 
-from shuffify.spotify.exceptions import SpotifyAuthError
+from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyReadTransientError
 
 
 class SpotifyDispatchBlocked(SpotifyAuthError):
@@ -13,6 +13,18 @@ class SpotifyDispatchBlocked(SpotifyAuthError):
 
 class SpotifyDispatchBlockedBeforeSend(SpotifyDispatchBlocked):
     """Authorization failed at a boundary that precedes sending the request."""
+
+
+class SpotifyDispatchBusy(SpotifyReadTransientError):
+    """Another transaction kept the workspace row locked past the dispatch's wait; nothing was sent.
+
+    It is transient: the worker puts the attempt back and defers the run, and
+    the web answers 503. ``retry_after`` is the number of seconds to wait.
+    """
+
+    def __init__(self, *, retry_after):
+        super().__init__("The workspace was busy, so the Spotify request was not sent.")
+        self.retry_after = retry_after
 
 
 @contextmanager

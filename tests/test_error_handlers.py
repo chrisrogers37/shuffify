@@ -27,6 +27,7 @@ from shuffify.services import (
     StateError,
     TokenValidationError,
 )
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.spotify.exceptions import SpotifyQuotaExceededError, SpotifyRateLimitError
 
 MARKER = "upstream-7f3c.internal:5432"
@@ -241,3 +242,18 @@ class TestSpotifyRateLimitHandlers:
         assert "Retry-After" not in response.headers
         message = response.get_json()["message"]
         assert "quota" in message and "moment" not in message
+
+
+def test_a_request_the_busy_workspace_kept_from_spotify_answers_503_with_retry_after():
+    app = Flask(__name__)
+    app.config["TESTING"] = True
+    register_error_handlers(app)
+
+    @app.route("/raise/dispatch-busy")
+    def raise_dispatch_busy():
+        raise SpotifyDispatchBusy(retry_after=10)
+
+    response = app.test_client().get("/raise/dispatch-busy")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "10"
+    assert "try again in a moment" in response.get_json()["message"]

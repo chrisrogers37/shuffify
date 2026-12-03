@@ -20,6 +20,7 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.cache import SpotifyCache
 from shuffify.spotify.credentials import SpotifyCredentials
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyForbiddenError,
@@ -304,6 +305,25 @@ class TestBatchAuthenticationFailure:
             assert raised.value.completed_batches == 0
             assert raised.value.cause is error
             cache.invalidate_playlist.assert_called_once_with("p1")
+
+
+class TestBatchDispatchBusy:
+    @pytest.mark.parametrize("method, http_method", [
+        ("update_playlist_tracks", "put"),
+        ("playlist_add_items", "post"),
+        ("playlist_remove_items", "delete"),
+    ])
+    def test_a_busy_first_batch_raises_as_itself_and_keeps_the_cache(
+        self, token_info, auth_manager, method, http_method
+    ):
+        cache = MagicMock(spec=SpotifyCache)
+        with patch("shuffify.spotify.api.SpotifyHTTPClient", autospec=True) as MockHTTP:
+            getattr(MockHTTP.return_value, http_method).side_effect = SpotifyDispatchBusy(retry_after=10)
+            api = SpotifyAPI(token_info, auth_manager, cache=cache)
+
+            with pytest.raises(SpotifyDispatchBusy):
+                getattr(api, method)("p1", _three_batches())
+            cache.invalidate_playlist.assert_not_called()
 
 
 class TestReplacementThroughHTTPTransport:

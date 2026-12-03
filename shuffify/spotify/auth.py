@@ -308,7 +308,7 @@ class SpotifyAuthManager:
             logger.info("Successfully exchanged code for token")
             return token_info
 
-        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyTokenError):
+        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyTokenError):
             raise
         except SpotifyAuthError:
             raise
