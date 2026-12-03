@@ -7,6 +7,35 @@ from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInv
 from shuffify.services import invitations
 from shuffify.services.email_delivery import EmailTransportError
 
+REVIEW_ATTEMPT_LIMIT = 5
+
+
+def _attempt_fields(entry_id, delivery_status, attempt_offset):
+    query = (
+        db.select(WaitlistInvitation, InvitationEmailOutbox.status, InvitationEmailOutbox.updated_at)
+        .join(InvitationEmailOutbox)
+        .where(WaitlistInvitation.entry_id == entry_id)
+        .order_by(WaitlistInvitation.expires_at.desc(), WaitlistInvitation.id)
+        .offset(attempt_offset)
+        .limit(REVIEW_ATTEMPT_LIMIT + 1)
+    )
+    if delivery_status:
+        query = query.where(InvitationEmailOutbox.status == delivery_status)
+    rows = db.session.execute(query).all()
+    now = invitations.now_utc()
+    fields = []
+    for invitation, delivery, updated_at in rows[:REVIEW_ATTEMPT_LIMIT]:
+        if invitation.consumed_at is not None:
+            status = "redeemed"
+        elif invitation.revoked_at is not None:
+            status = "revoked"
+        else:
+            status = "expired" if invitation.expires_at <= now else "active"
+        fields.append(f"{status}/{delivery} {invitation.id} {updated_at.isoformat()}")
+    if len(rows) > REVIEW_ATTEMPT_LIMIT:
+        fields.append(f"more attempts: --entry {entry_id} --attempt-offset {attempt_offset + REVIEW_ATTEMPT_LIMIT}")
+    return fields
+
 
 def register_waitlist_cli(app):
     @app.cli.group("waitlist")
@@ -16,37 +45,26 @@ def register_waitlist_cli(app):
     @waitlist_group.command("review")
     @click.option("--after", type=click.IntRange(min=0), default=0)
     @click.option("--limit", type=click.IntRange(1, 500), default=50)
-    def review(after, limit):
-        """List entries after the given ID, with invitation and delivery state."""
-        from flask import current_app
-
-        entries = db.session.scalars(
-            db.select(WaitlistEntry)
-            .where(WaitlistEntry.id > after)
-            .order_by(WaitlistEntry.id)
-            .limit(limit)
-        ).all()
-        for entry in entries:
-            fields = [str(entry.id), entry.created_at.isoformat(), entry.email]
+    @click.option("--entry", type=click.IntRange(min=1), help="Inspect one waitlist entry.")
+    @click.option("--delivery", type=click.Choice(("pending", "sending", "sent", "uncertain", "cancelled")))
+    @click.option("--attempt-offset", type=click.IntRange(min=0), default=0, help="Skip matching attempts.")
+    def review(after, limit, entry, delivery, attempt_offset):
+        """List entries and up to five invitation attempts per entry."""
+        if entry is None and (delivery is not None or attempt_offset):
+            raise click.UsageError("--delivery and --attempt-offset require --entry")
+        query = db.select(WaitlistEntry)
+        if entry is not None:
+            query = query.where(WaitlistEntry.id == entry)
+        else:
+            query = query.where(WaitlistEntry.id > after).order_by(WaitlistEntry.id).limit(limit)
+        for row in db.session.scalars(query).all():
+            fields = [str(row.id), row.created_at.isoformat(), row.email]
             notice = db.session.scalar(
-                db.select(WaitlistOperatorEmailOutbox.status).where(WaitlistOperatorEmailOutbox.entry_id == entry.id)
+                db.select(WaitlistOperatorEmailOutbox.status).where(WaitlistOperatorEmailOutbox.entry_id == row.id)
             )
             if notice:
                 fields.append(f"operator/{notice}")
-            if current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-                history = db.session.execute(
-                    db.select(WaitlistInvitation, InvitationEmailOutbox.status)
-                    .join(InvitationEmailOutbox)
-                    .where(WaitlistInvitation.entry_id == entry.id)
-                    .order_by(InvitationEmailOutbox.updated_at.desc(), WaitlistInvitation.id)
-                )
-                for invitation, delivery in history:
-                    status = "redeemed" if invitation.consumed_at is not None else (
-                        "revoked" if invitation.revoked_at is not None else (
-                            "expired" if invitation.expires_at <= invitations.now_utc() else "active"
-                        )
-                    )
-                    fields.append(f"{status}/{delivery}")
+            fields.extend(_attempt_fields(row.id, delivery, attempt_offset))
             click.echo("\t".join(fields))
 
     def queue(issue):

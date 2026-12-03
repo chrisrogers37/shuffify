@@ -373,3 +373,68 @@ def test_dispatch_default_cap_leaves_one_over_pending(app, invitations_enabled):
         assert db.session.get(InvitationEmailOutbox, last).status == "pending"
     assert "sent=1" in _cli(app, "dispatch").output
     assert len(sent) == 11
+
+
+@pytest.mark.integration
+def test_erasure_keeps_invitation_history_when_google_email_is_reassigned(postgres_app):
+    postgres_app.config["WAITLIST_OPERATOR_EMAIL"] = "operator@example.test"
+    with postgres_app.app_context():
+        new_holder = UserService.sign_in_with_google(
+            GoogleIdentity("new-holder", "new-holder@example.test", True, None, None)
+        ).workspace.user
+        postgres_app.config["WAITLIST_INVITATIONS_ENABLED"] = True
+        waitlist.join(EMAIL)
+        entry_id = db.session.scalar(db.select(WaitlistEntry.id))
+        invitation_id = invitations.issue(entry_id)
+        original_holder = UserService.sign_in_with_google(
+            GoogleIdentity("original-holder", EMAIL, True, None, None),
+            invitation_token=invitations._signer().dumps(invitation_id),
+        ).workspace.user
+        UserService.sign_in_with_google(GoogleIdentity("original-holder", "changed@example.test", True, None, None))
+        UserService.sign_in_with_google(GoogleIdentity("new-holder", EMAIL, True, None, None))
+
+        before = _invitation_state()
+        invitations.erase_waitlist_data(new_holder.id, new_holder.email)
+        db.session.commit()
+        assert db.session.get(WaitlistEntry, entry_id).email == EMAIL
+        assert _invitation_state() == before
+        assert db.session.get(WaitlistInvitation, invitation_id).consumed_user_id == original_holder.id
+        assert "operator/pending" in _cli(postgres_app, "review", "--entry", str(entry_id)).output
+
+        invitations.erase_waitlist_data(original_holder.id, original_holder.email)
+        db.session.commit()
+        assert db.session.get(WaitlistEntry, entry_id) is None
+        assert _invitation_state() == []
+
+
+def test_review_caps_attempts_and_can_find_older_uncertain_receipts(app, invitations_enabled, monkeypatch):
+    issued = []
+    now = invitations.now_utc()
+    monkeypatch.setattr(invitations, "now_utc", lambda: now)
+    with app.app_context():
+        for attempt in range(8):
+            invitation_id = invitations.issue(invitations_enabled, resend=attempt > 0)
+            issued.append(invitation_id)
+            if attempt == 0:
+                db.session.get(InvitationEmailOutbox, invitation_id).status = "uncertain"
+                db.session.commit()
+            now += timedelta(days=2)
+        before = _invitation_state()
+
+    review = _cli(app, "review")
+    assert review.exit_code == 0
+    assert all(invitation_id in review.output for invitation_id in issued[-5:])
+    assert all(invitation_id not in review.output for invitation_id in issued[:-5])
+    assert "--attempt-offset 5" in review.output
+
+    args = ("review", "--entry", str(invitations_enabled))
+    older = _cli(app, *args, "--attempt-offset", "5")
+    assert older.exit_code == 0
+    assert all(invitation_id in older.output for invitation_id in issued[:-5])
+    app.config["WAITLIST_INVITATIONS_ENABLED"] = False
+    uncertain = _cli(app, *args, "--delivery", "uncertain")
+    assert uncertain.exit_code == 0
+    assert f"revoked/uncertain {issued[0]}" in uncertain.output
+    assert all(invitation_id not in uncertain.output for invitation_id in issued[1:])
+    with app.app_context():
+        assert _invitation_state() == before
