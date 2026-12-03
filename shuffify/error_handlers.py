@@ -15,6 +15,7 @@ from flask_limiter.errors import RateLimitExceeded
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
+from shuffify.error_reporting import report_failure
 from shuffify.services import (
     AlreadyAtOriginalError,
     AuthenticationError,
@@ -607,7 +608,11 @@ def handle_unexpected_error(error):
 
 def handle_internal_error(error):
     """Handle 500 Internal Server Error."""
-    logger.error(
+    # Flask hands over an exception that escaped the other handlers wrapped, after
+    # Sentry's Flask hook has reported the original; Sentry drops that repeat.
+    report_failure(
+        logger.error,
+        getattr(error, "original_exception", None) or error,
         "Internal server error in %s (%s)",
         request.endpoint,
         type(error).__name__,
