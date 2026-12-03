@@ -1081,7 +1081,9 @@ def create_app(config_name=None):
 
     # Register global error handlers
     from shuffify.error_handlers import register_error_handlers
+    from shuffify.services.blocking_incidents import register_blocking_incidents
 
+    register_blocking_incidents(app, _redis_client)
     register_error_handlers(app)
 
     from shuffify.request_deadline import register_spotify_deadline

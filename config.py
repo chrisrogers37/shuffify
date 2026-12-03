@@ -240,6 +240,10 @@ class Config:
     DEBUG = False
     PORT = int(os.getenv("PORT", 8000))
 
+    BLOCKING_INCIDENT_ALERTS_ENABLED = (
+        os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
+    )
+
     # Sentry observability (no-op when SENTRY_DSN is empty)
     SENTRY_DSN = os.getenv("SENTRY_DSN", "")
     SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "production")
@@ -327,6 +331,7 @@ class TestConfig(Config):
     TOKEN_ENCRYPTION_KEY = base64.urlsafe_b64encode(b"shuffify-test-token-key-32-bytes").decode()
     REDIS_URL = "redis://localhost:6379/0"
     SENTRY_DSN = ""
+    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     TESTING = True
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
@@ -353,6 +358,7 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
+    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False
