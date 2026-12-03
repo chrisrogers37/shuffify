@@ -60,17 +60,16 @@ def lock_sign_in(storage):
         storage.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _SIGN_IN_LOCK})
 
 
-def google_return_is_current(storage, started_at, lifecycle=None):
-    """Legacy returns are accepted only for accounts untouched by lifecycle changes."""
-    fence = storage.get(AccountErasureFence, 1)
+def google_return_is_current(storage, started_at, *, lifecycle=None, creating=False):
+    """Apply the account's lifecycle cutoff or the erasure cutoff for new accounts."""
+    cutoff = lifecycle.changed_at if lifecycle is not None else None
+    if creating:
+        fence = storage.get(AccountErasureFence, 1)
+        cutoff = fence.purged_at if fence is not None else None
     if started_at is None:
-        return fence is None and lifecycle is None
+        return cutoff is None
     now = utcnow()
-    return (
-        now - GOOGLE_RETURN_TTL <= started_at <= now
-        and (fence is None or started_at > fence.purged_at)
-        and (lifecycle is None or started_at > lifecycle.changed_at)
-    )
+    return now - GOOGLE_RETURN_TTL <= started_at <= now and (cutoff is None or started_at > cutoff)
 
 
 def lock_account(storage, user_id):
@@ -502,7 +501,7 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
         outcome = None
         missing_grant_receipt = False
         try:
-            # Purge and sign-in acquire locks in the same order. Settlement
+            # Purge takes the signup lock before the account lock. Settlement
             # needs only the per-account lock and cannot erase an identity.
             if purge_at is not None:
                 lock_sign_in(storage)

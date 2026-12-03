@@ -136,12 +136,21 @@ def _first_workspace(person: User) -> Optional[Workspace]:
 
 
 def _google_sign_in_state(subject, oauth_return, started_at):
-    if oauth_return:
+    bound_lock_wait(db.session)
+    by_subject = select(User).where(User.google_sub == subject).with_for_update().execution_options(
+        populate_existing=True,
+    )
+    person = db.session.scalar(by_subject)
+    if person is None:
+        # An existing account needs only its own row lock. Creation takes the
+        # same global lock as purge, then rechecks for a concurrent signup.
         account_closure.lock_sign_in(db.session)
+        person = db.session.scalar(by_subject)
     now = account_closure.utcnow()
-    person = User.query.filter_by(google_sub=subject).with_for_update().first()
     lifecycle = account_closure.lifecycle_for(db.session, person.id) if person else None
-    if oauth_return and not account_closure.google_return_is_current(db.session, started_at, lifecycle):
+    if oauth_return and not account_closure.google_return_is_current(
+        db.session, started_at, lifecycle=lifecycle, creating=person is None,
+    ):
         db.session.rollback()
         raise StaleGoogleReturn()
     return person, lifecycle, now

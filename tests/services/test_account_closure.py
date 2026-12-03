@@ -29,7 +29,8 @@ from shuffify.models.db import (
 )
 from shuffify.services import account_closure as closure
 from shuffify.spotify.cache import SpotifyCache
-from tests.routes.test_core_routes import google_callback
+from tests.google_sign_in import unsigned_id_token
+from tests.routes.test_core_routes import GOOGLE_CALLBACK, google_callback, session_of
 from tests.routes.test_spotify_app import postgres_app as postgres_app
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.workspaces import session_values
@@ -185,8 +186,85 @@ def test_purge_boundary_and_no_stale_google_fallthrough(app, postgres_repository
         assert storage.get(User, user) is None
         assert storage.get(User, unrelated) is not None
         assert storage.query(LoginHistory).count() == 0
-        assert not closure.google_return_is_current(storage, deadline - timedelta(seconds=1))
-        assert not closure.google_return_is_current(storage, None)
+        assert not closure.google_return_is_current(storage, deadline - timedelta(seconds=1), creating=True)
+        assert not closure.google_return_is_current(storage, None, creating=True)
+
+
+@pytest.mark.integration
+def test_google_returns_during_and_after_an_unrelated_account_purge(postgres_app, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
+    tokens = {}
+    monkeypatch.setattr("shuffify.services.google_oidc.exchange_code", lambda *, code, **kwargs: tokens[code])
+
+    def start_return(subject):
+        browser = postgres_app.test_client()
+        assert browser.get("/login", query_string={"legal_consent": "yes"}).status_code == 302
+        state = session_of(browser)["google_state"]
+        code = str(len(tokens))
+        tokens[code] = unsigned_id_token(state, sub=subject)
+        return browser, {"state": state, "code": code}
+
+    def finish_return(started):
+        browser, query = started
+        assert browser.get(GOOGLE_CALLBACK, query_string=query).status_code == 302
+        return browser.get("/api/session").json
+
+    alice = start_return("alice")
+    bob = start_return("bob")
+    alice_id = finish_return(alice)["user"]["id"]
+    bob_id = finish_return(bob)["user"]["id"]
+    assert alice[0].post("/api/account/close").json["state"] == "closing"
+    with postgres_app.app_context():
+        engine = db.engine
+        assert closure.maintain_page(db.session)["settled"] == 1
+        deadline = db.session.get(AccountClosure, int(alice_id)).purge_at
+
+    now = deadline - timedelta(seconds=1)
+    alice_stale = start_return("alice")
+    bob_during = start_return("bob")
+    bob_after = start_return("bob")
+    bob_expired = start_return("bob")
+    now = deadline
+
+    entered_purge, release_purge = Event(), Event()
+    erase_admissions = closure._erase_admissions
+
+    def pause_purge(storage, user):
+        entered_purge.set()
+        assert release_purge.wait(timeout=15)
+        erase_admissions(storage, user)
+
+    def maintain():
+        with postgres_app.app_context(), Session(engine) as storage:
+            return closure.maintain_page(storage)
+
+    monkeypatch.setattr(closure, "_erase_admissions", pause_purge)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        purging = pool.submit(maintain)
+        try:
+            assert entered_purge.wait(timeout=10)
+            bob_while_purging = finish_return(bob_during)
+        finally:
+            release_purge.set()
+        assert purging.result(timeout=10)["purged"] == 1
+
+    bob_after_purge = finish_return(bob_after)
+    rejected = finish_return(alice_stale)
+    assert rejected["signed_in"] is False
+    assert rejected["notice"]["code"] == "invalid_state"
+    with postgres_app.app_context():
+        assert db.session.scalars(select(User.google_sub)).all() == ["bob"]
+    assert bob_while_purging["signed_in"] is True
+    assert bob_after_purge["signed_in"] is True
+    assert bob_while_purging["user"]["id"] == bob_after_purge["user"]["id"] == bob_id
+
+    now += closure.GOOGLE_RETURN_TTL
+    expired = finish_return(bob_expired)
+    assert expired["signed_in"] is False
+    assert expired["notice"]["code"] == "invalid_state"
+    assert finish_return(start_return("alice"))["signed_in"] is True
 
 
 def test_grant_purge_waits_for_withdrawal_and_cache_pages(app, monkeypatch, controls):
@@ -479,7 +557,7 @@ def test_identity_deadline_purges_sql_without_cache_receipt(db_app, monkeypatch)
     assert db.session.get(Workspace, workspace_id) is None
     for model in (LoginHistory, SpotifyConnection, WaitlistEntry, WaitlistInvitation, InvitationEmailOutbox):
         assert db.session.query(model).count() == 0
-    assert not closure.google_return_is_current(db.session, during_purge)
+    assert not closure.google_return_is_current(db.session, during_purge, creating=True)
     report.assert_called_once_with()
 
 
