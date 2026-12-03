@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import NoResultFound
@@ -82,20 +83,19 @@ def set_workspace_paused(storage, workspace_id, paused):
     return status
 
 
-def ended_before_write():
+def _not_written(code, message):
     return {
         "success": False, "category": "error", "retryable": False,
-        "error_code": "spotify_access_ended", "target_status": "not_written",
-        "message": "Spotify access ended before this operation could write.",
+        "error_code": code, "target_status": "not_written", "message": message,
     }
+
+
+def ended_before_write():
+    return _not_written("spotify_access_ended", "Spotify access ended before this operation could write.")
 
 
 def pause_cancellation():
-    return {
-        "success": False, "category": "error", "retryable": False,
-        "error_code": "workspace_paused", "target_status": "not_written",
-        "message": "This operation was canceled when the workspace was paused.",
-    }
+    return _not_written("workspace_paused", "This operation was canceled when the workspace was paused.")
 
 
 def withdraw_workspace(storage, workspace_id):
@@ -132,8 +132,8 @@ def cancel_queued(storage, workspace_id, now, result, *, operation_id=None):
         lease_owner=None, lease_expires_at=None, heartbeat_at=None, journal={"result": result},
     ).returning(JobExecution.id)).all()
     if storage.get_bind().dialect.name == "postgresql":
-        for operation_id in canceled:
-            storage.execute(select(func.pg_notify(COMPLETION_CHANNEL, str(operation_id))))
+        for canceled_id in canceled:
+            storage.execute(select(func.pg_notify(COMPLETION_CHANNEL, str(canceled_id))))
 
 
 def disconnect_workspace(storage, workspace_id):
@@ -198,12 +198,18 @@ def require_current_attempt(workspace_id, generation):
 
 
 @contextmanager
-def reserve_attempt_dispatch(workspace_id, generation):
-    with Session(db.engine) as storage, storage.begin():
+def _locked_dispatch(engine, workspace_id):
+    with Session(engine) as storage, storage.begin():
         try:
             current = lock_control(storage, workspace_id)
         except NoResultFound as error:
             raise SpotifyDispatchBlocked() from error
+        yield storage, current
+
+
+@contextmanager
+def reserve_attempt_dispatch(workspace_id, generation):
+    with _locked_dispatch(db.engine, workspace_id) as (storage, current):
         _check_attempt(storage, workspace_id, current, generation)
         yield
 
@@ -211,11 +217,7 @@ def reserve_attempt_dispatch(workspace_id, generation):
 @contextmanager
 def reserve_operation_dispatch(engine, workspace_id):
     """Fence an operation's authenticated and public Spotify transport alike."""
-    with Session(engine) as storage, storage.begin():
-        try:
-            current = lock_control(storage, workspace_id)
-        except NoResultFound as error:
-            raise SpotifyDispatchBlocked() from error
+    with _locked_dispatch(engine, workspace_id) as (storage, current):
         if current.blocks_spotify:
             raise SpotifyDispatchBlocked()
         check_spotify_under_lock(storage)
@@ -225,16 +227,21 @@ def reserve_operation_dispatch(engine, workspace_id):
 @contextmanager
 def reserve_grant_dispatch(workspace_id, connection_id, credential_generation, control_generation=0):
     """Hold the workspace lock through the transport's write to its socket."""
-    with Session(db.engine) as storage, storage.begin():
-        try:
-            current = lock_control(storage, workspace_id)
-        except NoResultFound as error:
-            raise SpotifyDispatchBlocked() from error
+    with _locked_dispatch(db.engine, workspace_id) as (storage, current):
         if current.blocks_spotify:
             raise SpotifyDispatchBlocked()
         require_current_grant(connection_id, credential_generation, control_generation, storage=storage)
         check_spotify_under_lock(storage)
         yield
+
+
+def grant_dispatch_hooks(workspace_id, connection_id, credential_generation, control_generation):
+    """Bind both Spotify client dispatch checks to the same grant."""
+    grant = (connection_id, credential_generation, control_generation)
+    return {
+        "reserve_dispatch": partial(reserve_grant_dispatch, workspace_id, *grant),
+        "before_dispatch": partial(require_current_grant, *grant),
+    }
 
 
 def require_current_grant(connection_id, credential_generation, control_generation=None, *, storage=None):

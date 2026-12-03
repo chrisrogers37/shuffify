@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
-from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
+from shuffify.services.workspace_control import grant_dispatch_hooks, require_current_grant
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
@@ -252,13 +252,9 @@ class AuthService:
                 authenticated_user_id=binding["spotify_id"],
                 on_token_refresh=functools.partial(AuthService._persist_token_to_session, binding=binding),
                 on_typed_failure=hook,
-                reserve_dispatch=functools.partial(
-                    reserve_grant_dispatch, connection.workspace_id, binding["connection_id"],
+                **grant_dispatch_hooks(
+                    connection.workspace_id, binding["connection_id"],
                     binding["credential_generation"], control_generation,
-                ),
-                before_dispatch=functools.partial(
-                    require_current_grant, binding["connection_id"], binding["credential_generation"],
-                    control_generation,
                 ),
             )
         except (SpotifyDeadlineError, SpotifyRefreshUnavailable):

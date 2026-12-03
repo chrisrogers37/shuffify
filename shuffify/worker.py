@@ -320,11 +320,9 @@ class OperationWorker:
         """Publish local evidence from a withdrawn generation without re-entering its command."""
         document = self.repository.get(lease.operation_id).journal or {}
         terminal = document.get("runtime", {}).get("terminal_finalization")
-        batches = [batch for phase in ("plans", "compensation") for step in document.get(phase, [])
-                   for batch in step.get("batches", [])]
         if terminal is not None and terminal.get("done"):
             state, result = terminal["state"], terminal["result"]
-        elif any(batch.get("state") in {"acknowledged", "dispatched"} for batch in batches):
+        elif self._has_dispatched(document):
             state, result = "needs_attention", self._attention()
             result["error_code"] = "spotify_access_ended"
         else:
