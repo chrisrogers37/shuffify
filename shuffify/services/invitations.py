@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from flask import current_app
 from itsdangerous import BadData, URLSafeSerializer
 from sqlalchemy import or_
+from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, WaitlistOperatorEmailOutbox, db
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
@@ -256,7 +257,16 @@ def _deliver(model, row_id, origin, transport):
             status = "sent"
     delivery.status = status
     delivery.updated_at = now_utc()
-    db.session.commit()
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        if message is None:
+            raise
+        # The committed "sending" claim survives a failed receipt write and
+        # stays out of future dispatches while the operator reconciles it.
+        current_app.logger.warning("Waitlist email receipt could not be recorded")
+        return "uncertain"
     return status
 
 

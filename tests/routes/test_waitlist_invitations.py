@@ -4,6 +4,7 @@ from threading import Barrier
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import InvitationEmailOutbox, User, WaitlistEntry, WaitlistInvitation, Workspace, db
 from shuffify.services import google_oidc, invitations, waitlist
@@ -119,6 +120,51 @@ def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, invitati
     after_expiry = invitations.now_utc() + timedelta(days=8)
     monkeypatch.setattr(invitations, "now_utc", lambda: after_expiry)
     assert app.test_client().post(CLAIM, json={"token": token}).status_code == 400
+
+
+def test_delivery_receipt_commit_failure_preserves_claim_and_continues_batch(
+    app, invitations_enabled, monkeypatch
+):
+    with app.app_context():
+        waitlist.join("second@example.test")
+        entries = db.session.scalars(db.select(WaitlistEntry.id).order_by(WaitlistEntry.id)).all()
+    assert _cli(app, "admit", *map(str, entries)).exit_code == 0
+
+    delivered = []
+    commit = db.session.commit
+    fail_next_commit = False
+
+    def deliver(message):
+        nonlocal fail_next_commit
+        delivered.append(message)
+        fail_next_commit = len(delivered) == 1
+
+    def commit_with_lost_receipt():
+        nonlocal fail_next_commit
+        if fail_next_commit:
+            fail_next_commit = False
+            db.session.flush()
+            raise SQLAlchemyError("synthetic receipt commit failure")
+        commit()
+
+    app.config["EMAIL_TRANSPORT"] = deliver
+    monkeypatch.setattr(db.session, "commit", commit_with_lost_receipt)
+    result = _cli(app, "dispatch")
+    assert result.exit_code == 1
+    assert "sent=1" in result.output
+    assert "uncertain=1" in result.output
+    assert "Review uncertain deliveries" in result.output
+    assert len(delivered) == 2
+
+    with app.app_context():
+        first, second = [
+            db.session.get(InvitationEmailOutbox, message.delivery_id.removeprefix("raccoon-invite-"))
+            for message in delivered
+        ]
+        assert (first.status, second.status) == ("sending", "sent")
+    assert "sending" in _cli(app, "review").output
+    assert _cli(app, "dispatch").exit_code == 0
+    assert len(delivered) == 2
 
 
 def test_signup_commit_failure_leaves_invitation_unconsumed(app, invitations_enabled, monkeypatch):
