@@ -11,7 +11,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from .deadline import remaining_seconds
-from .dispatch_guard import authorize_spotify_wire
+from .dispatch_guard import authorize_spotify_wire, check_spotify_dispatch
 
 _before_read = ContextVar("before_spotify_read", default=None)
 
@@ -139,11 +139,16 @@ class UnchangedAuth(requests.auth.AuthBase):
 
 def request_with_deadline(unscoped_request, method, url, **kwargs):
     """Use a bounded response reader in a scope, retaining native transport outside it."""
+    check_spotify_dispatch()
     if remaining_seconds() is None:
         with authorize_spotify_wire():
-            return unscoped_request(url, **kwargs)
-    with requests.Session() as session:
-        adapter = DeadlineHTTPAdapter()
-        session.mount('http://', adapter)
-        session.mount('https://', adapter)
-        return session.request(method, url, **kwargs)
+            response = unscoped_request(url, **kwargs)
+    else:
+        with requests.Session() as session:
+            adapter = DeadlineHTTPAdapter()
+            session.mount('http://', adapter)
+            session.mount('https://', adapter)
+            response = session.request(method, url, **kwargs)
+    if method == "GET":
+        check_spotify_dispatch()
+    return response

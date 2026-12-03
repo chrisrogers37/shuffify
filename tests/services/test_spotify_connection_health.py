@@ -222,9 +222,9 @@ def test_a_revoked_refresh_withdraws_the_grant_without_waiting_for_its_own_row_l
 
 
 @pytest.mark.parametrize("builder", list(BUILDERS))
-def test_revocation_from_built_client_removes_grant_and_preserves_schedule_preferences(owner, fake_spotify, builder):
+def test_revocation_from_built_client_removes_grant_and_disables_only_its_routines(owner, fake_spotify, builder):
     alice, bob = owner
-    untouched = schedules_of(alice), schedules_of(bob), connection_of(bob).status
+    untouched = schedules_of(bob), connection_of(bob).status
     build, refused = BUILDERS[builder]
     fake_spotify.config["FAULTS"].arm(REFUSALS["access_revoked"])
     with pytest.raises(refused):
@@ -232,4 +232,5 @@ def test_revocation_from_built_client_removes_grant_and_preserves_schedule_prefe
     assert read_control(db.session, alice).state == "withdrawn"
     connection = connection_of(alice)
     assert connection.client_id is None and connection.encrypted_refresh_token is None
-    assert (schedules_of(alice), schedules_of(bob), connection_of(bob).status) == untouched
+    assert all(not row.is_enabled for row in schedules_of(alice))
+    assert (schedules_of(bob), connection_of(bob).status) == untouched

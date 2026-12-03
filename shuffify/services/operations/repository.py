@@ -28,7 +28,14 @@ from shuffify.services.playlist_lock import (
     _owner,
     _playlist_lock_key,
 )
-from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, lock_control, read_control
+from shuffify.services.workspace_control import (
+    WorkspaceAdmissionBlocked,
+    cancel_queued,
+    ended_before_write,
+    lock_control,
+    pause_cancellation,
+    read_control,
+)
 
 logger = logging.getLogger(__name__)
 MAX_OUTSTANDING_OPERATIONS_PER_WORKSPACE = 5
@@ -509,7 +516,7 @@ class OperationRepository:
         with self._transaction() as session:
             return _utc(session.scalar(select(func.min(JobExecution.lease_expires_at)).where(
                 JobExecution.kind.is_not(None), JobExecution.state.in_(ACTIVE_STATES),
-                JobExecution.lease_expires_at.is_not(None), ~self._paused(),
+                JobExecution.lease_expires_at.is_not(None),
             )))
 
     @staticmethod
@@ -520,14 +527,6 @@ class OperationRepository:
         # Keep each lookup a range in the (workspace_id, last_claimed_at) index.
         last_turn = latest.where(previous.workspace_id == JobExecution.workspace_id).scalar_subquery()
         return func.coalesce(last_turn, JobExecution.started_at)
-
-    @staticmethod
-    def _paused():
-        return select(WorkspaceControl.workspace_id).where(
-            WorkspaceControl.workspace_id == JobExecution.workspace_id,
-            WorkspaceControl.state == "paused",
-            WorkspaceControl.generation == JobExecution.control_generation,
-        ).exists()
 
     def claim(self, *, operation_id=None, lease_seconds=None):
         """Atomically claim queued work or recover an expired execution with a fresh fence token."""
@@ -544,8 +543,12 @@ class OperationRepository:
                 WorkspaceControl.generation != JobExecution.control_generation,
             ).exists()
             settle_deferred = and_(JobExecution.state.in_(ACTIVE_STATES), JobExecution.lease_owner.is_(None), revoked)
+            canceled_on_pause = and_(JobExecution.state == "queued", select(WorkspaceControl.workspace_id).where(
+                WorkspaceControl.workspace_id == JobExecution.workspace_id,
+                JobExecution.started_at <= WorkspaceControl.cancel_queued_before,
+            ).exists())
             statement = select(JobExecution).where(
-                JobExecution.kind.is_not(None), or_(ready, settle_deferred), ~self._paused(),
+                JobExecution.kind.is_not(None), or_(ready, settle_deferred, canceled_on_pause),
             )
             if operation_id is not None:
                 statement = statement.where(JobExecution.id == operation_id)
@@ -555,9 +558,16 @@ class OperationRepository:
             if row is None:
                 return None
             control = lock_control(session, row.workspace_id, shared=True)
-            if control.state == "paused" and control.generation == row.control_generation:
-                return None
             now = self._now(session)
+            if row.state == "queued":
+                if control.blocks_spotify or control.generation != row.control_generation:
+                    cancel_queued(session, row.workspace_id, now, ended_before_write(), operation_id=row.id)
+                    return None
+                if control.state == "paused" or (
+                    control.cancel_queued_before is not None and row.started_at <= control.cancel_queued_before
+                ):
+                    cancel_queued(session, row.workspace_id, now, pause_cancellation(), operation_id=row.id)
+                    return None
             if operation_id is None:
                 row.last_claimed_at = now
             recovering = row.state in LEASED_STATES

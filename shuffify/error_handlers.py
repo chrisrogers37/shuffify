@@ -60,6 +60,7 @@ from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
+    SpotifyGrantRevoked,
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
@@ -168,6 +169,8 @@ def handle_spotify_app_broken(error: Exception):
     this answers only: not retryable, and the page reads the session again,
     which names the reason and its fix. Signing in again can't fix it.
     """
+    if isinstance(error, SpotifyGrantRevoked):
+        return handle_spotify_not_connected(error)
     return json_error_response(
         "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
     )

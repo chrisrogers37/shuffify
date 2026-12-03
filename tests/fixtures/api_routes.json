@@ -1,5 +1,19 @@
 [
   {
+    "path": "/api/account/disconnect",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.disconnect_account"
+  },
+  {
+    "path": "/api/account/pause",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.pause_account"
+  },
+  {
     "path": "/api/activity",
     "methods": [
       "GET"

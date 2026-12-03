@@ -148,3 +148,27 @@ def test_paused_schedule_cannot_fire_and_resume_does_not_make_up_missed_slots(db
         resumed = set_workspace_paused(storage, workspace_id, False)
         missed = resumed.changed_at - timedelta(milliseconds=1)
         assert ineligible_fire(storage, current, "", missed, "UTC", True) == "eligibility_changed"
+
+
+@pytest.mark.integration
+def test_pause_cutoff_survives_resume_when_another_transaction_locks_queued_row(postgres_app):
+    from shuffify.models.db import JobExecution
+
+    ids = add_workspace()
+    repository = OperationRepository()
+    accepted = repository.enqueue(kind="example", workspace_id=ids.workspace, targets=["a"], payload={})
+    with Session(db.engine) as blocker, blocker.begin():
+        blocker.scalar(select(JobExecution).where(JobExecution.id == accepted.id).with_for_update())
+        with Session(db.engine) as control, control.begin():
+            paused = set_workspace_paused(control, ids.workspace, True)
+        with Session(db.engine) as control, control.begin():
+            resumed = set_workspace_paused(control, ids.workspace, False)
+        assert resumed.cancel_queued_before == paused.cancel_queued_before
+        assert repository.get(accepted.id).state == "queued"
+
+    assert repository.claim(operation_id=accepted.id) is None
+    canceled = repository.get(accepted.id)
+    assert canceled.state == "failed"
+    assert canceled.journal["result"]["error_code"] == "workspace_paused"
+    fresh = repository.enqueue(kind="example", workspace_id=ids.workspace, targets=["b"], payload={})
+    assert repository.claim().operation_id == fresh.id

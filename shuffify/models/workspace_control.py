@@ -10,6 +10,7 @@ class WorkspaceControl(db.Model):
     state = db.Column(db.String(20), nullable=False)
     generation = db.Column(db.Integer, nullable=False)
     changed_at = db.Column(UTCDateTime, nullable=False)
+    cancel_queued_before = db.Column(UTCDateTime, nullable=True)
 
     __table_args__ = (
         db.CheckConstraint(

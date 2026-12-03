@@ -100,7 +100,8 @@ def accounts(request):
     })
     db.init_app(app)
     with app.app_context():
-        db.session.add_all([new_workspace(id=1, spotify_id="alice"), new_workspace(id=2, spotify_id="bob")])
+        db.session.add_all([new_workspace(id=1, spotify_id="alice"), new_workspace(id=2, spotify_id="bob"),
+                            new_workspace(id=3, spotify_id="charlie")])
         db.session.commit()
     yield app, repo
     with app.app_context():

@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 from shuffify.enums import ScheduleType
 from shuffify.models.db import Schedule, db
-from shuffify.services.base import lock_workspace_inventory
+from shuffify.services.workspace_control import lock_control
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 
 MAX_PER_WORKSPACE = 20
 MAX_PER_TARGET = 6
@@ -76,13 +77,7 @@ def check_timing(schedule_type, value):
 
 def _check_capacity(workspace_id, target, existing_id):
     others = select(Schedule.id)
-    if existing_id is None:
-        # Distinct targets have distinct configuration locks. Raid auto-watch
-        # already holds this same owner lock for the source it staged.
-        lock_workspace_inventory(workspace_id)
-    else:
-        # Editing or resuming cannot grow the owner's inventory. The destination
-        # configuration lock covers target moves as well as same-target edits.
+    if existing_id is not None:
         others = others.where(Schedule.id != existing_id)
     workspace_slots = others.where(Schedule.workspace_id == workspace_id).offset(MAX_PER_WORKSPACE - 1).limit(1)
     if db.session.scalar(workspace_slots) is not None:
@@ -98,6 +93,13 @@ def check_routine_write(workspace_id, target, schedule_type, value, *, existing_
     """Check the projected write. A refusal releases locks and discards staged source changes."""
     try:
         check_timing(schedule_type, value)
+        control = lock_control(db.session, workspace_id)
+        if control.blocks_spotify:
+            raise RoutinePolicyError("spotify_not_connected", 409, "Connect Spotify before enabling routines.")
+        try:
+            check_spotify_under_lock(db.session)
+        except SpotifyDispatchBlocked as error:
+            raise RoutinePolicyError("spotify_not_connected", 409, "Reload the current Spotify connection.") from error
         _check_capacity(workspace_id, target, existing_id)
     except RoutinePolicyError:
         db.session.rollback()

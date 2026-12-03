@@ -9,6 +9,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,9 +20,9 @@ from shuffify.services.operations.control import propagate_control, read_retry_d
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
-from shuffify.services.workspace_control import ended_before_write
+from shuffify.services.workspace_control import ended_before_write, reserve_operation_dispatch
 from shuffify.spotify.deadline import fresh_spotify_deadline, spotify_deadline
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch, guard_spotify_wire
 from shuffify.spotify.observation import observe_mutations
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,9 @@ class OperationWorker:
                 stack.enter_context(guard_spotify_dispatch(
                     lambda: self.repository.check_dispatch(lease, row),
                     under_lock=lambda storage: self.repository.check_dispatch(lease, row, storage=storage),
+                ))
+                stack.enter_context(guard_spotify_wire(
+                    partial(reserve_operation_dispatch, self.repository.engine, row.workspace_id),
                 ))
                 # One run at a time per Spotify connection. The refresh token needs no lock here:
                 # every refresh locks the connection row in its own short transaction, so a web

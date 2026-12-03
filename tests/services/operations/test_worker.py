@@ -394,7 +394,7 @@ def test_health_is_ready_once_the_first_claim_query_returns(db_app, queue, monke
         thread.join(timeout=5)
 
 
-def test_pause_allows_active_worker_to_finish_and_resume_releases_queue(db_app, queue):
+def test_pause_allows_active_worker_to_finish_and_cancels_queued_work(db_app, queue):
     from sqlalchemy.orm import Session
 
     from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, set_workspace_paused
@@ -418,7 +418,48 @@ def test_pause_allows_active_worker_to_finish_and_resume_releases_queue(db_app, 
 
     assert worker(db_app, repository, {"example": execute}).run_once(operation_id=active.id)
     assert repository.get(active.id).state == "succeeded"
-    assert repository.get(queued.id).state == "queued"
+    canceled = repository.get(queued.id)
+    assert canceled.state == "failed"
+    assert canceled.journal["result"]["error_code"] == "workspace_paused"
     with Session(repository.engine) as storage, storage.begin():
         assert set_workspace_paused(storage, workspace_id, False).state == "active"
-    assert repository.claim().operation_id == queued.id
+    assert repository.claim() is None
+    fresh = admit("playlist-c")
+    assert repository.claim().operation_id == fresh.id
+
+
+def test_restart_can_complete_active_operation_while_workspace_is_paused(db_app, queue):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import set_workspace_paused
+    from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+    repository, workspace_id = queue
+    active = repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={})
+    queued = repository.enqueue(kind="example", workspace_id=workspace_id, targets=["b"], payload={})
+
+    class ProcessStopped(BaseException):
+        pass
+
+    def interrupt(runtime):
+        runtime.prepare("proof", lambda: "started")
+        raise ProcessStopped()
+
+    with pytest.raises(ProcessStopped):
+        worker(db_app, repository, {"example": interrupt}).run_once(active.id)
+    with Session(repository.engine) as storage, storage.begin():
+        set_workspace_paused(storage, workspace_id, True)
+        storage.execute(update(JobExecution).where(JobExecution.id == active.id).values(
+            lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        ))
+
+    def recover(runtime):
+        check_spotify_dispatch()
+        assert runtime.operation.id == active.id
+        proof = runtime.prepare("proof", lambda: pytest.fail("A restarted command must use its saved proof"))
+        assert proof == "started"
+        return {"success": True}
+
+    assert worker(db_app, repository, {"example": recover}).run_once()
+    assert repository.get(active.id).state == "succeeded"
+    assert repository.get(queued.id).journal["result"]["error_code"] == "workspace_paused"

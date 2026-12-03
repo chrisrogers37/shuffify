@@ -106,7 +106,7 @@ def connected(db_app, fake_spotify):
         ("403", "user_not_allowed"),
     ],
 )
-def test_a_refusal_reaching_the_request_marks_the_connection_and_answers_spotify_app_broken(
+def test_a_refusal_reaching_the_request_reports_the_current_connection_state(
     db_app, fake_spotify, connected, where, reason
 ):
     client, ids = connected
@@ -128,8 +128,12 @@ def test_a_refusal_reaching_the_request_marks_the_connection_and_answers_spotify
             # No access token in the session: the client refreshes as require_auth builds it.
             response = client.get(api_path("/activity"))
 
-    assert answer(response) == (401, "spotify_app_broken", False)
-    assert health(db_app) == ("broken", reason)
+    if reason == "access_revoked":
+        assert answer(response) == (401, "spotify_not_connected", False)
+        assert health(db_app) == ("unchecked", None)
+    else:
+        assert answer(response) == (401, "spotify_app_broken", False)
+        assert health(db_app) == ("broken", reason)
 
 
 @pytest.fixture

@@ -9,7 +9,7 @@ from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.db import JobExecution, SpotifyConnection, Workspace, db
+from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import begin_sqlite_write, lock_workspace_inventory
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
@@ -20,6 +20,7 @@ class ControlStatus:
     state: str = "active"
     generation: int = 0
     changed_at: datetime | None = None
+    cancel_queued_before: datetime | None = None
 
     @property
     def blocks_spotify(self):
@@ -37,7 +38,10 @@ class WorkspaceAdmissionBlocked(RuntimeError):
 
 def read_control(storage, workspace_id):
     row = storage.execute(
-        select(WorkspaceControl.state, WorkspaceControl.generation, WorkspaceControl.changed_at)
+        select(
+            WorkspaceControl.state, WorkspaceControl.generation, WorkspaceControl.changed_at,
+            WorkspaceControl.cancel_queued_before,
+        )
         .where(WorkspaceControl.workspace_id == workspace_id)
     ).one_or_none()
     return ControlStatus(*row) if row is not None else ControlStatus()
@@ -53,14 +57,18 @@ def lock_control(storage, workspace_id, *, shared=False):
     return read_control(storage, workspace_id)
 
 
-def _set_control(storage, workspace_id, state, generation):
+def _set_control(storage, workspace_id, state, generation, *, current):
     from shuffify.services.operations.wake import OPERATION_CHANNEL
 
-    now = datetime.now(timezone.utc)
-    storage.merge(WorkspaceControl(workspace_id=workspace_id, state=state, generation=generation, changed_at=now))
-    if storage.get_bind().dialect.name == "postgresql":
+    postgres = storage.get_bind().dialect.name == "postgresql"
+    now = storage.scalar(select(func.clock_timestamp())) if postgres else datetime.now(timezone.utc)
+    cutoff = now if state == "paused" else current.cancel_queued_before
+    storage.merge(WorkspaceControl(
+        workspace_id=workspace_id, state=state, generation=generation, changed_at=now, cancel_queued_before=cutoff,
+    ))
+    if postgres:
         storage.execute(select(func.pg_notify(OPERATION_CHANNEL, "")))
-    return ControlStatus(state, generation, now)
+    return ControlStatus(state, generation, now, cutoff)
 
 
 def set_workspace_paused(storage, workspace_id, paused):
@@ -68,7 +76,10 @@ def set_workspace_paused(storage, workspace_id, paused):
     state = "paused" if paused else "active"
     if current.blocks_spotify or current.state == state:
         return current
-    return _set_control(storage, workspace_id, state, current.generation)
+    status = _set_control(storage, workspace_id, state, current.generation, current=current)
+    if paused:
+        cancel_queued(storage, workspace_id, status.changed_at, pause_cancellation())
+    return status
 
 
 def ended_before_write():
@@ -79,33 +90,50 @@ def ended_before_write():
     }
 
 
+def pause_cancellation():
+    return {
+        "success": False, "category": "error", "retryable": False,
+        "error_code": "workspace_paused", "target_status": "not_written",
+        "message": "This operation was canceled when the workspace was paused.",
+    }
+
+
 def withdraw_workspace(storage, workspace_id):
     """Fence dispatch, clear the grant and cancel queued work in one transaction."""
-    from shuffify.services.operations.wake import COMPLETION_CHANNEL
 
     current = lock_control(storage, workspace_id)
     if current.state == "withdrawn":
         return current
-    status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1)
+    status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1, current=current)
     storage.execute(update(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id).values(
         client_id=None, encrypted_refresh_token=None, status=ConnectionStatus.UNCHECKED,
         status_changed_at=status.changed_at, broken_reason=None,
         credential_generation=SpotifyConnection.credential_generation + 1,
     ))
-    result = ended_before_write()
-    # A claim may already hold a queue row while waiting for the workspace.
-    # Skip that row so it can see the new generation and settle it locally.
+    storage.execute(update(Schedule).where(
+        Schedule.workspace_id == workspace_id, Schedule.is_enabled.is_(True),
+    ).values(is_enabled=False))
+    cancel_queued(storage, workspace_id, status.changed_at, ended_before_write())
+    return status
+
+
+def cancel_queued(storage, workspace_id, now, result, *, operation_id=None):
+    from shuffify.services.operations.wake import COMPLETION_CHANNEL
+
+    # A claim may hold a queue row while waiting for the workspace lock.
+    # Skip it here. The claim will apply the durable generation or pause cutoff.
     queued = select(JobExecution.id).where(
         JobExecution.workspace_id == workspace_id, JobExecution.kind.is_not(None), JobExecution.state == "queued",
     ).with_for_update(skip_locked=True)
+    if operation_id is not None:
+        queued = queued.where(JobExecution.id == operation_id)
     canceled = storage.scalars(update(JobExecution).where(JobExecution.id.in_(queued)).values(
-        state="failed", status="failed", completed_at=status.changed_at, error_message=result["message"],
+        state="failed", status="failed", completed_at=now, error_message=result["message"],
         lease_owner=None, lease_expires_at=None, heartbeat_at=None, journal={"result": result},
     ).returning(JobExecution.id)).all()
     if storage.get_bind().dialect.name == "postgresql":
         for operation_id in canceled:
             storage.execute(select(func.pg_notify(COMPLETION_CHANNEL, str(operation_id))))
-    return status
 
 
 def disconnect_workspace(storage, workspace_id):
@@ -131,7 +159,7 @@ def reopen_workspace(storage, workspace_id):
         return current
     if not withdrawal_is_settled(storage, workspace_id) or _has_spotify_identity(storage, workspace_id):
         raise WorkspaceAdmissionBlocked("withdrawn")
-    return _set_control(storage, workspace_id, "disconnected", current.generation + 1)
+    return _set_control(storage, workspace_id, "disconnected", current.generation + 1, current=current)
 
 
 def _has_spotify_identity(storage, workspace_id):
@@ -153,7 +181,7 @@ def accept_connect(storage, workspace_id, control_generation, *, has_refresh_tok
     if current.state == "disconnected":
         if not has_refresh_token:
             raise SpotifyDispatchBlocked()
-        current = _set_control(storage, workspace_id, "paused", current.generation + 1)
+        current = _set_control(storage, workspace_id, "paused", current.generation + 1, current=current)
     return current
 
 
@@ -177,6 +205,20 @@ def reserve_attempt_dispatch(workspace_id, generation):
         except NoResultFound as error:
             raise SpotifyDispatchBlocked() from error
         _check_attempt(storage, workspace_id, current, generation)
+        yield
+
+
+@contextmanager
+def reserve_operation_dispatch(engine, workspace_id):
+    """Fence an operation's authenticated and public Spotify transport alike."""
+    with Session(engine) as storage, storage.begin():
+        try:
+            current = lock_control(storage, workspace_id)
+        except NoResultFound as error:
+            raise SpotifyDispatchBlocked() from error
+        if current.blocks_spotify:
+            raise SpotifyDispatchBlocked()
+        check_spotify_under_lock(storage)
         yield
 
 
