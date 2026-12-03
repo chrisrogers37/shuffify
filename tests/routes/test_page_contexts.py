@@ -12,7 +12,7 @@ from shuffify.services.account_closure import maintain_page
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.services.workspace_control import read_control, withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
-from tests.routes.test_core_routes import set_flow
+from tests.routes.test_core_routes import APP_ID, PUBLIC_ORIGIN, set_flow, spotify_callback
 from tests.test_scheduler_registration import snapshot
 from tests.workspaces import make_workspace, workspace_of
 
@@ -256,6 +256,7 @@ def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Withdrawal status is local"))
     cache = Mock()
     cache.purge_account_page.return_value = (0, True)
+    cache.purge_grant_page.return_value = (0, True)
     monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
     now = datetime.now(timezone.utc)
     monkeypatch.setattr("shuffify.services.account_closure.utcnow", lambda: now)
@@ -309,17 +310,60 @@ def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_
     cache.purge_account_page.assert_any_call("user123", 0, 100)
     check_status("outcome_unknown")
 
-    later = withdraw_workspace(db.session, owner_id)
-    db.session.commit()
+    assert auth_client.post("/api/account/close").json["state"] == "closing"
+    check_status("outcome_unknown")
+    result = maintain_page(db.session)
+    assert result["settled"] == 1
+    assert result["grants_erased"] >= 1
+    assert auth_client.get("/api/account/status").json["state"] == "closed"
+    check_status("outcome_unknown")
+    assert auth_client.post("/api/account/restore").json["state"] == "active"
+    check_status("outcome_unknown")
+
+    monkeypatch.setitem(auth_client.application.config, "PUBLIC_ORIGIN", PUBLIC_ORIGIN)
+    assert auth_client.put("/api/workspace/spotify-app", json={
+        "dashboard_url": f"https://developer.spotify.com/dashboard/{APP_ID}",
+    }).status_code == 200
+    assert spotify_callback(auth_client).location == "/"
+    assert auth_client.get("/api/account/status").json["connected"] is True
+    check_status("none")
+    later = auth_client.post("/api/account/disconnect", json={})
+    assert later.status_code == 200
     check_status("none")
     assert maintain_page(db.session)["grants_erased"] >= 1
-    assert db.session.get(SpotifyGrantErasure, (owner_id, later.generation)).outcome_unknown is False
+    assert db.session.get(SpotifyGrantErasure, (owner_id, later.json["generation"])).outcome_unknown is False
     check_status("none")
     with auth_client.session_transaction() as session:
         session["workspace_id"] = other_id
     unauthorized = auth_client.get("/api/activity/withdrawal")
     assert unauthorized.status_code == 401
     assert unauthorized.headers["Cache-Control"] == "no-store"
+
+
+def test_closing_during_withdrawal_keeps_pending_then_unknown_activity(auth_client, monkeypatch):
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
+    workspace = workspace_of("user123")
+    operation = JobExecution(
+        workspace_id=workspace.id, kind="workshop_commit", state="running", status="running", control_generation=0,
+        targets=["private-playlist"], payload={},
+    )
+    db.session.add(operation)
+    db.session.commit()
+
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    assert auth_client.post("/api/account/close").json["state"] == "closing"
+    assert maintain_page(db.session)["pending"] == 1
+    assert auth_client.get("/api/activity/withdrawal").json == {"success": True, "withdrawal_status": "pending"}
+
+    operation.state = "needs_attention"
+    operation.journal = {"result": {"error_code": "spotify_access_ended"}}
+    db.session.commit()
+    result = maintain_page(db.session)
+    assert result["settled"] == result["grants_erased"] == 1
+    assert JobExecution.query.count() == 0
+    assert auth_client.get("/api/activity/withdrawal").json == {
+        "success": True, "withdrawal_status": "outcome_unknown",
+    }
 
 
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):

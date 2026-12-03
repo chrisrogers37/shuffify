@@ -1,9 +1,8 @@
 """Workspace-local withdrawal evidence with no provider data in its public status."""
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import aliased
+from sqlalchemy import func, select
 
-from shuffify.models.db import JobExecution, SpotifyGrantErasure
+from shuffify.models.db import JobExecution, SpotifyConnection, SpotifyGrantErasure
 from shuffify.models.workspace_control import WorkspaceControl
 
 
@@ -19,32 +18,25 @@ def withdrawal_outcome_unknown(workspace_id, withdrawal_generation):
 
 
 def read_withdrawal_status(storage, workspace_id):
-    """Read settlement and the matching receipt in a single database snapshot."""
+    """Read settlement and the last grant's recorded outcome in one snapshot."""
     pending = select(JobExecution.id).where(
         JobExecution.workspace_id == workspace_id,
         JobExecution.kind.is_not(None),
         JobExecution.state.in_(("queued", "running", "compensating")),
     ).exists()
-    # Abandoning a reconnect advances the disconnected dispatch fence. Only
-    # a new withdrawal changes which outcome receipt Activity should show.
-    previous = aliased(SpotifyGrantErasure)
-    previous_generation = select(func.max(previous.generation)).where(
-        previous.workspace_id == workspace_id,
-        previous.generation < WorkspaceControl.generation,
-    ).correlate(WorkspaceControl).scalar_subquery()
-    matching_receipt = or_(
-        and_(WorkspaceControl.state == "withdrawn", SpotifyGrantErasure.generation == WorkspaceControl.generation),
-        and_(
-            WorkspaceControl.state == "disconnected",
-            SpotifyGrantErasure.generation == previous_generation,
-        ),
-    )
+    # Closure and abandoned reconnects can advance the workspace fence. The
+    # connection keeps its last bound generation through erasure, and a fresh
+    # grant advances it past the earlier withdrawal receipts.
+    recorded_unknown = select(SpotifyGrantErasure.workspace_id).where(
+        SpotifyGrantErasure.workspace_id == WorkspaceControl.workspace_id,
+        SpotifyGrantErasure.generation <= WorkspaceControl.generation,
+        SpotifyGrantErasure.generation > func.coalesce(SpotifyConnection.control_generation, 0),
+        SpotifyGrantErasure.outcome_unknown.is_(True),
+    ).correlate(WorkspaceControl, SpotifyConnection).exists()
     status = storage.execute(select(
         WorkspaceControl.state, pending,
-        withdrawal_outcome_unknown(workspace_id, WorkspaceControl.generation), SpotifyGrantErasure.outcome_unknown,
-    ).outerjoin(SpotifyGrantErasure, and_(
-        SpotifyGrantErasure.workspace_id == WorkspaceControl.workspace_id, matching_receipt,
-    )).where(
+        withdrawal_outcome_unknown(workspace_id, WorkspaceControl.generation), recorded_unknown,
+    ).outerjoin(SpotifyConnection, SpotifyConnection.workspace_id == WorkspaceControl.workspace_id).where(
         WorkspaceControl.workspace_id == workspace_id,
         WorkspaceControl.state.in_(("withdrawn", "disconnected")),
     )).one_or_none()
