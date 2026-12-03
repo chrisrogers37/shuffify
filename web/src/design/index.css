@@ -208,7 +208,11 @@
     border-block-start: 1px solid var(--sh-border);
   }
   .sh-landing .sh-waitlist form {
+    display: grid;
     gap: var(--sh-space-3);
+  }
+  .sh-waitlist button {
+    justify-self: start;
   }
   .sh-guide-copy ol {
     list-style: decimal;

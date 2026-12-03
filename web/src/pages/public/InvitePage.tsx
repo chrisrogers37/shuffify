@@ -36,7 +36,9 @@ export function InvitePage() {
 
   return (
     <section className="sh-container sh-foundation-page">
-      <h1 tabIndex={-1}>Accept your Raccoon invitation</h1>
+      <header className="sh-foundation-heading">
+        <h1 className="sh-heading" tabIndex={-1}>Accept your Raccoon invitation</h1>
+      </header>
       {token ? (
         <form className="sh-foundation-card" onSubmit={(event) => void claim(event)}>
           <p>Sign in with the Google account for the email address that received this invitation.</p>
