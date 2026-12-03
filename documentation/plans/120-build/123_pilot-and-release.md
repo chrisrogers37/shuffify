@@ -98,3 +98,34 @@ It uses local fakes and has a zero external-spend budget. For the connected
 pilot, measure actual usage against the hosting and mail provider records over
 the same window. Record the first operator alert receipt and review pending or
 uncertain email deliveries before approving the next batch.
+
+## Operator controls and retention evidence
+
+Apply the candidate’s Alembic migrations before starting the web and worker
+processes. Both read the same configuration. Intake status comes from the API.
+Open standalone intake with `WAITLIST_ENABLED=true` only after the waitlist
+gates pass. Keep `WAITLIST_INVITATIONS_ENABLED` off until connected invitations
+are approved. Use the Google subject allowlist for the original owner's cutover.
+
+Configure the sender, SMTP-over-TLS transport, and separate waitlist and
+blocking-incident recipients. Verify an actual delivery to each mailbox.
+Enable `BLOCKING_INCIDENT_ALERTS_ENABLED` for the pilot. `flask waitlist
+review` shows entry IDs and delivery state. Use `flask waitlist admit --help`
+for batch admission and `flask waitlist resend --help` for link replacement.
+After an unconfirmed send, reconcile delivery before replacing the link.
+Keep invitation links out of support logs.
+
+The running worker advances closures and grant erasure even with every routine
+paused. It checks retained grants for external revocation on a twelve-hour
+cadence, with a shorter retry for transient failures. Check that a disconnected
+owner can sign in through Google while old data is being erased, and that
+reconnect becomes available only after the old grant's erasure. Record the
+first withdrawal time, local settlement, Spotify erasure completion, and final
+identity purge without recording subjects, emails, playlist IDs, or tokens.
+
+Before making public retention promises, record the actual retention settings
+for the live database and its backups, Redis persistence and sessions, hosting
+logs, error reporting, and email-provider records. Check request-log redaction
+at the edge and app. Confirm whether the provider can expire each copy on the
+advertised timeline and align the published privacy copy with the result.
+The pilot provides no historical-order download or global disaster recovery.
