@@ -52,7 +52,7 @@
     "tailwindcss": "4.3.5",
     "ts-json-schema-generator": "2.9.0",
     "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "vite": "8.4.0"
   },
   "dependencies": {
     "react": "19.3.1",
