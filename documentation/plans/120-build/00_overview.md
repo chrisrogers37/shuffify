@@ -571,7 +571,7 @@ here.
   - **(b) Pause the project** until Spotify offers a path for apps like this.
 - **Decision:** (a). Setup step 1 states the Premium requirement. The
   February limits are historical context. BYO policy applicability remains
-  open for [#123](123_pilot-and-release.md#public-invite-gate).
+  open for [#123](123_pilot-and-release.md#real-pilot-gate).
 - **Ratifier:** owner · **Status:** locked (owner, 2026-11-10)
 
 ### Fork F10: Whether there's a staging run before the wipe
@@ -796,8 +796,8 @@ session schema), although 07 is the web phase.
   services, the Vercel project, Neon, Redis, Sentry and the Google Cloud
   project. It is tracked on #122 and isn't part of these phases. The Spotify
   app isn't in the sweep: phase 01b renames the current one in Spotify's
-  dashboard, the cutover deletes it, and after that every person has their
-  own.
+  dashboard, the cutover owner keeps it, and every other workspace owner
+  supplies their own.
 
 ## Context
 - Source skill: forge · Area: auth, models, services, worker, web · Effort: XL · Risk: High · Priority: High

@@ -1,6 +1,6 @@
 # Workspaces and bring-your-own Spotify app
 
-Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) and 2026-12-02 (no staging environment) · Build plan: [`120-build/`](120-build/00_overview.md)
+Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) and 2026-12-02 (no staging environment). Google stays in Testing for the cutover; publishing is a [#123 gate](120-build/123_pilot-and-release.md#public-invite-gate) · Build plan: [`120-build/`](120-build/00_overview.md)
 
 The product is being renamed Raccoon, at raccoon.fm (#122). This doc uses the
 new name. The rename of what users see ships before this project's code does,
@@ -126,7 +126,7 @@ These would make the project a failure even if it technically works:
   routines through the new flow is part of their acceptance testing.
 - **A broken app pauses the workspace's scheduled runs** and sends the person
   to an "uh oh" page with the fix that matches what Spotify reported: start
-  setup again with a new app, reconnect, or add their account to the
+  setup again with another app they own, reconnect, or add their account to the
   allow-list and reconnect.
 - **Paused schedules resume on their own once the app works again.** They run
   at their next scheduled time. Runs missed while paused are not made up.
@@ -274,7 +274,7 @@ The domain has already moved (phase 01b) and the pre-deploy script already
 knows how to build a new database (phase 06). There is no staging
 environment, so the cutover is the project's first run against real Spotify
 and Google. The owner is the only user, so cutover is one sitting: wipe,
-merge, then set up from scratch.
+merge, then reconnect the existing Spotify app.
 
 1. Before the switch, the owner clears their raid inbox and notes their
    schedule settings. Playlists and archive playlists live on Spotify and are

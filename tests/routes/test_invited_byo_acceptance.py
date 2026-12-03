@@ -7,7 +7,15 @@ from shuffify.models.db import ActivityLog, SpotifyConnection, User, WaitlistEnt
 from shuffify.spotify.auth import code_challenge
 from tests.google_sign_in import unsigned_id_token
 from tests.paths import api_path
-from tests.routes.test_core_routes import EXCHANGE, PROFILE, exchanged, spotify_callback
+from tests.routes.test_core_routes import (
+    EXCHANGE,
+    GOOGLE_CALLBACK,
+    PROFILE,
+    PUBLIC_ORIGIN,
+    SPOTIFY_CALLBACK,
+    exchanged,
+    spotify_callback,
+)
 from tests.routes.test_spotify_app import APP, OTHER_APP, PATH, dashboard
 
 
@@ -18,7 +26,7 @@ def sign_in(client, subject, **claims):
     identity = {"sub": subject, "email": f"{subject}@example.com", **claims}
     token = unsigned_id_token(state, **identity)
     with patch("shuffify.services.google_oidc.exchange_code", return_value=token):
-        response = client.get("/auth/google/callback", query_string={"code": "google-code", "state": state})
+        response = client.get(GOOGLE_CALLBACK, query_string={"code": "google-code", "state": state})
     assert response.status_code == 302
     session = client.get(api_path("/session"))
     assert session.status_code == 200
@@ -38,9 +46,7 @@ def connect(client, app_id, spotify_id):
     query = start_connect(client, app_id)
     profile = {**PROFILE, "id": spotify_id, "uri": f"spotify:user:{spotify_id}"}
     with patch(EXCHANGE, autospec=True, return_value=exchanged(profile)) as exchange:
-        response = client.get(
-            "/spotify/callback", query_string={"code": "spotify-code", "state": query["state"][0]}
-        )
+        response = client.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": query["state"][0]})
     assert response.status_code == 302
     exchange.assert_called_once()
     credentials, code = exchange.call_args.args
@@ -74,7 +80,7 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     messages = []
     db_app.config.update(
         CONFIG_NAME="production",
-        PUBLIC_ORIGIN="http://127.0.0.1:5000",
+        PUBLIC_ORIGIN=PUBLIC_ORIGIN,
         WAITLIST_ENABLED=True,
         WAITLIST_INVITATIONS_ENABLED=True,
         WAITLIST_OPERATOR_EMAIL="",
@@ -115,7 +121,7 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     query = start_connect(invited_owner, OTHER_APP)
     with patch(EXCHANGE, autospec=True) as exchange:
         refused = invited_owner.get(
-            "/spotify/callback", query_string={"error": "access_denied", "state": query["state"][0]}
+            SPOTIFY_CALLBACK, query_string={"error": "access_denied", "state": query["state"][0]}
         )
     assert refused.status_code == 302
     exchange.assert_not_called()

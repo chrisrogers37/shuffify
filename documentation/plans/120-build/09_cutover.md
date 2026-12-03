@@ -12,7 +12,7 @@ repos: chrisrogers37/shuffify
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (main). Size: S, but ordered and
-irreversible at one named step.
+irreversible from the database wipe (step 9).
 
 The owner is the only user, so the cutover is one sitting. `feat/workspaces`
 merges into main and production's database is wiped and rebuilt. Then the

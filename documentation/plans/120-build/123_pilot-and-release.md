@@ -33,6 +33,11 @@ and participant identifiers.
   no invitation. Exercise the transition from a closed invitation gate
   to an approved invitation using synthetic identities.
 
+## Standalone waitlist gate
+
+- [ ] The standalone waitlist can open after its privacy, abuse, delivery
+  and alert checks pass. Make clear that joining does not grant access.
+
 ## Real pilot gate
 
 - [ ] Accept the owner cutover separately with Google in Testing. Before
@@ -72,10 +77,8 @@ and participant identifiers.
   reviews the public privacy and consent copy and explicitly approves
   publishing the Google OAuth app. Confirm Google is published before
   sending public invitations. The owner approves each invitation batch.
-- [ ] The standalone waitlist can open after its privacy, abuse, delivery
-  and alert checks pass. Make clear that joining does not grant access.
-  Once the connected gates pass, invite eligible waitlisted owners who can
-  supply independently owned apps, within the pilot-proven support
+- [ ] Once the connected gates pass, invite eligible waitlisted owners who
+  can supply independently owned apps, within the pilot-proven support
   capacity. Keep other entries on the waitlist.
 
 ## Two-workspace capacity rehearsal
@@ -103,9 +106,10 @@ uncertain email deliveries before approving the next batch.
 
 Apply the candidate’s Alembic migrations before starting the web and worker
 processes. Both read the same configuration. Intake status comes from the API.
-Open standalone intake with `WAITLIST_ENABLED=true` only after the waitlist
-gates pass. Keep `WAITLIST_INVITATIONS_ENABLED` off until connected invitations
-are approved. Use the Google subject allowlist for the original owner's cutover.
+Open standalone intake with `WAITLIST_ENABLED=true` only after the standalone
+waitlist gate passes. Keep `WAITLIST_INVITATIONS_ENABLED` off until connected
+invitations are approved. Use the Google subject allowlist for the original
+owner's cutover.
 
 Configure the sender, SMTP-over-TLS transport, and separate waitlist and
 blocking-incident recipients. Verify an actual delivery to each mailbox.
