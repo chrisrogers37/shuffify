@@ -61,8 +61,8 @@ python -m pytest -q -rs --fail-on-skip tests/routes/test_invited_byo_acceptance.
 - [ ] Demonstrate invitation delivery and redemption with the fake mail and
   identity fixtures. Verify actual receipt of a controlled waitlist notice
   and a blocking-incident alert through the configured mail path. Follow
-  [the incident guide](../../guides/blocking-incidents.md) for grouping and
-  uncertain delivery. Keep connected invitations disabled for this gate.
+  [the operator delivery gate](#operator-delivery-gate) for mailbox
+  evidence. Keep connected invitations disabled for this gate.
 - [ ] After sign-off, set `WAITLIST_ENABLED=true` on the candidate API and
   verify the public waitlist is open. Owner cutover, Spotify BYO policy
   review and Google consent publication are separate connected-release gates.
@@ -73,8 +73,8 @@ python -m pytest -q -rs --fail-on-skip tests/routes/test_invited_byo_acceptance.
   starting the connected pilot, record the basis for applying Spotify's
   terms to this hosted BYO arrangement. The published language leaves
   applicability open. Keep connected invitations closed until this
-  decision, the offline checks and the owner's approval of a private
-  pilot batch are recorded. Keep Google in Testing for the private pilot.
+  decision, the offline checks, the [operator delivery gate](#operator-delivery-gate)
+  and the owner's approval of a private pilot batch are recorded. Keep Google in Testing for the private pilot.
   Send the newcomer a private invitation through the normal waitlist
   operator commands. A production intake flag is independent of pilot
   authorization. Arrange the approved pilot entry through controlled
@@ -167,8 +167,9 @@ deliveries before approving the next batch.
 Apply the candidate's Alembic migrations using the API's
 `scripts/pre-deploy.sh` before starting the upgraded API and worker.
 Verify both services are on the approved revision and use the same database
-and `SECRET_KEY`. On the API set the exact public HTTPS `PUBLIC_ORIGIN`
-and keep `GOOGLE_SIGNUP_SUBJECTS` limited to the cutover owner.
+and `SECRET_KEY`. Both services reference the same public HTTPS
+`PUBLIC_ORIGIN` (`https://raccoon.fm` at cutover). Keep the API's
+`GOOGLE_SIGNUP_SUBJECTS` limited to the cutover owner.
 
 Give the API and worker `WAITLIST_INVITATIONS_ENABLED=true` only while
 approved invitations may be issued, delivered and redeemed. Keep the flag
@@ -178,19 +179,13 @@ off independently via the API's `WAITLIST_ENABLED` setting. Check intake
 with `curl -fsS https://raccoon.fm/api/waitlist` and verify the expected
 `open` value.
 
-Set `WAITLIST_OPERATOR_EMAIL` on the API before accepting entries. For
-delivery, set `PUBLIC_ORIGIN=https://raccoon.fm` on the worker too.
-Configure the worker with `EMAIL_TRANSPORT_BACKEND=smtp`, `EMAIL_FROM`,
-`EMAIL_SMTP_HOST` and `EMAIL_SMTP_PORT` (465 by default, TLS from
-connection setup). Set `EMAIL_SMTP_USERNAME` and `EMAIL_SMTP_PASSWORD`
-together if the provider requires authentication. Set
-`BLOCKING_INCIDENT_OPERATOR_EMAIL` on the worker and enable
-`BLOCKING_INCIDENT_ALERTS_ENABLED` on both services for durable reporting.
-The current `.railway/railway.ts` does not declare the mail and waitlist
-settings or the worker's `PUBLIC_ORIGIN`. Add the service variables or
-shared-variable references explicitly and verify the values each deployment
-resolves after any Railway config apply. Keep SMTP credentials and the
-signing key in service secrets.
+Follow the [Railway configuration guide](../../../.railway/README.md#optional-waitlist-and-incident-email)
+to select the SMTP mode and set the shared sender, relay and separate operator
+recipients. The application reads SMTP and incident recipient settings on
+the worker. The API records the waitlist operator recipient at intake.
+Both services reference the shared invitation and incident flags.
+Check that both deployments resolve the intended configuration before
+using the operator commands.
 
 Use the private shell of the deployed **worker** container on the approved
 revision. It has the internal Redis network, database and mail configuration.
@@ -219,13 +214,32 @@ revokes the prior link and queues a new one, with a one-hour cooldown
 and at most three replacements in 24 hours. Keep links in the invitee's
 mailbox and out of support logs.
 
-Use [the incident guide](../../guides/blocking-incidents.md) for the local
-alert checks. In an approved isolated delivery rehearsal, run its
-`report_blocking_incident` example inside `flask --app run.py shell` with
-the intended mail adapter and operator mailbox. Observe the worker drain
-and record the mailbox receipt. If using a real incident as evidence,
-record only its fixed code, UTC time and delivery state. Use a private
-read-only SQL session on the approved database to inspect incident claims:
+## Operator delivery gate
+
+Before opening standalone intake or approving a private invitation batch,
+record the owner's selected mail provider, authorized sender, and the
+operators responsible for the waitlist and incident mailboxes. Verify SMTP
+delivery from the intended worker environment. Keep `WAITLIST_ENABLED`
+and `WAITLIST_INVITATIONS_ENABLED` false for the operator checks. Enable
+`BLOCKING_INCIDENT_ALERTS_ENABLED` on both services to exercise the
+incident path.
+
+- [ ] From the deployed API shell, create a controlled entry as described
+  below. Let the normal worker send the waitlist notice. Confirm the
+  operator received it in the approved mailbox.
+- [ ] In an approved isolated rehearsal, use the example hook in
+  [the incident guide](../../guides/blocking-incidents.md) from
+  `flask --app run.py shell`. Observe the worker drain and confirm actual
+  receipt in the incident mailbox. An actual operator receipt from a genuine
+  incident in the intended environment can also satisfy this check. Record
+  the UTC time, fixed incident code, receipt outcome and approved revision.
+- [ ] Reconcile any pending or uncertain attempts. Adapter acceptance and
+  local fake sends are separate evidence. Keep credentials, invitation
+  links and participant identifiers out of the record. Get the owner's
+  sign-off on the receipt evidence before advancing either release gate.
+
+Inspect incident claims in a private read-only SQL session on the verified
+database:
 
 ```sql
 SELECT id, incident_code, created_at, state
@@ -235,10 +249,21 @@ ORDER BY id DESC
 LIMIT 25;
 ```
 
-A fresh incident with the same code is grouped for 15 minutes. For an
-`unknown` claim, use the message ID from provider records
-(`blocking-incident-<id>@<sender-domain>`) and the operator mailbox
-before taking action. The drain only attempts pending rows.
+An incident groups by fixed code for 15 minutes, and an unsent pending row
+continues to group retries until it is claimed or expires. Reconcile an
+`unknown` claim against provider records and the mailbox using its message
+ID (`blocking-incident-<id>@<sender-domain>`). The drain attempts only
+eligible pending rows.
+
+With the signals retention change, anonymized alert rows expire after
+30 days. Each row contains a fixed code, creation time, row ID and delivery
+state. A new enqueue or an enabled drain
+prunes expired rows in batches of up to 100. Expired rows are ineligible
+for delivery even if a batch has yet to remove them. Review outstanding
+claims before expiry. This window covers the application queue. Record mail
+provider, mailbox, backup and log retention separately.
+
+### Controlled waitlist notice
 
 For controlled intake while the public switch is off, prefer an existing
 approved entry. If needed, use the deployed **API** shell in `/app` and
@@ -266,6 +291,8 @@ in the operator mailbox. Handle the test entry under the approved
 waitlist retention process. For a pilot participant, use their approved
 Google email and admit their entry only after the private pilot gate
 permits it.
+
+## Account retention checks
 
 The continuously running worker advances account maintenance while every
 routine is paused. It claims one due grant per maintenance tick. Successful

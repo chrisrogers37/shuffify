@@ -17,11 +17,12 @@ is gone.
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 
-The `production` environment's shared variables hold every value that
-`.railway/railway.ts` reads:
+The `production` environment's required shared variables for
+`.railway/railway.ts` are:
 
 - `DATABASE_URL` (the Neon URL above)
-- `PUBLIC_ORIGIN` (`https://shuffify.app`)
+- `PUBLIC_ORIGIN` (the browser-facing HTTPS origin, `https://raccoon.fm`
+  at cutover). Both the API and worker reference it.
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
@@ -34,12 +35,13 @@ so a plan never changes a shared value. Where the services were applied from an
 earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
 proposes removing those three references from `api` and `worker`; the shared
-values themselves stay. Once the services match the file, a plan proposes no
-variable changes. Change a value in the shared variable, not on a service.
+values themselves stay. Update shared settings in the target environment.
+Optional mail and release switches follow the [Railway configuration
+guide](../../.railway/README.md#optional-waitlist-and-incident-email).
 
 Vercel preview deployments also forward to the production API. They can render
-pages. Sign-in still returns to `https://shuffify.app`, and the API accepts
-unsafe requests only from that origin.
+pages. Sign-in returns to the configured `PUBLIC_ORIGIN`, and the API
+requires that origin for unsafe browser requests.
 
 <a id="inviting-a-google-account"></a>
 
@@ -57,9 +59,9 @@ Google's Testing audience permits authorization with the basic
 
 The API closes new enrollment when the subject allowlist is blank and
 invitation signup is disabled. Waitlist intake has its own switch.
-Set up delivery and review uncertain results using the
-[blocking incident guide](blocking-incidents.md) and the
-[#123 operator runbook](../plans/120-build/123_pilot-and-release.md#operator-controls-and-retention-evidence).
+Verify delivery through the [operator delivery gate](../plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
+before opening intake or releasing invitations. Use the
+[blocking incident guide](blocking-incidents.md) to review uncertain results.
 
 ## Interactive Spotify reads
 
