@@ -1,19 +1,27 @@
 """Transaction-scoped workspace controls and Spotify dispatch authorization."""
 
+import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import NoResultFound
+from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
-from shuffify.services.base import begin_sqlite_write, lock_workspace_inventory
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
+from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
+
+logger = logging.getLogger(__name__)
+# How long a Spotify dispatch waits for another transaction's lock on the workspace row,
+# and how long it asks its caller to wait before trying again when that runs out.
+DISPATCH_LOCK_TIMEOUT_SECONDS = 10
+# How long the worker's claim waits for it before it puts the operation back for a moment.
+CLAIM_LOCK_TIMEOUT_SECONDS = 2
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,25 @@ def lock_control(storage, workspace_id, *, shared=False):
     else:
         lock_workspace_inventory(workspace_id, session=storage)
     return read_control(storage, workspace_id)
+
+
+def lock_claim_control(storage, workspace_id):
+    """Share-lock the workspace row for a claim, or None when another transaction keeps it locked past the wait.
+
+    A savepoint keeps the claim's transaction usable after the wait times out. The
+    bound stays for the rest of that transaction, whose later statements wait on no
+    lock another transaction can have.
+    """
+    if storage.get_bind().dialect.name != "postgresql":
+        return lock_control(storage, workspace_id, shared=True)
+    try:
+        with storage.begin_nested():
+            set_lock_timeout(storage, CLAIM_LOCK_TIMEOUT_SECONDS)
+            return lock_control(storage, workspace_id, shared=True)
+    except OperationalError as error:
+        if not lock_not_available(error):
+            raise
+        return None
 
 
 def _set_control(storage, workspace_id, state, generation, *, current):
@@ -215,7 +242,16 @@ def lock_dispatch_control(storage, workspace_id):
 @contextmanager
 def _locked_dispatch(engine, workspace_id):
     with Session(engine) as storage, storage.begin():
-        yield storage, lock_dispatch_control(storage, workspace_id)
+        if engine.dialect.name == "postgresql":
+            set_lock_timeout(storage, DISPATCH_LOCK_TIMEOUT_SECONDS)
+        try:
+            current = lock_dispatch_control(storage, workspace_id)
+        except OperationalError as error:
+            if not lock_not_available(error):
+                raise
+            logger.warning("Workspace %s stayed locked past a Spotify dispatch's wait; nothing was sent", workspace_id)
+            raise SpotifyDispatchBusy(retry_after=DISPATCH_LOCK_TIMEOUT_SECONDS) from error
+        yield storage, current
 
 
 @contextmanager

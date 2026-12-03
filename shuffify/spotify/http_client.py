@@ -22,6 +22,7 @@ from .deadline import SpotifyDeadlineError, bounded_sleep, check_deadline, remai
 from .dispatch_guard import (
     SpotifyDispatchBlocked,
     SpotifyDispatchBlockedBeforeSend,
+    SpotifyDispatchBusy,
     before_spotify_send,
     check_spotify_dispatch,
     guard_spotify_wire,
@@ -302,8 +303,8 @@ class SpotifyHTTPClient:
                 authorize()
             with wire_scope:
                 response = self._session.request(method, url, **kwargs)
-        except SpotifyDispatchBlockedBeforeSend:
-            # The journal can restore this attempt without publishing a transport failure first.
+        except (SpotifyDispatchBlockedBeforeSend, SpotifyDispatchBusy):
+            # Nothing was sent: the journal can restore this attempt without publishing a transport failure first.
             raise
         except Exception as error:
             observer.http_failed(ticket, error)

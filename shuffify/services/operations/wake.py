@@ -30,6 +30,19 @@ def direct_url(url):
     return url
 
 
+def direct_engine(url, *, connect_timeout=3):
+    """A NullPool engine on the direct host, for state that must stay on one server connection.
+
+    LISTEN and session advisory locks live on a server connection; a transaction-mode
+    pooler can run each transaction on a different one. NullPool closes the connection
+    on release, which also ends any lock its session still has.
+    """
+    return create_engine(direct_url(url), poolclass=NullPool, connect_args={
+        'connect_timeout': connect_timeout, 'keepalives': 1, 'keepalives_idle': 10,
+        'keepalives_interval': 5, 'keepalives_count': 3,
+    })
+
+
 def neon_endpoint_id(url):
     """The Neon endpoint id in a database URL: its host's first label without `-pooler`; None off Neon."""
     label, _, rest = (make_url(url).host or '').partition('.')
@@ -65,10 +78,7 @@ class PostgresWakeListener:
             self._stop_read, self._stop_write = socket.socketpair()
             if connection_factory is None:
                 # A dedicated NullPool keeps LISTEN and autocommit out of the application's pool.
-                self._engine = create_engine(direct_url(repository.engine.url), poolclass=NullPool, connect_args={
-                    'connect_timeout': connect_timeout, 'keepalives': 1, 'keepalives_idle': 10,
-                    'keepalives_interval': 5, 'keepalives_count': 3,
-                })
+                self._engine = direct_engine(repository.engine.url, connect_timeout=connect_timeout)
                 connection_factory = self._engine.raw_connection
         self._connect = connection_factory
 

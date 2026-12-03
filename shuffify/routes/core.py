@@ -70,7 +70,12 @@ from shuffify.services.workspace_control import (
 )
 from shuffify.spotify.auth import code_challenge, new_code_verifier
 from shuffify.spotify.credentials import SpotifyCredentials, credentials_for
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch, guard_spotify_wire
+from shuffify.spotify.dispatch_guard import (
+    SpotifyDispatchBlocked,
+    SpotifyDispatchBusy,
+    guard_spotify_dispatch,
+    guard_spotify_wire,
+)
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyAppUnavailable,
@@ -104,6 +109,7 @@ _CONNECT_FAILURE_NOTICES = (
     (SpotifyUserNotAllowed, "spotify_user_not_allowed"),
     (SpotifyConnectionChanged, "invalid_state"),
     (SpotifyDispatchBlocked, "invalid_state"),
+    (SpotifyDispatchBusy, "invalid_state"),
     (WrongSpotifyAccount, "wrong_spotify_account"),
     (SpotifyAccountInUse, "spotify_account_in_use_elsewhere"),
     (SpotifyAppInUse, "app_in_use_elsewhere"),

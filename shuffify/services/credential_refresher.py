@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import SpotifyConnection, db
-from shuffify.services.base import begin_sqlite_write
+from shuffify.services.base import begin_sqlite_write, set_lock_timeout
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.deadline import spotify_deadline
@@ -164,19 +164,12 @@ def bound_lock_wait(storage: Session) -> None:
 
     SQLite drops SELECT FOR UPDATE. Its credential writers must reserve the
     database before inspecting the generation or reading a refresh token.
-
-    Production connects through a transaction-mode pooler, where a
-    session-level setting would stay on the server connection and reach
-    whichever client gets it next.
     """
     dialect = storage.get_bind().dialect.name
     if dialect == "sqlite":
         begin_sqlite_write(storage)
     elif dialect == "postgresql":
-        storage.execute(
-            text("SELECT set_config('lock_timeout', :timeout, true)"),
-            {"timeout": f"{LOCK_TIMEOUT_SECONDS * 1000}ms"},
-        )
+        set_lock_timeout(storage, LOCK_TIMEOUT_SECONDS)
 
 
 def _locked_stored_token(storage: Session, connection_id: int, version: _CredentialVersion) -> Optional[str]:
