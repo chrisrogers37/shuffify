@@ -8,13 +8,11 @@ import logging
 from flask import jsonify, request, session
 from pydantic import ValidationError
 
-from shuffify.enums import ActivityType
 from shuffify.error_handlers import format_validation_error
 from shuffify.routes import (
     api_bp,
     json_error,
     json_success,
-    log_activity,
     require_auth_and_db,
     require_session_and_db,
     validate_json,
@@ -452,29 +450,12 @@ def save_workshop_session(playlist_id, api=None, workspace=None, body=None):
             playlist_id=playlist_id,
             session_name=session_name,
             track_uris=track_uris,
+            record_activity=True,
         )
         logger.info(
             f"Workspace {workspace.id} saved workshop "
             f"session '{session_name}' for playlist "
             f"{playlist_id}"
-        )
-
-        # Log activity (non-blocking)
-        log_activity(
-            workspace_id=workspace.id,
-            activity_type=(
-                ActivityType
-                .WORKSHOP_SESSION_SAVE
-            ),
-            description=(
-                f"Saved workshop session "
-                f"'{session_name}'"
-            ),
-            playlist_id=playlist_id,
-            metadata={
-                "session_name": session_name,
-                "track_count": len(track_uris),
-            },
         )
 
         return json_success(
@@ -569,20 +550,7 @@ def delete_workshop_session(
     """Delete a saved workshop session."""
     try:
         WorkshopSessionService.delete_session(
-            session_id, workspace.id
-        )
-
-        # Log activity (non-blocking)
-        log_activity(
-            workspace_id=workspace.id,
-            activity_type=(
-                ActivityType
-                .WORKSHOP_SESSION_DELETE
-            ),
-            description=(
-                f"Deleted workshop session "
-                f"{session_id}"
-            ),
+            session_id, workspace.id, record_activity=True,
         )
 
         return json_success("Session deleted.")

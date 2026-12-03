@@ -11,9 +11,11 @@ from unittest.mock import MagicMock, Mock, create_autospec, patch
 import pytest
 from werkzeug.exceptions import ServiceUnavailable
 
-from shuffify.models.db import WorkshopSession, db
+from shuffify.enums import ActivityType
+from shuffify.models.db import ActivityLog, WorkshopSession, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, workshop_session_service
+from shuffify.services.base import commit_failure
 from shuffify.services.workspace_control import withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyTokenExpiredError
@@ -680,3 +682,43 @@ def test_workshop_session_write_is_fenced_when_withdrawal_wins(auth_client, monk
     assert [(item.session_name, item.track_uris) for item in WorkshopSession.query.all()] == (
         [] if method == "post" else [("Original", [uri(1)])]
     )
+    assert ActivityLog.query.count() == (0 if method == "post" else 1)
+
+
+@pytest.mark.parametrize("method, activity_type", [
+    ("post", ActivityType.WORKSHOP_SESSION_SAVE), ("delete", ActivityType.WORKSHOP_SESSION_DELETE),
+])
+def test_workshop_audit_rolls_back_with_the_write(auth_client, monkeypatch, method, activity_type):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: MagicMock(spec=SpotifyAPI))
+    path = api_path("/workshop/p1/sessions")
+    body = {"session_name": "Saved", "track_uris": [uri(1)]}
+    if method == "delete":
+        saved = auth_client.post(path, json=body)
+        assert saved.status_code == 200
+        path = api_path(f"/workshop/sessions/{saved.json['session']['id']}")
+
+    def rollback(operation_name, error_type):
+        assert ActivityLog.query.filter_by(activity_type=activity_type).count() == 1
+        assert WorkshopSession.query.count() == (1 if method == "post" else 0)
+        db.session.rollback()
+        raise commit_failure(error_type, operation_name)
+
+    monkeypatch.setattr(workshop_session_service, "safe_commit", rollback)
+    assert getattr(auth_client, method)(path, json=body).status_code == 500
+    assert ActivityLog.query.filter_by(activity_type=activity_type).count() == 0
+    assert WorkshopSession.query.count() == (0 if method == "post" else 1)
+
+
+def test_workshop_save_survives_optional_audit_failure(auth_client, monkeypatch):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: MagicMock(spec=SpotifyAPI))
+    log_activity = workshop_session_service.ActivityLogService.log
+
+    def fail_after_staging(*args, **kwargs):
+        log_activity(*args, **kwargs)
+        raise RuntimeError("Synthetic audit failure")
+
+    monkeypatch.setattr(workshop_session_service.ActivityLogService, "log", fail_after_staging)
+    response = auth_client.post(api_path("/workshop/p1/sessions"), json={"session_name": "Saved"})
+    assert response.status_code == 200
+    assert WorkshopSession.query.count() == 1
+    assert ActivityLog.query.count() == 0
