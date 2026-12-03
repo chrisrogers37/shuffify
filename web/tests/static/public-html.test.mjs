@@ -94,7 +94,7 @@ for (const [path, title, heading] of pages)
         /<input(?=[^>]*name="legal_consent")(?=[^>]*required)[^>]*>/,
       );
       assert.doesNotMatch(html, /name="(?:return_to|csrf_token)"/);
-      assert.match(html, /Join the waitlist/);
+      assert.doesNotMatch(html, /name="email"/);
       assert.match(html, /id="shuffle-demo-controls"[^>]+hidden/);
     }
   });

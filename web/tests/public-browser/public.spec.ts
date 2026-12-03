@@ -47,6 +47,9 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/session", (route) =>
     route.fulfill({ json: signedOut }),
   );
+  await page.route("**/api/waitlist", (route) =>
+    route.fulfill({ json: { success: true, open: false } }),
+  );
 });
 test.afterEach(async ({ page }) => {
   expect.soft(failures.get(page) ?? []).toEqual([]);
@@ -159,14 +162,17 @@ test("landing is prerendered, hydrates without replacing content and keeps the p
 });
 
 for (const item of [
-  { path: "/terms", title: "Terms of Service", sections: 10 },
+  { path: "/terms", title: "Terms of Service", sections: 11 },
   { path: "/privacy", title: "Privacy Policy", sections: 11 },
 ])
   test(`${item.path} serves complete legal HTML and accessible current navigation`, async ({
     page,
   }, info) => {
     const response = await stable(page, item.path);
-    expect(await response?.text()).toContain("Last updated: October 14, 2026");
+    const html = await response?.text();
+    expect(html).toContain("Last updated: December 3, 2026");
+    expect(html).toMatch(/within five days of the earliest/);
+    expect(html).toMatch(/14[- ]day/);
     await expect(page).toHaveTitle(`${item.title} - Raccoon`);
     await expect(page.locator("main h1")).toHaveText(item.title);
     await expect(page.locator("main h1")).toBeFocused();
@@ -428,7 +434,7 @@ test("all public pages retain useful content, native links and consent with Java
       .click();
     await expect(page.locator("main h1")).toHaveText("Privacy Policy");
     await expect(
-      page.getByText("Last updated: October 14, 2026", { exact: true }),
+      page.getByText("Last updated: December 3, 2026", { exact: true }),
     ).toBeVisible();
     await page
       .getByRole("link", { name: "Raccoon. Home", exact: true })
@@ -470,6 +476,10 @@ test("signed-in index waits for the authoritative session then navigates to the 
     await ready;
     await route.fulfill({ json: signedIn });
   });
+  const library = JSON.parse(await readFile(resolve("fixtures/valid/library-context.json"), "utf8"));
+  await page.route("**/api/library", (route) => route.fulfill({
+    json: { ...library, sections: { favorites: [], playlists: [], hidden: [] } },
+  }));
   await page.goto("/?return_to=https://example.invalid");
   await expect(page.locator("#hero-title")).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/");
@@ -573,6 +583,10 @@ test("returning to the landing announces a new identical demo outcome once", asy
 test("waitlist accepts a synthetic email without signing in", async ({ page }) => {
   const payloads: unknown[] = [];
   await page.route("**/api/waitlist", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { success: true, open: true } });
+      return;
+    }
     expect(route.request().method()).toBe("POST");
     payloads.push(route.request().postDataJSON());
     await route.fulfill({ status: 202, json: { accepted: true, success: true } });
@@ -602,4 +616,19 @@ test("invite asks for consent before claiming and hands off to Google sign-in", 
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await expect(page.getByText("Synthetic Google sign-in handoff")).toBeVisible();
   expect(calls).toEqual([{ token: "test-invite" }]);
+});
+
+
+test("closed intake leaves the waitlist form hidden", async ({ page }) => {
+  const status = page.waitForResponse("**/api/waitlist");
+  await stable(page);
+  expect(await (await status).json()).toEqual({ success: true, open: false });
+  await expect(page.getByRole("textbox", { name: "Email address" })).toHaveCount(0);
+});
+
+test("the guide renders the setup and playlist example", async ({ page }, testInfo) => {
+  await stable(page, "/guide");
+  await expect(page.getByRole("heading", { name: "Get started with Spotify" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Example: refresh an everyday playlist" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("playlist-guide.png") });
 });

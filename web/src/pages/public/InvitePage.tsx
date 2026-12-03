@@ -22,7 +22,7 @@ export function InvitePage() {
     setBusy(true);
     setError("");
     try {
-      if (await submitWaitlistRequest("claim", { token })) {
+      if (await submitWaitlistRequest("claim", { token }) === "accepted") {
         window.location.assign("/login?legal_consent=1");
         return;
       }
@@ -45,7 +45,7 @@ export function InvitePage() {
           {error && <p role="alert">{error}</p>}
         </form>
       ) : (
-        <p>This page needs the full invitation link from your email. <Link to="/#waitlist">Join the waitlist</Link> to request an invitation.</p>
+        <p>This page needs the full invitation link from your email. <Link to="/">Return to Raccoon</Link> to check current access options.</p>
       )}
     </section>
   );

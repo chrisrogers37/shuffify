@@ -46,7 +46,7 @@ export function SessionProvider({
           id={`auth-${notice.code}`}
           kind={notice.category === "error" ? "error" : "success"}
           message={notice.code === "invitation_required"
-            ? "This Google account doesn’t have an invitation. Join the waitlist below or sign in with your invited account."
+            ? "This Google account doesn’t have an invitation. Use the Google account that received your invitation."
             : notice.message}
           onDismiss={() => setNotice(null)}
         />
