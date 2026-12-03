@@ -254,6 +254,8 @@ class Config:
         os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
     )
 
+    BLOCKING_INCIDENT_OPERATOR_EMAIL = os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")
+
     # Sentry observability (no-op when SENTRY_DSN is empty)
     SENTRY_DSN = os.getenv("SENTRY_DSN", "")
     SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "production")

@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shuffify.models.db import db
 from shuffify.routes import api_bp
 from shuffify.services import invitations, waitlist
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 
 MAX_WAITLIST_BODY = 1024
 
@@ -43,6 +44,7 @@ def join_waitlist():
         except SQLAlchemyError:
             db.session.rollback()
             current_app.logger.warning("Waitlist insert failed")
+            report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
             abort(503)
     return jsonify(accepted=True), 202
 
@@ -57,6 +59,7 @@ def claim_waitlist_invitation():
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.warning("Invitation lookup failed")
+        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
         abort(503)
     if not valid:
         session.pop("pending_invitation_token", None)

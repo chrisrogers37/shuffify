@@ -2,12 +2,16 @@
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
 from time import monotonic
 
 from flask import current_app, has_app_context, has_request_context, request
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
 
+from shuffify.models.db import BlockingIncidentAlert, db
 
 logger = logging.getLogger(__name__)
 _EXTENSION = "blocking_incidents"
@@ -25,63 +29,66 @@ class BlockingIncident(str, Enum):
 
 
 class _Reporter:
-    def __init__(self, redis_client):
-        self.redis = redis_client
+    def __init__(self):
         self.local_until = {}
         self.lock = Lock()
-        self.enqueue = None
 
-    def first_local(self, incident):
+    def log_once(self, incident, outcome):
         with self.lock:
             now = monotonic()
-            if now < self.local_until.get(incident, 0):
-                return False
-            self.local_until[incident] = now + _WINDOW_SECONDS
-            return True
-
-    def report(self, incident, enabled):
-        event = {"event": "blocking_incident", "incident_code": incident.value}
-        if not enabled:
-            if self.first_local(incident):
-                _log(event)
-            return
-
-        try:
-            if self.redis is None:
-                raise RuntimeError("Shared incident dedupe unavailable")
-            claimed = self.redis.set(
-                f"shuffify:incident:v1:{incident.value}", b"1", nx=True, ex=_WINDOW_SECONDS
-            )
-        except Exception:
-            if self.first_local(incident):
-                _log(event, "dedupe_unavailable")
-            return
-
-        if not claimed:
-            return
-        _log(event)
-        try:
-            if self.enqueue is None:
-                _log(event, "transport_unavailable")
+            key = incident, outcome
+            if now < self.local_until.get(key, 0):
                 return
-            self.enqueue(event.copy())
+            self.local_until[key] = now + _WINDOW_SECONDS
+        _log(incident, outcome)
+
+    def report(self, incident):
+        if not current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
+            self.log_once(incident, "observed")
+            return
+
+        try:
+            if _enqueue(incident):
+                _log(incident, "queued")
         except Exception:
-            # Keep the claim. A failed enqueue may already have committed.
-            _log(event, "enqueue_failed")
+            # A failed or uncertain commit never changes the caller's outcome.
+            # The next report checks durable state before making another intent.
+            self.log_once(incident, "enqueue_failed")
 
 
-def _log(event, outcome="observed"):
-    logger.info(json.dumps({**event, "alert_outcome": outcome}))
+def _enqueue(incident):
+    postgres = db.engine.dialect.name == "postgresql"
+    with Session(db.engine) as storage, storage.begin():
+        if postgres:
+            storage.execute(
+                text("SELECT pg_advisory_xact_lock(12305, hashtext(:code))"),
+                {"code": incident.value},
+            )
+            now = storage.scalar(select(func.clock_timestamp()))
+        else:
+            storage.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc)
+        recent = storage.scalar(select(BlockingIncidentAlert.id).where(
+            BlockingIncidentAlert.incident_code == incident.value,
+            BlockingIncidentAlert.created_at > now - timedelta(seconds=_WINDOW_SECONDS),
+        ).limit(1))
+        if recent is not None:
+            return False
+        storage.add(BlockingIncidentAlert(
+            incident_code=incident.value, created_at=now, state="pending",
+        ))
+    return True
 
 
-def register_blocking_incidents(app, redis_client):
-    app.extensions[_EXTENSION] = _Reporter(redis_client)
+def _log(incident, outcome):
+    logger.info(json.dumps({
+        "event": "blocking_incident", "incident_code": incident.value, "alert_outcome": outcome,
+    }))
+
+
+def register_blocking_incidents(app):
+    app.extensions[_EXTENSION] = _Reporter()
     app.after_request(_report_server_failure)
-
-
-def register_blocking_incident_transport(app, enqueue):
-    """Register the existing outbox adapter that queues a sanitized incident."""
-    app.extensions[_EXTENSION].enqueue = enqueue
 
 
 def report_blocking_incident(incident: BlockingIncident) -> None:
@@ -93,7 +100,7 @@ def report_blocking_incident(incident: BlockingIncident) -> None:
         return
     if has_request_context():
         request.environ[_REQUEST_REPORTED] = True
-    reporter.report(incident, current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED", False))
+    reporter.report(incident)
 
 
 def _report_server_failure(response):

@@ -1,49 +1,23 @@
-"""Exercise P5 with anonymous requests and a synthetic outbox."""
+"""Durable, privacy-safe operator signals through the normal Flask hooks."""
 
 import json
 import logging
-from unittest.mock import Mock
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from uuid import uuid4
 
+import pytest
 from flask import Flask
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.models.db import BlockingIncidentAlert, db
+from shuffify.services import blocking_incidents, google_oidc, waitlist
 from shuffify.services.blocking_incidents import (
     BlockingIncident,
-    register_blocking_incident_transport,
     register_blocking_incidents,
     report_blocking_incident,
 )
-
-
-class FakeRedis:
-    def __init__(self):
-        self.until = {}
-        self.now = 0
-
-    def set(self, key, value, *, nx, ex):
-        assert nx is True
-        assert value == b"1"
-        if self.until.get(key, 0) > self.now:
-            return None
-        self.until[key] = self.now + ex
-        return True
-
-
-def incident_app(redis, enqueue, *, enabled=True):
-    app = Flask(__name__)
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = enabled
-    register_blocking_incidents(app, redis)
-    register_blocking_incident_transport(app, enqueue)
-
-    @app.get("/public/<private>")
-    def public(private):
-        return "", 503
-
-    @app.get("/sign-in")
-    def sign_in():
-        report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
-        return "", 503
-
-    return app
 
 
 def events(caplog):
@@ -54,85 +28,168 @@ def events(caplog):
     ]
 
 
-def test_anonymous_first_blocker_is_safe_and_shared(caplog):
-    caplog.set_level(logging.INFO)
-    redis = FakeRedis()
-    enqueue = Mock()
-    first = incident_app(redis, enqueue)
-    other = incident_app(redis, enqueue)
+def alerts(app):
+    with app.app_context():
+        return list(db.session.scalars(select(BlockingIncidentAlert).order_by(BlockingIncidentAlert.id)))
 
-    for app in (first, other):
+
+def test_anonymous_first_blocker_is_durable_and_grouped_across_reporter_instances(app, caplog):
+    caplog.set_level(logging.INFO)
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    app.add_url_rule("/public/<private>", view_func=lambda private: ("", 503))
+
+    # Simulate loss of Redis and process-local grouping state. Reporting uses
+    # only the DB, as it would for two app processes pointed at the same DB.
+    app.config.pop("SESSION_REDIS", None)
+    for _ in range(2):
+        app.extensions["blocking_incidents"] = blocking_incidents._Reporter()
         response = app.test_client().get(
             "/public/private@example.test?token=secret", headers={"Authorization": "Bearer secret"}
         )
         assert response.status_code == 503
 
-    event = {"event": "blocking_incident", "incident_code": "server_failure"}
-    enqueue.assert_called_once_with(event)
-    assert events(caplog) == [{**event, "alert_outcome": "observed"}]
-    assert redis.until == {"shuffify:incident:v1:server_failure": 900}
+    assert [(row.incident_code, row.state) for row in alerts(app)] == [("server_failure", "pending")]
+    assert events(caplog) == [{
+        "event": "blocking_incident", "incident_code": "server_failure", "alert_outcome": "queued",
+    }]
 
-    redis.now = 900
-    assert other.test_client().get("/public/another").status_code == 503
-    assert enqueue.call_count == 2
+    with app.app_context():
+        row = db.session.get(BlockingIncidentAlert, 1)
+        row.created_at -= timedelta(minutes=15)
+        db.session.commit()
+    assert app.test_client().get("/public/another").status_code == 503
+    assert len(alerts(app)) == 2
 
 
-def test_disabled_signal_logs_locally_without_io(caplog):
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
+def alert_database(tmp_path, request):
+    if request.param == "sqlite":
+        yield {"SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'alerts.sqlite'}"}
+        return
+
+    url = request.getfixturevalue("postgres_url")
+    schema = "incident_test_" + uuid4().hex
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+        yield {
+            "SQLALCHEMY_DATABASE_URI": url,
+            "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"options": f"-c search_path={schema}"}},
+        }
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+        engine.dispose()
+
+
+def test_concurrent_reporters_and_drainers_share_the_database(alert_database):
+    from shuffify.services.incident_email import drain_incident_alerts
+
+    apps = [Flask("first"), Flask("second")]
+    received = []
+    for app in apps:
+        app.config.update(
+            **alert_database,
+            BLOCKING_INCIDENT_ALERTS_ENABLED=True,
+            BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
+            EMAIL_TRANSPORT=received.append,
+        )
+        db.init_app(app)
+        register_blocking_incidents(app)
+    with apps[0].app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+
+    def report(app):
+        with app.app_context():
+            report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+
+    def drain(app):
+        with app.app_context():
+            return drain_incident_alerts(1)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(report, apps))
+        counts = list(executor.map(drain, apps))
+
+    assert sum(outcome["sent"] for outcome in counts) == 1
+    assert len(received) == 1
+    assert [(row.incident_code, row.state) for row in alerts(apps[0])] == [("spotify_unavailable", "sent")]
+
+
+def test_disabled_signal_logs_locally_without_outbox(app, caplog):
     caplog.set_level(logging.INFO)
-    redis, enqueue = Mock(), Mock()
-    app = incident_app(redis, enqueue, enabled=False)
     with app.app_context():
         report_blocking_incident("private@example.test")
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
 
-    redis.set.assert_not_called()
-    enqueue.assert_not_called()
+    assert alerts(app) == []
     assert events(caplog) == [{
-        "event": "blocking_incident",
-        "incident_code": "waitlist_unavailable",
-        "alert_outcome": "observed",
+        "event": "blocking_incident", "incident_code": "waitlist_unavailable", "alert_outcome": "observed",
     }]
 
 
-def test_explicit_incident_replaces_generic_fallback():
-    enqueue = Mock()
-    client = incident_app(FakeRedis(), enqueue).test_client()
-    assert client.get("/sign-in").status_code == 503
-    assert client.get("/sign-in").status_code == 503
-    assert client.get("/missing").status_code == 404
-    enqueue.assert_called_once_with({
-        "event": "blocking_incident", "incident_code": "sign_in_unavailable"
-    })
-
-
-def test_enqueue_failure_keeps_claim_and_preserves_response(caplog):
+def test_explicit_signal_from_non_5xx_sign_in(app, caplog):
     caplog.set_level(logging.INFO)
-    enqueue = Mock(side_effect=RuntimeError("operator@example.test secret"))
-    client = incident_app(FakeRedis(), enqueue).test_client()
+    app.config.update(BLOCKING_INCIDENT_ALERTS_ENABLED=True, GOOGLE_CLIENT_ID="")
+    client = app.test_client()
+    assert client.get("/login").status_code == 302
+    assert alerts(app) == []
+    assert client.get("/login?legal_consent=1").status_code == 302
+    assert [row.incident_code for row in alerts(app)] == ["sign_in_unavailable"]
+    assert [event["incident_code"] for event in events(caplog)] == ["sign_in_unavailable"]
+
+
+@pytest.mark.parametrize("provider_unavailable", [False, True])
+def test_google_callback_distinguishes_refusal_from_outage(app, monkeypatch, provider_unavailable):
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["google_state"] = "valid"
+
+    def exchange(**kwargs):
+        raise google_oidc.GoogleSignInRefused("exchange_failed", provider_unavailable=provider_unavailable)
+
+    monkeypatch.setattr(google_oidc, "exchange_code", exchange)
+    response = client.get("/auth/google/callback?state=valid&code=synthetic")
+    assert response.status_code == 302
+    assert [row.incident_code for row in alerts(app)] == (
+        ["sign_in_unavailable"] if provider_unavailable else []
+    )
+
+
+def test_anonymous_waitlist_failure_is_grouped_under_its_explicit_code(app, monkeypatch):
+    app.config.update(WAITLIST_ENABLED=True, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+
+    def unavailable(email):
+        raise SQLAlchemyError("simulated waitlist write failure")
+
+    monkeypatch.setattr(waitlist, "join", unavailable)
+    client = app.test_client()
     for _ in range(2):
-        assert client.get("/public/private").status_code == 503
-    assert enqueue.call_count == 1
-    assert [event["alert_outcome"] for event in events(caplog)] == ["observed", "enqueue_failed"]
-    assert "operator@example.test" not in caplog.text
-    assert "secret" not in caplog.text
+        assert client.post("/api/waitlist", json={"email": "private@example.test"}).status_code == 503
+    assert [row.incident_code for row in alerts(app)] == ["waitlist_unavailable"]
 
 
-def test_dedupe_failure_suppresses_enqueue_and_preserves_response(caplog):
+def test_enqueue_failure_preserves_response_and_can_recover(app, caplog, monkeypatch):
     caplog.set_level(logging.INFO)
-    redis = Mock()
-    redis.set.side_effect = RuntimeError("redis://private")
-    enqueue = Mock()
-    client = incident_app(redis, enqueue).test_client()
-    for _ in range(2):
-        assert client.get("/public/private").status_code == 503
-    enqueue.assert_not_called()
-    assert events(caplog) == [{
-        "event": "blocking_incident",
-        "incident_code": "server_failure",
-        "alert_outcome": "dedupe_unavailable",
-    }]
-    assert "redis://private" not in caplog.text
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    app.add_url_rule("/public", view_func=lambda: ("", 503))
+
+    def unavailable(incident):
+        raise SQLAlchemyError("private database details")
+
+    client = app.test_client()
+    with monkeypatch.context() as patch:
+        patch.setattr(blocking_incidents, "_enqueue", unavailable)
+        for _ in range(2):
+            assert client.get("/public").status_code == 503
+    assert alerts(app) == []
+    assert client.get("/public").status_code == 503
+    assert len(alerts(app)) == 1
+    assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed", "queued"]
+    assert "private database details" not in caplog.text
 
 
 def test_app_factory_observes_normalized_public_api_failure(app, caplog):
@@ -141,21 +198,56 @@ def test_app_factory_observes_normalized_public_api_failure(app, caplog):
     response = app.test_client().get("/api/public/private@example.test")
     assert response.status_code == 500
     assert response.json["success"] is False
-    assert events(caplog) == [{
-        "event": "blocking_incident",
-        "incident_code": "server_failure",
-        "alert_outcome": "observed",
-    }]
+    assert [event["incident_code"] for event in events(caplog)] == ["server_failure"]
 
 
-def test_enabled_without_adapter_records_safe_failure(caplog):
+def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced(app, caplog):
     caplog.set_level(logging.INFO)
-    app = Flask(__name__)
     app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
-    register_blocking_incidents(app, FakeRedis())
     with app.app_context():
-        report_blocking_incident(BlockingIncident.OPERATION_OUTCOME_UNKNOWN)
+        report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
+        report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
+    received = []
 
-    assert [event["alert_outcome"] for event in events(caplog)] == [
-        "observed", "transport_unavailable"
+    def transport(message):
+        received.append(message)
+        if "waitlist_unavailable" in message.body:
+            raise RuntimeError("provider response contained sensitive@example.test")
+
+    runner = app.test_cli_runner()
+    app.config["EMAIL_TRANSPORT"] = transport
+    disabled = runner.invoke(args=["drain-incident-alerts"])
+    assert disabled.exit_code == 0, disabled.exception
+    assert received == []
+    assert [row.state for row in alerts(app)] == ["pending", "pending"]
+
+    app.config.update(
+        BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
+        WAITLIST_ENABLED=True,
+        WAITLIST_OPERATOR_EMAIL="operator@example.test",
+    )
+    response = app.test_client().post("/api/waitlist", json={"email": "applicant@example.test"})
+    assert response.status_code == 202
+    waitlist_dispatch = runner.invoke(args=["waitlist", "dispatch"])
+    assert waitlist_dispatch.exit_code == 0, waitlist_dispatch.exception
+    assert "sent=1" in waitlist_dispatch.output
+    [waitlist_message] = received
+    assert waitlist_message.recipient == "operator@example.test"
+    assert "applicant@example.test" not in waitlist_message.body
+
+    for counts in ({"sent": 1, "unknown": 1}, {"sent": 0, "unknown": 0}):
+        result = runner.invoke(args=["drain-incident-alerts"])
+        assert result.exit_code == 0, result.exception
+        assert json.loads(result.output) == counts
+
+    from shuffify.services.email_delivery import EmailMessage
+
+    assert received[1:] == [
+        EmailMessage(
+            recipient="operator@example.test", subject="Raccoon blocking incident",
+            body=f"Raccoon recorded a blocking incident: {code}.", delivery_id=f"blocking-incident-{index}",
+        )
+        for index, code in enumerate(("waitlist_unavailable", "sign_in_unavailable"), start=1)
     ]
+    assert [row.state for row in alerts(app)] == ["unknown", "sent"]
+    assert "sensitive@example.test" not in caplog.text

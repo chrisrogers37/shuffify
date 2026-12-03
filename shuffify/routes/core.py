@@ -39,6 +39,7 @@ from shuffify.services.auth_notice import (
     GOOGLE_SIGN_IN,
     stored_notice,
 )
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.spotify_connect_flow import ATTEMPT_TTL_SECONDS, SpotifyConnectFlow, staged_app
 from shuffify.services.spotify_connection_health import (
     ConnectionRef,
@@ -253,6 +254,7 @@ def login():
     redirect_uri = current_app.config.get("GOOGLE_REDIRECT_URI")
     if not client_id or not redirect_uri:
         logger.error("Login error: Google sign-in is not configured")
+        report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
         _auth_notice("login_failed", GOOGLE_SIGN_IN)
         return redirect("/")
 
@@ -309,6 +311,8 @@ def google_callback():
             nonce=google_oidc.nonce_for(stored_state),
         )
     except google_oidc.GoogleSignInRefused as refused:
+        if refused.provider_unavailable:
+            report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
         logger.warning("Google sign-in refused: %s", refused.reason)
         _auth_notice("oauth_failed", GOOGLE_SIGN_IN)
         return redirect("/")
@@ -329,6 +333,7 @@ def google_callback():
         return redirect("/")
     except UserServiceError as error:
         logger.error("Failed to save the sign-in: %s", type(error).__name__)
+        report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
         _auth_notice("authentication_failed", GOOGLE_SIGN_IN)
         return redirect("/")
     workspace = result.workspace
@@ -436,6 +441,7 @@ def spotify_connect():
             store.write(flow)
     except Exception as error:
         logger.warning("Spotify connect could not start (%s)", type(error).__name__)
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         return _connect_notice(store, version, "authentication_failed", None, allow_pending=True)
     logger.debug("Redirecting to Spotify")
     return redirect(auth_url)
@@ -476,6 +482,7 @@ def spotify_callback():
             )
     except Exception as error:
         logger.warning("Spotify connect state could not be read (%s)", type(error).__name__)
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         return _connect_notice(store, version, "authentication_failed", status)
     if not valid:
         logger.warning("Spotify connect refused for workspace %s: the state does not match", workspace_id)
@@ -511,6 +518,8 @@ def spotify_callback():
             "authentication_failed",
         )
         logger.warning("Spotify connect for workspace %s ended in %s: %s", workspace_id, notice, type(failure).__name__)
+        if notice == "authentication_failed":
+            report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         if connection_ref is not None and not candidate and _mark_broken(
             connection_ref, failure, generation, store, version
         ):

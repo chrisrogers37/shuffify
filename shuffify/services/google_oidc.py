@@ -72,8 +72,9 @@ class GoogleSignInRefused(Exception):
     the message ever carries a token or a code.
     """
 
-    def __init__(self, reason: str, detail: str = ""):
+    def __init__(self, reason: str, detail: str = "", *, provider_unavailable: bool = False):
         self.reason = reason
+        self.provider_unavailable = provider_unavailable
         super().__init__(f"Google sign-in refused: {reason}" + (f" ({detail})" if detail else ""))
 
 
@@ -145,9 +146,14 @@ def exchange_code(*, code: str, redirect_uri: str, client_id: str, client_secret
         # whose form carries the client secret and the code.
         failure = type(error).__name__
     if failure is not None:
-        raise GoogleSignInRefused("exchange_failed", f"the token request failed: {failure}")
+        raise GoogleSignInRefused(
+            "exchange_failed", f"the token request failed: {failure}", provider_unavailable=True,
+        )
     if response.status_code != 200:
-        raise GoogleSignInRefused("exchange_failed", f"the token endpoint answered {response.status_code}")
+        raise GoogleSignInRefused(
+            "exchange_failed", f"the token endpoint answered {response.status_code}",
+            provider_unavailable=response.status_code >= 500 or response.status_code == 429,
+        )
     try:
         body = response.json()
     except ValueError:

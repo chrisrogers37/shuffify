@@ -71,6 +71,23 @@ class UTCDateTime(types.TypeDecorator):
         return value.astimezone(timezone.utc)
 
 
+class BlockingIncidentAlert(db.Model):
+    """Durable operator email intent with a fixed incident code."""
+
+    __tablename__ = "blocking_incident_alerts"
+    __table_args__ = (
+        db.Index("ix_blocking_incident_alert_group", "incident_code", "created_at"),
+        db.Index("ix_blocking_incident_alert_pending", "state", "id"),
+        db.CheckConstraint("state IN ('pending', 'unknown', 'sent')", name="ck_blocking_incident_alert_state"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    incident_code = db.Column(db.String(40), nullable=False)
+    created_at = db.Column(UTCDateTime, nullable=False)
+    state = db.Column(db.String(10), nullable=False)
+
+
 class User(db.Model):
     """
     A person: the one who signs in.

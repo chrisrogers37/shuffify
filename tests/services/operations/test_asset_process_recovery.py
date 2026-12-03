@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PlaylistPair, db
+from shuffify.models.db import ActivityLog, BlockingIncidentAlert, PlaylistPair, db
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.repository import OperationRepository
 from tests.services.operations.test_creation_executor import CreationWorld
@@ -33,6 +33,7 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_creation_executor import CreationWorld
 app = create_app('testing')
+app.config['BLOCKING_INCIDENT_ALERTS_ENABLED'] = True
 statefile, mode, operation_id = Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 world = CreationWorld(ignored_private=True)
 saved = json.loads(statefile.read_text())
@@ -120,6 +121,8 @@ def test_process_exit_after_known_create_or_atomic_accept_never_recreates_or_dup
         assert completed.journal["result"]["playlist"]["id"] == "created-1"
         assert completed.journal["result"]["privacy_confirmed"] is True
     with Session(engine) as storage:
+        incident_codes = storage.scalars(select(BlockingIncidentAlert.incident_code)).all()
+        assert incident_codes == (["operation_outcome_unknown"] if cut == "unknown_create" else [])
         assert len(storage.scalars(select(PlaylistPair)).all()) == int(cut != "unknown_create")
         assert len(storage.scalars(select(ActivityLog)).all()) == int(cut != "unknown_create")
     replay = repository.enqueue(

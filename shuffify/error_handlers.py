@@ -44,6 +44,7 @@ from shuffify.services import (
 )
 from shuffify.services.api_response import ERROR_CODES, error_payload
 from shuffify.services.base import public_message
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.live_action_context_service import inspection_rejected
 from shuffify.services.live_operation_service import (
     DIRECT_ENDPOINT_KINDS,
@@ -386,6 +387,7 @@ def handle_spotify_refresh_unavailable(
     It is transient, not "log in again": 503, with Retry-After when the
     refresh gave one, and the session is left as it is.
     """
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     # The refresher has logged the database error's type and the row.
     logger.warning("Spotify token refresh unavailable on %s", request.path)
     response, status = json_error_response(
@@ -401,6 +403,7 @@ def handle_spotify_quota_exceeded(
     error: SpotifyQuotaExceededError,
 ):
     """Handle Spotify's quota 429, which no short wait will clear."""
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     logger.warning(f"Spotify quota exceeded: {error}")
     response, status = json_error_response(
         "Raccoon has used up its Spotify request quota for now. Please try again later.",

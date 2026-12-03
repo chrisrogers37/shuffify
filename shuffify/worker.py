@@ -14,6 +14,7 @@ from time import monotonic
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.control import propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
@@ -160,6 +161,7 @@ class OperationWorker:
                 )
             handler = self.handlers.get(runtime.operation.kind)
             if handler is None:
+                report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                 self._finish(lease, runtime, "failed", result={
                     "success": False, "error_code": "unsupported_operation", "category": "error",
                     "message": "This worker cannot run this operation.", "retryable": False,
@@ -447,6 +449,10 @@ class OperationWorker:
                         # cached success can never erase this downgrade on restart.
                         state, result = self._finalize(runtime, state, result)
             operation = result.get("operation")
+            if (result.get("target_status") == "unknown" or result.get("creation_unknown") is True
+                    or (runtime is not None and state == "needs_attention"
+                        and self._has_dispatched(runtime.get_journal()))):
+                report_blocking_incident(BlockingIncident.OPERATION_OUTCOME_UNKNOWN)
             code = (result.get("error_code") or result.get("skipped_reason")
                     or (operation.get("error_code") if isinstance(operation, dict) else None))
             legacy_status = "skipped" if (state == "failed" and result.get("status") == "skipped"

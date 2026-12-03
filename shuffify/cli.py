@@ -58,6 +58,23 @@ def register_cli(app: Flask) -> None:
 
     register_waitlist_cli(app)
 
+    @app.cli.command("drain-incident-alerts")
+    @click.option("--limit", type=click.IntRange(1, 100), default=25, show_default=True)
+    def drain_incident_alerts(limit) -> None:
+        """Deliver pending operator alerts using the configured email adapter."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from shuffify.services.email_delivery import EmailTransportError
+        from shuffify.services.incident_email import drain_incident_alerts
+
+        try:
+            counts = drain_incident_alerts(limit)
+        except EmailTransportError:
+            raise click.ClickException("Incident email transport configuration is unusable") from None
+        except SQLAlchemyError:
+            raise click.ClickException("Incident alert database operation failed") from None
+        click.echo(json.dumps(counts))
+
     @app.cli.command("create-schema")
     def create_schema() -> None:
         """Build a new database from the models and stamp it at head.
