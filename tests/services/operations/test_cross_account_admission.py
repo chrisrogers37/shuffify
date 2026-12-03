@@ -157,7 +157,6 @@ def test_confirmed_write_keeps_its_reservation_across_worker_loss(accounts, monk
         patch.setattr(repo, "checkpoint", stop_after_ack)
         with pytest.raises(Crash):
             runner.run_once(first.id)
-    add_owners(repo.engine, [3])
     with pytest.raises(BusyOperation) as error:
         repo.enqueue(kind="add", workspace_id=3, targets=["target"], payload={})
     assert error.value.operation_id == first.id
