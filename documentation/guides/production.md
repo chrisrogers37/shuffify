@@ -41,18 +41,25 @@ Vercel preview deployments also forward to the production API. They can render
 pages. Sign-in still returns to `https://shuffify.app`, and the API accepts
 unsafe requests only from that origin.
 
-## Inviting a Google account
+<a id="inviting-a-google-account"></a>
 
-Keep Google's OAuth audience in Testing for the #120 cutover. For #123,
-follow the [pilot and public-invite gates](../plans/120-build/123_pilot-and-release.md)
-before sending public invitations. Each new workspace owner supplies an
-independently owned Spotify app.
+## Owner enrollment and waitlist operations
 
-The production configuration checks `GOOGLE_SIGNUP_SUBJECTS` before creating a person and workspace. An absent or blank list closes enrollment. Removing an entry after enrollment still lets the existing person sign in by their Google subject. Google's Testing audience permits anyone to authorize the `openid email profile` scopes used here. [Google audience settings](https://support.google.com/cloud/answer/15549945)
+Keep Google's OAuth audience in Testing for the #120 cutover. The API
+admits the original owner by their exact `GOOGLE_SIGNUP_SUBJECTS` entry.
+Google's Testing audience permits authorization with the basic
+`openid email profile` scopes, so the API gate is required.
+[Google audience settings](https://support.google.com/cloud/answer/15549945)
 
-1. Ask the invitee for the Google subject (`sub`) of the account they will use, through an established private channel. For a first invitation, the invitee can use Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes for that account, use the Playground's code exchange, and send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Share only the `sub` field from the JSON response. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
-2. Add the exact subject to the comma-separated `GOOGLE_SIGNUP_SUBJECTS` shared variable. Preserve case. Apply the API's shared-variable reference in `.railway/railway.ts` and deploy the staged API change.
-3. Have the invitee sign in with the same account. On a fresh production-configured environment, include the owner's subject before their first sign-in.
+1. The owner can obtain their Google subject through Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes, exchange the code, then send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Copy only the `sub` field privately. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
+2. Put that exact, case-sensitive subject in the API's `GOOGLE_SIGNUP_SUBJECTS` shared-variable reference and deploy the staged change before the owner's first sign-in. Returning owners sign in by subject even if their entry is removed.
+3. Follow the [#123 release gates and operator commands](../plans/120-build/123_pilot-and-release.md) for the standalone waitlist, private pilot and public batches. Leave new owners out of the subject allowlist so they redeem an invitation bound to their verified Google email. Each supplies an independently owned Spotify app.
+
+The API closes new enrollment when the subject allowlist is blank and
+invitation signup is disabled. Waitlist intake has its own switch.
+Set up delivery and review uncertain results using the
+[blocking incident guide](blocking-incidents.md) and the
+[#123 operator runbook](../plans/120-build/123_pilot-and-release.md#operator-controls-and-retention-evidence).
 
 ## Interactive Spotify reads
 

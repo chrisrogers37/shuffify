@@ -19,7 +19,7 @@ from config import HarnessConfig
 
 
 def unregistered_apps(connection, fake_url: str) -> int:
-    """How many Spotify connections hold an app the fake Spotify hasn't registered, deleted ones included."""
+    """Count unknown saved IDs. Withdrawn grants can leave rows with no app ID."""
     response = requests.get(f"{fake_url}/_fake/apps", timeout=10)
     response.raise_for_status()
     registered = {app["client_id"] for app in response.json()}

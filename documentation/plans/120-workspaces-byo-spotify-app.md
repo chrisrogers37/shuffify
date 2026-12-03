@@ -129,7 +129,9 @@ These would make the project a failure even if it technically works:
   setup again with another app they own, reconnect, or add their account to the
   allow-list and reconnect.
 - **Paused schedules resume on their own once the app works again.** They run
-  at their next scheduled time. Runs missed while paused are not made up.
+  at their next scheduled time under the original #120 behavior. With #123,
+  Spotify withdrawal erases covered grant data and leaves routines disabled
+  until the owner explicitly re-enables them. Missed runs are skipped.
 - **Updated cutover decision.** Sign-up stays invitation-only at the cutover.
   The owner adds each new person's Google subject to the API's `GOOGLE_SIGNUP_SUBJECTS`.
   The build plan in documentation/plans/120-build/ governs ship, and #123
@@ -153,7 +155,8 @@ These amend the decisions above.
      is kept in the session next to the connect state.
    - The code exchange and every refresh send `client_id` in the request
      body, with no Basic authorization header.
-   - People paste a client ID and nothing else. There is nothing to encrypt,
+   - People paste the Dashboard app URL. Raccoon extracts its public
+     client ID. There is no Spotify app secret to encrypt,
      rotate, scrub or leak, and no "secret rejected" case.
    - The refresh token stays encrypted with the existing `TokenService`
      (`TOKEN_ENCRYPTION_KEY`).
@@ -284,8 +287,9 @@ merge, then reconnect the existing Spotify app.
    it has.
 3. The owner signs up with Google in Testing and follows the existing-app
    path with the original Raccoon registration, name and client ID. They give
-   fresh Spotify consent and time setup from step 1 to their playlists
-   (under 15 minutes), recording any discrepancies with the live dashboard.
+   fresh Spotify consent using the Dashboard app URL and time setup from
+   opening the form to their playlists (under 15 minutes). Record any
+   discrepancies with the live dashboard.
 4. The owner rebuilds their schedules and routines through the product, then
    watches the first scheduled run of each routine and restores one from its
    snapshot. This is the acceptance test.

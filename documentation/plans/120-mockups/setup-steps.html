@@ -66,7 +66,7 @@ ol li { margin-bottom:6px; }
 </style>
 </head>
 <body>
-<p class="caption">All four setup steps in the production design system. Step 2 is the one in the other mockup. Steps 3 and 4 show the in-between and failure states underneath. The last panel is where setup lands: your own playlists. There is no workspace-naming step and no secret to paste.</p>
+<p class="caption">Four-step setup design. Step 2 is the one in the other mockup. Steps 3 and 4 show the in-between and failure states underneath. The last panel is where setup lands: your own playlists. There is no workspace-naming step and no secret to paste.</p>
 <div class="grid">
 
   <!-- STEP 1 -->
@@ -123,27 +123,21 @@ ol li { margin-bottom:6px; }
 
   <!-- STEP 3 -->
   <div>
-    <p class="label">Step 3 — paste the client ID</p>
+    <p class="label">Step 3 — paste the Dashboard app URL</p>
     <div class="screen">
       <div class="topbar"><div class="brand">Raccoon<span>.</span></div><div class="who">My workspace</div></div>
       <div class="page">
         <div class="steps"><div class="done"></div><div class="done"></div><div class="now"></div><div></div></div>
         <p class="eyebrow">Step 3 · Your Spotify app</p>
-        <h1>Paste your app's client ID</h1>
+        <h1>Paste your app's Dashboard URL</h1>
         <p class="lead">It's on your app's <b style="color:var(--ink)">Settings</b> page. Only the client ID: never your client secret.</p>
         <div class="panel">
-          <div class="field"><label>Client ID</label><div class="input mono dim">32 characters, letters and numbers</div>
+          <div class="field"><label>Dashboard app URL</label><div class="input mono dim">https://developer.spotify.com/dashboard/…</div>
             <div class="hint">Raccoon never asks for your client secret.</div></div>
-          <span class="btn wide">Save client ID</span>
+          <span class="btn wide">Continue to Spotify</span>
           <div class="states">
-            <div class="statelabel">If it isn't a client ID</div>
-            <div class="status bad"><div><b>That doesn't look like a client ID.</b> It's 32 letters and numbers, with no spaces. Check you didn't copy the client secret or a link.</div></div>
-            <div class="statelabel">If it's saved</div>
-            <div class="status ok"><div><b>Client ID saved.</b> One step left: connecting is what checks it.</div></div>
-            <div class="statelabel">If another workspace already uses this app</div>
-            <div class="status bad"><div><b>This app is already used by another workspace.</b> Each Spotify app can belong to only one workspace. Choose or create another app you own (step 1) and paste its client ID.</div></div>
-            <div class="statelabel">If the ID is wrong but looks right</div>
-            <div class="status bad"><div><b>Spotify shows a page that says "INVALID_CLIENT".</b> You won't be sent back to Raccoon from it. Come back here, fix the client ID and try again.</div></div>
+            <div class="statelabel">If the URL is invalid</div>
+            <div class="status bad"><div><b>Check the app page URL.</b> Open your app in the Spotify Developer Dashboard and copy its page address.</div></div>
           </div>
         </div>
       </div>
@@ -163,11 +157,12 @@ ol li { margin-bottom:6px; }
         <div class="panel">
           <span class="btn wide">Connect Spotify</span>
           <div class="statelabel">If you come back with an error</div>
+          <div class="status bad"><div><b>This app is already connected to another workspace.</b> Choose another app you own and paste its Dashboard URL.</div></div>
           <div class="status bad"><div><b>This Spotify account isn't allowed on your app.</b> Add it under User Management (step 2), then try again.</div></div>
           <div class="status bad"><div><b>This Spotify account is already connected to another workspace.</b> Use a different account, or sign in to Spotify as the one you set up.</div></div>
           <div class="status bad"><div><b>This isn't the Spotify account this workspace started with.</b> Connect the original account to keep your routines and history. Switching to a different account isn't available yet.</div></div>
           <div class="status bad"><div><b>Spotify didn't finish connecting.</b> The sign-in expired or was already used. Press Connect Spotify to try again.</div></div>
-          <div class="lock">Change the client ID (step 3)</div>
+          <div class="lock">Change the Dashboard app URL (step 3)</div>
         </div>
       </div>
     </div>

@@ -733,7 +733,7 @@ session schema), although 07 is the web phase.
   change another's data.
 - The owner's acceptance pass is in phase 09, the first run against real
   Spotify and Google: on cutover day, the owner reuses the original app
-  and grants fresh consent from the in-product guide alone, timed against a
+  and grants fresh consent from the in-product guide alone, timed from opening Spotify setup against a
   15-minute threshold, rebuilds their routines, and restores a playlist from
   the first scheduled run's snapshot.
 
@@ -751,8 +751,8 @@ session schema), although 07 is the web phase.
 - [ ] The two-workspace isolation suite passes.
 - [ ] Phase 09's runbook has run: the owner signed up on raccoon.fm, reused
       the original Spotify app and gave fresh consent from the in-product
-      guide in under 15 minutes, rebuilt their routines and restored the first scheduled run
-      from its snapshot, and the pre-deploy variable and both backups were
+      guide in under 15 minutes, rebuilt their routines and restored the first
+      scheduled run from its snapshot, and the pre-deploy variable and both backups were
       deleted.
 - [ ] Phase 02's two PRs merged separately, the throwaway PKCE check against
       the owner's existing app was run between them, and 02b's revert was

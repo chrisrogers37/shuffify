@@ -18,7 +18,7 @@ The owner is the only user, so the cutover is one sitting. `feat/workspaces`
 merges into main and production's database is wiped and rebuilt. Then the
 owner signs up with Google, attaches the existing Raccoon Spotify registration
 under its current name and client ID, gives fresh Spotify consent through
-PKCE, and rebuilds their routines. Time the guide from step 1 to the owner's
+PKCE, and rebuilds their routines. Time the guide from opening Spotify setup to the owner's
 playlists (under 15 minutes) and record any differences from the live dashboard.
 Until #123, the API admits first-time users from the owner's
 `GOOGLE_SIGNUP_SUBJECTS` list.
@@ -133,12 +133,16 @@ depends on 01b.
 
 **Before cutover day**
 2. **The owner creates production's Google OAuth client and obtains their
-   Google subject.** [Invitation setup](../../guides/production.md#inviting-a-google-account)
+   Google subject.** [Invitation setup](../../guides/production.md#owner-enrollment-and-waitlist-operations)
    - authorized origin `https://raccoon.fm`;
    - redirect `https://raccoon.fm/auth/google/callback`;
    - scopes `openid email profile`, which are basic scopes with no
      sensitive-scope review;
    - the owner's Google subject in production's API enrollment list;
+   - keep `WAITLIST_INVITATIONS_ENABLED` disabled on the cutover API and worker;
+     approve the standalone waitlist independently. Apply the
+     [shared-database wipe constraint](123_pilot-and-release.md) before
+     collecting waitlist entries on the database scheduled for rebuild;
    - keep the Google consent audience in **Testing** for cutover. The API's
      subject allowlist enforces enrollment for the basic scopes above.
      Google publishing is a separate, owner-approved [#123 release
@@ -203,28 +207,44 @@ depends on 01b.
    production's `DATABASE_URL` is the pooled or the direct host. Nothing in
    the file runs anywhere before the day, so a second person reads each
    command in it through first.
-   - **The wipe statements,** run through the branch's direct connection
-     string (`neonctl connection-string`, as `production.md` does), as the
-     role in the api's `DATABASE_URL`:
+   - **Prepare the wipe file** for the verified direct connection, using the
+     API's database role. Read the database and schema ownership and role
+     privileges before the day. The executing role must be able to drop
+     `public` and create a schema in the database. Table ownership alone
+     does not establish that. From the intended connection, check:
      ```sql
-     SET lock_timeout = '5s';
+     SELECT current_database(), current_user,
+            pg_get_userbyid(nspowner) AS schema_owner,
+            pg_has_role(current_user, nspowner, 'USAGE') AS has_schema_owner_role,
+            has_database_privilege(current_database(), 'CREATE') AS can_create_schema
+     FROM pg_namespace
+     WHERE nspname = 'public';
+     ```
+     Resolve any missing privilege before the cutover. Inventory installed
+     extensions, their tables and all tables outside `public`. Resolve any
+     unexpected objects before the wipe. A surviving or recreated table
+     outside the version table makes `create-schema` refuse.
+     Put the reviewed statements together in `cutover-wipe.sql`:
+     ```sql
+     SET LOCAL lock_timeout = '5s';
      DROP SCHEMA public CASCADE;
      CREATE SCHEMA public;
      ```
-     Then confirm, through the api's own `DATABASE_URL`, that `current_user`
-     can create a table in `public`. **When writing the file, read** the
-     api's role and the role `neonctl connection-string` hands out, the owner
-     of every table in `public`, the installed extensions, every table outside
-     `public` (in any schema but the system ones) and every table an extension
-     owns. If the two roles are the same and own every table in `public`, the
-     recreated schema belongs to the role `create-schema` runs as; if they
-     differ, create the schema with `AUTHORIZATION <the api's role>`. If an
-     extension other than `plpgsql` is installed, add its `CREATE EXTENSION`
-     after `CREATE SCHEMA`, so the wipe loses none. `create-schema` reads every
-     schema, so a table the wipe leaves outside `public`, or one an extension
-     brings back, would make step 9's pre-deploy refuse with the site down: if
-     the read finds one, settle it in the file, so that the wipe drops that
-     schema too or that extension isn't recreated.
+     If the approved executing role differs from the API role, make the
+     API role the schema owner using `CREATE SCHEMA public AUTHORIZATION`
+     with the verified role name. Include reviewed extension changes in
+     the same file. At step 9, run the file in a single PostgreSQL
+     transaction. An error rolls back the wipe:
+     ```sh
+     psql -X --set=ON_ERROR_STOP=1 --single-transaction --file=cutover-wipe.sql
+     ```
+     Supply the verified direct connection through private libpq settings.
+     Before merging, confirm through the API connection that its role
+     can create in `public`:
+     ```sql
+     SELECT current_database(), current_user,
+            has_schema_privilege(current_user, 'public', 'CREATE') AS can_create;
+     ```
    - **Confirm the original Spotify registration before the wipe.** Check its
      current name and client ID, the production callback
      `https://raccoon.fm/spotify/callback`, and the owner's account access.
@@ -252,15 +272,23 @@ depends on 01b.
 is followed immediately by the merge, so the downtime is the snapshot, the
 wipe and one build. Nothing has timed it before the day, so plan the sitting
 for a few hours.
-7. **Stop the old worker and the old api** so the old code doesn't run
-   against the wiped database: in Railway, open each service's active
-   deployment and choose Remove (`production.md`), then confirm no operation
-   is running. Removing the api here, and not only the worker, means
-   `DROP SCHEMA` doesn't wait behind a transaction the old api has open, and
-   the old api never serves against the newly built schema while the new api
-   is still starting. The merge builds a new worker from `main` anyway; if it
-   starts before the api has built the schema it refuses on its schema check
-   and exits (Evidence), and step 11 redeploys it by hand either way.
+7. **Stop admission and settle outstanding operations before removing the worker.**
+   Remove the old API deployment in Railway. Disable scheduled admission
+   by deploying the old worker with `SCHEDULER_ENABLED=false`. Keep the
+   worker running to drain accepted operations. In a private SQL session
+   on the verified database, check only counts by state:
+   ```sql
+   SELECT state, count(*)
+   FROM job_executions
+   WHERE kind IS NOT NULL AND state IN ('queued', 'running', 'compensating', 'needs_attention')
+   GROUP BY state;
+   ```
+   Require zero queued, running and compensating operations, including
+   deferred work. Review attention states and record any uncertain write
+   privately before the wipe. Preserve unknown outcomes and avoid replay.
+   Then remove the old worker deployment and confirm both services have
+   stopped. The new worker checks the schema on startup. Step 11 restores
+   `SCHEDULER_ENABLED=true` and redeploys after the API builds the schema.
 8. **Take the snapshot.** With the old worker and api stopped, create a Neon
    backup branch of `production` (the 2026-10-17 precedent; `npx neonctl
    branches create --name backup-before-workspaces-<date> --parent
@@ -269,8 +297,9 @@ for a few hours.
    command), and note its id. It is kept only for step 14's check of the
    rebuilt configuration.
 9. **Wipe and merge, back to back.**
-   1. Run the staged wipe statements on `production` (step 6). Redis is
-      left as it is (Evidence, Hosting).
+   1. Run the reviewed wipe file against verified `production` and check
+      the API role's schema privileges (step 6). Continue only after both
+      checks succeed.
    2. Give production new `TOKEN_ENCRYPTION_KEY` and `SECRET_KEY` values,
       taking effect with the new code's deploy. The wipe leaves nothing
       encrypted and the new api reads no session from before the wipe, so
@@ -293,8 +322,8 @@ for a few hours.
     or workspace is created for it. These are the app's first sign-ins
     against real Google, so anything they find is fixed forward before step
     12.
-11. **Redeploy the worker** on the merge SHA by hand now that the api is at
-    head (the merge's own worker build may have run out its restart retries
+11. **Restore `SCHEDULER_ENABLED=true` and redeploy the worker** on the merge SHA
+    by hand now that the API is at head (the merge's own worker build may have run out its restart retries
     against the unbuilt database), and confirm its deployment is SUCCESS and
     its health check passes. **Then retire the old Spotify settings,** with
     the new api and worker both up: apply the merged `.railway/railway.ts`
@@ -316,15 +345,16 @@ for a few hours.
 
 **Acceptance, part one: by the owner, in the same sitting**
 12. **Time the existing-app path** on raccoon.fm.
-    1. Sign in with Google and choose “I already have a Spotify app” in
-       the in-product guide. Open the original Raccoon registration and
-       confirm its name, client ID, redirect
+    1. Sign in with Google. On **Connect your Spotify app** (`/setup/3`),
+       open the original Raccoon registration in the Spotify Developer
+       Dashboard and confirm its name, client ID, redirect
        `https://raccoon.fm/spotify/callback`, and the owner's account access.
     2. Paste that registration's Spotify Developer Dashboard app page URL
-       and connect through PKCE with fresh consent. The workspace obtains
+       into **Dashboard app URL** and choose **Continue to Spotify**.
+       Complete fresh consent through PKCE. The workspace obtains
        its own grant after the wipe. Keep the original registration, name,
        and client ID throughout cutover and the recovery drill.
-    3. Record the time from step 1 to the person's own playlists. **The
+    3. Record the time from opening the setup form to the owner's playlists. **The
        threshold is 15 minutes.** If it is longer, the copy follow-up PR also
        fixes the slowest step. Write down every place the copy or screenshots
        differ from Spotify's live dashboard, and fix them in that PR.

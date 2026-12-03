@@ -129,6 +129,7 @@ step of this plan (Fix forward).
 Fix failures forward. Phase 09 uses the Spotify registration renamed here.
 The owner keeps its name and client ID, gives fresh PKCE consent, and
 retires the old site-wide Railway Spotify credentials at cutover.
+See [the existing-app cutover steps](09_cutover.md#steps).
 
 ## Context
 - Source skill: forge · Area: ops, hosting, docs · Effort: S · Risk: Low · Priority: Medium
