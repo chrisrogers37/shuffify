@@ -48,7 +48,7 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ json: signedOut }),
   );
   await page.route("**/api/waitlist", (route) =>
-    route.fulfill({ json: { success: true, open: false } }),
+    route.fulfill({ json: { open: false } }),
   );
 });
 test.afterEach(async ({ page }) => {
@@ -584,12 +584,12 @@ test("waitlist accepts a synthetic email without signing in", async ({ page }, t
   const payloads: unknown[] = [];
   await page.route("**/api/waitlist", async (route) => {
     if (route.request().method() === "GET") {
-      await route.fulfill({ json: { success: true, open: true } });
+      await route.fulfill({ json: { open: true } });
       return;
     }
     expect(route.request().method()).toBe("POST");
     payloads.push(route.request().postDataJSON());
-    await route.fulfill({ status: 202, json: { accepted: true, success: true } });
+    await route.fulfill({ status: 202, json: { accepted: true } });
   });
   await stable(page);
   const waitlist = page.getByRole("region", { name: "Waiting for an invitation?" });
@@ -606,7 +606,7 @@ test("invite asks for consent before claiming and hands off to Google sign-in", 
   await page.route("**/api/waitlist/claim", async (route) => {
     calls.push(route.request().postDataJSON());
     expect(route.request().url()).not.toContain("test-invite");
-    await route.fulfill({ json: { accepted: true, success: true } });
+    await route.fulfill({ json: { accepted: true } });
   });
   await page.route("**/login?legal_consent=1", (route) =>
     route.fulfill({ contentType: "text/html", body: "<p>Synthetic Google sign-in handoff</p>" }),
@@ -631,7 +631,7 @@ test("invite asks for consent before claiming and hands off to Google sign-in", 
 test("closed intake leaves the waitlist form hidden", async ({ page }) => {
   const status = page.waitForResponse("**/api/waitlist");
   await stable(page);
-  expect(await (await status).json()).toEqual({ success: true, open: false });
+  expect(await (await status).json()).toEqual({ open: false });
   await expect(page.getByRole("textbox", { name: "Email address" })).toHaveCount(0);
 });
 

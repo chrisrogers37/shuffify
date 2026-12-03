@@ -15,7 +15,7 @@ from tests.postgres_server import LOCAL_HOSTS
 
 SCRIPT = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
 REVISION = "2dbd3eab76c1"
-# Of the revisions after this one, those that change the new tables.
+# Later changes to the identity tables and the receipt table required by the cache-scope migration.
 LATER_REVISIONS = (
     "a088c6ae8a9a", "b2c8a94e17f6", "e6c7f3a92d10", "1230c07a001",
     "123000000004", "123000000005", "12300000000a",

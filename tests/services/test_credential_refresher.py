@@ -885,9 +885,9 @@ class TestADatabaseRefusalIsTransient:
         with client.session_transaction() as sess:
             sess.update(ids.session, spotify_token={**token, **ids.binding})
             before = dict(sess)
-        # Activity reads only the database once signed in; the review reads the playlist from Spotify, which
-        # rejects the access token, so the client refreshes inside its 401 retry.
-        path = "/api/activity" if where == "client construction" else "/api/playlist/alicemix/operation-review"
+        # The review constructs a Spotify client, then reads the playlist. An
+        # expired token refreshes at construction and a rejected token refreshes on 401.
+        path = "/api/playlist/alicemix/operation-review"
 
         with refusal(ids.connection):
             response = client.get(path)

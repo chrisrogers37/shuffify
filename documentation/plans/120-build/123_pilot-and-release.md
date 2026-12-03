@@ -299,11 +299,12 @@ routine is paused. It claims one due grant per maintenance tick. Successful
 checks are scheduled again after 12 hours, and transient failures retry
 after 15 minutes plus any worker backlog. The app records when it observes
 external revocation. Use the actual Spotify revocation time from the drill
-to assess the five-day deadline. Confirm the owner can sign in
-with Google during erasure and reconnect only after old Spotify data has
-been erased. Reconnect with fresh consent, check the current playlist
-order, reselect targets as needed and re-enable routines individually.
-Missed runs are skipped.
+to assess the five-day deadline. Confirm the owner can sign in with Google
+during erasure and reconnect with fresh consent after local settlement and
+cleanup. Verify that retirement of the old grant's cache can finish after
+reconnection and leaves the new grant's cache intact. Check the current
+playlist order, reselect targets as needed and re-enable routines
+individually. Missed runs are skipped.
 
 For a maintenance catch-up, use the deployed worker shell and run
 `flask --app run.py maintain-accounts --limit 25`. Follow any non-null
@@ -314,13 +315,14 @@ sanitized counts and drill times. A zero backlog alone cannot establish
 that a specific grant was erased. Verify the drill's record and each
 affected store before signing off.
 
-For the timed erasure drill, substitute the private test workspace and
-account IDs in a read-only session and record only the resulting times:
+For the timed erasure drill, substitute the private test workspace,
+withdrawal generation and account ID in a read-only session and record
+only the resulting times:
 
 ```sql
-SELECT observed_at, erased_at
+SELECT observed_at, local_erased_at, erased_at
 FROM spotify_grant_erasures
-WHERE workspace_id = 42;
+WHERE workspace_id = 42 AND generation = 7;
 
 SELECT requested_at, settled_at, purge_at
 FROM account_closures
