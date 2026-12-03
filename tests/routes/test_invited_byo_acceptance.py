@@ -3,7 +3,7 @@
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from shuffify.models.db import ActivityLog, SpotifyConnection, User, Workspace
+from shuffify.models.db import ActivityLog, SpotifyConnection, User, WaitlistEntry, WaitlistInvitation, Workspace
 from shuffify.spotify.auth import code_challenge
 from tests.google_sign_in import unsigned_id_token
 from tests.paths import api_path
@@ -11,11 +11,12 @@ from tests.routes.test_core_routes import EXCHANGE, PROFILE, exchanged, spotify_
 from tests.routes.test_spotify_app import APP, OTHER_APP, PATH, dashboard
 
 
-def sign_in(client, subject):
+def sign_in(client, subject, **claims):
     login = client.get("/login?legal_consent=1")
     assert login.status_code == 302
     state = parse_qs(urlsplit(login.location).query)["state"][0]
-    token = unsigned_id_token(state, sub=subject, email=f"{subject}@example.com")
+    identity = {"sub": subject, "email": f"{subject}@example.com", **claims}
+    token = unsigned_id_token(state, **identity)
     with patch("shuffify.services.google_oidc.exchange_code", return_value=token):
         response = client.get("/auth/google/callback", query_string={"code": "google-code", "state": state})
     assert response.status_code == 302
@@ -50,10 +51,34 @@ def connect(client, app_id, spotify_id):
     assert client.get(api_path("/session")).json["setup"]["spotify_connected"] is True
 
 
+def receive_invitation(app, client, email, messages):
+    joined = client.post(api_path("/waitlist"), json={"email": email})
+    assert (joined.status_code, joined.json["accepted"]) == (202, True)
+    assert User.query.count() == Workspace.query.count() == 1
+    entry = WaitlistEntry.query.filter_by(email=email).one()
+
+    operator = app.test_cli_runner()
+    admitted = operator.invoke(args=["waitlist", "admit", str(entry.id)])
+    assert admitted.exit_code == 0, admitted.output
+    dispatched = operator.invoke(args=["waitlist", "dispatch"])
+    assert dispatched.exit_code == 0, dispatched.output
+
+    (message,) = messages
+    assert message.recipient == email
+    link = urlsplit(next(line for line in message.body.splitlines() if line.startswith("http")))
+    assert link.path == "/invite"
+    return parse_qs(link.fragment)["token"][0]
+
+
 def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
+    messages = []
     db_app.config.update(
         CONFIG_NAME="production",
         PUBLIC_ORIGIN="http://127.0.0.1:5000",
+        WAITLIST_ENABLED=True,
+        WAITLIST_INVITATIONS_ENABLED=True,
+        WAITLIST_OPERATOR_EMAIL="",
+        EMAIL_TRANSPORT=messages.append,
         GOOGLE_SIGNUP_SUBJECTS=frozenset({"original-owner"}),
     )
     original_owner = db_app.test_client()
@@ -64,8 +89,23 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     assert original_owner.put(PATH, json={"dashboard_url": dashboard(APP)}).status_code == 200
     connect(original_owner, APP, "spotify-original")
 
-    db_app.config["GOOGLE_SIGNUP_SUBJECTS"] = frozenset({"invited-owner"})
-    assert sign_in(invited_owner, "invited-owner")["signed_in"] is True
+    email = "invited-owner@example.com"
+    token = receive_invitation(db_app, invited_owner, email, messages)
+    claim_path = api_path("/waitlist/claim")
+    assert sign_in(invited_owner, "invited-owner", email=email)["notice"]["code"] == "invitation_required"
+
+    assert outsider.post(claim_path, json={"token": token}).status_code == 200
+    mismatch = sign_in(outsider, "uninvited-owner")
+    assert mismatch["signed_in"] is False
+    assert mismatch["notice"]["code"] == "invitation_required"
+    assert User.query.count() == Workspace.query.count() == 1
+
+    assert invited_owner.post(claim_path, json={"token": token}).status_code == 200
+    assert sign_in(invited_owner, "invited-owner", email=email, email_verified=True)["signed_in"] is True
+    invitation = WaitlistInvitation.query.one()
+    assert invitation.consumed_at is not None
+    assert invitation.consumed_user_id == User.query.filter_by(google_sub="invited-owner").one().id
+    assert outsider.post(claim_path, json={"token": token}).status_code == 400
     assert invited_owner.put(PATH, json={"dashboard_url": dashboard(APP)}).status_code == 200
     assert spotify_callback(invited_owner).location == "/setup/4"
     assert invited_owner.get(api_path("/session")).json["setup"]["connect_notice"] == "app_in_use_elsewhere"
