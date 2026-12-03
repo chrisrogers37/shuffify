@@ -37,11 +37,11 @@ def controls(monkeypatch):
         previous = states.get(workspace_id)
         if previous is None or previous.state != "withdrawn":
             generation = previous.generation + 1 if previous else 1
-            states[workspace_id] = SimpleNamespace(state="withdrawn", generation=generation)
+            states[workspace_id] = SimpleNamespace(state="withdrawn", generation=generation, changed_at=closure.utcnow())
         return states[workspace_id]
 
     def reopen(storage, workspace_id):
-        states[workspace_id] = SimpleNamespace(state="disconnected", generation=states[workspace_id].generation + 1)
+        states[workspace_id] = SimpleNamespace(state="disconnected", generation=states[workspace_id].generation + 1, changed_at=closure.utcnow())
 
     controls.states = states
     controls.withdraw_workspace.side_effect = withdraw
@@ -296,7 +296,7 @@ def test_legacy_disconnected_grant_scrubs_identifiers_before_reopen(app, control
         ))
         db.session.commit()
         owner = workspace.id
-        controls.states[owner] = SimpleNamespace(state="disconnected", generation=7)
+        controls.states[owner] = SimpleNamespace(state="disconnected", generation=7, changed_at=closure.utcnow())
         assert closure.maintain_page(db.session)["grants_erased"] == 1
         assert closure.grant_erasure_complete(db.session, owner, 8)
         assert schedule.target_playlist_id == ""
@@ -314,3 +314,31 @@ def test_legacy_disconnected_grant_scrubs_identifiers_before_reopen(app, control
             SchedulerService.update_schedule(schedule.id, owner, is_enabled=True)
         SchedulerService.update_schedule(schedule.id, owner, target_playlist_id="new-target")
         assert schedule.target_playlist_id == "new-target"
+
+
+def test_overdue_erasure_uses_original_withdrawal_and_reports_retained_field_names(app, controls, monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    withdrew = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = withdrew + timedelta(days=5)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    report = Mock()
+    monkeypatch.setattr(closure, "_report_overdue_grants", report)
+    cache = Mock()
+    cache.purge_account_page.side_effect = ConnectionError("synthetic Redis outage")
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    with app.app_context():
+        workspace = _google_account(db.session)
+        workspace.spotify_connection = SpotifyConnection(spotify_id="private-spotify-id")
+        db.session.commit()
+        owner = workspace.id
+        controls.states[owner] = SimpleNamespace(state="withdrawn", generation=7, changed_at=withdrew)
+        result = closure.maintain_page(db.session)
+        cache.purge_account_page.assert_called_once_with("private-spotify-id", 0, 100)
+        assert result["grants_overdue"] == result["grants_pending"] == 1
+        assert result["retained_identifiers"] == [{
+            "workspace_id": owner, "generation": 7, "withdrawn_at": withdrew.isoformat(),
+            "overdue": True, "retained_identifiers": ["spotify_id"],
+        }]
+        assert "private-spotify-id" not in str(result)
+        report.assert_called_once_with()

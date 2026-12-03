@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 
 from flask import current_app
+from redis.exceptions import RedisError
 from sqlalchemy import and_, delete, or_, select, text, update
 
 from shuffify.models.db import (
@@ -15,6 +16,7 @@ from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
 
 GRACE_PERIOD = timedelta(days=14)
+GRANT_ERASURE_LIMIT = timedelta(days=5)
 GOOGLE_RETURN_TTL = timedelta(minutes=10)
 MAX_PAGE = 100
 SESSION_EPOCH_KEY = "account_epoch"
@@ -186,7 +188,10 @@ def _purge_connection_page(storage, record, connection, limit):
         )
         if utcnow() < record.observed_at + timedelta(seconds=buffer):
             return False
-        cursor, done = cache.purge_account_page(connection.spotify_id, int(record.cache_cursor or 0), limit)
+        try:
+            cursor, done = cache.purge_account_page(connection.spotify_id, int(record.cache_cursor or 0), limit)
+        except RedisError:
+            return False  # The same cursor can safely retry an uncertain deletion.
         record.cache_cursor = str(cursor) if cursor else None
         if not done:
             return False
@@ -206,25 +211,42 @@ def _erase_grant_page(storage, workspace_id, user, limit):
     lock_workspace_inventory(workspace_id, session=storage)
     controls = _controls()
     control = controls.read_control(storage, workspace_id)
+    if control.state not in {"withdrawn", "disconnected"}:
+        return "unchanged", None
+    withdrawn_at = control.changed_at
     connection = storage.scalar(select(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id))
     if control.state == "disconnected" and connection is not None and connection.spotify_id:
         # Older disconnects can still own provider data. Take the normal
         # withdrawal fence first so the same settlement and generation checks apply.
         control = controls.withdraw_workspace(storage, workspace_id)
     if control.state != "withdrawn":
-        return "unchanged"
+        return "unchanged", None
     record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
     if record is None:
         record = SpotifyGrantErasure(workspace_id=workspace_id)
         storage.add(record)
     if record.generation != control.generation:
         record.generation = control.generation
-        record.observed_at = utcnow()
+        record.observed_at = withdrawn_at
         record.erased_at = record.cache_cursor = None
+    else:
+        record.observed_at = min(record.observed_at, withdrawn_at)
+    overdue = record.erased_at is None and utcnow() >= record.observed_at + GRANT_ERASURE_LIMIT
+    details = {
+        "workspace_id": workspace_id,
+        "generation": control.generation,
+        "withdrawn_at": record.observed_at.isoformat(),
+        "overdue": overdue,
+    }
+    identifiers = (
+        [name for name in ("spotify_id", "client_id", "spotify_uri") if getattr(connection, name)]
+        if connection else []
+    )
+    pending = {**details, "retained_identifiers": identifiers}
     if not controls.withdrawal_is_settled(storage, workspace_id):
-        return "pending"
+        return "pending", pending
     if record.erased_at is not None:
-        return "unchanged"
+        return "unchanged", None
 
     remaining = limit
     for table in reversed(db.metadata.sorted_tables):
@@ -232,7 +254,7 @@ def _erase_grant_page(storage, workspace_id, user, limit):
             continue
         remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
         if remaining == 0:
-            return "pending"
+            return "pending", pending
     schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)
     storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
     storage.execute(update(Schedule).where(
@@ -248,13 +270,13 @@ def _erase_grant_page(storage, workspace_id, user, limit):
         settings.default_algorithm_params = safe_defaults["params"]
         settings.extra = None
     if not _purge_connection_page(storage, record, connection, remaining):
-        return "pending"
+        return "pending", pending
 
     record.erased_at = utcnow()
     storage.flush()
     if user.is_active:
         controls.reopen_workspace(storage, workspace_id)
-    return "erased"
+    return "erased", {**details, "retained_identifiers": []}
 
 
 def _settle(storage, lifecycle):
@@ -315,23 +337,38 @@ def _grant_candidates(storage, after_id, limit):
     ).order_by(Workspace.id).limit(limit)))
 
 
+def _report_overdue_grants():
+    from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+
+    report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
+
+
 def _maintain_grants(storage, after_id, limit):
     candidates = _grant_candidates(storage, after_id, limit)
     storage.rollback()
-    result = {"grants_erased": 0, "grants_pending": 0, "next_grant_after_id": None}
+    result = {
+        "grants_erased": 0, "grants_pending": 0, "grants_overdue": 0,
+        "retained_identifiers": [], "next_grant_after_id": None,
+    }
     for workspace_id, user_id in candidates:
         try:
             user = lock_account(storage, user_id)
             if user is None or storage.get(Workspace, workspace_id) is None:
                 storage.rollback()
                 continue
-            outcome = _erase_grant_page(storage, workspace_id, user, limit)
+            outcome, details = _erase_grant_page(storage, workspace_id, user, limit)
+            storage.commit()
             if outcome != "unchanged":
                 result[f"grants_{outcome}"] += 1
-            storage.commit()
+                if details["overdue"]:
+                    result["grants_overdue"] += 1
+                if details["retained_identifiers"]:
+                    result["retained_identifiers"].append(details)
         except Exception:
             storage.rollback()
             raise
+    if result["grants_overdue"]:
+        _report_overdue_grants()
     if len(candidates) == limit:
         result["next_grant_after_id"] = candidates[-1].id
     return result
