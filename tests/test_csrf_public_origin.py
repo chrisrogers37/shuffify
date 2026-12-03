@@ -173,5 +173,10 @@ def test_a_local_http_origin_needs_no_canonical_host_outside_production(monkeypa
     monkeypatch.setattr(TestConfig, "PUBLIC_ORIGIN", origin, raising=False)
     monkeypatch.setattr(TestConfig, "REDIS_URL", "")
     app = create_app("testing")
-    # ProxyFix wraps whatever create_app installed beneath it.
-    assert not isinstance(app.wsgi_app.app, CanonicalCsrfOrigin)
+    # Each WSGI wrapper create_app installed keeps the next one in .app.
+    layers, layer = [], app.wsgi_app
+    while hasattr(layer, "app"):
+        layers.append(layer)
+        layer = layer.app
+    assert layers
+    assert not any(isinstance(layer, CanonicalCsrfOrigin) for layer in layers)

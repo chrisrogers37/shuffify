@@ -278,17 +278,47 @@ class TestRateLimitKeys:
         assert _status(alice, "POST", SHUFFLE, OTHER_ADDRESS) != 429
 
 
+class TestAddressKey:
+    """An IPv6 address counts by its /64; an IPv4-mapped one counts as its IPv4 address."""
+
+    @pytest.mark.parametrize(
+        ("address", "key"),
+        [
+            ("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("::ffff:192.0.2.10", "192.0.2.10"),
+            ("192.0.2.10", "192.0.2.10"),
+            ("not-an-address", "not-an-address"),
+        ],
+    )
+    def test_the_key_for_an_address(self, app, address, key):
+        with app.test_request_context(environ_base={"REMOTE_ADDR": address}):
+            assert shuffify._address_key() == key
+            assert shuffify._user_or_address_key() == f"ip:{key}"
+
+    def test_addresses_in_one_ipv6_64_share_a_bucket(self, app):
+        client = app.test_client()
+        _allowed_before_429(client, "GET", "/login", "2001:db8:1:2::1")
+        assert _status(client, "GET", "/login", "2001:db8:1:2:ffff:ffff:ffff:9") == 429
+        assert _status(client, "GET", "/login", "2001:db8:1:3::1") != 429
+
+    def test_an_ipv4_mapped_address_shares_its_ipv4_bucket(self, app):
+        client = app.test_client()
+        _allowed_before_429(client, "GET", "/login", SHARED_ADDRESS)
+        assert _status(client, "GET", "/login", f"::ffff:{SHARED_ADDRESS}") == 429
+
+
 # Each limited endpoint, with its limit and the function that keys its bucket,
 # written out here rather than read from shuffify.RATE_LIMITS.
 LIMITED_ENDPOINTS = {
-    "auth.login": ("10 per 1 minute", get_remote_address),
-    "auth.google_callback": ("10 per 1 minute", get_remote_address),
-    "auth.spotify_connect": ("10 per 1 minute", get_remote_address),
-    "auth.spotify_callback": ("10 per 1 minute", get_remote_address),
-    "api.shuffle": ("5 per 1 minute", get_remote_address),
-    "api.workshop_commit": ("10 per 1 minute", get_remote_address),
-    "api.run_schedule_now": ("5 per 1 minute", get_remote_address),
-    "api.playlist_setup_create_playlist": ("10 per 1 minute", get_remote_address),
+    "auth.login": ("10 per 1 minute", shuffify._address_key),
+    "auth.google_callback": ("10 per 1 minute", shuffify._address_key),
+    "auth.spotify_connect": ("10 per 1 minute", shuffify._address_key),
+    "auth.spotify_callback": ("10 per 1 minute", shuffify._address_key),
+    "api.shuffle": ("5 per 1 minute", shuffify._address_key),
+    "api.workshop_commit": ("10 per 1 minute", shuffify._address_key),
+    "api.run_schedule_now": ("5 per 1 minute", shuffify._address_key),
+    "api.playlist_setup_create_playlist": ("10 per 1 minute", shuffify._address_key),
     "api.save_spotify_app": ("10 per 1 minute", shuffify._user_or_address_key),
 }
 

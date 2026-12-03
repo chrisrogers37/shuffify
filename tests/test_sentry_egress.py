@@ -356,6 +356,44 @@ class TestPersonalDataEgress:
         assert self.DISPLAY_NAME not in payload
 
 
+class TestEdgeHeaderEgress:
+    """A report of a request from the site's edge carries neither edge header's value.
+
+    Sentry records request headers when the request arrives, before the app
+    removes the edge's two headers.
+    """
+
+    EDGE_VALUE = "SECRETMARKER-edge-origin-0f5a9c1e7d3b"
+    VISITOR = "203.0.113.42"
+
+    def test_the_visitor_address_and_the_shared_value_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        from flask import Flask
+
+        config = _sink_config(sentry_sink)
+        config.EDGE_ORIGIN_SECRET = self.EDGE_VALUE
+        assert _init_sentry(config)
+        app = Flask(__name__)
+
+        @app.get("/api/example")
+        def example():
+            _emit_error("the example request failed")
+            return "", 204
+
+        headers = {
+            "X-Raccoon-Origin": self.EDGE_VALUE,
+            "X-Raccoon-Visitor": self.VISITOR,
+            "X-Example-Marker": "kept-header-7c1d",
+        }
+        assert app.test_client().get("/api/example", headers=headers).status_code == 204
+        payload = _flush_and_read(sentry_sink)
+
+        # The event arrived with the request's headers.
+        assert "the example request failed" in payload
+        assert "kept-header-7c1d" in payload
+        assert self.EDGE_VALUE not in payload
+        assert self.VISITOR not in payload
+
+
 class TestIssuedTokenShapes:
     """Unit-level coverage of the shape locator: a code or token of a shape Spotify issues is redacted whole."""
 

@@ -9,7 +9,7 @@ is gone.
 | Piece | Where | Details |
 | --- | --- | --- |
 | Domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel. The zone has no MX, TXT or `www` records. |
-| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domains `shuffify.app` and `shuffify.vercel.app` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
+| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domains `shuffify.app` and `shuffify.vercel.app` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`, through a Routing Middleware that passes the [visitor's address](#visitor-address). |
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
 | Redis | Same environment, service `redis` | Sessions, short-lived Spotify authorization state, rate-limit counters and Spotify caching. |
@@ -28,6 +28,8 @@ The `production` environment's required shared variables for
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
   which only the API reads
 - `GOOGLE_SIGNUP_SUBJECTS`, the API's list of Google accounts invited to enroll
+- `EDGE_ORIGIN_SECRET`, the value the site's edge sends with a
+  [visitor's address](#visitor-address), which only the API reads
 - `WORKER_CONTROL_TOKEN`
 
 The services reference these shared variables, and the file sets none of them,
@@ -42,6 +44,38 @@ guide](../../.railway/README.md#optional-waitlist-and-incident-email).
 Vercel preview deployments also forward to the production API. They can render
 pages. Sign-in returns to the configured `PUBLIC_ORIGIN`, and the API
 requires that origin for unsafe browser requests.
+
+<a id="visitor-address"></a>
+
+## Visitor address
+
+The API's anonymous rate limits (sign-in, the Google and Spotify callbacks,
+Spotify connect, waitlist intake and invitation claims) and login history use
+the client address, and the limits count an IPv6 address by its /64. On the
+paths the site forwards, a Vercel Routing Middleware sets `X-Raccoon-Visitor`
+to the visitor's address and `X-Raccoon-Origin` to `EDGE_ORIGIN_SECRET`,
+replacing any value the request carried. The API takes `X-Raccoon-Visitor` as
+the client address only when `X-Raccoon-Origin` matches its
+`EDGE_ORIGIN_SECRET` (or `EDGE_ORIGIN_SECRET_NEXT`) and the value is one IP
+address, and removes both headers from every request. Any other request keeps
+the address Railway's edge reports.
+
+- Railway: the shared variable `EDGE_ORIGIN_SECRET`, which `.railway/railway.ts`
+  passes to the API only. Production's API doesn't start without it.
+- Vercel: the environment variable `EDGE_ORIGIN_SECRET` with the same value,
+  Production scope only. Preview deployments don't receive it, so their
+  requests keep the address Railway reports.
+
+To change the value:
+
+1. Set `EDGE_ORIGIN_SECRET_NEXT` to the new value on the `api` service and
+   deploy it. Config plans leave that variable alone: it is in the
+   project's `variables.ignore` in `.railway/railway.ts`.
+2. Set Vercel's `EDGE_ORIGIN_SECRET` to the new value and redeploy the site.
+3. Set the shared `EDGE_ORIGIN_SECRET` to the new value, remove
+   `EDGE_ORIGIN_SECRET_NEXT` from the `api` service and deploy it.
+
+A mismatch at any step only returns requests to the address Railway reports.
 
 <a id="inviting-a-google-account"></a>
 

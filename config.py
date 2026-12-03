@@ -74,9 +74,12 @@ def validate_required_env_vars(config_name=None):
             )
         if public_origin and urlsplit(public_origin).scheme != "https":
             raise ValueError("PUBLIC_ORIGIN must be an HTTPS origin in production")
-        # Only the API signs people in with Google.
+        # Only the API signs people in with Google, and only it takes the
+        # visitor's address from the site's edge.
         if process_role == "api":
-            required_vars.extend(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"])
+            required_vars.extend(
+                ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "EDGE_ORIGIN_SECRET"]
+            )
         # The overrides exist for the local fakes. In production either would
         # redirect OAuth -- and what each token endpoint is sent -- away from
         # the provider, so its presence is a boot failure.
@@ -191,6 +194,11 @@ class Config:
 
     # Browser-facing origin when an HTTPS proxy rewrites the backend Host.
     PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "")
+
+    # The value the site's edge sends with a visitor's address
+    # (shuffify.edge_origin). The second is also accepted while the value changes.
+    EDGE_ORIGIN_SECRET = os.getenv("EDGE_ORIGIN_SECRET", "")
+    EDGE_ORIGIN_SECRET_NEXT = os.getenv("EDGE_ORIGIN_SECRET_NEXT", "")
 
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
     WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
@@ -350,6 +358,8 @@ class TestConfig(Config):
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
     PUBLIC_ORIGIN = ""
+    EDGE_ORIGIN_SECRET = ""
+    EDGE_ORIGIN_SECRET_NEXT = ""
     GOOGLE_CLIENT_ID = "test-google-client-id"
     GOOGLE_CLIENT_SECRET = "test-google-client-secret"
     GOOGLE_REDIRECT_URI = "http://127.0.0.1:8000/auth/google/callback"

@@ -15,6 +15,7 @@ def set_production_credentials(monkeypatch):
         "DATABASE_URL", "postgresql+psycopg2://fixture@localhost/shuffify"
     )
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("EDGE_ORIGIN_SECRET", "fixture-edge-origin-value")
     monkeypatch.delenv("PUBLIC_ORIGIN", raising=False)
 
 
@@ -126,6 +127,25 @@ def test_the_production_worker_needs_no_google_sign_in_settings(monkeypatch):
     set_production_credentials(monkeypatch)
     for name in GOOGLE_SIGN_IN:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+
+    validate_required_env_vars("production")
+
+
+def test_the_production_api_requires_the_value_shared_with_the_site_edge(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.delenv("EDGE_ORIGIN_SECRET")
+
+    with pytest.raises(ValueError, match="EDGE_ORIGIN_SECRET"):
+        validate_required_env_vars("production")
+
+
+def test_the_production_worker_needs_no_value_shared_with_the_site_edge(monkeypatch):
+    set_production_credentials(monkeypatch)
+    monkeypatch.delenv("EDGE_ORIGIN_SECRET")
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
 
     validate_required_env_vars("production")
