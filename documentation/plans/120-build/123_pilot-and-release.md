@@ -35,41 +35,45 @@ and participant identifiers.
 
 ## Real pilot gate
 
+- [ ] Accept the owner cutover separately with Google in Testing. Before
+  starting the connected pilot, record the basis for applying Spotify's
+  terms to this hosted BYO arrangement. The published language leaves
+  applicability open. Keep connected invitations closed while this gate
+  is unmet.
+
 - [ ] Use two consenting owners on the invite-only production path, with
   separate Google identities and two independently owned Spotify apps with
   distinct client IDs. The original owner keeps the original Raccoon
   registration, name and client ID. The second owner supplies their own app.
   Have both owners give fresh Spotify consent when first connecting.
 - [ ] Explain Google sign-in, Spotify playlist access and writes, and
-  closure before taking consent. Check that each owner sees only their own
-  playlists and workspace, and that an uninvited Google sign-in creates
-  no account. On agreed test playlists, verify scheduled writes, restore,
-  and refresh after access-token expiry. Confirm revocation pauses the
-  affected workspace and fresh consent restores it.
-- [ ] With explicit pilot-owner consent, exercise account closure on the
-  designated pilot account. Record the request date and completion evidence
-  for Spotify data within **5 days** and Google user data within **14 days**
-  of the request. Confirm scheduled work stops, the affected owner's access
-  ends, and the other owner's workspace continues working. Account closure
-  has no global disaster-recovery step. Keep the original Spotify
-  registration available and check that the closure applies to the account
-  and its grant and data.
+  closure before taking consent. Have a first-time owner use the public
+  guide to finish setup uncoached. Check workspace and playlist isolation
+  and denial of an uninvited Google sign-in. Run a routine in each
+  workspace. Disconnect one and verify the other still runs.
+- [ ] With explicit consent, have the newcomer close their account using
+  a disposable playlist, find the exact restore deadline, and explicitly
+  restore the account within the grace period. Verify the playlist
+  survives, fresh Spotify consent reads its current order, and routines
+  remain paused until individually resumed.
+- [ ] Exercise withdrawal and erasure for a signed-out, idle workspace
+  with all routines paused. Record the earliest Spotify withdrawal and
+  verify covered Spotify data is erased promptly and within **5 days** of
+  that event. Record local settlement separately. The **14-day** restore
+  period starts at local settlement. At expiry verify purge of the
+  remaining live identity and related records. Account closure has no
+  global disaster-recovery step.
 - [ ] Record the two owners' outcomes, unresolved defects and closure
   evidence. Keep invitations private while pilot acceptance is pending.
 
 ## Public-invite gate
 
-- [ ] The documentation, offline and real pilot gates pass. The owner reviews the public
-  privacy and consent copy and explicitly approves publishing the Google
-  OAuth app. Confirm Google is published before sending public invitations.
-  Google stayed in Testing at #120 cutover. The API enrollment gate remains
-  the admission control until the owner approves opening invitations.
-- [ ] Record the owner's decision on proceeding while Spotify BYO policy
-  applicability is unresolved. A working pilot establishes technical
-  behavior. The applicability question remains open.
-- [ ] While the gates are pending, route prospective users to the waitlist.
-  Keep the waitlist open only when requests can be captured and reviewed
-  reliably and the page clearly describes invitation status. After the
-  owner approves opening invitations, invite eligible waitlisted owners
-  who can supply independently owned apps, within the pilot-proven support
+- [ ] The documentation, offline and connected pilot gates pass. The owner
+  reviews the public privacy and consent copy and explicitly approves
+  publishing the Google OAuth app. Confirm Google is published before
+  sending public invitations. The owner approves each invitation batch.
+- [ ] The standalone waitlist can open after its privacy, abuse, delivery
+  and alert checks pass. Make clear that joining does not grant access.
+  Once the connected gates pass, invite eligible waitlisted owners who can
+  supply independently owned apps, within the pilot-proven support
   capacity. Keep other entries on the waitlist.
