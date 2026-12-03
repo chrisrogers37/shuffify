@@ -35,3 +35,37 @@ def test_withdraw_and_restore_one_workspace_leaves_the_other_app_and_playlist_in
     assert restored["connected"] is False
     assert fake.uris(playlist) == original
     assert bob.ok("get", "/account/status")["connected"]
+
+
+def test_worker_detects_revocation_with_no_browser_or_routine(fake):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+
+    from config import HarnessConfig
+
+    alice = App("alice", fake.display_name("alice"))
+    alice.ok("post", "/account/pause", json={"paused": True})
+    alice.http.close()
+    fake.arm(operation="POST /api/token", kind="grant_revoked")
+    HarnessConfig.assert_safe()
+    engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
+    try:
+        # Make the twelve-hour probe due without keeping a session open or waiting twelve hours.
+        with engine.begin() as conn:
+            row = conn.execute(text(
+                "UPDATE spotify_connections SET grant_probe_at = now() "
+                "WHERE client_id = :client_id RETURNING id"
+            ), {"client_id": alice.client_id}).one()
+            connection_id = row.id
+        deadline = monotonic() + 90
+        while True:
+            with engine.connect() as conn:
+                retained = conn.execute(text(
+                    "SELECT encrypted_refresh_token IS NOT NULL FROM spotify_connections WHERE id = :id"
+                ), {"id": connection_id}).scalar_one_or_none()
+            if not retained:
+                break
+            assert monotonic() < deadline, "idle worker never detected external withdrawal"
+            sleep(1)
+    finally:
+        engine.dispose()
