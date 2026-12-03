@@ -253,6 +253,8 @@ class ProdConfig(Config):
 
     CONFIG_NAME = "production"
     # Only a new person needs an invitation. An empty list closes enrollment.
+    WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
+
     GOOGLE_SIGNUP_SUBJECTS = frozenset(
         subject.strip() for subject in os.getenv("GOOGLE_SIGNUP_SUBJECTS", "").split(",") if subject.strip()
     )

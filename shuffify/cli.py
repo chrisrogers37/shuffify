@@ -54,6 +54,10 @@ def _table_names(connection):
 def register_cli(app: Flask) -> None:
     """Attach operational CLI commands to the app."""
 
+    from shuffify.waitlist_cli import register_waitlist_cli
+
+    register_waitlist_cli(app)
+
     @app.cli.command("create-schema")
     def create_schema() -> None:
         """Build a new database from the models and stamp it at head.

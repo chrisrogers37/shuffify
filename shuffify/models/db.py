@@ -1592,3 +1592,11 @@ class ScrapedPlaylistCache(db.Model):
 
     def __repr__(self) -> str:
         return f"<ScrapedPlaylistCache playlist={self.playlist_id}>"
+
+
+class WaitlistEntry(db.Model):
+    __tablename__ = "waitlist_entries"
+
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(254), nullable=False, unique=True)
+    created_at = db.Column(UTCDateTime, nullable=False)

@@ -481,5 +481,6 @@ from shuffify.routes import (  # noqa: E402, F401
     snapshots,
     spotify_app,
     track_locks,
+    waitlist,
     workshop,
 )

@@ -197,6 +197,7 @@ def _signed_in_queue_request():
 # a budget at command capture so a route guard cannot intercept a replay or
 # key conflict.
 RATE_LIMITS = {
+    "api.join_waitlist": ("5/minute; 30/day", None, get_remote_address),
     "auth.login": ("10/minute", None, get_remote_address),
     "auth.google_callback": ("10/minute", None, get_remote_address),
     "auth.spotify_connect": ("10/minute", None, get_remote_address),
@@ -264,6 +265,11 @@ def _apply_rate_limits(app, limiter):
         raise RuntimeError(f"Rate-limited endpoints are not registered: {', '.join(missing)}")
     app.extensions["interactive_queue_limit"] = (
         limiter.shared_limit("10/minute", scope="interactive-queue") if limiter is not None else nullcontext()
+    )
+    app.extensions["waitlist_global_limit"] = (
+        limiter.shared_limit("300/hour", scope="waitlist-intake", key_func=lambda: "global")
+        if limiter is not None
+        else nullcontext()
     )
     if limiter is None:
         return
@@ -1054,7 +1060,7 @@ def create_app(config_name=None):
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
 
     # Initialize extensions
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
     global _redis_client, _limiter
     _redis_client = _init_redis(app)
     _init_login_session(app)
@@ -1069,6 +1075,8 @@ def create_app(config_name=None):
     app.register_blueprint(site_bp)
     app.register_blueprint(api_bp)
 
+    # Public waitlist POSTs take bounded JSON and check the browser origin.
+    csrf.exempt(app.view_functions["api.join_waitlist"])
     _apply_rate_limits(app, _limiter)
 
     # Register global error handlers
