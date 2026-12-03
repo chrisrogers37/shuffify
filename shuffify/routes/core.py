@@ -31,6 +31,8 @@ from shuffify.services import (
     UserServiceError,
     google_oidc,
 )
+from shuffify.models.db import db
+from shuffify.services import account_closure
 from shuffify.services.auth_notice import (
     CONNECT_NOTICE,
     CONNECT_NOTICE_CODES,
@@ -48,6 +50,7 @@ from shuffify.services.user_service import (
     SpotifyAccountInUse,
     SpotifyAppInUse,
     SpotifyConnectionChanged,
+    StaleGoogleReturn,
     WrongSpotifyAccount,
     connection_version,
 )
@@ -253,7 +256,7 @@ def login():
         _auth_notice("login_failed", GOOGLE_SIGN_IN)
         return redirect("/")
 
-    state = secrets.token_urlsafe(32)
+    state = f"{account_closure.utcnow().isoformat()}|{secrets.token_urlsafe(32)}"
     session["google_state"] = state
     invitation_token = session.pop("pending_invitation_token", None)
     if invitation_token and current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
@@ -311,10 +314,16 @@ def google_callback():
         return redirect("/")
 
     try:
-        if invitation and _state_matches(invitation["state"], stored_state):
-            result = UserService.sign_in_with_google(identity, invitation_token=invitation["token"])
-        else:
-            result = UserService.sign_in_with_google(identity)
+        started_at = (
+            datetime.fromisoformat(stored_state.split("|", 1)[0]) if "|" in stored_state else None
+        )
+        token = invitation["token"] if invitation and _state_matches(invitation["state"], stored_state) else None
+        result = UserService.sign_in_with_google(
+            identity, oauth_return=True, started_at=started_at, invitation_token=token,
+        )
+    except (StaleGoogleReturn, ValueError):
+        _auth_notice("invalid_state", GOOGLE_SIGN_IN)
+        return redirect("/")
     except GoogleInvitationRequired:
         _auth_notice("invitation_required", GOOGLE_SIGN_IN)
         return redirect("/")
@@ -335,10 +344,21 @@ def google_callback():
     session["user_id"] = person.id
     session["google_sub"] = person.google_sub
     session["workspace_id"] = workspace.id
+    if result.account_epoch is not None:
+        session[account_closure.SESSION_EPOCH_KEY] = result.account_epoch
+    if result.paused:
+        return redirect("/")
     previous = result.previous_login_at
     session["previous_login_at"] = previous.isoformat() if previous else None
 
     try:
+        current = account_closure.lock_account(db.session, person.id)
+        lifecycle = account_closure.lifecycle_for(db.session, person.id) if current else None
+        if current is None or not current.is_active or result.account_epoch != (
+            lifecycle.session_epoch if lifecycle else None
+        ):
+            db.session.rollback()
+            return redirect("/")
         LoginHistoryService.record_login(
             user_id=person.id,
             request=request,
@@ -352,6 +372,13 @@ def google_callback():
             e,
         )
 
+    current = account_closure.lock_account(db.session, person.id)
+    lifecycle = account_closure.lifecycle_for(db.session, person.id) if current else None
+    if current is None or not current.is_active or result.account_epoch != (
+        lifecycle.session_epoch if lifecycle else None
+    ):
+        db.session.rollback()
+        return redirect("/")
     log_activity(
         workspace_id=workspace.id,
         activity_type=ActivityType.LOGIN,
@@ -400,6 +427,8 @@ def spotify_connect():
                 "client_id": client_id,
                 "previous_client_id": previous_client_id,
                 "credential_generation": generation,
+                **({"account_epoch": session[account_closure.SESSION_EPOCH_KEY]}
+                   if account_closure.SESSION_EPOCH_KEY in session else {}),
             })
             flow.pop(CONNECT_NOTICE, None)
             if candidate is None:
@@ -443,6 +472,7 @@ def spotify_callback():
                 and pending["client_id"] == client_id
                 and pending["previous_client_id"] == previous_client_id
                 and pending["credential_generation"] == generation
+                and pending.get("account_epoch") == session.get(account_closure.SESSION_EPOCH_KEY)
             )
     except Exception as error:
         logger.warning("Spotify connect state could not be read (%s)", type(error).__name__)

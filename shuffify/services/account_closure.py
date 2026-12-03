@@ -1,0 +1,350 @@
+"""Local Google account closure, restoration and erasure."""
+
+from datetime import datetime, timedelta, timezone
+from secrets import token_hex
+
+from flask import current_app
+from sqlalchemy import delete, select, text, update
+
+from shuffify.models.db import (
+    AccountClosure, AccountErasureFence, DeferredScheduleFire, PlaylistPair, RaidPlaylistLink, Schedule, UpstreamSource,
+    ScrapedPlaylistCache, SpotifyConnection, SpotifyGrantErasure, User, Workspace, db,
+)
+from shuffify.services.base import lock_workspace_inventory
+from shuffify.services.credential_refresher import bound_lock_wait
+
+GRACE_PERIOD = timedelta(days=14)
+GOOGLE_RETURN_TTL = timedelta(minutes=10)
+MAX_PAGE = 100
+SESSION_EPOCH_KEY = "account_epoch"
+_SIGN_IN_LOCK = 0x5368756666696679
+# Deleting these histories leaves the workspace, preferences and disabled definitions.
+_SPOTIFY_HISTORY = {
+    "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log",
+    "pending_raid_tracks", "track_locks", "routine_activation_receipts",
+}
+
+
+class AccountConflict(Exception):
+    """The account lifecycle no longer allows this request."""
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def new_epoch():
+    return token_hex(16)
+
+
+def lock_sign_in(storage):
+    """Serialize signup with erasure so a returning callback cannot recreate a user."""
+    bound_lock_wait(storage)
+    if storage.get_bind().dialect.name == "postgresql":
+        storage.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _SIGN_IN_LOCK})
+
+
+def google_return_is_current(storage, started_at, lifecycle=None):
+    """Legacy returns are accepted only for accounts untouched by lifecycle changes."""
+    fence = storage.get(AccountErasureFence, 1)
+    if started_at is None:
+        return fence is None and lifecycle is None
+    now = utcnow()
+    return (
+        now - GOOGLE_RETURN_TTL <= started_at <= now
+        and (fence is None or started_at > fence.purged_at)
+        and (lifecycle is None or started_at > lifecycle.changed_at)
+    )
+
+
+def lock_account(storage, user_id):
+    bound_lock_wait(storage)
+    return storage.scalar(
+        select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+    )
+
+
+def lifecycle_for(storage, user_id):
+    return storage.get(AccountClosure, user_id, populate_existing=True)
+
+
+def status(workspace, lifecycle, now=None):
+    now = now or utcnow()
+    paused = not workspace.user.is_active
+    settled = lifecycle.settled_at if paused and lifecycle else None
+    deadline = lifecycle.purge_at if paused and lifecycle else None
+    requested = lifecycle.requested_at if paused and lifecycle else None
+    state = "active"
+    if paused:
+        state = "closing"
+        if settled:
+            state = "purge_due" if now >= deadline else "closed"
+    connection = workspace.spotify_connection
+    return {
+        "state": state,
+        "paused": paused,
+        "connected": bool(not paused and connection and connection.status == "ok"),
+        "requested_at": requested.isoformat() if requested else None,
+        "settled_at": settled.isoformat() if settled else None,
+        "purge_at": deadline.isoformat() if deadline else None,
+    }
+
+
+def _workspaces(user_id):
+    return select(Workspace.id).where(Workspace.user_id == user_id)
+
+
+def _controls():
+    from shuffify.services import workspace_control
+
+    return workspace_control
+
+
+def request_close(storage, user_id, epoch):
+    user, lifecycle = _authorize_write(storage, user_id, epoch)
+    if lifecycle is not None and lifecycle.requested_at is not None:
+        return lifecycle
+    controls = _controls()
+    for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
+        controls.withdraw_workspace(storage, workspace_id)
+    now = utcnow()
+    if lifecycle is None:
+        lifecycle = AccountClosure(user_id=user_id)
+        storage.add(lifecycle)
+    lifecycle.requested_at = lifecycle.changed_at = now
+    lifecycle.session_epoch = new_epoch()
+    user.is_active = False
+    schedules = select(Schedule.id).where(Schedule.workspace_id.in_(_workspaces(user_id)))
+    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    storage.execute(update(Schedule).where(Schedule.id.in_(schedules)).values(is_enabled=False))
+    storage.execute(update(RaidPlaylistLink).where(
+        RaidPlaylistLink.workspace_id.in_(_workspaces(user_id)),
+    ).values(drip_enabled=False))
+    storage.flush()
+    return lifecycle
+
+
+def _authorize_write(storage, user_id, epoch):
+    user = lock_account(storage, user_id)
+    lifecycle = lifecycle_for(storage, user_id) if user else None
+    if user is None or epoch != (lifecycle.session_epoch if lifecycle else None):
+        raise AccountConflict()
+    return user, lifecycle
+
+
+def restore(storage, user_id, epoch):
+    user, lifecycle = _authorize_write(storage, user_id, epoch)
+    if lifecycle is None or lifecycle.requested_at is None:
+        return lifecycle
+    now = utcnow()
+    if lifecycle.purge_at is None or now >= lifecycle.purge_at:
+        raise AccountConflict()
+    controls = _controls()
+    for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
+        controls.reopen_workspace(storage, workspace_id)
+    lifecycle.requested_at = lifecycle.settled_at = lifecycle.purge_at = None
+    lifecycle.changed_at = now
+    lifecycle.session_epoch = new_epoch()
+    user.is_active = True
+    storage.flush()
+    return lifecycle
+
+
+def _delete_page(storage, table, criterion, limit):
+    ids = select(table.c.id).where(criterion).order_by(table.c.id).limit(limit)
+    return storage.execute(delete(table).where(table.c.id.in_(ids))).rowcount
+
+
+def grant_erasure_complete(storage, workspace_id, generation):
+    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
+    return bool(record and record.generation == generation and record.erased_at is not None)
+
+
+def _purge_connection_page(storage, record, connection, limit):
+    from shuffify import get_spotify_cache
+
+    if connection is None:
+        return True
+    cache = get_spotify_cache()
+    if cache is not None and connection.spotify_id:
+        # Queue settlement does not include a web read that was already in
+        # flight. Allow its configured provider work budget and cache lifetime
+        # to elapse before sweeping the account's still-reserved namespace.
+        config = current_app.config
+        buffer = config.get("SPOTIFY_READ_BUDGET_SECONDS", 20) + max(
+            config.get("CACHE_DEFAULT_TTL", 300), config.get("CACHE_PLAYLIST_TTL", 60),
+            config.get("CACHE_USER_TTL", 600),
+        )
+        if utcnow() < record.observed_at + timedelta(seconds=buffer):
+            return False
+        cursor, done = cache.purge_account_page(connection.spotify_id, int(record.cache_cursor or 0), limit)
+        record.cache_cursor = str(cursor) if cursor else None
+        if not done:
+            return False
+    # Clear the provider identity while keeping the monotonically increasing
+    # credential generation and the row a stale client might still name.
+    connection.status = "unchecked"
+    connection.broken_reason = None
+    connection.status_changed_at = utcnow()
+    connection.client_id = connection.encrypted_refresh_token = None
+    connection.spotify_id = connection.spotify_display_name = connection.spotify_uri = None
+    connection.country = connection.spotify_product = None
+    return True
+
+
+def _erase_grant_page(storage, workspace_id, user, limit):
+    # Close and restore take these locks in the same order.
+    lock_workspace_inventory(workspace_id, session=storage)
+    controls = _controls()
+    control = controls.read_control(storage, workspace_id)
+    if control.state != "withdrawn":
+        return "unchanged"
+    record = storage.get(SpotifyGrantErasure, workspace_id, populate_existing=True)
+    if record is None:
+        record = SpotifyGrantErasure(workspace_id=workspace_id)
+        storage.add(record)
+    if record.generation != control.generation:
+        record.generation = control.generation
+        record.observed_at = utcnow()
+        record.erased_at = record.cache_cursor = None
+    if not controls.withdrawal_is_settled(storage, workspace_id):
+        return "pending"
+    if record.erased_at is not None:
+        return "unchanged"
+
+    remaining = limit
+    for table in reversed(db.metadata.sorted_tables):
+        if table.name not in _SPOTIFY_HISTORY:
+            continue
+        remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
+        if remaining == 0:
+            return "pending"
+    connection = storage.scalar(select(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id))
+    if not _purge_connection_page(storage, record, connection, remaining):
+        return "pending"
+
+    schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)
+    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    storage.execute(update(Schedule).where(Schedule.workspace_id == workspace_id).values(
+        is_enabled=False, last_run_at=None, last_status=None, last_error=None, target_playlist_name=None,
+    ))
+    storage.execute(update(UpstreamSource).where(UpstreamSource.workspace_id == workspace_id).values(
+        source_name=None, last_track_count=None, last_resolved_at=None,
+        last_resolve_pathway=None, last_resolve_status=None,
+    ))
+    storage.execute(update(PlaylistPair).where(PlaylistPair.workspace_id == workspace_id).values(
+        production_playlist_name=None, archive_playlist_name=None,
+    ))
+    storage.execute(update(RaidPlaylistLink).where(RaidPlaylistLink.workspace_id == workspace_id).values(
+        drip_enabled=False, target_playlist_name=None, raid_playlist_name=None,
+    ))
+    record.erased_at = utcnow()
+    storage.flush()
+    if user.is_active:
+        controls.reopen_workspace(storage, workspace_id)
+    return "erased"
+
+
+def _settle(storage, lifecycle):
+    controls = _controls()
+    settled = [lifecycle.requested_at]
+    for workspace_id in storage.scalars(_workspaces(lifecycle.user_id)):
+        control = controls.read_control(storage, workspace_id)
+        if control.state != "withdrawn" or not grant_erasure_complete(storage, workspace_id, control.generation):
+            return False
+        settled.append(storage.get(SpotifyGrantErasure, workspace_id).erased_at)
+    lifecycle.settled_at = max(settled)
+    lifecycle.purge_at = lifecycle.settled_at + GRACE_PERIOD
+    return True
+
+
+def _erase_admissions(user):
+    from shuffify.services.invitations import erase_waitlist_data
+
+    erase_waitlist_data(user.id, user.email if user.email_verified else None)
+
+
+def _erase(storage, user, lifecycle, now):
+    _erase_admissions(user)
+    workspaces = _workspaces(user.id)
+    schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
+    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    # Explicit child deletes also work with SQLite configurations without FK
+    # cascades. Delete in dependency order (snapshots before their executions).
+    for table in reversed(db.metadata.sorted_tables):
+        if table is Workspace.__table__ or table is AccountClosure.__table__:
+            continue
+        if "workspace_id" in table.c:
+            storage.execute(delete(table).where(table.c.workspace_id.in_(workspaces)))
+        elif "user_id" in table.c:
+            storage.execute(delete(table).where(table.c.user_id == user.id))
+    storage.execute(delete(Workspace).where(Workspace.user_id == user.id))
+    storage.execute(delete(AccountClosure).where(AccountClosure.user_id == lifecycle.user_id))
+    storage.execute(delete(User).where(User.id == user.id))
+    storage.merge(AccountErasureFence(id=1, purged_at=now))
+
+
+def _grant_candidates(storage, after_id, limit):
+    from shuffify.models.workspace_control import WorkspaceControl
+
+    return list(storage.execute(select(Workspace.id, Workspace.user_id).join(
+        WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id,
+    ).where(
+        Workspace.id > after_id, WorkspaceControl.state == "withdrawn",
+    ).order_by(Workspace.id).limit(limit)))
+
+
+def _maintain_grants(storage, after_id, limit):
+    candidates = _grant_candidates(storage, after_id, limit)
+    storage.rollback()
+    result = {"grants_erased": 0, "grants_pending": 0, "next_grant_after_id": None}
+    for workspace_id, user_id in candidates:
+        try:
+            user = lock_account(storage, user_id)
+            if user is None or storage.get(Workspace, workspace_id) is None:
+                storage.rollback()
+                continue
+            outcome = _erase_grant_page(storage, workspace_id, user, limit)
+            if outcome != "unchanged":
+                result[f"grants_{outcome}"] += 1
+            storage.commit()
+        except Exception:
+            storage.rollback()
+            raise
+    if len(candidates) == limit:
+        result["next_grant_after_id"] = candidates[-1].id
+    return result
+
+
+def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
+    """Advance one page, each account in its own transaction."""
+    if not 1 <= limit <= MAX_PAGE:
+        raise ValueError("Maintenance limit is out of range")
+    result = _maintain_grants(storage, grant_after_id, limit)
+    ids = list(storage.scalars(select(AccountClosure.user_id).where(
+        AccountClosure.user_id > after_id, AccountClosure.requested_at.is_not(None),
+    ).order_by(AccountClosure.user_id).limit(limit)))
+    storage.rollback()
+    result.update(settled=0, purged=0, pending=0, next_after_id=None)
+    for user_id in ids:
+        try:
+            lock_sign_in(storage)
+            user = lock_account(storage, user_id)
+            lifecycle = lifecycle_for(storage, user_id) if user else None
+            if lifecycle is not None and lifecycle.requested_at is not None:
+                now = utcnow()
+                if lifecycle.purge_at is None:
+                    result["settled" if _settle(storage, lifecycle) else "pending"] += 1
+                elif now >= lifecycle.purge_at:
+                    _erase(storage, user, lifecycle, now)
+                    result["purged"] += 1
+            storage.commit()
+        except Exception:
+            storage.rollback()
+            raise
+    result["next_after_id"] = ids[-1] if len(ids) == limit else None
+    result["expired_public_cache"] = _delete_page(
+        storage, ScrapedPlaylistCache.__table__, ScrapedPlaylistCache.expires_at <= utcnow(), limit,
+    )
+    storage.commit()
+    return result

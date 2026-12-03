@@ -444,6 +444,30 @@ class SpotifyCache:
     # Cache Management
     # =========================================================================
 
+    def purge_account_page(self, account_id: str, cursor: int = 0, limit: int = 100) -> tuple[int, bool]:
+        """Delete one Redis page from the workspace's still-reserved Spotify account scope."""
+        if not 1 <= limit <= 100:
+            raise ValueError("Cache purge limit is out of range")
+        digest = hashlib.sha256(account_id.encode("utf-8")).hexdigest()
+        prefix = "".join(f"\\{char}" if char in "\\*?[]" else char for char in self._prefix)
+        cursor, keys = self._redis.scan(cursor, match=f"{prefix}*:{digest}", count=limit)
+        namespaces = tuple(
+            f"{self._prefix}{namespace}_account_v2:" for namespace in ("playlist", "tracks")
+        )
+        scoped = [
+            key for key in keys if (
+                key.decode("utf-8", "replace") if isinstance(key, bytes) else key
+            ).startswith(namespaces)
+        ]
+        if scoped:
+            self._redis.delete(*scoped[:limit])
+        self._redis.delete(self._make_key("user", account_id), self._make_key("playlists", account_id))
+        # COUNT is a hint. If Redis supplied too many matching keys, restart
+        # the scan after deleting a bounded subset so none can be skipped.
+        if len(scoped) > limit:
+            return 0, False
+        return cursor, cursor == 0
+
     def invalidate_playlist(self, playlist_id: str) -> bool:
         """
         Invalidate metadata and tracks for every account caching a playlist.

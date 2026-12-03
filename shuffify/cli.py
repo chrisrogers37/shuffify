@@ -120,3 +120,18 @@ def register_cli(app: Flask) -> None:
         from shuffify.models.db import db
 
         click.echo(json.dumps(cleanup_page(db.engine, after_id=after_id, limit=limit)))
+
+
+    from shuffify.services import account_closure
+
+    @app.cli.command("maintain-accounts")
+    @click.option("--after-id", type=click.IntRange(min=0), default=0, show_default=True)
+    @click.option("--limit", type=click.IntRange(1, account_closure.MAX_PAGE), default=account_closure.MAX_PAGE)
+    @click.option("--grant-after-id", type=click.IntRange(min=0), default=0, show_default=True)
+    def maintain_accounts(after_id, grant_after_id, limit):
+        """Settle local closures and erase accounts at their UTC deadline."""
+        from shuffify.models.db import db
+
+        click.echo(json.dumps(account_closure.maintain_page(
+            db.session, after_id=after_id, grant_after_id=grant_after_id, limit=limit,
+        )))

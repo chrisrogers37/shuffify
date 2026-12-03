@@ -15,8 +15,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.db import SpotifyConnection, User, Workspace, db
-from shuffify.services import invitations
+from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConnection, User, Workspace, db
+from shuffify.services import account_closure, invitations
 from shuffify.services.auth_service import token_binding
 from shuffify.services.base import commit_failure, lock_workspace_inventory, safe_commit
 from shuffify.services.credential_refresher import bound_lock_wait
@@ -40,6 +40,10 @@ class UserNotFoundError(UserServiceError):
 
 class GoogleInvitationRequired(UserServiceError):
     """A first-time Google subject needs an invitation to create an account."""
+
+
+class StaleGoogleReturn(UserServiceError):
+    """The browser's sign-in started before an account lifecycle change."""
 
 
 class SpotifyConnectionChanged(UserServiceError):
@@ -71,6 +75,8 @@ class SignInResult:
     is_new: bool
     # When the person signed in before this sign-in; None on their first.
     previous_login_at: Optional[datetime] = None
+    account_epoch: Optional[str] = None
+    paused: bool = False
 
 
 def _encrypted(refresh_token: Optional[str]) -> Optional[str]:
@@ -169,7 +175,9 @@ class UserService:
     """Service for the people who sign in and the workspaces they own."""
 
     @staticmethod
-    def sign_in_with_google(identity: GoogleIdentity, *, invitation_token: Optional[str] = None) -> SignInResult:
+    def sign_in_with_google(
+        identity: GoogleIdentity, *, invitation_token: Optional[str] = None, oauth_return=False, started_at=None,
+    ) -> SignInResult:
         """
         Save a Google sign-in: the person, found by their Google subject, and their first workspace.
 
@@ -191,8 +199,14 @@ class UserService:
         Raises:
             UserServiceError: If the sign-in can't be saved.
         """
-        now = datetime.now(timezone.utc)
-        person = User.query.filter_by(google_sub=identity.sub).first()
+        if oauth_return:
+            account_closure.lock_sign_in(db.session)
+        now = account_closure.utcnow()
+        person = User.query.filter_by(google_sub=identity.sub).with_for_update().first()
+        lifecycle = account_closure.lifecycle_for(db.session, person.id) if person else None
+        if oauth_return and not account_closure.google_return_is_current(db.session, started_at, lifecycle):
+            db.session.rollback()
+            raise StaleGoogleReturn()
         if person is None:
             config = current_app.config
             owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
@@ -205,19 +219,32 @@ class UserService:
             else:
                 workspace = UserService._create(identity, now)
             if workspace is not None:
-                return SignInResult(workspace=workspace, is_new=True)
+                lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
+                return SignInResult(
+                    workspace=workspace, is_new=True, account_epoch=lifecycle.session_epoch if lifecycle else None,
+                )
             # Another first sign-in of this person created them first.
             person = User.query.filter_by(google_sub=identity.sub).first()
             if person is None:
                 raise UserServiceError("Failed to save the sign-in")
 
+        epoch = lifecycle.session_epoch if lifecycle else None
+        if not person.is_active:
+            workspace = _first_workspace(person)
+            if workspace is None or lifecycle is None or (lifecycle.purge_at and now >= lifecycle.purge_at):
+                db.session.rollback()
+                raise StaleGoogleReturn()
+            db.session.commit()
+            return SignInResult(workspace, is_new=False, account_epoch=epoch, paused=True)
         previous_login_at = person.last_login_at
         UserService._update(person, identity, now)
         workspace = _first_workspace(person) or Workspace(user=person)
         db.session.add(workspace)
         safe_commit("save sign-in", UserServiceError)
         logger.info("Updated existing user %s: login #%d", person.id, person.login_count)
-        return SignInResult(workspace=workspace, is_new=False, previous_login_at=previous_login_at)
+        return SignInResult(
+            workspace=workspace, is_new=False, previous_login_at=previous_login_at, account_epoch=epoch,
+        )
 
     @staticmethod
     def _create(
@@ -237,6 +264,12 @@ class UserService:
             login_count=1,
         )
         workspace = Workspace(user=person)
+        if db.session.get(AccountErasureFence, 1) is not None:
+            # An erased SQLite identity may have the same numeric IDs on
+            # re-admission. Give post-erasure accounts a distinct session epoch.
+            db.session.add(AccountClosure(
+                user=person, changed_at=now, session_epoch=account_closure.new_epoch(),
+            ))
         if invitation_token:
             # Keep the workspace pending until the entry lock is held, so
             # concurrent first sign-ins use a consistent lock order.
@@ -329,6 +362,9 @@ class UserService:
             bound_lock_wait(db.session)
             if attempt_is_current is not None or expected_version == (None, None):
                 lock_workspace_inventory(workspace_id)
+            active = db.session.scalar(select(User.is_active).join(Workspace).where(Workspace.id == workspace_id))
+            if not active:
+                raise SpotifyConnectionChanged("The account is closed")
             connection = db.session.scalar(
                 select(SpotifyConnection)
                 .where(SpotifyConnection.workspace_id == workspace_id)

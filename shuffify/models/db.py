@@ -1654,3 +1654,47 @@ class WaitlistOperatorEmailOutbox(db.Model):
         ),
         db.Index("ix_waitlist_operator_email_outbox_status_updated_at", "status", "updated_at"),
     )
+
+
+class AccountClosure(db.Model):
+    """Account lifecycle fence and local erasure deadline."""
+
+    __tablename__ = "account_closures"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    session_epoch = db.Column(db.String(32), nullable=False)
+    changed_at = db.Column(UTCDateTime, nullable=False)
+    requested_at = db.Column(UTCDateTime)
+    settled_at = db.Column(UTCDateTime)
+    purge_at = db.Column(UTCDateTime, index=True)
+    user = db.relationship(User)
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "(settled_at IS NULL AND purge_at IS NULL) OR "
+            "(requested_at IS NOT NULL AND settled_at >= requested_at AND purge_at > settled_at)",
+            name="ck_account_closure_deadline",
+        ),
+    )
+
+
+class AccountErasureFence(db.Model):
+    """One site-wide watermark with no account identifiers."""
+
+    __tablename__ = "account_erasure_fence"
+
+    id = db.Column(db.Integer, primary_key=True)
+    purged_at = db.Column(UTCDateTime, nullable=False)
+    __table_args__ = (db.CheckConstraint("id = 1", name="ck_account_erasure_singleton"),)
+
+
+class SpotifyGrantErasure(db.Model):
+    """Progress through local erasure for a workspace's withdrawal generation."""
+
+    __tablename__ = "spotify_grant_erasures"
+
+    workspace_id = db.Column(db.Integer, db.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    generation = db.Column(db.Integer, nullable=False)
+    observed_at = db.Column(UTCDateTime, nullable=False)
+    erased_at = db.Column(UTCDateTime)
+    cache_cursor = db.Column(db.String(20))

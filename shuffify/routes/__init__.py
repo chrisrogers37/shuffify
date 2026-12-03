@@ -61,7 +61,7 @@ _SESSION_REFRESH_KEYS = frozenset({"refresh_token", "encrypted_refresh_token"})
 IDENTITY_KEYS = ("user_id", "google_sub", "workspace_id")
 
 
-def get_db_workspace():
+def get_db_workspace(*, allow_paused=False):
     """The session's workspace, read once per request, or None when nobody is signed in.
 
     Its person (``workspace.user``) and Spotify connection
@@ -77,24 +77,35 @@ def get_db_workspace():
     which is transient: the session is not signed out.
     """
     if "session_workspace" in g:
-        return g.session_workspace
+        return _available_workspace(g.session_workspace, allow_paused)
     token = session.get("spotify_token")
     if isinstance(token, dict) and not _SESSION_REFRESH_KEYS.isdisjoint(token):
         session["spotify_token"] = {key: value for key, value in token.items() if key not in _SESSION_REFRESH_KEYS}
     workspace = None
     user_id, google_sub, workspace_id = (session.get(key) for key in IDENTITY_KEYS)
     if user_id is not None or google_sub is not None or workspace_id is not None:
+        from shuffify.models.db import db
+        from shuffify.services.account_closure import SESSION_EPOCH_KEY, lifecycle_for
+
         try:
             found = _load_workspace(workspace_id) if isinstance(workspace_id, int) else None
+            if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
+                lifecycle = lifecycle_for(db.session, user_id)
+                if session.get(SESSION_EPOCH_KEY) == (lifecycle.session_epoch if lifecycle else None):
+                    workspace = found
         except SQLAlchemyError as error:
             # The same transient refusal as a refresh that can't reach the stored token.
             raise refresh_unavailable(error, None) from error
-        if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
-            workspace = found
-        else:
+        if workspace is None:
             session.clear()
     g.session_workspace = workspace
-    return workspace
+    return _available_workspace(workspace, allow_paused)
+
+
+def _available_workspace(workspace, allow_paused):
+    if workspace is not None and (workspace.user.is_active or allow_paused):
+        return workspace
+    return None
 
 
 def _load_workspace(workspace_id):
@@ -466,6 +477,7 @@ def load_schedule_context(workspace):
 # =============================================================================
 
 from shuffify.routes import (  # noqa: E402, F401
+    account,
     contexts,
     core,
     operations,
