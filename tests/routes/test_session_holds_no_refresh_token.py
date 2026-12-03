@@ -315,20 +315,32 @@ class TestNoAccessToken:
 
 
 @pytest.mark.parametrize("token", [EXPIRED, None], ids=["expired-access-token", "no-access-token"])
-def test_a_session_whose_stored_token_cannot_be_decrypted_is_signed_out(
+def test_an_unreadable_stored_token_blocks_spotify_access_and_logs_safely(
     spotify_app, monkeypatch, shuffify_logs, token,
 ):
     spotify = Spotify(monkeypatch)
-    workspace = make_workspace("alice", encrypted_refresh_token="not-a-fernet-token")
+    ciphertext = "not-a-fernet-token"
+    workspace = make_workspace("alice", encrypted_refresh_token=ciphertext)
     db.session.commit()
-    with spotify_app.test_request_context():
-        session.update(session_values(workspace, access_token=None))
-        if token is not None:
-            session["spotify_token"] = token
-        assert require_auth() is None
+    client = signed_in(spotify_app, workspace)
+    if token is not None:
+        with client.session_transaction() as sess:
+            sess["spotify_token"] = {**session_values(workspace)["spotify_token"], **token}
+
+    response = client.get(api_path("/activity"))
+
+    assert response.status_code == 401
+    assert session_of(client)["workspace_id"] == workspace.id
     assert spotify.grants == []
-    assert "cannot be decrypted" in shuffify_logs.text
-    assert "not-a-fernet-token" not in shuffify_logs.text
+    assert "Token decryption failed: invalid token or a different key" in shuffify_logs.text
+    auth_errors = [
+        record for record in shuffify_logs.records
+        if record.name == "shuffify.services.auth_service" and record.levelname == "ERROR"
+    ]
+    assert [record.getMessage() for record in auth_errors] == ["Token initialization failed (SpotifyTokenError)"]
+    assert auth_errors[0].exc_info is None
+    assert ciphertext not in shuffify_logs.text
+    assert ciphertext not in response.get_data(as_text=True)
 
 
 def test_a_database_refusal_answers_503_with_retry_after_and_keeps_the_session(spotify_app, monkeypatch):
