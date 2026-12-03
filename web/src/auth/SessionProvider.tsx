@@ -46,7 +46,7 @@ export function SessionProvider({
           id={`auth-${notice.code}`}
           kind={notice.category === "error" ? "error" : "success"}
           message={notice.code === "invitation_required"
-            ? "This Google account doesn’t have an invitation. Use the Google account that received your invitation."
+            ? "This Google account doesn’t have an invitation. Reopen the invitation from your email and sign in with the Google account that received it."
             : notice.message}
           onDismiss={() => setNotice(null)}
         />
@@ -108,18 +108,8 @@ export function AuthGuard({ children }: { children: ReactNode }) {
             </State>
           ) : signedIn ? (
             <State heading="h1" kind="empty" title="Connect Spotify">
-              <p>Connect your Spotify account to use your playlists.</p>
-              <form
-                className="sh-reconnect-form"
-                action="/spotify/connect"
-                method="get"
-                data-navigation
-              >
-                <Button type="submit">Connect Spotify</Button>
-              </form>
-              {snapshot.session.setup?.spotify_app === "broken" && (
-                <p><Link to="/setup/problem">Review Spotify app settings</Link></p>
-              )}
+              <p>Check your account status and Spotify setup in Settings.</p>
+              <p><Link className="sh-button-secondary" to="/settings">Open Settings</Link></p>
             </State>
           ) : (
             <State heading="h1" kind="empty" title="Sign in to continue">

@@ -1,37 +1,65 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { Button, ConsentCheckbox } from "../../components/ui/controls";
 import { submitWaitlistRequest } from "./waitlist-api";
 
 export function InvitePage() {
-  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("token"));
+  const [invitation, setInvitation] = useState<{ token: string | null; revision: number }>({
+    token: null,
+    revision: 0,
+  });
+  useLayoutEffect(() => {
+    function captureFragment() {
+      const fragment = window.location.hash;
+      if (!fragment) return;
+      const token = new URLSearchParams(fragment.slice(1)).get("token");
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+      setInvitation((previous) => ({ token, revision: previous.revision + 1 }));
+    }
+    captureFragment();
+    window.addEventListener("hashchange", captureFragment);
+    return () => window.removeEventListener("hashchange", captureFragment);
+  }, []);
+  return <InvitationForm key={invitation.revision} token={invitation.token} />;
+}
+
+function InvitationForm({ token }: { token: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const sending = useRef(false);
+  const current = useRef(false);
 
-  useEffect(() => {
-    if (window.location.hash) {
-      window.history.replaceState(window.history.state, "", window.location.pathname);
-    }
+  useLayoutEffect(() => {
+    current.current = true;
+    return () => { current.current = false; };
   }, []);
 
   async function claim(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || sending.current) return;
+    if (!token || sending.current || new FormData(event.currentTarget).get("legal_consent") !== "1") return;
     sending.current = true;
     setBusy(true);
     setError("");
+    let handingOff = false;
     try {
-      if (await submitWaitlistRequest({ token }) === "accepted") {
+      const result = await submitWaitlistRequest({ token });
+      if (!current.current) return;
+      if (result === "accepted") {
         window.location.assign("/login?legal_consent=1");
+        handingOff = true;
         return;
       }
-      setError("We couldn’t accept this invitation. Check that the link is current and try again.");
+      setError(result === "unavailable"
+        ? "Invitations are closed right now."
+        : "We couldn’t accept this invitation. Check that the link is current and try again.");
     } catch {
-      setError("We couldn’t confirm your invitation. Try again in a moment.");
+      if (current.current) setError("We couldn’t confirm your invitation. Try again in a moment.");
+    } finally {
+      if (current.current && !handingOff) {
+        sending.current = false;
+        setBusy(false);
+      }
     }
-    sending.current = false;
-    setBusy(false);
   }
 
   return (

@@ -35,7 +35,6 @@ function ConnectForm() {
         type="submit"
         id="login-button"
         className="sh-landing-connect-button"
-        aria-label="Continue with Google to start shuffling playlists"
         disabled={enhanced && !consent}
       >
         Continue with Google{" "}
@@ -47,8 +46,8 @@ function ConnectForm() {
         {consent ? "Free · Ready to Start" : "Free · Approve & Continue"}
       </p>
       <p className="sh-landing-caption" id="cta-needs">
-        You need a Google account, Spotify Premium and about ten minutes.
-        If you’ve been invited, use the Google account that received your invitation.
+        Sign in with Google to manage your account. Playlist tools require Spotify Premium and a Spotify app you own.
+        For your first sign-in, open the invitation link in your email.
       </p>
     </form>
   );

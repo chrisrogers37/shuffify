@@ -10,11 +10,16 @@ export function GuidePage() {
         <div className="legal-copy sh-guide-copy">
           <section>
             <h2>Get started with Spotify</h2>
-            <p>Raccoon is invitation-only. Once invited, sign in with the Google account that received the invitation. You’ll need Spotify Premium and your own app in the Spotify Developer Dashboard. Raccoon’s setup walks you through connecting that app to your Spotify account.</p>
-            <p><Link to="/#access">Continue to sign in</Link></p>
+            <p>For your first sign-in, open the invitation link in your email and use the Google account that received it. The emailed link lets Raccoon verify your invitation. To use the playlist tools, you’ll need Spotify Premium and your own Spotify app for this workspace.</p>
+            <ol>
+              <li>Open your app in the Spotify Developer Dashboard, or create one for Raccoon.</li>
+              <li>In Raccoon Settings, select Set up Spotify. Copy the redirect URI that Raccoon shows into your app’s Dashboard settings. If Spotify asks for an allowed user, add the Spotify account you’ll connect.</li>
+              <li>Paste the Dashboard app page address into Raccoon and continue to Spotify to authorize access. Keep your client secret in Spotify.</li>
+            </ol>
+            <p><Link to="/#access">Sign in to an existing account</Link></p>
           </section>
           <section>
-            <h2>Example: refresh an everyday playlist</h2>
+            <h2>Example playlist routine</h2>
             <ol>
               <li>Use Raid to copy new songs from playlists you trust into a playlist called New finds.</li>
               <li>Use Drip to move a few songs from New finds to the top of Everyday mix. The rest of Everyday mix stays in order.</li>

@@ -9,6 +9,7 @@
                     <p>Google provides your account identifier, email address and verification status, display name, and profile image when you sign in. Spotify provides information about your Spotify account and playlists after you connect it. We store:</p>
                     <ul>
                         <li><strong>Waitlist and invitations:</strong> The email address you submit and records used to manage and verify invitations. Joining records a request for an invitation. Account access begins after you accept an invitation and sign in.</li>
+                        <li><strong>Google sign-in:</strong> Your Google account identifier, verified email address, display name, and profile image URL</li>
                         <li><strong>Profile Information:</strong> Your Spotify user ID, display name, profile image URL, country, and Spotify subscription level</li>
                         <li><strong>Authentication Tokens:</strong> The OAuth access and refresh tokens Spotify issues so that Raccoon can work with your playlists</li>
                         <li><strong>Login History:</strong> Sign-in and sign-out times, your IP address and browser user agent, and a keyed fingerprint of the session identifier used to match sign-out to sign-in</li>
@@ -42,7 +43,7 @@
                 <section id="data-storage-security" aria-labelledby="data-storage-security-title">
                     <h2 id="data-storage-security-title">4. Data Storage and Security</h2>
                     <p><strong>Session-Based Storage:</strong> Your sign-in session is stored on our servers. Your browser holds a cookie that identifies the session. Raccoon stores Spotify credentials separately from your Google sign-in.</p>
-                    <p><strong>Persistent Storage:</strong> Everything else listed in section 2 is stored in our database. Our hosting and database providers store this data on our behalf.</p>
+                    <p><strong>Persistent Storage:</strong> Our hosting and database providers store data on our behalf, including account and invitation records, app preferences, and saved playlist information. We store the public client ID from the Spotify app you provide for your workspace.</p>
                     <p><strong>What we do NOT store:</strong> We do not store your Spotify password, any audio, or any payment information. The copy of your refresh token that we keep for your schedules is encrypted at rest.</p>
                     <p><strong>Data Retention:</strong> Snapshots are capped per playlist by your settings. You can delete snapshots, schedules, raid sources, track locks, and workshop sessions in the app.</p>
                     <p><strong>Spotify withdrawal:</strong> Raccoon deletes covered Spotify data from its live systems promptly and within five days of the earliest withdrawal of Spotify access, including when you disconnect Spotify, request account closure, or withdraw access through Spotify.</p>
@@ -55,6 +56,7 @@
                     <h2 id="third-party-services-title">5. Third-Party Services</h2>
                     <p><strong>Spotify:</strong> We integrate with Spotify's Web API to access your playlist data. Spotify's own privacy policy applies to data collected by their service.</p>
                     <p><strong>Google:</strong> Google’s privacy policy applies to the information Google collects when you sign in.</p>
+                    <p><strong>Email delivery:</strong> Our email delivery provider receives the email addresses and message content needed to deliver invitations and notify us of waitlist requests.</p>
                     <p><strong>Error Monitoring:</strong> When something fails, a report of the error may be sent to our error-monitoring provider, Sentry. Reports are scrubbed of tokens and other secrets and do not include cookies.</p>
                     <p><strong>No Data Sharing:</strong> We do not sell, rent, or share your personal data with third parties for marketing or commercial purposes.</p>
                 </section>

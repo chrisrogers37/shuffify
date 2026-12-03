@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
+import type { SessionContext } from "../api/contracts";
 import {
   AuthGuard,
-  isConnected,
   useServices,
   useSession,
 } from "../auth/SessionProvider";
@@ -13,14 +13,31 @@ import { SettingsPage } from "../pages/settings/SettingsPage";
 
 function SettingsRoute() {
   const snapshot = useSession();
+  const signedIn = snapshot.status === "ready" && snapshot.session.signed_in
+    ? snapshot.session : null;
+  const identity = useRef<string | null>(null);
+  // Keep a draft through session loss, scoped to the identity that owns it.
+  if (signedIn) identity.current = JSON.stringify([signedIn.user.id, signedIn.workspace.id]);
+  return <WorkspaceSettings key={identity.current} signedIn={signedIn} showSessionCheck={snapshot.status === "ready"} />;
+}
+
+function WorkspaceSettings({
+  signedIn,
+  showSessionCheck,
+}: {
+  signedIn: Extract<SessionContext, { signed_in: true }> | null;
+  showSessionCheck: boolean;
+}) {
   const { session } = useServices();
   const connected = useRef(false);
   const [account, setAccount] = useState<AccountStatus | null>(null);
-  const signedIn = snapshot.status === "ready" && snapshot.session.signed_in
-    ? snapshot.session : null;
-  const isSpotifyConnected = isConnected(snapshot);
+  const [sessionPresent, setSessionPresent] = useState(!!signedIn);
+  if (sessionPresent !== !!signedIn) {
+    setSessionPresent(!!signedIn);
+    setAccount(null);
+  }
   const linked = account?.state === "active" && account.connected;
-  const showPreferences = isSpotifyConnected && linked;
+  const showPreferences = !!signedIn?.setup.spotify_connected && linked;
   if (showPreferences) connected.current = true;
   const retainPreferences = connected.current && (account === null || linked);
 
@@ -75,7 +92,7 @@ function SettingsRoute() {
           </div>
         </div>
       )}
-      {connected.current && snapshot.status === "ready" && !signedIn && (
+      {connected.current && showSessionCheck && !signedIn && (
         <div className="sh-container sh-settings-reconnect">
           <p>Your unsaved settings stay on this page while it remains open.</p>
           <Button variant="secondary" onClick={() => void session.refresh()}>Check connection</Button>

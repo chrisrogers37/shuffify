@@ -216,7 +216,7 @@ test("consent remains keyboard operated and submits only the native login contra
   await stable(page);
   const consent = page.getByRole("checkbox"),
     connect = page.getByRole("button", {
-      name: "Continue with Google to start shuffling playlists",
+      name: "Continue with Google",
       exact: true,
     });
   await expect(connect).toBeDisabled();
@@ -412,7 +412,7 @@ test("all public pages retain useful content, native links and consent with Java
     );
     const consent = page.getByRole("checkbox"),
       connect = page.getByRole("button", {
-        name: "Continue with Google to start shuffling playlists",
+        name: "Continue with Google",
         exact: true,
       });
     await expect(connect).toBeEnabled();
@@ -450,7 +450,7 @@ test("all public pages retain useful content, native links and consent with Java
     await page.getByRole("checkbox").check();
     await page
       .getByRole("button", {
-        name: "Continue with Google to start shuffling playlists",
+        name: "Continue with Google",
         exact: true,
       })
       .click();
@@ -580,7 +580,7 @@ test("returning to the landing announces a new identical demo outcome once", asy
     .toBe(2);
 });
 
-test("waitlist accepts a synthetic email without signing in", async ({ page }) => {
+test("waitlist accepts a synthetic email without signing in", async ({ page }, testInfo) => {
   const payloads: unknown[] = [];
   await page.route("**/api/waitlist", async (route) => {
     if (route.request().method() === "GET") {
@@ -592,6 +592,9 @@ test("waitlist accepts a synthetic email without signing in", async ({ page }) =
     await route.fulfill({ status: 202, json: { accepted: true, success: true } });
   });
   await stable(page);
+  const waitlist = page.getByRole("region", { name: "Waiting for an invitation?" });
+  await expect(waitlist.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy#data-we-collect");
+  await waitlist.screenshot({ path: testInfo.outputPath("waitlist.png") });
   await page.getByRole("textbox", { name: "Email address" }).fill("listener@example.invalid");
   await page.getByRole("button", { name: "Join the waitlist" }).click();
   await expect(page.getByRole("status").filter({ hasText: "If invited" })).toBeVisible();
@@ -613,9 +616,15 @@ test("invite asks for consent before claiming and hands off to Google sign-in", 
   await page.getByRole("button", { name: "Continue with Google" }).click();
   expect(calls).toEqual([]);
   await page.getByRole("checkbox").check();
+  await page.evaluate(() => { window.location.hash = "token=replacement-test-invite"; });
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await expect(page).toHaveURL(/\/invite$/);
+  await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await expect(page.getByText("Synthetic Google sign-in handoff")).toBeVisible();
-  expect(calls).toEqual([{ token: "test-invite" }]);
+  expect(calls).toEqual([{ token: "replacement-test-invite" }]);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/invite$/);
 });
 
 
@@ -629,6 +638,8 @@ test("closed intake leaves the waitlist form hidden", async ({ page }) => {
 test("the guide renders the setup and playlist example", async ({ page }, testInfo) => {
   await stable(page, "/guide");
   await expect(page.getByRole("heading", { name: "Get started with Spotify" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Example: refresh an everyday playlist" })).toBeVisible();
+  await expect(page.getByText(/For your first sign-in, open the invitation link in your email/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in to an existing account" })).toHaveAttribute("href", "/#access");
+  await expect(page.getByRole("heading", { name: "Example playlist routine" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("playlist-guide.png") });
 });

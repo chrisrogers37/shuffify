@@ -32,16 +32,27 @@ export function AccountControls({
 
   useEffect(() => {
     const controller = new AbortController();
-    void readAccount(api, controller.signal).then((value) => {
-      if (controller.signal.aborted) return;
-      onStatus(value);
-    }, () => {
-      if (controller.signal.aborted) return;
-      onStatus(null);
-      setError("Account status could not be loaded.");
-    });
+    async function observe() {
+      try {
+        // On an explicit status check, refresh setup metadata as well as the
+        // account state. Erasure can clear the app while this page stays open.
+        if (revision > 0 && !await session.revalidate()) {
+          throw new Error("Session could not be checked.");
+        }
+        if (controller.signal.aborted) return;
+        const value = await readAccount(api, controller.signal);
+        if (controller.signal.aborted) return;
+        setNow(Date.now());
+        onStatus(value);
+      } catch {
+        if (controller.signal.aborted) return;
+        onStatus(null);
+        setError("Account status could not be loaded.");
+      }
+    }
+    void observe();
     return () => controller.abort();
-  }, [api, onStatus, revision]);
+  }, [api, onStatus, revision, session]);
 
   useEffect(() => {
     if (!account?.purge_at || account.state !== "closed") return;
@@ -52,11 +63,15 @@ export function AccountControls({
 
   async function run(next: AccountAction) {
     if (writing.current || !account) return;
+    if (next === "restore" && (!account.purge_at || Date.parse(account.purge_at) <= Date.now())) {
+      setNow(Date.now());
+      return;
+    }
     writing.current = true;
     try {
       if (next === "close" && !await confirm({
         title: "Close your Raccoon account?",
-        message: "This stops new work and disconnects Spotify when account closure finishes. Once it closes, you’ll have 14 days to undo it in Settings.",
+        message: "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.",
         confirmLabel: "Close account",
         danger: true,
       })) return;
@@ -64,8 +79,8 @@ export function AccountControls({
       setError("");
       try {
         const value = await changeAccount(api, next);
-        onStatus(value);
         setNow(Date.now());
+        onStatus(value);
         await session.revalidate();
       } catch {
         onStatus(null);
@@ -79,6 +94,7 @@ export function AccountControls({
 
   const setup = snapshot.status === "ready" && snapshot.session.signed_in ? snapshot.session.setup : null;
   function refresh() {
+    if (writing.current) return;
     onStatus(null);
     setError("");
     setRevision((value) => value + 1);
@@ -87,7 +103,7 @@ export function AccountControls({
     return <Button variant={danger ? "danger" : "secondary"} busy={action === next}
       aria-disabled={action !== null} onClick={() => void run(next)}>{actionLabels[next]}</Button>;
   }
-  const checkStatus = <Button variant="secondary" onClick={refresh}>Check account status</Button>;
+  const checkStatus = <Button variant="secondary" aria-disabled={action !== null} onClick={refresh}>Check account status</Button>;
   const deadline = account?.purge_at;
   const canRestore = !!deadline && Date.parse(deadline) > now;
 
@@ -98,21 +114,37 @@ export function AccountControls({
         error ? checkStatus : <p role="status">Loading account status…</p>
       ) : account.state === "active" ? (
         <>
+          {account.connected && (
+            <div>
+              <p role="status">{account.paused ? "New work is paused." : "New work is enabled."}</p>
+              {control(account.paused ? "resume" : "pause")}
+              <p className="sh-field-help">
+                {account.paused
+                  ? "Resume to allow new work. Enable any disabled routines individually."
+                  : "Pausing stops new work and cancels queued jobs. Work already running can finish."}
+              </p>
+            </div>
+          )}
           <div>
-            <p role="status">{account.paused ? "New work is paused." : "New work is enabled."}</p>
-            {account.connected && control(account.paused ? "resume" : "pause")}
-          </div>
-          <div>
-            {account.connected ? control("disconnect") : (
+            {account.connected ? (
+              <>
+                {control("disconnect")}
+                <p className="sh-field-help">This immediately withdraws Spotify access. A change already sent to Spotify may still happen. Your playlists stay in Spotify.</p>
+              </>
+            ) : (
               <>
                 <p role="status">Spotify is disconnected.</p>
-                {account.reconnect_ready === false ? (
+                {!account.reconnect_ready ? (
                   <>
                     <p className="sh-field-help">You can reconnect after Raccoon finishes removing data from your previous Spotify connection.</p>
                     {checkStatus}
                   </>
+                ) : action ? (
+                  <p role="status">Checking Spotify setup…</p>
                 ) : setup?.spotify_app === "none" && !setup.spotify_app_pending ? (
                   <Link className="sh-button-secondary" to="/setup/3">Set up Spotify</Link>
+                ) : setup?.spotify_app === "broken" ? (
+                  <Link className="sh-button-secondary" to="/setup/problem">Review Spotify app settings</Link>
                 ) : (
                   <a className="sh-button-secondary" href="/spotify/connect">Reconnect Spotify</a>
                 )}
@@ -123,7 +155,7 @@ export function AccountControls({
         </>
       ) : account.state === "closing" ? (
         <>
-          <p role="status">Account closure is pending. The undo deadline will appear here once closure finishes.</p>
+          <p role="status">Account closure is pending while Raccoon records the outcome of outstanding work. Spotify is disconnected. You can leave this page and return to Settings to check your 14-day undo deadline.</p>
           {checkStatus}
         </>
       ) : (
@@ -133,11 +165,12 @@ export function AccountControls({
           {canRestore && account.state === "closed" ? (
             <>
               {control("restore")}
-              <p className="sh-field-help">After undoing closure, reconnect Spotify and choose which routines to enable.</p>
+              <p className="sh-field-help">After undoing closure, authorize Spotify again to load the current order of your playlists. Reselect playlist targets where needed and enable routines individually.</p>
             </>
           ) : <p>The deadline to undo closure has passed.</p>}
         </>
       )}
+      {account && !account.connected && <a href="/activity">View withdrawal activity</a>}
     </div>
   );
 }

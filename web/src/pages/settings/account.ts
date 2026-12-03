@@ -6,7 +6,7 @@ export type AccountStatus = {
   state: "active" | "closing" | "closed" | "purge_due";
   paused: boolean;
   connected: boolean;
-  reconnect_ready?: boolean;
+  reconnect_ready: boolean;
   requested_at: string | null;
   settled_at: string | null;
   purge_at: string | null;
@@ -24,7 +24,7 @@ function parseStatus(value: unknown): AccountStatus {
       (value.state !== "active" && value.state !== "closing" && value.state !== "closed" && value.state !== "purge_due") ||
       typeof value.paused !== "boolean" ||
       typeof value.connected !== "boolean" ||
-      ("reconnect_ready" in value && typeof value.reconnect_ready !== "boolean") ||
+      typeof value.reconnect_ready !== "boolean" ||
       !timestamp(value.requested_at) || !timestamp(value.settled_at) || !timestamp(value.purge_at) ||
       (value.state === "closed" && value.purge_at === null)) {
     throw new ProtocolError("The account status response is incomplete.");
@@ -33,7 +33,7 @@ function parseStatus(value: unknown): AccountStatus {
     state: value.state,
     paused: value.paused,
     connected: value.connected,
-    ...(typeof value.reconnect_ready === "boolean" ? { reconnect_ready: value.reconnect_ready } : {}),
+    reconnect_ready: value.reconnect_ready,
     requested_at: value.requested_at,
     settled_at: value.settled_at,
     purge_at: value.purge_at,

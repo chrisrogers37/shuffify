@@ -225,6 +225,7 @@ function assertSession(value: unknown): asserts value is SessionContext {
 
 export function createApiClient(options: ApiClientOptions = {}) {
   const transport = options.transport ?? fetchTransport;
+  let lastSession: { identity: string; csrfToken: string } | null | undefined;
   function request<T>(
     path: string,
     init: ApiRequestInit = {},
@@ -238,6 +239,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     csrfToken?: string,
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
+    const sessionBeforeSend = lastSession;
     const { json, allowBareDto, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
@@ -293,7 +295,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
         { cause: error },
       );
     }
-    if (allowBareDto && response.status === 200 && isRecord(data) && !("success" in data)) {
+    if (allowBareDto && response.status === 200 && isRecord(data) &&
+        !("success" in data) && !("operation_id" in data)) {
       return { status: "completed", data: data as T };
     }
     if (!isRecord(data) || typeof data.success !== "boolean")
@@ -315,7 +318,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (response.status === 429) throw new RateLimitError(data, hint);
       if (csrfToken === undefined && isCsrfRejection(response.status, data)) {
         const renewed = await options.refreshCsrfToken?.();
-        if (renewed) return send<T>(path, init, renewed);
+        // Another tab can replace the browser session during the request.
+        // Bind both tokens to their observed identities, even if session reads race.
+        const sameSession = sessionBeforeSend && lastSession &&
+          sessionBeforeSend.identity === lastSession.identity &&
+          sessionBeforeSend.csrfToken === headers.get("X-CSRFToken") &&
+          lastSession.csrfToken === renewed;
+        const untrackedSession = sessionBeforeSend === undefined && lastSession === undefined;
+        if (renewed && (sameSession || untrackedSession))
+          return send<T>(path, init, renewed);
       }
       throw new ApiRequestError(response.status, data, hint);
     }
@@ -367,6 +378,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
       data.setup.spotify_app_pending = false;
     }
     assertSession(data);
+    lastSession = data.signed_in
+      ? {
+          identity: JSON.stringify([data.user.id, data.workspace.id]),
+          csrfToken: data.csrf_token,
+        }
+      : null;
     return data;
   }
   async function getOperation(

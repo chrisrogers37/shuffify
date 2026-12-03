@@ -211,6 +211,10 @@
     display: grid;
     gap: var(--sh-space-3);
   }
+  .sh-waitlist .sh-landing-data-note a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .sh-waitlist button {
     justify-self: start;
   }

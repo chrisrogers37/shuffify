@@ -7,6 +7,7 @@ const activeAccount = {
   state: "active",
   paused: false,
   connected: true,
+  reconnect_ready: true,
   requested_at: null,
   settled_at: null,
   purge_at: null,
@@ -588,12 +589,20 @@ test("storage failure cannot block a clean native signout", async ({ page }) => 
   expect(calls).toEqual(["POST"]);
 });
 
-test("pause, resume and disconnect are explicit account actions", async ({ page }) => {
+test("disconnect blocks setup until erasure, then opens workspace BYO and Spotify consent", async ({ page }, testInfo) => {
   const posts: { action: string; csrf: string | undefined; body: unknown }[] = [];
   let account = { ...activeAccount, reconnect_ready: true };
+  const staged: unknown[] = [];
   await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
   await page.route("**/api/session", (route) => route.fulfill({
-    json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: account.connected } },
+    json: {
+      ...signedIn,
+      setup: {
+        ...signedIn.setup,
+        spotify_connected: account.connected,
+        spotify_app: account.reconnect_ready && !account.connected ? "none" : "ok",
+      },
+    },
   }));
   await page.route("**/api/account/*", async (route) => {
     const action = new URL(route.request().url()).pathname.split("/").at(-1)!;
@@ -609,6 +618,16 @@ test("pause, resume and disconnect are explicit account actions", async ({ page 
       : { ...account, paused: true, connected: false, reconnect_ready: false };
     await route.fulfill({ json: { success: true } });
   });
+  await page.route("**/api/workspace/spotify-app", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
+    staged.push(route.request().postDataJSON());
+    await route.fulfill({ json: { success: true, status: "unchecked" } });
+  });
+  await page.route("**/spotify/connect", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<h1>Synthetic Spotify consent</h1>",
+  }));
   await page.goto("/settings");
   await page.getByRole("button", { name: "Pause new work" }).click();
   await expect(page.getByText("New work is paused.")).toBeVisible();
@@ -617,10 +636,28 @@ test("pause, resume and disconnect are explicit account actions", async ({ page 
   await page.getByRole("button", { name: "Disconnect Spotify" }).click();
   await expect(page.getByText(/finishes removing data/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Set up Spotify" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("pending-spotify-erasure.png") });
   account.reconnect_ready = true;
   await page.getByRole("button", { name: "Check account status" }).click();
-  await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toHaveAttribute("href", "/spotify/connect");
   await expect(page.getByRole("button", { name: "Close account" })).toBeVisible();
+  await page.getByRole("link", { name: "Set up Spotify" }).click();
+  await expect(page).toHaveURL(/\/setup\/3$/);
+  await expect(page.getByRole("heading", { name: "Connect your Spotify app" })).toBeVisible();
+  await expect(page.locator("code")).toHaveText(signedIn.setup.redirect_url);
+  await page.screenshot({ path: testInfo.outputPath("spotify-app-setup.png") });
+  const dashboard = page.getByRole("textbox", { name: "Dashboard app URL" });
+  await dashboard.fill("ab".repeat(16));
+  await page.getByRole("button", { name: "Continue to Spotify" }).click();
+  await expect(dashboard).toHaveValue("");
+  await expect(page).toHaveURL(/\/setup\/3$/);
+  expect(staged).toEqual([]);
+  const dashboardUrl = `https://developer.spotify.com/dashboard/${"01".repeat(16)}`;
+  await dashboard.fill(dashboardUrl);
+  await page.getByRole("button", { name: "Continue to Spotify" }).click();
+  await expect(page.getByRole("heading", { name: "Synthetic Spotify consent" })).toBeVisible();
+  await expect(page).toHaveURL(/\/spotify\/connect$/);
+  expect(staged).toEqual([{ dashboard_url: dashboardUrl }]);
   expect(posts).toEqual([
     { action: "pause", csrf: signedIn.csrf_token, body: { paused: true } },
     { action: "pause", csrf: signedIn.csrf_token, body: { paused: false } },
@@ -633,7 +670,7 @@ test("account closure confirms once, shows pending and allows undo before the se
   const deadline = "2026-12-15T14:15:22.625Z";
   const requests: string[] = [];
   await page.clock.setFixedTime(new Date("2026-12-02T16:00:00Z"));
-  let account: { state: string; paused: boolean; connected: boolean; requested_at: string | null; settled_at: string | null; purge_at: string | null } = { ...activeAccount };
+  let account: { state: string; paused: boolean; connected: boolean; reconnect_ready: boolean; requested_at: string | null; settled_at: string | null; purge_at: string | null } = { ...activeAccount };
   await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
   await page.route("**/api/session", (route) => route.fulfill({
     json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: account.connected } },
@@ -648,7 +685,7 @@ test("account closure confirms once, shows pending and allows undo before the se
     expect(route.request().postData()).toBeNull();
     requests.push(action);
     account = action === "close"
-      ? { ...account, state: "closing", paused: true, connected: false, requested_at: requestedAt }
+      ? { ...account, state: "closing", paused: true, connected: false, reconnect_ready: false, requested_at: requestedAt }
       : { ...activeAccount, paused: true, connected: false };
     await route.fulfill({ json: account });
   });
@@ -656,10 +693,12 @@ test("account closure confirms once, shows pending and allows undo before the se
   await page.getByRole("button", { name: "Close account", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Close your Raccoon account?" });
   await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("This immediately disconnects Spotify");
   expect(requests).toEqual([]);
   await dialog.getByRole("button", { name: "Close account", exact: true }).click();
   await expect(page.getByText(/Account closure is pending/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Undo account closure" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("account-closing.png") });
   account = { ...account, state: "closed", settled_at: requestedAt, purge_at: deadline };
   await page.getByRole("button", { name: "Check account status" }).click();
   await expect(page.getByText("Your account is closed.")).toBeVisible();
@@ -706,6 +745,7 @@ test("a returning Google-only closed account reaches Settings without a Spotify 
       state: "closed",
       paused: true,
       connected: false,
+      reconnect_ready: false,
       requested_at: "2026-12-01T13:00:00+00:00",
       settled_at: "2026-12-01T14:15:22.625+00:00",
       purge_at: deadline,
@@ -761,4 +801,86 @@ test("lost disconnect response hides connected settings until status is checked 
   expect(state.gets).toBe(1);
   expect(state.posts).toHaveLength(0);
   expect(disconnects).toBe(1);
+});
+
+test("checking an expired session loads the new workspace's own preferences", async ({ page }) => {
+  const state = await setup(page, async (route) => {
+    state.setSigned(false);
+    await route.fulfill({ status: 401, json: error("Your session ended.") });
+  });
+  await limit(page).fill("24");
+  await save(page).click();
+  await expect(page.getByRole("heading", { name: "Sign in to continue" })).toBeVisible();
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: {
+      ...signedIn,
+      user: { ...signedIn.user, id: "42", display_name: "Another listener" },
+      workspace: { ...signedIn.workspace, id: 42 },
+      csrf_token: "other-fixture-csrf",
+    },
+  }));
+  await page.getByRole("button", { name: "Check connection" }).click();
+  await expect(page.getByText("Another listener", { exact: true })).toBeVisible();
+  await expect(limit(page)).toHaveValue(String(initial.settings.max_snapshots_per_playlist));
+  expect(state.gets).toBe(2);
+  expect(state.posts).toHaveLength(1);
+});
+
+test("a CSRF refresh across workspaces does not replay account closure", async ({ page }) => {
+  const csrfTokens: (string | undefined)[] = [];
+  let switched = false;
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: switched ? {
+      ...signedIn,
+      user: { ...signedIn.user, id: "42", display_name: "Another listener" },
+      workspace: { ...signedIn.workspace, id: 42 },
+      csrf_token: "other-fixture-csrf",
+    } : signedIn,
+  }));
+  await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
+  await page.route("**/api/account/close", async (route) => {
+    csrfTokens.push(route.request().headers()["x-csrftoken"]);
+    switched = true;
+    await route.fulfill({
+      status: 400,
+      json: error("The request needs a fresh session.", { error_code: "session_verification_expired" }),
+    });
+  });
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Close account", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close account", exact: true }).click();
+  await expect(page.getByText("Another listener", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close account", exact: true })).toBeVisible();
+  expect(csrfTokens).toEqual([signedIn.csrf_token]);
+});
+
+test("a Google-only owner can check a local unknown outcome without Spotify actions", async ({ page }) => {
+  const productRequests: string[] = [];
+  let status = "pending";
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.hostname.endsWith("spotify.com") || url.pathname === "/api/activity" ||
+        url.pathname.startsWith("/spotify/") || request.method() === "POST") {
+      productRequests.push(url.pathname);
+    }
+  });
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: false } },
+  }));
+  await page.route("**/api/account/status", (route) => route.fulfill({
+    json: { ...activeAccount, connected: false, reconnect_ready: false },
+  }));
+  await page.route("**/api/activity/withdrawal", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { success: true, withdrawal_status: status } });
+  });
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "View withdrawal activity" }).click();
+  await expect(page).toHaveURL(/\/activity$/);
+  await expect(page.getByRole("heading", { name: "Checking the outcome" })).toBeVisible();
+  status = "outcome_unknown";
+  await page.getByRole("button", { name: "Check withdrawal status" }).click();
+  await expect(page.getByRole("heading", { name: "Outcome unknown" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to Settings" })).toHaveAttribute("href", "/settings");
+  expect(productRequests).toEqual([]);
 });

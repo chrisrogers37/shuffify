@@ -53,7 +53,8 @@ for (const [path, title, heading] of pages)
       );
     }
     if (path === "/guide") {
-      assert.match(html, /Example: refresh an everyday playlist/);
+      assert.match(html, /Example playlist routine/);
+      assert.match(html, /redirect URI/);
       assert.match(html, /href="\/#access"/);
     } else if (path !== "/") {
       assert.ok(
