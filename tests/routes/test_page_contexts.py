@@ -3,11 +3,15 @@
 from unittest.mock import create_autospec, patch
 
 import pytest
+from sqlalchemy import select
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, SpotifyGrantErasure, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
+from shuffify.services.account_closure import maintain_page
 from shuffify.services.playlist_service import PlaylistService
+from shuffify.services.withdrawal_status import withdrawal_outcome_unknown
+from shuffify.services.workspace_control import read_control, withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
 from tests.routes.test_core_routes import set_flow
 from tests.test_scheduler_registration import snapshot
@@ -213,7 +217,7 @@ def test_activity_preserves_metadata_and_limits_each_feed(auth_client, db_app, m
     assert len(response.json["executions"]) <= 20
 
 
-def test_disconnected_activity_lists_bounded_local_status_without_spotify_payloads(auth_client, monkeypatch):
+def test_disconnected_activity_hides_spotify_payloads(auth_client, monkeypatch):
     def forbidden_spotify():
         pytest.fail("Activity must not construct Spotify")
 
@@ -228,15 +232,11 @@ def test_disconnected_activity_lists_bounded_local_status_without_spotify_payloa
     db.session.add(schedule)
     db.session.flush()
     db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="private-event"))
-    db.session.add_all(JobExecution(
-        workspace_id=workspace.id, kind="workshop_commit", state="succeeded", status="success",
-    ) for _ in range(21))
-    unknown, foreign = [JobExecution(
-        workspace_id=owner.id, kind="shuffle", state="needs_attention", status="unknown",
-        schedule_id=schedule.id if owner == workspace else None, targets=["private-target"],
+    db.session.add(JobExecution(
+        workspace_id=workspace.id, kind="shuffle", state="needs_attention", status="unknown",
+        schedule_id=schedule.id, targets=["private-target"],
         journal={"result": {"message": "private-result"}}, error_message="private-error",
-    ) for owner in (workspace, other)]
-    db.session.add_all([unknown, foreign])
+    ))
     db.session.commit()
     assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
 
@@ -246,16 +246,65 @@ def test_disconnected_activity_lists_bounded_local_status_without_spotify_payloa
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json["activities"] == response.json["executions"] == []
     assert "private" not in response.get_data(as_text=True)
-    operations = response.json["operations"]
-    assert len(operations) == 20
-    assert (operations[0]["id"], operations[0]["state"]) == (unknown.id, "needs_attention")
-    assert operations[0] == auth_client.get(f"/api/operations/{unknown.id}").json["operation"]
-    assert foreign.id not in [item["id"] for item in operations]
 
     # A user/subject pair must never gain access by swapping the workspace ID.
     with auth_client.session_transaction() as session:
         session["workspace_id"] = other.id
     assert auth_client.get("/api/activity").status_code == 401
+
+
+def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_client, monkeypatch):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Withdrawal status is local"))
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
+    workspace = workspace_of("user123")
+    owner_id = workspace.id
+    other = make_workspace("foreign-owner")
+    other_id = other.id
+    operation = JobExecution(
+        workspace_id=owner_id, kind="workshop_commit", state="running", status="running", control_generation=0,
+        targets=["private-playlist"], payload={"name": "private-name"},
+    )
+    foreign_control = withdraw_workspace(db.session, other_id)
+    db.session.add_all([operation, SpotifyGrantErasure(
+        workspace_id=other_id, generation=foreign_control.generation, observed_at=foreign_control.changed_at,
+        outcome_unknown=True,
+    )])
+    db.session.commit()
+
+    def check_status(expected):
+        response = auth_client.get("/api/activity/withdrawal")
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json == {"success": True, "withdrawal_status": expected}
+
+    check_status("none")
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    check_status("pending")
+
+    operation.state = "needs_attention"
+    operation.journal = {"result": {"error_code": "spotify_access_ended", "message": "private-message"}}
+    db.session.commit()
+    check_status("outcome_unknown")
+
+    control = read_control(db.session, owner_id)
+    # Simulate the recovery writer's latch before v9's real deletion pass.
+    db.session.add(SpotifyGrantErasure(
+        workspace_id=owner_id, generation=control.generation, observed_at=control.changed_at,
+        outcome_unknown=db.session.scalar(select(withdrawal_outcome_unknown(owner_id, control.generation))),
+    ))
+    db.session.commit()
+    assert maintain_page(db.session)["grants_erased"] >= 1
+    assert JobExecution.query.filter_by(workspace_id=owner_id).count() == 0
+    check_status("outcome_unknown")
+
+    withdraw_workspace(db.session, owner_id)
+    db.session.commit()
+    check_status("none")
+    with auth_client.session_transaction() as session:
+        session["workspace_id"] = other_id
+    unauthorized = auth_client.get("/api/activity/withdrawal")
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["Cache-Control"] == "no-store"
 
 
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):

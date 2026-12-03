@@ -20,18 +20,17 @@ def can_show_spotify_history(workspace):
     return usable_connection(workspace) is not None and not read_control(db.session, workspace.id).blocks_spotify
 
 
-def local_operation_statuses(workspace_id, *, operation_id=None):
+def _local_operation_status(workspace_id, operation_id):
     """Read only the persisted status fields. No provider data or restoration evidence is needed."""
-    query = select(
+    row = db.session.execute(select(
         JobExecution.id, JobExecution.kind, JobExecution.state, JobExecution.started_at, JobExecution.completed_at,
     ).where(
-        JobExecution.workspace_id == workspace_id, JobExecution.kind.is_not(None), JobExecution.state.is_not(None),
-    )
-    if operation_id is None:
-        query = query.order_by(JobExecution.started_at.desc(), JobExecution.id.desc()).limit(20)
-    else:
-        query = query.where(JobExecution.id == operation_id)
-    return [{
+        JobExecution.id == operation_id, JobExecution.workspace_id == workspace_id,
+        JobExecution.kind.is_not(None), JobExecution.state.is_not(None),
+    )).one_or_none()
+    if row is None:
+        return None
+    return {
         "id": row.id, "kind": row.kind, "state": row.state, "targets": [],
         "started_at": row.started_at.isoformat() if row.state != "queued" and row.started_at else None,
         "completed_at": row.completed_at.isoformat() if row.completed_at else None,
@@ -40,7 +39,7 @@ def local_operation_statuses(workspace_id, *, operation_id=None):
             "success": False, "category": "error", "error_code": "needs_attention", "retryable": False,
             "target_status": "unknown", "message": "Outcome unknown.",
         } if row.state == "needs_attention" else None,
-    } for row in db.session.execute(query)]
+    }
 
 
 @api_bp.get("/operations/<int:operation_id>")
@@ -58,8 +57,7 @@ def operation_status(operation_id):
     if can_show_spotify_history(workspace):
         operation = OperationRepository().get_owned(workspace.id, operation_id)
     else:
-        statuses = local_operation_statuses(workspace.id, operation_id=operation_id)
-        operation = statuses[0] if statuses else None
+        operation = _local_operation_status(workspace.id, operation_id)
     if operation is None:
         return json_error("Operation not found.", 404)
     return json_success("Operation loaded.", operation=operation)

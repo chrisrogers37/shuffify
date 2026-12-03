@@ -3,9 +3,10 @@
 import logging
 from datetime import datetime
 
-from flask import session
+from flask import jsonify, session
 from flask_wtf.csrf import generate_csrf
 
+from shuffify.models.db import db
 from shuffify.routes import (
     api_bp,
     get_db_workspace,
@@ -17,7 +18,7 @@ from shuffify.routes import (
     spotify_redirect_url,
     usable_connection,
 )
-from shuffify.routes.operations import can_show_spotify_history, local_operation_statuses
+from shuffify.routes.operations import can_show_spotify_history
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
 from shuffify.services import (
     ActivityLogService,
@@ -42,6 +43,7 @@ from shuffify.services.routine_activation_service import ROUTINE_STATES, schedul
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.user_service import verified_app_id
+from shuffify.services.withdrawal_status import read_withdrawal_status
 
 logger = logging.getLogger(__name__)
 
@@ -115,15 +117,26 @@ def activity_context():
         return json_error("Please log in first.", 401)
     stats = DashboardService.get_quick_stats(workspace.id)
     if not can_show_spotify_history(workspace):
-        return json_success(
-            "Activity loaded.", stats=stats, activities=[], executions=[],
-            operations=local_operation_statuses(workspace.id),
-        )
+        return json_success("Activity loaded.", stats=stats, activities=[], executions=[])
     return json_success(
         "Activity loaded.", stats=stats,
         activities=[activity_row(row) for row in ActivityLogService.get_recent(workspace.id, limit=100)],
         executions=[execution_row(row) for row in DashboardService.get_recent_executions(workspace.id, limit=20)],
     )
+
+
+@api_bp.get("/activity/withdrawal")
+@no_store
+def withdrawal_activity_context():
+    """Read just this signed-in workspace's local withdrawal status."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    return jsonify(success=True, withdrawal_status=read_withdrawal_status(db.session, workspace.id))
 
 
 @api_bp.route("/library")

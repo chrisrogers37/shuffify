@@ -1722,3 +1722,4 @@ class SpotifyGrantErasure(db.Model):
     observed_at = db.Column(UTCDateTime, nullable=False)
     erased_at = db.Column(UTCDateTime)
     cache_cursor = db.Column(db.String(20))
+    outcome_unknown = db.Column(db.Boolean, nullable=False, server_default=db.false())
