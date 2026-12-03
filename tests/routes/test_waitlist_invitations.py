@@ -105,7 +105,7 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
         assert invitation.consumed_at is not None
         waitlist.join("changed@example.test")
         waitlist.join("keep@example.test")
-        invitations.erase_waitlist_data(person.id, "changed@example.test")
+        invitations.erase_waitlist_data(db.session, person.id, "changed@example.test")
         db.session.commit()
         assert db.session.scalars(db.select(WaitlistEntry.email)).all() == ["keep@example.test"]
         assert db.session.scalars(db.select(WaitlistInvitation)).all() == []
@@ -313,7 +313,7 @@ def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitation
     assert EMAIL not in sent[0].body
 
     with app.app_context():
-        invitations.erase_waitlist_data(999, EMAIL)
+        invitations.erase_waitlist_data(db.session, 999, EMAIL)
         db.session.commit()
         assert db.session.scalars(db.select(WaitlistOperatorEmailOutbox)).all() == []
 
@@ -494,14 +494,14 @@ def test_erasure_keeps_invitation_history_when_google_email_is_reassigned(postgr
         UserService.sign_in_with_google(GoogleIdentity("new-holder", EMAIL, True, None, None))
 
         before = _invitation_state()
-        invitations.erase_waitlist_data(new_holder.id, new_holder.email)
+        invitations.erase_waitlist_data(db.session, new_holder.id, new_holder.email)
         db.session.commit()
         assert db.session.get(WaitlistEntry, entry_id).email == EMAIL
         assert _invitation_state() == before
         assert db.session.get(WaitlistInvitation, invitation_id).consumed_user_id == original_holder.id
         assert "operator/pending" in _cli(postgres_app, "review", "--entry", str(entry_id)).output
 
-        invitations.erase_waitlist_data(original_holder.id, original_holder.email)
+        invitations.erase_waitlist_data(db.session, original_holder.id, original_holder.email)
         db.session.commit()
         assert db.session.get(WaitlistEntry, entry_id) is None
         assert _invitation_state() == []

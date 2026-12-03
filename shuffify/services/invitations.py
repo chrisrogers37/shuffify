@@ -169,7 +169,7 @@ def redeem(token, identity, person):
     _cancel_pending(invitation_id, now)
 
 
-def erase_waitlist_data(user_id, verified_email):
+def erase_waitlist_data(storage, user_id, verified_email):
     """Erase waitlist PII in the caller's closure transaction before user deletion.
 
     Pass the current email only if verified. Redeemed entries follow their
@@ -181,7 +181,7 @@ def erase_waitlist_data(user_id, verified_email):
     if email is not None:
         criteria = or_(criteria, WaitlistEntry.email == email)
     # Also works on SQLite connections where foreign keys are disabled.
-    entry_ids = db.session.scalars(
+    entry_ids = storage.scalars(
         db.update(WaitlistEntry).where(criteria).values(id=WaitlistEntry.id).returning(WaitlistEntry.id)
     ).all()
     # A redemption may have committed while the email match waited on its
@@ -190,19 +190,19 @@ def erase_waitlist_data(user_id, verified_email):
         WaitlistInvitation.entry_id == WaitlistEntry.id,
         WaitlistInvitation.consumed_user_id != user_id,
     ).exists()
-    entry_ids = db.session.scalars(
+    entry_ids = storage.scalars(
         db.select(WaitlistEntry.id).where(WaitlistEntry.id.in_(entry_ids), ~claimed_by_other)
     ).all()
     if not entry_ids:
         return
     entries = WaitlistInvitation.entry_id.in_(entry_ids)
     invitation_ids = db.select(WaitlistInvitation.id).where(entries)
-    db.session.execute(
+    storage.execute(
         db.delete(InvitationEmailOutbox).where(InvitationEmailOutbox.invitation_id.in_(invitation_ids))
     )
-    db.session.execute(db.delete(WaitlistInvitation).where(entries))
-    db.session.execute(db.delete(WaitlistOperatorEmailOutbox).where(WaitlistOperatorEmailOutbox.entry_id.in_(entry_ids)))
-    db.session.execute(db.delete(WaitlistEntry).where(WaitlistEntry.id.in_(entry_ids)))
+    storage.execute(db.delete(WaitlistInvitation).where(entries))
+    storage.execute(db.delete(WaitlistOperatorEmailOutbox).where(WaitlistOperatorEmailOutbox.entry_id.in_(entry_ids)))
+    storage.execute(db.delete(WaitlistEntry).where(WaitlistEntry.id.in_(entry_ids)))
 
 
 def dispatch(limit):

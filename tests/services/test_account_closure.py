@@ -21,6 +21,7 @@ from shuffify.models.db import (
     User,
     WaitlistEntry,
     WaitlistInvitation,
+    WaitlistOperatorEmailOutbox,
     Workspace,
     WorkspaceSettings,
     db,
@@ -28,6 +29,7 @@ from shuffify.models.db import (
 from shuffify.services import account_closure as closure
 from shuffify.spotify.cache import SpotifyCache
 from tests.routes.test_core_routes import google_callback
+from tests.routes.test_spotify_app import postgres_app as postgres_app
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.workspaces import session_values
 
@@ -147,7 +149,7 @@ def test_purge_boundary_and_no_stale_google_fallthrough(app, postgres_repository
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(closure, "utcnow", lambda: now)
     admission = Mock()
-    monkeypatch.setattr(closure, "_erase_admissions", lambda user: admission(user.id))
+    monkeypatch.setattr(closure, "_erase_admissions", lambda storage, user: admission(user.id))
     with Session(postgres_repository.engine) as storage:
         workspace = _google_account(storage)
         user, owner = workspace.user.id, workspace.id
@@ -458,10 +460,10 @@ def test_identity_deadline_purges_sql_without_cache_receipt(db_app, monkeypatch)
     erase_admissions = closure._erase_admissions
     during_purge = deadline + timedelta(seconds=1)
 
-    def erase_admissions_after_google_started(user):
+    def erase_admissions_after_google_started(storage, user):
         nonlocal now
         now = during_purge + timedelta(seconds=1)
-        erase_admissions(user)
+        erase_admissions(storage, user)
 
     monkeypatch.setattr(closure, "_erase_admissions", erase_admissions_after_google_started)
     result = closure.maintain_page(db.session)
@@ -473,6 +475,54 @@ def test_identity_deadline_purges_sql_without_cache_receipt(db_app, monkeypatch)
         assert db.session.query(model).count() == 0
     assert not closure.google_return_is_current(db.session, during_purge)
     report.assert_called_once_with()
+
+
+@pytest.mark.integration
+def test_independent_maintenance_commits_identity_and_admission_erasure_together(postgres_app, monkeypatch):
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    with postgres_app.app_context(), Session(db.engine) as maintenance:
+        account = _google_account(maintenance)
+        user_id, workspace_id = account.user_id, account.id
+        entry = WaitlistEntry(email="redeemed@example.test", created_at=now)
+        maintenance.add(entry)
+        maintenance.flush()
+        maintenance.add(WaitlistInvitation(
+            id="redeemed", entry_id=entry.id, expires_at=now, consumed_at=now, consumed_user_id=user_id,
+        ))
+        maintenance.flush()
+        maintenance.add_all([
+            InvitationEmailOutbox(invitation_id="redeemed", status="sent", updated_at=now),
+            WaitlistOperatorEmailOutbox(
+                id="notice", entry_id=entry.id, recipient=entry.email, status="pending", updated_at=now,
+            ),
+        ])
+        entry_id = entry.id
+        closure.request_close(maintenance, user_id, None)
+        maintenance.commit()
+        assert closure.maintain_page(maintenance)["settled"] == 1
+        now = maintenance.get(AccountClosure, user_id).purge_at
+        rows = (
+            (User, user_id), (Workspace, workspace_id), (WaitlistEntry, entry_id),
+            (WaitlistInvitation, "redeemed"), (InvitationEmailOutbox, "redeemed"),
+            (WaitlistOperatorEmailOutbox, "notice"),
+        )
+        erase = closure._erase
+
+        def fail_after_deletes(storage, user, lifecycle):
+            erase(storage, user, lifecycle)
+            raise RuntimeError("synthetic failure after SQL deletes")
+
+        with monkeypatch.context() as failure:
+            failure.setattr(closure, "_erase", fail_after_deletes)
+            with pytest.raises(RuntimeError, match="synthetic failure"):
+                closure.maintain_page(maintenance)
+        with Session(db.engine) as reader:
+            assert all(reader.get(model, key) is not None for model, key in rows)
+
+        assert closure.maintain_page(maintenance)["purged"] == 1
+        with Session(db.engine) as reader:
+            assert all(reader.get(model, key) is None for model, key in rows)
 
 
 @pytest.mark.integration
@@ -584,7 +634,7 @@ def test_maintenance_filters_idle_closures_before_locking(postgres_repository, c
     monkeypatch.setattr(closure, "utcnow", lambda: now)
     sign_in_lock = Mock(wraps=closure.lock_sign_in)
     monkeypatch.setattr(closure, "lock_sign_in", sign_in_lock)
-    monkeypatch.setattr(closure, "_erase_admissions", lambda user: None)
+    monkeypatch.setattr(closure, "_erase_admissions", lambda storage, user: None)
 
     with Session(postgres_repository.engine) as storage:
         idle = _google_account(storage, "idle").user_id

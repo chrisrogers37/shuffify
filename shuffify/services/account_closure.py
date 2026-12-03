@@ -331,17 +331,17 @@ def _account_grants_erased(storage, user_id):
     return True
 
 
-def _erase_admissions(user):
+def _erase_admissions(storage, user):
     from shuffify.services.invitations import erase_waitlist_data
 
-    erase_waitlist_data(user.id, user.email if user.email_verified else None)
+    erase_waitlist_data(storage, user.id, user.email if user.email_verified else None)
 
 
 def _erase(storage, user, lifecycle):
     workspaces = _workspaces(user.id)
     for workspace_id in storage.scalars(workspaces.order_by(Workspace.id)):
         lock_workspace_inventory(workspace_id, session=storage)
-    _erase_admissions(user)
+    _erase_admissions(storage, user)
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
     _delete_deferred_fires(storage, schedules)
     # Explicit child deletes also work with SQLite configurations without FK
