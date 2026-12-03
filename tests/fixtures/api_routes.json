@@ -1,5 +1,12 @@
 [
   {
+    "path": "/api/account/close",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.close_account"
+  },
+  {
     "path": "/api/account/disconnect",
     "methods": [
       "POST"
@@ -12,6 +19,20 @@
       "POST"
     ],
     "endpoint": "api.pause_account"
+  },
+  {
+    "path": "/api/account/restore",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.restore_account"
+  },
+  {
+    "path": "/api/account/status",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.account_status"
   },
   {
     "path": "/api/activity",

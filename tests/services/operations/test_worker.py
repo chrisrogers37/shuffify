@@ -306,6 +306,10 @@ def test_heartbeat_retries_a_failed_renewal_before_giving_up_the_lease(db_app, q
 def test_queue_failures_past_the_window_end_the_worker_with_a_failure_status(db_app, queue, monkeypatch):
     import shuffify.worker as worker_module
 
+    from contextlib import nullcontext
+
+    # Isolate queue polling from a concurrent transaction on the fixture's one SQLite connection.
+    monkeypatch.setattr("shuffify.services.account_maintenance.account_maintenance", lambda app: nullcontext())
     repository, _ = queue
     claim, clock, claims = repository.claim, [0.0], []
 
