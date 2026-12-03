@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
+from shuffify.services.base import begin_sqlite_write
 
 logger = logging.getLogger(__name__)
 _EXTENSION = "blocking_incidents"
@@ -40,7 +41,7 @@ class _Reporter:
             if now < self.local_until.get(key, 0):
                 return
             self.local_until[key] = now + _WINDOW_SECONDS
-        _log(incident, outcome)
+        log_incident(incident, outcome)
 
     def report(self, incident):
         if not current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
@@ -49,7 +50,7 @@ class _Reporter:
 
         try:
             if _enqueue(incident):
-                _log(incident, "queued")
+                log_incident(incident, "queued")
         except Exception:
             # A failed or uncertain commit never changes the caller's outcome.
             # The next report checks durable state before making another intent.
@@ -66,7 +67,7 @@ def _enqueue(incident):
             )
             now = storage.scalar(select(func.clock_timestamp()))
         else:
-            storage.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_sqlite_write(storage)
             now = datetime.now(timezone.utc)
         recent = storage.scalar(select(BlockingIncidentAlert.id).where(
             BlockingIncidentAlert.incident_code == incident.value,
@@ -80,7 +81,8 @@ def _enqueue(incident):
     return True
 
 
-def _log(incident, outcome):
+def log_incident(incident, outcome):
+    """Log only the fixed incident code and alert outcome."""
     logger.info(json.dumps({
         "event": "blocking_incident", "incident_code": incident.value, "alert_outcome": outcome,
     }))

@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
-from shuffify.services.blocking_incidents import BlockingIncident, _log
+from shuffify.services.base import begin_sqlite_write
+from shuffify.services.blocking_incidents import BlockingIncident, log_incident
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
@@ -41,7 +42,7 @@ def drain_incident_alerts(limit):
             # The durable claim is already unknown. Never automatically replay
             # it, including when the provider accepted but the receipt write failed.
             counts["unknown"] += 1
-            _log(incident, "delivery_unconfirmed")
+            log_incident(incident, "delivery_unconfirmed")
         else:
             counts["sent"] += 1
     return counts
@@ -55,7 +56,7 @@ def _claim():
         if db.engine.dialect.name == "postgresql":
             statement = statement.with_for_update(skip_locked=True)
         else:
-            storage.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            begin_sqlite_write(storage)
         row = storage.scalar(statement)
         if row is None:
             return None

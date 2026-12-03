@@ -169,8 +169,6 @@ def handle_spotify_app_broken(error: Exception):
     this answers only: not retryable, and the page reads the session again,
     which names the reason and its fix. Signing in again can't fix it.
     """
-    if isinstance(error, SpotifyGrantRevoked):
-        return handle_spotify_not_connected(error)
     return json_error_response(
         "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
     )
@@ -671,9 +669,14 @@ def register_error_handlers(app):
         (AuthenticationError, handle_authentication_error),
         (SpotifyNotConnected, handle_spotify_not_connected),
         (SpotifyDispatchBlocked, handle_spotify_not_connected),
+        (SpotifyGrantRevoked, handle_spotify_not_connected),
         # Each class is the most specific in its own hierarchy, so these win
         # over the token-expired and the 403 handlers.
-        *((kind, handle_spotify_app_broken) for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)),
+        *(
+            (kind, handle_spotify_app_broken)
+            for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)
+            if kind is not SpotifyGrantRevoked
+        ),
         (TokenValidationError, handle_token_validation_error),
         (PlaylistNotFoundError, handle_playlist_not_found),
         (NoHistoryError, handle_no_history_error),

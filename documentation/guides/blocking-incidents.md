@@ -33,12 +33,13 @@ A subsequent incident can retry enqueue. Existing diagnostic and Sentry
 logging policies apply independently.
 
 Operator alerts keep their own privacy-safe queue rows and use the same
-`EmailMessage` and `get_email_transport()` adapter as waitlist email. When a
-recipient and shared transport have been chosen and configured, run
-`flask drain-incident-alerts --limit 25` from a recurring operator job.
-Set the recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. The command
-leaves pending rows intact while alerting, the recipient, or the transport
-is disabled. It reports counts only. A delivery claim is persisted as
+`EmailMessage` and `get_email_transport()` adapter as waitlist email. Set the
+recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. With alerting enabled and a
+shared transport configured, the operation worker's email thread drains up to
+five alerts about every 30 seconds. To drain by hand, run
+`flask drain-incident-alerts --limit 25`. Draining leaves pending rows intact
+while alerting, the recipient, or the transport is disabled. The command
+reports counts only. A delivery claim is persisted as
 `unknown` before contacting the adapter. A confirmed adapter return is
 recorded as `sent`. A process crash, provider exception, or uncertainty
 persisting the receipt leaves an unknown outcome for operator review. The
@@ -65,4 +66,5 @@ next-read refusal, cache behavior and another account's isolation. The
 two-app shared-counter case requires local `redis-server` on PATH.
 
 Release evidence still requires a provider and operator recipient decision,
-recurring drain scheduling, a real operator receipt, and live cost verification.
+a running worker to drain the queue, a real operator receipt, and live cost
+verification.
