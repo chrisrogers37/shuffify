@@ -15,6 +15,7 @@ from time import monotonic
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
+from shuffify.error_reporting import report_failure
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.control import propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
@@ -88,7 +89,7 @@ class OperationWorker:
                                        lease.operation_id, type(error).__name__)
                         continue
                     lost.set()
-                    logger.warning("Operation %s lost its lease heartbeat (%s)",
+                    report_failure(logger.warning, error, "Operation %s lost its lease heartbeat (%s)",
                                    lease.operation_id, type(error).__name__)
                     if isinstance(error, SQLAlchemyError):
                         with self.app.app_context():
@@ -280,7 +281,8 @@ class OperationWorker:
             logger.warning("Operation %s stopped after losing its lease", lease.operation_id)
             return False
         except Exception as error:
-            logger.warning("Operation %s did not complete (%s)", lease.operation_id, type(error).__name__)
+            report_failure(logger.warning, error, "Operation %s did not complete (%s)",
+                           lease.operation_id, type(error).__name__)
             try:
                 if runtime is not None:
                     self.repository.check_dispatch(lease, runtime.operation)
@@ -412,7 +414,7 @@ class OperationWorker:
             except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
                 raise
             except Exception as error:
-                logger.warning("Operation %s compensation needs attention (%s)",
+                report_failure(logger.warning, error, "Operation %s compensation needs attention (%s)",
                                lease.operation_id, type(error).__name__)
                 state = "needs_attention"
             if state == "needs_attention":
@@ -499,8 +501,9 @@ class OperationWorker:
 
                     try:
                         runtime.stage_history(state)
-                    except HistoryError:
-                        logger.warning("Operation %s could not confirm its history", lease.operation_id)
+                    except HistoryError as error:
+                        report_failure(logger.warning, error, "Operation %s could not confirm its history",
+                                       lease.operation_id)
                         state = "needs_attention"
                         result = dict(result, success=False, error_code="history_confirmation_failed", category="error",
                                       message="The playlist was verified, but its saved history needs review.",
@@ -524,7 +527,7 @@ class OperationWorker:
         except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
             raise
         except Exception as error:
-            logger.warning("Operation %s terminal publication is pending (%s)",
+            report_failure(logger.warning, error, "Operation %s terminal publication is pending (%s)",
                            lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
@@ -589,7 +592,7 @@ class OperationWorker:
         except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
-            logger.warning("Operation %s terminal verification is pending (%s)",
+            report_failure(logger.warning, error, "Operation %s terminal verification is pending (%s)",
                            lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
@@ -645,7 +648,7 @@ class OperationWorker:
             except (LeaseLost, OperationDeferred):
                 raise
             except Exception as error:
-                logger.warning("Operation %s local finalization needs review (%s)",
+                report_failure(logger.warning, error, "Operation %s local finalization needs review (%s)",
                                runtime.operation.id, type(error).__name__)
                 state, result = "needs_attention", self._finalization_attention(original)
         self._save_terminal(runtime, state, result, done=True)

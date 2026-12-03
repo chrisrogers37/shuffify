@@ -20,6 +20,7 @@ from sqlalchemy.exc import ArgumentError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import config, validate_required_env_vars
+from shuffify.error_reporting import sent_separately
 
 logger = logging.getLogger(__name__)
 
@@ -840,7 +841,12 @@ def _strip_pii(event, hint):
     Known bound: this governs the Sentry egress only. The same interpolated
     secret still reaches stderr and the platform log store through the ordinary
     logging handlers, which this hook is not in the path of.
+
+    An event made from a report_failure line is dropped instead: report_failure
+    sends that failure itself, stack included.
     """
+    if sent_separately(hint):
+        return None
 
     def _redact(obj):
         if isinstance(obj, dict):
@@ -945,6 +951,9 @@ def _init_sentry(config_class):
         # of the token-exchange and refresh paths, which log at ERROR with
         # exc_info. Capturing locals would ship them to a third-party store.
         include_local_variables=False,
+        # Request bodies carry what people enter. _strip_pii removes secrets
+        # but not names or addresses, so bodies are not sent at all.
+        max_request_body_size="never",
         release=release,
         integrations=[
             FlaskIntegration(),

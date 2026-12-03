@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
+from sentry_sdk.transport import Transport
 
 from shuffify import _init_sentry, _strip_pii
 from shuffify.spotify.auth import SpotifyAuthManager
@@ -543,3 +544,152 @@ class TestGoogleSignInEgress:
         event = _strip_pii({"message": f"Google sent {token} back"}, None)
 
         assert event["message"] == "Google sent [Filtered] back"
+
+
+class _RecordingTransport(Transport):
+    """Keeps each envelope the SDK hands over instead of sending it.
+
+    The HTTP sink above receives envelopes on the SDK's worker thread, so it
+    cannot show that no second event is still on its way. This transport is
+    called as each event is captured, so a count of its events is exact, and
+    serialize() gives the bytes an HTTP transport would send.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.envelopes = []
+
+    def capture_envelope(self, envelope):
+        self.envelopes.append(envelope)
+
+    def events(self):
+        return [event for envelope in self.envelopes if (event := envelope.get_event()) is not None]
+
+    def payload(self):
+        return b"".join(envelope.serialize() for envelope in self.envelopes).decode("utf-8", errors="replace")
+
+
+class _RecordedConfig:
+    # The recording transport stands in for HTTP, so this DSN is never contacted.
+    SENTRY_DSN = "http://aaaabbbbccccdddd@127.0.0.1:9/1"
+    SENTRY_ENVIRONMENT = "test"
+    SENTRY_TRACES_SAMPLE_RATE = 0.0
+    SENTRY_PROFILES_SAMPLE_RATE = 0.0
+    SENTRY_RELEASE = ""
+
+
+class _NoDsnConfig(_RecordedConfig):
+    SENTRY_DSN = ""
+
+
+def _init_recording(config):
+    """Run the real _init_sentry, handing the SDK a recording transport."""
+    import sentry_sdk
+
+    transport = _RecordingTransport()
+    real_init = sentry_sdk.init
+
+    def init(*args, **kwargs):
+        return real_init(*args, transport=transport, **kwargs)
+
+    with patch("sentry_sdk.init", side_effect=init):
+        initialized = _init_sentry(config)
+    return initialized, transport
+
+
+def _app_failing_in(where):
+    """A Flask app with the real error handlers whose one API route fails in the view or after it."""
+    from flask import Flask
+
+    from shuffify.error_handlers import register_error_handlers
+
+    app = Flask(__name__)
+    register_error_handlers(app)
+
+    def fail():
+        raise RuntimeError(f"the request carried {SHAPED_ACCESS_TOKEN}")
+
+    @app.post("/api/failure")
+    def failure():
+        if where == "view":
+            fail()
+        return {"success": True}
+
+    @app.after_request
+    def after(response):
+        # Flask runs this again on the error response, so it fails only once.
+        if where == "after_request" and response.status_code == 200:
+            fail()
+        return response
+
+    return app
+
+
+def _stack(event):
+    [exception] = event["exception"]["values"]
+    return exception["type"], [frame["function"] for frame in exception["stacktrace"]["frames"]]
+
+
+class TestUnexpectedFailureReports:
+    """An unexpected failure reaches Sentry as one event carrying its stack."""
+
+    @pytest.mark.parametrize("where", ["view", "after_request"])
+    def test_an_unhandled_route_error_sends_one_event_with_its_stack(
+        self, sentry_client_teardown, shuffify_logs, where
+    ):
+        initialized, transport = _init_recording(_RecordedConfig)
+        assert initialized
+        body = {"note": "Marker playlist note 7e2a"}
+
+        response = _app_failing_in(where).test_client().post("/api/failure", json=body)
+
+        assert response.status_code == 500
+        [event] = transport.events()
+        kind, functions = _stack(event)
+        assert kind == "RuntimeError" and "fail" in functions
+        payload = transport.payload()
+        assert "the request carried" in payload
+        assert body["note"] not in payload
+        assert "SECRETMARKER" not in payload
+        [line] = [record for record in shuffify_logs.records if record.msg == "Internal server error in %s (%s)"]
+        assert line.exc_info is None and line.module == "error_handlers"
+
+    def test_a_worker_failure_sends_one_event_with_its_stack(self, db_app, sentry_client_teardown, shuffify_logs):
+        from shuffify.models.db import db
+        from shuffify.services.operations.repository import OperationRepository
+        from shuffify.worker import OperationWorker
+        from tests.workspaces import new_workspace
+
+        workspace = new_workspace(spotify_id="alice", display_name="Alice")
+        db.session.add(workspace)
+        db.session.commit()
+        repository = OperationRepository()
+        accepted = repository.enqueue(kind="example", workspace_id=workspace.id, targets=["a"], payload={})
+
+        def fail(_runtime):
+            raise RuntimeError(f"the command carried {SHAPED_ACCESS_TOKEN}")
+
+        initialized, transport = _init_recording(_RecordedConfig)
+        assert initialized
+        worker = OperationWorker(db_app, repository=repository, handlers={"example": fail}, heartbeat_interval=0)
+
+        assert worker.run_once()
+
+        assert repository.get(accepted.id).state == "failed"
+        [event] = transport.events()
+        kind, functions = _stack(event)
+        assert kind == "RuntimeError" and "fail" in functions
+        assert "SECRETMARKER" not in transport.payload()
+        [line] = [record for record in shuffify_logs.records if record.msg == "Operation %s did not complete (%s)"]
+        assert line.getMessage() == f"Operation {accepted.id} did not complete (RuntimeError)"
+        assert line.exc_info is None and line.module == "worker"
+
+    def test_without_a_dsn_a_route_error_is_logged_and_nothing_is_sent(self, sentry_client_teardown, shuffify_logs):
+        initialized, transport = _init_recording(_NoDsnConfig)
+        assert initialized is False
+
+        response = _app_failing_in("view").test_client().post("/api/failure", json={})
+
+        assert response.status_code == 500
+        assert "Internal server error in failure (RuntimeError)" in shuffify_logs.text
+        assert transport.envelopes == []
