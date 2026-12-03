@@ -85,13 +85,13 @@ def get_db_workspace(*, allow_paused=False):
     user_id, google_sub, workspace_id = (session.get(key) for key in IDENTITY_KEYS)
     if user_id is not None or google_sub is not None or workspace_id is not None:
         from shuffify.models.db import db
-        from shuffify.services.account_closure import SESSION_EPOCH_KEY, lifecycle_for
+        from shuffify.services.account_closure import SESSION_EPOCH_KEY, epoch_of, lifecycle_for
 
         try:
             found = _load_workspace(workspace_id) if isinstance(workspace_id, int) else None
             if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
                 lifecycle = lifecycle_for(db.session, user_id)
-                if session.get(SESSION_EPOCH_KEY) == (lifecycle.session_epoch if lifecycle else None):
+                if session.get(SESSION_EPOCH_KEY) == epoch_of(lifecycle):
                     workspace = found
         except SQLAlchemyError as error:
             # The same transient refusal as a refresh that can't reach the stored token.

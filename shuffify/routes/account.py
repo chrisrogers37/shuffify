@@ -24,7 +24,7 @@ def _change(change):
     key = account_closure.SESSION_EPOCH_KEY
     try:
         lifecycle = change(db.session, workspace.user_id, session.get(key))
-        epoch = lifecycle.session_epoch if lifecycle else None
+        epoch = account_closure.epoch_of(lifecycle)
         db.session.commit()
     except account_closure.AccountConflict:
         db.session.rollback()

@@ -82,6 +82,10 @@ def lifecycle_for(storage, user_id):
     return storage.get(AccountClosure, user_id, populate_existing=True)
 
 
+def epoch_of(lifecycle):
+    return lifecycle.session_epoch if lifecycle is not None else None
+
+
 def status(storage, workspace, lifecycle, now=None):
     now = now or utcnow()
     account_paused = not workspace.user.is_active
@@ -122,6 +126,10 @@ def _controls():
     return workspace_control
 
 
+def _delete_deferred_fires(storage, schedules):
+    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+
+
 def request_close(storage, user_id, epoch):
     user, lifecycle = _authorize_write(storage, user_id, epoch)
     if lifecycle is not None and lifecycle.requested_at is not None:
@@ -137,7 +145,7 @@ def request_close(storage, user_id, epoch):
     lifecycle.session_epoch = new_epoch()
     user.is_active = False
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(_workspaces(user_id)))
-    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    _delete_deferred_fires(storage, schedules)
     storage.execute(update(Schedule).where(Schedule.id.in_(schedules)).values(is_enabled=False))
     storage.execute(update(RaidPlaylistLink).where(
         RaidPlaylistLink.workspace_id.in_(_workspaces(user_id)),
@@ -149,7 +157,7 @@ def request_close(storage, user_id, epoch):
 def _authorize_write(storage, user_id, epoch):
     user = lock_account(storage, user_id)
     lifecycle = lifecycle_for(storage, user_id) if user else None
-    if user is None or epoch != (lifecycle.session_epoch if lifecycle else None):
+    if user is None or epoch != epoch_of(lifecycle):
         raise AccountConflict()
     return user, lifecycle
 
@@ -269,7 +277,7 @@ def _erase_grant_page(storage, workspace_id, user, limit):
         if remaining == 0:
             return "pending", pending
     schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)
-    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    _delete_deferred_fires(storage, schedules)
     storage.execute(update(Schedule).where(
         Schedule.workspace_id == workspace_id, Schedule.target_playlist_id != "",
     ).values(
@@ -320,7 +328,7 @@ def _erase(storage, user, lifecycle, now):
     _erase_admissions(user)
     workspaces = _workspaces(user.id)
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
-    storage.execute(delete(DeferredScheduleFire).where(DeferredScheduleFire.schedule_id.in_(schedules)))
+    _delete_deferred_fires(storage, schedules)
     # Explicit child deletes also work with SQLite configurations without FK
     # cascades. Delete in dependency order (snapshots before their executions).
     for table in reversed(db.metadata.sorted_tables):
