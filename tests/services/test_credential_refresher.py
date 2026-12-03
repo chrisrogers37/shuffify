@@ -309,6 +309,23 @@ class TestFailedSave:
         assert TokenService.decrypt_token(stored(connection.id)) == "refresh-3"
         assert credential_refresher._kept == {}
 
+    def test_kept_rotation_expires_without_another_lookup_after_withdrawal(self, connection, commits_fail, monkeypatch):
+        from shuffify.services.workspace_control import withdraw_workspace
+
+        connection_id, workspace_id = connection.id, connection.workspace_id
+        monkeypatch.setattr(credential_refresher, "KEPT_TOKEN_TTL_SECONDS", 1.0)
+        commits_fail(2)
+        bound_refresher(auth_manager(RotatingSpotify()), connection_id).refresh_token()
+        timer = credential_refresher._kept[connection_id].timer
+
+        # The withdrawal transaction has no caller-side keeper to invalidate.
+        with Session(db.engine) as storage, storage.begin():
+            withdraw_workspace(storage, workspace_id)
+        assert stored(connection_id) is None
+        timer.join(timeout=3)
+        assert not timer.is_alive()
+        assert connection_id not in credential_refresher._kept
+
     def test_store_retry_discards_a_rotation_after_the_generation_changes(self, connection, commits_fail, monkeypatch):
         connection_id = connection.id
         before = stored(connection_id)
@@ -980,3 +997,50 @@ def test_a_path_that_locks_the_users_row_ends_its_transaction_before_calling_spo
 
     assert spotify.probed > 0
     assert spotify.locked_calls == []
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_consent_probe_can_check_broken_retained_grant_without_issuing_access(connection, paused):
+    from shuffify.services.workspace_control import set_workspace_paused
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+
+    connection.status = "broken"
+    connection.broken_reason = "user_not_allowed"
+    db.session.commit()
+    connection_id, workspace_id = connection.id, connection.workspace_id
+    if paused:
+        with Session(db.engine) as storage, storage.begin():
+            set_workspace_paused(storage, workspace_id, True)
+    spotify = RotatingSpotify()
+    manager = auth_manager(spotify)
+
+    with pytest.raises(SpotifyDispatchBlocked):
+        bound_refresher(manager, connection_id).refresh_token()
+    assert spotify.presented == []
+
+    failures = []
+    probe = bound_refresher(manager, connection_id, probe_retained_grant=True, on_typed_failure=failures.append)
+    with pytest.raises(SpotifyTokenError, match="cannot supply an access token"):
+        probe.ensure_valid_token(expired_token())
+    assert probe.refresh_token() is None
+    assert TokenService.decrypt_token(stored(connection_id)) == "refresh-2"
+    spotify.live.clear()
+    with pytest.raises(SpotifyGrantRevoked) as rejected:
+        probe.refresh_token()
+    assert failures == [rejected.value]
+    assert spotify.presented == ["refresh-1", "refresh-2"]
+
+
+def test_consent_probe_refuses_withdrawal_and_stale_control_generation(connection):
+    from shuffify.services.workspace_control import withdraw_workspace
+
+    connection_id, workspace_id = connection.id, connection.workspace_id
+    spotify = RotatingSpotify()
+    manager = auth_manager(spotify)
+    with pytest.raises(SpotifyRefreshUnavailable):
+        bound_refresher(manager, connection_id, probe_retained_grant=True, control_generation=9).refresh_token()
+    with Session(db.engine) as storage, storage.begin():
+        withdraw_workspace(storage, workspace_id)
+    with pytest.raises(SpotifyRefreshUnavailable):
+        bound_refresher(manager, connection_id, probe_retained_grant=True).refresh_token()
+    assert spotify.presented == []

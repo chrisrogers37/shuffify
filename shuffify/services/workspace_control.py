@@ -239,19 +239,31 @@ def reserve_grant_dispatch(workspace_id, connection_id, credential_generation, c
 
 def require_current_grant(connection_id, credential_generation, control_generation=None, *, storage=None):
     """Authorize one outbound attempt using a fresh read of its bound credential."""
+    if storage is None:
+        with Session(db.engine) as own_storage:
+            return require_current_grant(connection_id, credential_generation, control_generation, storage=own_storage)
+    _require_grant(storage, connection_id, credential_generation, control_generation, (ConnectionStatus.OK,))
+
+
+def require_retained_grant_for_probe(connection_id, credential_generation, control_generation, *, storage):
+    """Check consent at the token endpoint under the credential writer's lock."""
+    _require_grant(
+        storage, connection_id, credential_generation, control_generation,
+        (ConnectionStatus.OK, ConnectionStatus.BROKEN),
+    )
+
+
+def _require_grant(storage, connection_id, credential_generation, control_generation, statuses):
     statement = select(SpotifyConnection.id).outerjoin(
         WorkspaceControl, WorkspaceControl.workspace_id == SpotifyConnection.workspace_id,
     ).where(
         SpotifyConnection.id == connection_id,
         SpotifyConnection.credential_generation == credential_generation,
-        SpotifyConnection.status == ConnectionStatus.OK,
+        SpotifyConnection.status.in_(statuses),
         SpotifyConnection.control_generation == func.coalesce(WorkspaceControl.generation, 0),
         (WorkspaceControl.state.is_(None) | WorkspaceControl.state.in_(("active", "paused"))),
     )
     if control_generation is not None:
         statement = statement.where(SpotifyConnection.control_generation == control_generation)
-    if storage is None:
-        with Session(db.engine) as own_storage:
-            return require_current_grant(connection_id, credential_generation, control_generation, storage=own_storage)
     if storage.scalar(statement) is None:
         raise SpotifyDispatchBlocked()

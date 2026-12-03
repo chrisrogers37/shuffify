@@ -12,6 +12,7 @@ run for it.
 import logging
 import threading
 from dataclasses import dataclass, replace
+from time import monotonic
 from typing import Callable, Optional, Union
 
 from sqlalchemy import select, text, update
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 # transaction's lock on the row, in seconds. A refresh that would wait longer
 # raises SpotifyRefreshUnavailable, with this as its retry_after.
 LOCK_TIMEOUT_SECONDS = 10
+KEPT_TOKEN_TTL_SECONDS = 120
 
 # The access token of a client built without one: already expired, so the
 # client refreshes from the stored refresh token before its first call.
@@ -56,12 +58,15 @@ class _CredentialVersion:
 class _KeptToken:
     """A rotated refresh token this process has not stored, and the stored ciphertext it replaces."""
 
-    __slots__ = ("token", "replaces", "version")
+    __slots__ = ("token", "replaces", "version", "marker", "deadline", "timer")
 
     def __init__(self, token: str, replaces: str, version: _CredentialVersion):
         self.token = token
         self.replaces = replaces
         self.version = version
+        self.marker = object()
+        self.deadline = monotonic() + KEPT_TOKEN_TTL_SECONDS
+        self.timer = None
 
     def __repr__(self) -> str:
         return "<_KeptToken>"
@@ -71,7 +76,7 @@ class _KeptToken:
 # kept from the moment Spotify issues it, under the row lock, so the row's next
 # refresh in this process uses it, one already waiting for the lock included,
 # while its version and stored ciphertext still match. It is dropped after
-# a successful store or when a later refresh observes a change.
+# a successful store, a change in the grant, or the expiry timer.
 _kept: dict = {}
 _kept_lock = threading.Lock()
 
@@ -80,28 +85,54 @@ def _kept_for(connection_id: int, stored: str, version: _CredentialVersion) -> O
     """The kept token for this row while it still replaces ``stored``; a stale one is dropped."""
     with _kept_lock:
         kept = _kept.get(connection_id)
-        if kept is not None and (kept.replaces != stored or kept.version != version):
-            del _kept[connection_id]
+        if kept is not None and (
+            kept.replaces != stored or kept.version != version or monotonic() >= kept.deadline
+        ):
+            _drop_kept(connection_id, kept)
             kept = None
         return kept.token if kept is not None else None
 
 
+def _drop_kept(connection_id: int, kept: _KeptToken) -> None:
+    """Remove the current entry with the keeper's lock already held."""
+    del _kept[connection_id]
+    if kept.timer is not None:
+        kept.timer.cancel()
+
+
+def _expire_kept(connection_id: int, marker: object) -> None:
+    with _kept_lock:
+        kept = _kept.get(connection_id)
+        if kept is not None and kept.marker is marker:
+            _drop_kept(connection_id, kept)
+
+
 def _keep(connection_id: int, kept: _KeptToken) -> None:
     with _kept_lock:
+        existing = _kept.get(connection_id)
+        if existing is not None:
+            if existing.version == kept.version and existing.token == kept.token:
+                kept.deadline = min(existing.deadline, kept.deadline)
+            _drop_kept(connection_id, existing)
+        # The timer holds a marker only, so it never extends the plaintext's lifetime.
+        timer = threading.Timer(max(0, kept.deadline - monotonic()), _expire_kept, (connection_id, kept.marker))
+        timer.daemon = True
+        kept.timer = timer
         _kept[connection_id] = kept
+        timer.start()
 
 
 def _holds(connection_id: int, kept: _KeptToken) -> bool:
     """Whether ``kept`` is still the row's kept token, not used since by a later refresh that kept its own."""
     with _kept_lock:
-        return _kept.get(connection_id) is kept
+        return _kept.get(connection_id) is kept and monotonic() < kept.deadline
 
 
 def _forget(connection_id: int, kept: _KeptToken) -> None:
     """Drop ``kept`` while it is the row's kept token; one a later refresh kept in its place stays."""
     with _kept_lock:
         if _kept.get(connection_id) is kept:
-            del _kept[connection_id]
+            _drop_kept(connection_id, kept)
 
 
 def bound_lock_wait(storage: Session) -> None:
@@ -182,6 +213,9 @@ class CredentialRefresher:
     token in the token it passes is ignored. The token it gets back carries no
     refresh token, so no client holds one.
 
+    The probe_retained_grant option allows a consent refresh on a retained
+    grant. A probe returns no access token and cannot back a resource client.
+
     Each refresh is one transaction: the lock timeout set for it alone, the
     connection row locked, the stored token read and refreshed with Spotify, a
     rotated token stored, then commit, which releases the lock. Any database
@@ -203,21 +237,27 @@ class CredentialRefresher:
         client_id: str,
         credential_generation: int,
         control_generation: int | None = None,
+        probe_retained_grant: bool = False,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
     ):
         self._auth_manager = auth_manager
         self._connection_id = connection_id
+        if probe_retained_grant and control_generation is None:
+            control_generation = 0
         self._version = _CredentialVersion(client_id, credential_generation, control_generation)
+        self._probe_retained_grant = probe_retained_grant
         self._on_typed_failure = on_typed_failure
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
         """``token_info`` while its access token is unexpired, else a refreshed token."""
+        if self._probe_retained_grant:
+            raise SpotifyTokenError("A consent probe cannot supply an access token.")
         if not token_info.is_expired:
             return token_info
         logger.info("Token expired, refreshing from the stored refresh token")
         return self.refresh_token(token_info)
 
-    def refresh_token(self, token_info: Optional[TokenInfo] = None) -> TokenInfo:
+    def refresh_token(self, token_info: Optional[TokenInfo] = None) -> TokenInfo | None:
         """Refresh with the stored refresh token, whatever ``token_info`` holds, and store a rotated one.
 
         Raises:
@@ -229,7 +269,8 @@ class CredentialRefresher:
                 the refresh otherwise.
         """
         try:
-            return self._refresh()
+            fresh = self._refresh()
+            return None if self._probe_retained_grant else fresh
         except (SpotifyAppRejected, SpotifyGrantRevoked) as failure:
             # The transaction has ended, so a hook that updates this row
             # doesn't wait for its lock.
@@ -248,7 +289,7 @@ class CredentialRefresher:
         return connection_id
 
     def _refresh(self) -> TokenInfo:
-        from shuffify.services.workspace_control import require_current_grant
+        from shuffify.services.workspace_control import require_current_grant, require_retained_grant_for_probe
         from shuffify.spotify.dispatch_guard import (
             check_spotify_dispatch,
             check_spotify_under_lock,
@@ -257,6 +298,7 @@ class CredentialRefresher:
         )
 
         check_spotify_dispatch()
+        authorize = require_retained_grant_for_probe if self._probe_retained_grant else require_current_grant
         connection_id = self._row()
         rotated = None
         try:
@@ -269,7 +311,7 @@ class CredentialRefresher:
                 presented = kept if kept is not None else _decrypt(stored, connection_id)
 
                 def check_grant():
-                    require_current_grant(
+                    authorize(
                         connection_id, self._version.generation, self._version.control_generation, storage=storage,
                     )
 
@@ -301,8 +343,7 @@ class CredentialRefresher:
     def _store_again(connection_id: int, rotated: _KeptToken, error: SQLAlchemyError) -> None:
         """Spotify has rotated the token and storing it failed: try once more.
 
-        The token stays kept in this process until a store succeeds or a newer
-        token takes its place.
+        A failed retry leaves the token available in this process until its expiry.
         """
         logger.warning(
             "Storing the rotated refresh token for connection %s failed (%s); trying once more",
