@@ -45,7 +45,9 @@ export function SessionProvider({
         <Toast
           id={`auth-${notice.code}`}
           kind={notice.category === "error" ? "error" : "success"}
-          message={notice.message}
+          message={notice.code === "invitation_required"
+            ? "This Google account doesn’t have an invitation. Join the waitlist below or sign in with your invited account."
+            : notice.message}
           onDismiss={() => setNotice(null)}
         />
       )}

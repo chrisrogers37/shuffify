@@ -59,6 +59,7 @@ export async function buildVercelOutput({ root, apiUrl }) {
         dest: `${origin}/$1`,
         headers: noStore,
       },
+      { src: "^/guide/?$", dest: "/guide.html" },
       { src: "^/terms/?$", dest: "/terms.html" },
       { src: "^/privacy/?$", dest: "/privacy.html" },
       { handle: "filesystem" },

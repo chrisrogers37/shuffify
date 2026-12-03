@@ -431,7 +431,7 @@ test("all public pages retain useful content, native links and consent with Java
       page.getByText("Last updated: October 14, 2026", { exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("link", { name: "Raccoon home", exact: true })
+      .getByRole("link", { name: "Raccoon. Home", exact: true })
       .click();
     let loginUrl = "";
     await page.route("**/login?*", (route) => {
@@ -568,4 +568,38 @@ test("returning to the landing announces a new identical demo outcome once", asy
   await expect
     .poll(() => page.evaluate(() => window.__publicLiveUpdates.length))
     .toBe(2);
+});
+
+test("waitlist accepts a synthetic email without signing in", async ({ page }) => {
+  const payloads: unknown[] = [];
+  await page.route("**/api/waitlist", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    payloads.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { accepted: true, success: true } });
+  });
+  await stable(page);
+  await page.getByRole("textbox", { name: "Email address" }).fill("listener@example.invalid");
+  await page.getByRole("button", { name: "Join the waitlist" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "If invited" })).toBeVisible();
+  expect(payloads).toEqual([{ email: "listener@example.invalid" }]);
+});
+
+test("invite asks for consent before claiming and hands off to Google sign-in", async ({ page }) => {
+  const calls: unknown[] = [];
+  await page.route("**/api/waitlist/claim", async (route) => {
+    calls.push(route.request().postDataJSON());
+    expect(route.request().url()).not.toContain("test-invite");
+    await route.fulfill({ json: { accepted: true, success: true } });
+  });
+  await page.route("**/login?legal_consent=1", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<p>Synthetic Google sign-in handoff</p>" }),
+  );
+  await stable(page, "/invite#token=test-invite");
+  await expect(page).toHaveURL(/\/invite$/);
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  expect(calls).toEqual([]);
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await expect(page.getByText("Synthetic Google sign-in handoff")).toBeVisible();
+  expect(calls).toEqual([{ token: "test-invite" }]);
 });

@@ -4,6 +4,10 @@ export const publicPages = {
     description:
       "Find new songs, keep favorites in rotation, and choose how your playlists refresh on your schedule.",
   },
+  "/guide": {
+    title: "Playlist Guide - Raccoon",
+    description: "Set up Raccoon for Spotify and learn how to collect new songs and schedule playlist updates.",
+  },
   "/terms": {
     title: "Terms of Service - Raccoon",
     description:

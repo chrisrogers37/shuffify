@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSession } from "../../auth/SessionProvider";
 import { Button, ConsentCheckbox } from "../../components/ui/controls";
+import { WaitlistForm } from "./WaitlistForm";
 import { ShuffleDemo } from "./ShuffleDemo";
 import { Example, Flow, MiniPlaylist, PlaylistRow, Showcase } from "./showcase";
 function ConnectForm() {
@@ -17,6 +18,7 @@ function ConnectForm() {
   }, []);
   return (
     <form
+      id="access"
       action="/login"
       method="get"
       className="sh-landing-connect"
@@ -46,6 +48,7 @@ function ConnectForm() {
       </p>
       <p className="sh-landing-caption" id="cta-needs">
         You need a Google account, Spotify Premium and about ten minutes.
+        If you’ve been invited, use the Google account that received your invitation.
       </p>
     </form>
   );
@@ -78,6 +81,7 @@ export function LandingPage() {
             playlists refresh on your schedule.
           </p>
           <ConnectForm />
+          <WaitlistForm />
           <p className="sh-landing-data-note">
             Sign in securely with Google. Raccoon stores settings and
             playlist information to power snapshots, scheduling, and undo.

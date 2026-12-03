@@ -2,6 +2,8 @@ import { PublicShell } from "../shell/Shell";
 import { LandingPage } from "../pages/public/LandingPage";
 import { LegalPage } from "../pages/public/LegalPage";
 import { SpotifyAppSetup } from "../pages/public/SpotifyAppSetup";
+import { GuidePage } from "../pages/public/GuidePage";
+import { InvitePage } from "../pages/public/InvitePage";
 export function publicRoutes() {
   return [
     ...["/setup/3", "/setup/4", "/setup/problem"].map((path) => ({
@@ -15,6 +17,8 @@ export function publicRoutes() {
         </PublicShell>
       ),
     },
+    { path: "/invite", element: <PublicShell><InvitePage /></PublicShell> },
+    { path: "/guide", element: <PublicShell><GuidePage /></PublicShell> },
     {
       path: "/terms",
       element: (
