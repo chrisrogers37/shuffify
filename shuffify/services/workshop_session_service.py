@@ -8,6 +8,8 @@ to save their track arrangements and resume later.
 import logging
 from typing import List, Optional
 
+from sqlalchemy.exc import NoResultFound
+
 from shuffify.models.db import WorkshopSession, db
 from shuffify.services.base import (
     get_owned_entity,
@@ -15,11 +17,25 @@ from shuffify.services.base import (
     safe_commit,
 )
 from shuffify.services.storage_limits import StorageLimitReached, check_storage_growth, lock_storage_inventory
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
 
 # Maximum number of saved sessions per workspace per playlist
 MAX_SESSIONS_PER_PLAYLIST = 10
+
+
+def _lock_session_write(workspace_id):
+    """Validate the request's grant under the inventory lock shared with withdrawal."""
+    try:
+        lock_storage_inventory(db.session, workspace_id)
+        check_spotify_under_lock(db.session)
+    except NoResultFound as error:
+        db.session.rollback()
+        raise SpotifyDispatchBlocked() from error
+    except SpotifyDispatchBlocked:
+        db.session.rollback()
+        raise
 
 
 class WorkshopSessionError(Exception):
@@ -78,7 +94,7 @@ class WorkshopSessionService:
             workspace_id, WorkshopSessionError
         )
 
-        lock_storage_inventory(db.session, workspace.id)
+        _lock_session_write(workspace.id)
         # Check session limit per playlist
         existing_count = WorkshopSession.query.filter_by(
             workspace_id=workspace.id, playlist_id=playlist_id
@@ -190,9 +206,8 @@ class WorkshopSessionService:
             WorkshopSessionNotFoundError: If not found or not owned.
             WorkshopSessionError: If the update fails.
         """
-        ws = WorkshopSessionService.get_session(
-            session_id, workspace_id
-        )
+        ws = WorkshopSessionService.get_session(session_id, workspace_id)
+        _lock_session_write(workspace_id)
 
         ws.track_uris = track_uris
         if session_name is not None:
@@ -226,7 +241,7 @@ class WorkshopSessionService:
             session_id, workspace_id
         )
 
-        lock_storage_inventory(db.session, ws.workspace_id)
+        _lock_session_write(workspace_id)
         db.session.delete(ws)
         safe_commit(
             f"delete workshop session {session_id}",

@@ -11,9 +11,10 @@ from unittest.mock import MagicMock, Mock, create_autospec, patch
 import pytest
 from werkzeug.exceptions import ServiceUnavailable
 
-from shuffify.models.db import WorkshopSession
+from shuffify.models.db import WorkshopSession, db
 from shuffify.models.playlist import Playlist
-from shuffify.services import PlaylistAccessError
+from shuffify.services import PlaylistAccessError, workshop_session_service
+from shuffify.services.workspace_control import withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyTokenExpiredError
 from tests.mutable_spotify import uri
@@ -648,3 +649,34 @@ class TestSaveWorkshopSession:
         assert f"Workspace {workspace_id} saved workshop session 'Evening' for playlist p1" in shuffify_logs.text
         assert f"save workshop session 'Evening' for workspace {workspace_id}, playlist p1" in shuffify_logs.text
         assert "user123" not in shuffify_logs.text
+
+
+@pytest.mark.parametrize("method", ["post", "put", "delete"])
+def test_workshop_session_write_is_fenced_when_withdrawal_wins(auth_client, monkeypatch, method):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: MagicMock(spec=SpotifyAPI))
+    body = {"session_name": "New", "track_uris": [uri(2)]}
+    save_path = api_path("/workshop/p1/sessions")
+    if method == "post":
+        path = save_path
+    else:
+        saved = auth_client.post(save_path, json={"session_name": "Original", "track_uris": [uri(1)]})
+        assert saved.status_code == 200
+        path = api_path(f"/workshop/sessions/{saved.json['session']['id']}")
+
+    lock = workshop_session_service.lock_storage_inventory
+
+    def withdraw_before_write_lock(storage, workspace_id):
+        # Interleave the winning withdrawal after the route's original grant
+        # check and immediately before the workshop transaction takes its lock.
+        withdraw_workspace(db.session, workspace_id)
+        db.session.commit()
+        lock(storage, workspace_id)
+
+    monkeypatch.setattr(workshop_session_service, "lock_storage_inventory", withdraw_before_write_lock)
+    refused = getattr(auth_client, method)(path, json=body)
+
+    assert refused.status_code == 401
+    assert refused.json["error_code"] == "spotify_not_connected"
+    assert [(item.session_name, item.track_uris) for item in WorkshopSession.query.all()] == (
+        [] if method == "post" else [("Original", [uri(1)])]
+    )
