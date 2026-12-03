@@ -95,7 +95,18 @@ def test_disconnected_owner_can_poll_only_sanitized_local_status(auth_client, mo
     db.session.commit()
     owner_id = workspace.user_id
     path = api_path(f"/operations/{owned.id}")
+    unavailable = auth_client.get(path + "/restore-context")
+    assert unavailable.status_code == 409
+    assert unavailable.json["error_code"] == "operation_not_restorable"
+
     assert auth_client.post(api_path("/account/disconnect"), json={}).status_code == 200
+    # Disconnect used a separate session. Reload the grant from committed storage.
+    db.session.expire_all()
+    session = auth_client.get(api_path("/session"))
+    assert session.status_code == 200
+    assert session.json["signed_in"] is True
+    assert session.json["user"]["id"] == str(owner_id)
+    assert session.json["setup"]["spotify_connected"] is False
 
     response = auth_client.get(path)
     assert response.status_code == 200

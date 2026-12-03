@@ -1,16 +1,15 @@
 """Read endpoints expose complete page contexts without losing private session state."""
 
-from unittest.mock import create_autospec, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
-from sqlalchemy import select
 
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, SpotifyGrantErasure, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.account_closure import maintain_page
 from shuffify.services.playlist_service import PlaylistService
-from shuffify.services.withdrawal_status import withdrawal_outcome_unknown
 from shuffify.services.workspace_control import read_control, withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
 from tests.routes.test_core_routes import set_flow
@@ -255,7 +254,11 @@ def test_disconnected_activity_hides_spotify_payloads(auth_client, monkeypatch):
 
 def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_client, monkeypatch):
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Withdrawal status is local"))
-    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
+    cache = Mock()
+    cache.purge_account_page.return_value = (0, True)
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr("shuffify.services.account_closure.utcnow", lambda: now)
     workspace = workspace_of("user123")
     owner_id = workspace.id
     other = make_workspace("foreign-owner")
@@ -286,19 +289,31 @@ def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_
     db.session.commit()
     check_status("outcome_unknown")
 
-    control = read_control(db.session, owner_id)
-    # Simulate the recovery writer's latch before v9's real deletion pass.
-    db.session.add(SpotifyGrantErasure(
-        workspace_id=owner_id, generation=control.generation, observed_at=control.changed_at,
-        outcome_unknown=db.session.scalar(select(withdrawal_outcome_unknown(owner_id, control.generation))),
-    ))
-    db.session.commit()
-    assert maintain_page(db.session)["grants_erased"] >= 1
+    # The first SQL page removes the only execution evidence before it can reopen.
+    assert maintain_page(db.session, limit=1)["grants_pending"] == 1
     assert JobExecution.query.filter_by(workspace_id=owner_id).count() == 0
+    assert read_control(db.session, owner_id).state == "withdrawn"
     check_status("outcome_unknown")
 
-    withdraw_workspace(db.session, owner_id)
+    assert maintain_page(db.session)["grants_pending"] >= 1
+    assert read_control(db.session, owner_id).state == "disconnected"
+    cache.purge_account_page.assert_not_called()
+    check_status("outcome_unknown")
+
+    # Canceling a reconnect advances the dispatch fence without a new withdrawal.
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+    check_status("outcome_unknown")
+
+    now += timedelta(hours=1)
+    assert maintain_page(db.session)["grants_erased"] >= 1
+    cache.purge_account_page.assert_any_call("user123", 0, 100)
+    check_status("outcome_unknown")
+
+    later = withdraw_workspace(db.session, owner_id)
     db.session.commit()
+    check_status("none")
+    assert maintain_page(db.session)["grants_erased"] >= 1
+    assert db.session.get(SpotifyGrantErasure, (owner_id, later.generation)).outcome_unknown is False
     check_status("none")
     with auth_client.session_transaction() as session:
         session["workspace_id"] = other_id

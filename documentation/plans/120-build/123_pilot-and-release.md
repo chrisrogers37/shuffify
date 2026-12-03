@@ -167,7 +167,10 @@ deliveries before approving the next batch.
 Apply the candidate's Alembic migrations using the API's
 `scripts/pre-deploy.sh` before starting the upgraded API and worker.
 Verify both services are on the approved revision and use the same database
-and `SECRET_KEY`. Both services reference the same public HTTPS
+and `SECRET_KEY`. Upgrade both services together so they write Spotify
+responses under the same grant cache rules. The grant-cache migration is
+forward-only because an older schema cannot preserve multiple pending erasures.
+Both services reference the same public HTTPS
 `PUBLIC_ORIGIN` (`https://raccoon.fm` at cutover). Keep the API's
 `GOOGLE_SIGNUP_SUBJECTS` limited to the cutover owner.
 
@@ -300,11 +303,13 @@ checks are scheduled again after 12 hours, and transient failures retry
 after 15 minutes plus any worker backlog. The app records when it observes
 external revocation. Use the actual Spotify revocation time from the drill
 to assess the five-day deadline. Confirm the owner can sign in with Google
-during erasure and reconnect with fresh consent after local settlement and
-cleanup. Verify that retirement of the old grant's cache can finish after
-reconnection and leaves the new grant's cache intact. Check the current
-playlist order, reselect targets as needed and re-enable routines
-individually. Missed runs are skipped.
+during erasure. Reconnect becomes available after outstanding writes settle
+and old Spotify history and targets are removed from the live database.
+Grant-specific cache cleanup can continue after reconnect. Complete fresh
+consent before an old cache retry, check the current Spotify playlist order,
+and verify that the retry preserves the new grant's cache and neighboring
+workspace. Reselect targets as needed and re-enable routines individually.
+Missed runs are skipped.
 
 For a maintenance catch-up, use the deployed worker shell and run
 `flask --app run.py maintain-accounts --limit 25`. Follow any non-null
@@ -315,14 +320,15 @@ sanitized counts and drill times. A zero backlog alone cannot establish
 that a specific grant was erased. Verify the drill's record and each
 affected store before signing off.
 
-For the timed erasure drill, substitute the private test workspace,
-withdrawal generation and account ID in a read-only session and record
-only the resulting times:
+For the timed erasure drill, substitute the private test workspace and
+account IDs in a read-only session. Match the rows to the withdrawal
+generations exercised by the drill and record only their times.
 
 ```sql
-SELECT observed_at, local_erased_at, erased_at
+SELECT generation, observed_at, local_erased_at, erased_at
 FROM spotify_grant_erasures
-WHERE workspace_id = 42 AND generation = 7;
+WHERE workspace_id = 42
+ORDER BY generation;
 
 SELECT requested_at, settled_at, purge_at
 FROM account_closures
@@ -333,7 +339,9 @@ SELECT EXISTS (SELECT 1 FROM users WHERE id = 43) AS account_still_present;
 
 Read the lifecycle dates before final purge, then confirm the account and
 its related live records are gone after maintenance runs. Check that the
-other workspace remains intact.
+other workspace remains intact. The five-day grant deadline starts at
+withdrawal. The separate fourteen-day restore window starts at local
+closure settlement.
 
 Before public signup, inventory the live database and backups, Redis
 persistence and sessions, hosting and edge logs, error reporting, and

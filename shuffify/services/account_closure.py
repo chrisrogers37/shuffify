@@ -25,6 +25,7 @@ from shuffify.models.db import (
 from shuffify.services.base import lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
+from shuffify.services.withdrawal_status import withdrawal_outcome_unknown
 
 GRACE_PERIOD = timedelta(days=14)
 GRANT_ERASURE_LIMIT = timedelta(days=5)
@@ -281,6 +282,14 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     pending = _grant_details(record, identifiers)
     if not controls.withdrawal_is_settled(storage, workspace_id):
         return pending
+
+    # A bounded page can delete the last evidence before the SQL scrub is
+    # complete. The receipt keeps only the durable outcome bit.
+    if not record.outcome_unknown and storage.scalar(select(
+        withdrawal_outcome_unknown(workspace_id, record.generation)
+    )):
+        record.outcome_unknown = True
+        storage.flush()
 
     remaining = limit
     for table in reversed(db.metadata.sorted_tables):
