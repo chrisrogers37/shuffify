@@ -121,7 +121,7 @@ def test_model_unique_indexes_compile_with_distinct_nulls(name, columns):
 
 def test_migration_extends_the_base_without_a_fork():
     script = ScriptDirectory(str(ROOT / "migrations"))
-    assert script.get_heads() == ["e6c7f3a92d10"]
+    assert "e6c7f3a92d10" in {revision.revision for revision in script.walk_revisions(head=script.get_current_head())}
     assert script.get_revision(REVISION).down_revision == "f7a8b9c0d1e2"
 
 

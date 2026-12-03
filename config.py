@@ -191,6 +191,7 @@ class Config:
 
     # Browser-facing origin when an HTTPS proxy rewrites the backend Host.
     PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "")
+    WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
 
     # The largest body accepted other than a form, which is held to Flask's
     # MAX_FORM_MEMORY_SIZE (shuffify.BoundedRequest). A body that declares a
@@ -257,8 +258,6 @@ class ProdConfig(Config):
 
     CONFIG_NAME = "production"
     # Only a new person needs an invitation. An empty list closes enrollment.
-    WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
-
     GOOGLE_SIGNUP_SUBJECTS = frozenset(
         subject.strip() for subject in os.getenv("GOOGLE_SIGNUP_SUBJECTS", "").split(",") if subject.strip()
     )

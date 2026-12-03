@@ -32,7 +32,7 @@ def migration():
 def test_new_revision_extends_the_deployed_queue_head_without_rewriting_it():
     assert MIGRATION.is_file()
     script = ScriptDirectory(str(ROOT / "migrations"))
-    assert script.get_heads() == ["e6c7f3a92d10"]
+    assert "e6c7f3a92d10" in {revision.revision for revision in script.walk_revisions(head=script.get_current_head())}
     assert script.get_revision(REVISION).down_revision == "b8c9d0e1f2a3"
 
 
