@@ -64,6 +64,7 @@ class TestCreateApp:
 
                 assert app.config["SESSION_TYPE"] == "redis"
                 assert app.config.get("SESSION_REDIS") is mock_redis
+                assert app.session_interface.key_prefix == "shuffify:login:"
 
     def test_create_app_redis_connection_failure_fallback(self):
         """Should fall back to filesystem when Redis connection fails."""

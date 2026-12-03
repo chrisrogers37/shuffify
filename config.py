@@ -182,7 +182,7 @@ class Config:
     SESSION_TYPE = "redis"
     SESSION_PERMANENT = False
     PERMANENT_SESSION_LIFETIME = 3600  # 1 hour
-    SESSION_KEY_PREFIX = "shuffify:session:"
+    SESSION_KEY_PREFIX = "shuffify:login:"  # A new value orphans every stored session.
 
     # Session security settings for OAuth
     SESSION_COOKIE_HTTPONLY = True
