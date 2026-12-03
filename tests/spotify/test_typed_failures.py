@@ -128,7 +128,7 @@ def test_a_refresh_that_cannot_succeed_is_still_an_expired_token_to_its_catchers
         (SpotifyUserNotAllowed(f"API error 403: {NOT_REGISTERED}"), SpotifyForbiddenError("API error 403: Forbidden")),
     ],
 )
-def test_a_typed_failure_reaching_flask_is_spotify_app_broken_while_its_base_class_keeps_its_answer(
+def test_a_typed_failure_reaching_flask_reports_the_required_connection_action(
     app, typed, plain
 ):
     current = {}
@@ -144,7 +144,8 @@ def test_a_typed_failure_reaching_flask_is_spotify_app_broken_while_its_base_cla
         response = client.get("/raise-for-test")
         body = response.get_json()
         answers.append((response.status_code, body.get("error_code"), body.get("retryable")))
-    assert answers[1] == (401, "spotify_app_broken", False)
+    code = "spotify_not_connected" if isinstance(typed, SpotifyGrantRevoked) else "spotify_app_broken"
+    assert answers[1] == (401, code, False)
     assert answers[0][1] != "spotify_app_broken"
 
 
