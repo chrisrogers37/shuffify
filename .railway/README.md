@@ -18,4 +18,6 @@ The worker starts one replica and uses its private control listener for health c
 
 Set these shared variable names in Railway before provisioning the services: `DATABASE_URL`, `PUBLIC_ORIGIN`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`, `WORKER_CONTROL_TOKEN`. Values remain in the platform. The configuration references them, the owner-set database and the Redis variables, and connects the API to the worker's private hostname. Keep both services in the same environment.
 
+The project's `variables.ignore` names the optional service variables the app reads that this file does not set, such as `SENTRY_DSN` and `GIT_SHA`. `railway config plan` leaves those alone and proposes deleting any other service variable the file does not declare, so a variable set by hand on a service needs its name declared or ignored here.
+
 Each API deployment runs its pre-deploy command, which checks and upgrades the database before the new process starts; a failure blocks that deployment. Container startup never migrates. An empty development database first needs an explicit, one-time `flask create-schema` invocation with migration-process settings; upgrading never silently stamps an existing database.

@@ -34,6 +34,18 @@ function configuredGitSource() {
   return github(repo, { branch });
 }
 
+// Service variables the app reads that this file does not set. Config plans and applies leave variables matching these
+// patterns alone; any other service variable this file does not declare is planned for deletion. `*` matches any run
+// of characters, and the CLI refuses a pattern that matches a declared key.
+const ignoredVariables = [
+  "GIT_SHA",
+  "SCHEDULER_THREAD_POOL_SIZE",
+  "SENTRY_*",
+  "SESSION_COOKIE_NAME",
+  "SOURCE_RESOLVER_TIMEOUT",
+  "WORKER_CONTROL_TIMEOUT",
+];
+
 export default defineRailway((rawContext) => {
   const source = configuredGitSource();
   // Native CLI evaluation supplies {}; preserve complete SDK-injected contexts.
@@ -97,5 +109,7 @@ export default defineRailway((rawContext) => {
       WORKER_CONTROL_URL: "http://${{worker.RAILWAY_PRIVATE_DOMAIN}}:5001",
     },
   });
-  return project("shuffify", { resources: [cache, worker, api] });
+  // The SDK's ProjectDefinition does not declare the CLI's `variables` policy, so it reaches project() through a variable.
+  const definition = { resources: [cache, worker, api], variables: { ignore: ignoredVariables } };
+  return project("shuffify", definition);
 });
