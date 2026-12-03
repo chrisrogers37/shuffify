@@ -1,6 +1,6 @@
 """Context-local authorization immediately before Spotify HTTP attempts."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 
 from shuffify.spotify.exceptions import SpotifyAuthError
@@ -9,6 +9,19 @@ from shuffify.spotify.exceptions import SpotifyAuthError
 class SpotifyDispatchBlocked(SpotifyAuthError):
     def __init__(self):
         super().__init__("Spotify access for this work has ended.")
+
+
+class SpotifyDispatchBlockedBeforeSend(SpotifyDispatchBlocked):
+    """Authorization failed at a boundary that precedes sending the request."""
+
+
+@contextmanager
+def before_spotify_send():
+    """Classify a denial only around work that cannot send the request."""
+    try:
+        yield
+    except SpotifyDispatchBlocked as error:
+        raise SpotifyDispatchBlockedBeforeSend() from error
 
 
 _guard = ContextVar("spotify_dispatch_guard", default=None)
@@ -60,5 +73,7 @@ def authorize_spotify_wire():
     if reserve is None:
         yield
     else:
-        with reserve():
+        with ExitStack() as stack:
+            with before_spotify_send():
+                stack.enter_context(reserve())
             yield

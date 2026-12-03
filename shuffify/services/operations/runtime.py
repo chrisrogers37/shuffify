@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from shuffify.models.db import Workspace, db
 from shuffify.services.operations.repository import TERMINAL_STATES, LeaseLost
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_dispatch
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, before_spotify_send, check_spotify_dispatch
 
 
 class VerifiedStepError(RuntimeError):
@@ -397,7 +397,9 @@ class OperationRuntime:
     def dispatch(self, method, path, body):
         """Send a journaled batch through the authenticated transport."""
         self.ensure_lease()
-        return self.api.dispatch_journaled_batch(method, path, body)
+        with before_spotify_send():
+            api = self.api
+        return api.dispatch_journaled_batch(method, path, body)
 
     @property
     def journal(self):

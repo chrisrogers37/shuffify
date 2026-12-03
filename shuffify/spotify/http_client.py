@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -18,7 +19,13 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, RequestException, Timeout
 
 from .deadline import SpotifyDeadlineError, bounded_sleep, check_deadline, remaining_timeout
-from .dispatch_guard import SpotifyDispatchBlocked
+from .dispatch_guard import (
+    SpotifyDispatchBlocked,
+    SpotifyDispatchBlockedBeforeSend,
+    before_spotify_send,
+    check_spotify_dispatch,
+    guard_spotify_wire,
+)
 from .endpoints import API_BASE_URL
 from .exceptions import (
     SpotifyAPIError,
@@ -269,10 +276,6 @@ class SpotifyHTTPClient:
 
     def _perform_request(self, method, url, **kwargs):
         """Fence and observe each actual mutation attempt without observing reads."""
-        from contextlib import nullcontext
-
-        from shuffify.spotify.dispatch_guard import check_spotify_dispatch, guard_spotify_wire
-
         wire_scope = (
             nullcontext() if self._reserve_dispatch is None else guard_spotify_wire(self._reserve_dispatch)
         )
@@ -282,7 +285,8 @@ class SpotifyHTTPClient:
             if self._before_dispatch is not None:
                 self._before_dispatch()
 
-        authorize()
+        with before_spotify_send():
+            authorize()
         observer = current_observer() if method != "GET" else None
         if observer is None:
             with wire_scope:
@@ -291,11 +295,16 @@ class SpotifyHTTPClient:
                 authorize()
             return response
         path = urlsplit(url).path.removeprefix(urlsplit(BASE_URL).path.rstrip("/"))
-        ticket = observer.before_http(method, path, kwargs.get("json"))
+        with before_spotify_send():
+            ticket = observer.before_http(method, path, kwargs.get("json"))
         try:
-            authorize()
+            with before_spotify_send():
+                authorize()
             with wire_scope:
                 response = self._session.request(method, url, **kwargs)
+        except SpotifyDispatchBlockedBeforeSend:
+            # The journal can restore this attempt without publishing a transport failure first.
+            raise
         except Exception as error:
             observer.http_failed(ticket, error)
             raise
