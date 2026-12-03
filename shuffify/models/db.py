@@ -383,7 +383,7 @@ class SpotifyConnection(db.Model):
         default=lambda: datetime.now(timezone.utc),
     )
     grant_probe_at = db.Column(
-        UTCDateTime, nullable=True, index=True, default=lambda: datetime.now(timezone.utc) + timedelta(hours=12),
+        UTCDateTime, nullable=True, default=lambda: datetime.now(timezone.utc) + timedelta(hours=12),
     )
     control_generation = db.Column(db.Integer, nullable=False, default=0, server_default=db.text("0"))
     credential_generation = db.Column(
@@ -403,6 +403,11 @@ class SpotifyConnection(db.Model):
     )
 
     __table_args__ = (
+        db.Index(
+            "ix_spotify_connections_grant_probe_at", "grant_probe_at", "id",
+            postgresql_where=db.text("client_id IS NOT NULL AND encrypted_refresh_token IS NOT NULL"),
+            sqlite_where=db.text("client_id IS NOT NULL AND encrypted_refresh_token IS NOT NULL"),
+        ),
         db.UniqueConstraint("workspace_id", name="uq_spotify_connections_workspace_id"),
         db.UniqueConstraint("spotify_id", name="uq_spotify_connections_spotify_id"),
         db.UniqueConstraint("client_id", name="uq_spotify_connections_client_id"),

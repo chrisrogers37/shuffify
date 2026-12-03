@@ -30,7 +30,7 @@ from shuffify.services import (
     UserSettingsService,
 )
 from shuffify.services.base import is_commit_failure
-from shuffify.services.workspace_control import disconnect_workspace, read_control, set_workspace_paused
+from shuffify.services.workspace_control import disconnect_workspace, set_workspace_paused
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,6 @@ def _settings_context(workspace, settings=None):
     """The complete settings context returned after both reads and updates."""
     algorithms = ShuffleService.list_algorithms()
     return {
-        "account_control": read_control(db.session, workspace.id).to_dict(),
         "settings": settings if settings is not None else UserSettingsService.get_or_create(workspace.id).to_dict(),
         "algorithms": algorithms,
         "algorithm_options": [{"value": "", "label": "No default (choose each time)"}] + [

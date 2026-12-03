@@ -11,7 +11,11 @@ depends_on = None
 
 def upgrade():
     op.add_column("spotify_connections", sa.Column("grant_probe_at", sa.DateTime(timezone=True)))
-    op.create_index("ix_spotify_connections_grant_probe_at", "spotify_connections", ["grant_probe_at"])
+    retained = sa.text("client_id IS NOT NULL AND encrypted_refresh_token IS NOT NULL")
+    op.create_index(
+        "ix_spotify_connections_grant_probe_at", "spotify_connections", ["grant_probe_at", "id"],
+        postgresql_where=retained, sqlite_where=retained,
+    )
 
 
 def downgrade():

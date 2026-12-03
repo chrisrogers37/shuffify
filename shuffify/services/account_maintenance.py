@@ -4,8 +4,6 @@ import logging
 import threading
 from contextlib import contextmanager
 
-from flask import current_app
-
 from shuffify.models.db import db
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.grant_probe import probe_one
@@ -26,18 +24,11 @@ def _run_task(callback):
 
 def advance(closure_cursor=0, grant_cursor=0):
     from shuffify.services.account_closure import maintain_page
-    from shuffify.services.incident_email import drain_incident_alerts
-    from shuffify.services.invitations import dispatch
 
     result = _run_task(lambda: maintain_page(
         db.session, after_id=closure_cursor, grant_after_id=grant_cursor, limit=25,
     ))
     _run_task(probe_one)
-    config = current_app.config
-    if config.get("EMAIL_TRANSPORT_BACKEND") != "disabled" or callable(config.get("EMAIL_TRANSPORT")):
-        _run_task(lambda: dispatch(limit=5))
-        if config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
-            _run_task(lambda: drain_incident_alerts(limit=5))
     if result is None:
         return closure_cursor, grant_cursor
     return result["next_after_id"] or 0, result["next_grant_after_id"] or 0
@@ -47,17 +38,33 @@ def advance(closure_cursor=0, grant_cursor=0):
 def account_maintenance(app):
     stop = threading.Event()
 
-    def run():
+    def advance_accounts():
         cursors = (0, 0)
         while not stop.is_set():
             with app.app_context():
                 cursors = advance(*cursors)
             stop.wait(TICK_SECONDS)
 
-    thread = threading.Thread(target=run, name="account-maintenance", daemon=True)
-    thread.start()
+    def deliver_email():
+        from shuffify.services.incident_email import drain_incident_alerts
+        from shuffify.services.invitations import dispatch
+
+        while not stop.is_set():
+            with app.app_context():
+                if app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
+                    _run_task(lambda: drain_incident_alerts(limit=5))
+                _run_task(lambda: dispatch(limit=5))
+            stop.wait(TICK_SECONDS)
+
+    threads = [threading.Thread(target=advance_accounts, name="account-maintenance", daemon=True)]
+    configured = app.config.get("EMAIL_TRANSPORT_BACKEND", "disabled") != "disabled"
+    if configured or callable(app.config.get("EMAIL_TRANSPORT")):
+        threads.append(threading.Thread(target=deliver_email, name="email-delivery", daemon=True))
+    for thread in threads:
+        thread.start()
     try:
         yield
     finally:
         stop.set()
-        thread.join(timeout=20)
+        for thread in threads:
+            thread.join(timeout=20)
