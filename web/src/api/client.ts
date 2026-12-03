@@ -291,6 +291,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
         { cause: error },
       );
     }
+    // Lifecycle routes return their status DTO directly. Their caller validates its fields.
+    if (response.status === 200 && /^\/api\/account\/(?:status|close|restore)$/u.test(path) &&
+        isRecord(data) && !("success" in data)) {
+      return { status: "completed", data: data as T };
+    }
     if (!isRecord(data) || typeof data.success !== "boolean")
       throw new ProtocolError(
         "The response envelope is missing.",

@@ -57,8 +57,10 @@ export function LandingPage() {
   const session = useSession(),
     navigate = useNavigate();
   useEffect(() => {
-    if (session.status === "ready" && session.session.signed_in)
-      void navigate("/library", { replace: true });
+    if (session.status === "ready" && session.session.signed_in) {
+      const destination = session.session.setup.spotify_connected ? "/library" : "/settings";
+      void navigate(destination, { replace: true });
+    }
   }, [session, navigate]);
   return (
     <div className="sh-landing">

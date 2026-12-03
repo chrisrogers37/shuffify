@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SettingsContext } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
-import { useServices, useSession } from "../../auth/SessionProvider";
+import { useServices } from "../../auth/SessionProvider";
 import { Button, Field, Input, Select } from "../../components/ui/controls";
 import { State } from "../../components/ui/States";
 import { Toast } from "../../components/ui/Toast";
@@ -77,7 +77,6 @@ function SettingsToggle({
 }
 export function SettingsPage() {
   const { api } = useServices(),
-    session = useSession(),
     id = useId();
   const [context, setContext] = useState<SettingsContext | null>(null),
     [draft, setDraft] = useState<SettingsDraft | null>(null),
@@ -100,14 +99,6 @@ export function SettingsPage() {
     saveSequence = useRef(0);
   const seconds = useRetrySeconds(retryUntil),
     dirty = !!context && !!draft && isDirty(draft, context.settings);
-  const csrf =
-    session.status === "ready" && session.session.signed_in
-      ? session.session.csrf_token
-      : "";
-  const identity =
-    session.status === "ready" && session.session.signed_in
-      ? session.session.user.display_name || session.session.user.id
-      : "";
   useNavigationBlocker(
     `${id}-settings`,
     dirty || saving,
@@ -214,276 +205,222 @@ export function SettingsPage() {
       (option) => option.value === draft.default_algorithm,
     );
   return (
-    <div className="sh-container sh-settings-page">
-      <div className="sh-settings-content">
-        <header className="sh-settings-heading">
-          <h1 className="sh-heading" tabIndex={-1}>
-            Settings
-          </h1>
-          <p className="sh-text-muted">
-            Your preferences for shuffling, saved history, and your library.
-          </p>
-        </header>
-        {loading ? (
-          <State kind="loading" title="Loading settings…" />
-        ) : loadError ? (
-          <State
-            kind="error"
-            title="Settings could not be loaded"
-            action={
-              <Button
-                aria-disabled={seconds > 0}
-                onClick={() => setReload((value) => value + 1)}
-              >
-                Try again
-              </Button>
-            }
+    <>
+    {loading ? (
+      <State kind="loading" title="Loading settings…" />
+    ) : loadError ? (
+      <State
+        kind="error"
+        title="Settings could not be loaded"
+        action={
+          <Button
+            aria-disabled={seconds > 0}
+            onClick={() => setReload((value) => value + 1)}
           >
-            <p>{loadError}</p>
-            {seconds > 0 && (
-              <p aria-live="off">
-                Try again in {seconds} {seconds === 1 ? "second" : "seconds"}.
-              </p>
-            )}
-          </State>
-        ) : (
-          context &&
-          draft && (
-            <>
-              <form
-                id="settings-form"
-                onSubmit={(event) => {
-                  void submit(event);
-                }}
-                noValidate
-                aria-busy={saving || undefined}
+            Try again
+          </Button>
+        }
+      >
+        <p>{loadError}</p>
+        {seconds > 0 && (
+          <p aria-live="off">
+            Try again in {seconds} {seconds === 1 ? "second" : "seconds"}.
+          </p>
+        )}
+      </State>
+    ) : (
+      context &&
+      draft && (
+        <>
+          <form
+            id="settings-form"
+            onSubmit={(event) => {
+              void submit(event);
+            }}
+            noValidate
+            aria-busy={saving || undefined}
+          >
+            <fieldset
+              id="settings-fields"
+              className="sh-settings-fields"
+              disabled={saving}
+            >
+              <legend className="sr-only">App preferences</legend>
+              <section
+                className="sh-settings-section"
+                aria-labelledby="shuffle-settings-title"
               >
-                <fieldset
-                  id="settings-fields"
-                  className="sh-settings-fields"
-                  disabled={saving}
+                <h2 className="sh-heading" id="shuffle-settings-title">
+                  Shuffle defaults
+                </h2>
+                <Field
+                  id="default_algorithm"
+                  label={labels.default_algorithm}
+                  help="Pre-select this algorithm when shuffling playlists."
+                  {...(fields.default_algorithm
+                    ? { error: fields.default_algorithm }
+                    : {})}
                 >
-                  <legend className="sr-only">App preferences</legend>
-                  <section
-                    className="sh-settings-section"
-                    aria-labelledby="shuffle-settings-title"
-                  >
-                    <h2 className="sh-heading" id="shuffle-settings-title">
-                      Shuffle defaults
-                    </h2>
-                    <Field
-                      id="default_algorithm"
-                      label={labels.default_algorithm}
-                      help="Pre-select this algorithm when shuffling playlists."
-                      {...(fields.default_algorithm
-                        ? { error: fields.default_algorithm }
-                        : {})}
-                    >
-                      {(props) => (
-                        <Select
-                          {...props}
-                          name="default_algorithm"
-                          value={draft.default_algorithm}
-                          onChange={(event) =>
-                            change(
-                              "default_algorithm",
-                              event.currentTarget.value,
-                            )
-                          }
-                        >
-                          {unavailableDefault && (
-                            <option value={draft.default_algorithm}>
-                              Saved algorithm (unavailable)
-                            </option>
-                          )}
-                          {context.algorithm_options.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                    </Field>
-                    {unavailableDefault && (
-                      <p className="sh-field-help">
-                        Your saved algorithm is currently unavailable. Choose an
-                        available algorithm before saving.
-                      </p>
-                    )}
-                  </section>
-                  <section
-                    className="sh-settings-section"
-                    aria-labelledby="history-settings-title"
-                  >
-                    <h2 className="sh-heading" id="history-settings-title">
-                      Snapshots &amp; History
-                    </h2>
-                    <SettingsToggle
-                      name="auto_snapshot_enabled"
-                      checked={draft.auto_snapshot_enabled}
-                      help="Keep the playlist order so you can restore it later."
-                      {...(fields.auto_snapshot_enabled
-                        ? { error: fields.auto_snapshot_enabled }
-                        : {})}
-                      onChange={(value) =>
-                        change("auto_snapshot_enabled", value)
+                  {(props) => (
+                    <Select
+                      {...props}
+                      name="default_algorithm"
+                      value={draft.default_algorithm}
+                      onChange={(event) =>
+                        change(
+                          "default_algorithm",
+                          event.currentTarget.value,
+                        )
                       }
-                    />
-                    <Field
-                      id="max_snapshots_per_playlist"
-                      label={labels.max_snapshots_per_playlist}
-                      help={`Keep 1–${maxSnapshotLimit} snapshots. The oldest is removed when the limit is reached.`}
-                      {...(fields.max_snapshots_per_playlist
-                        ? { error: fields.max_snapshots_per_playlist }
-                        : {})}
                     >
-                      {(props) => (
-                        <Input
-                          {...props}
-                          ref={limitRef}
-                          type="number"
-                          name="max_snapshots_per_playlist"
-                          min="1"
-                          max={maxSnapshotLimit}
-                          step="1"
-                          required
-                          className="sh-settings-limit"
-                          value={draft.max_snapshots_per_playlist}
-                          onChange={(event) =>
-                            change(
-                              "max_snapshots_per_playlist",
-                              event.currentTarget.value,
-                            )
-                          }
-                        />
+                      {unavailableDefault && (
+                        <option value={draft.default_algorithm}>
+                          Saved algorithm (unavailable)
+                        </option>
                       )}
-                    </Field>
-                  </section>
-                  <section
-                    className="sh-settings-section"
-                    aria-labelledby="library-settings-title"
-                  >
-                    <h2 className="sh-heading" id="library-settings-title">
-                      Library
-                    </h2>
-                    <SettingsToggle
-                      name="dashboard_show_recent_activity"
-                      checked={draft.dashboard_show_recent_activity}
-                      help="Show recent shuffle and raid activity in your library."
-                      {...(fields.dashboard_show_recent_activity
-                        ? { error: fields.dashboard_show_recent_activity }
-                        : {})}
-                      onChange={(value) =>
-                        change("dashboard_show_recent_activity", value)
-                      }
-                    />
-                  </section>
-                </fieldset>
-                {problem && (
-                  <div
-                    id="settings-error"
-                    className="sh-form-error"
-                    role="alert"
-                    tabIndex={-1}
-                    ref={errorRef}
-                  >
-                    <p>{problem.message}</p>
-                    {Object.keys(fields).length > 0 && (
-                      <ul>
-                        {(Object.keys(fields) as (keyof SettingsDraft)[]).map(
-                          (key) => (
-                            <li key={key}>
-                              <a
-                                href={`#${key}`}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  document.getElementById(key)?.focus();
-                                }}
-                              >
-                                {labels[key]}
-                              </a>
-                            </li>
-                          ),
-                        )}
-                      </ul>
-                    )}
-                  </div>
-                )}
-                {seconds > 0 && (
-                  <p
-                    className="sh-field-help sh-settings-retry"
-                    aria-live="off"
-                  >
-                    Try again in {seconds}{" "}
-                    {seconds === 1 ? "second" : "seconds"}.
+                      {context.algorithm_options.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
+                {unavailableDefault && (
+                  <p className="sh-field-help">
+                    Your saved algorithm is currently unavailable. Choose an
+                    available algorithm before saving.
                   </p>
                 )}
-                <div className="sh-settings-save">
-                  <p className="sh-field-help">Saves your app preferences.</p>
-                  <Button
-                    type="submit"
-                    busy={saving}
-                    aria-disabled={seconds > 0 || unavailableDefault}
-                  >
-                    {saving ? "Saving…" : "Save settings"}
-                  </Button>
-                </div>
-              </form>
-              <section
-                className="sh-settings-section sh-settings-account"
-                aria-labelledby="account-settings-title"
-              >
-                <h2 className="sh-heading" id="account-settings-title">
-                  Account
-                </h2>
-                <p className="sh-text-muted">
-                  Connected as{" "}
-                  <strong className="sh-settings-account-name">
-                    {identity}
-                  </strong>
-                  .
-                </p>
-                <p><a href="/setup/3">Change Spotify app</a></p>
-                <dl className="sh-settings-unavailable">
-                  <div>
-                    <dt className="sh-field-label">Appearance</dt>
-                    <dd className="sh-field-help">
-                      Theme selection is not available yet. Your saved
-                      preference is preserved.
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="sh-field-label">Routine notifications</dt>
-                    <dd className="sh-field-help">
-                      Notifications are not available yet. Your saved preference
-                      is preserved.
-                    </dd>
-                  </div>
-                </dl>
-                <form
-                  id="settings-logout-form"
-                  action="/logout"
-                  method="post"
-                  data-navigation
-                  data-app-logout
-                >
-                  <input type="hidden" name="csrf_token" value={csrf} />
-                  <Button type="submit" variant="secondary" disabled={saving}>
-                    Log out
-                  </Button>
-                </form>
               </section>
-            </>
-          )
-        )}
-        {toast && (
-          <Toast
-            id={toast.id}
-            message={toast.message}
-            onDismiss={() => setToast(null)}
-          />
-        )}
-      </div>
-    </div>
+              <section
+                className="sh-settings-section"
+                aria-labelledby="history-settings-title"
+              >
+                <h2 className="sh-heading" id="history-settings-title">
+                  Snapshots &amp; History
+                </h2>
+                <SettingsToggle
+                  name="auto_snapshot_enabled"
+                  checked={draft.auto_snapshot_enabled}
+                  help="Keep the playlist order so you can restore it later."
+                  {...(fields.auto_snapshot_enabled
+                    ? { error: fields.auto_snapshot_enabled }
+                    : {})}
+                  onChange={(value) =>
+                    change("auto_snapshot_enabled", value)
+                  }
+                />
+                <Field
+                  id="max_snapshots_per_playlist"
+                  label={labels.max_snapshots_per_playlist}
+                  help={`Keep 1–${maxSnapshotLimit} snapshots. The oldest is removed when the limit is reached.`}
+                  {...(fields.max_snapshots_per_playlist
+                    ? { error: fields.max_snapshots_per_playlist }
+                    : {})}
+                >
+                  {(props) => (
+                    <Input
+                      {...props}
+                      ref={limitRef}
+                      type="number"
+                      name="max_snapshots_per_playlist"
+                      min="1"
+                      max={maxSnapshotLimit}
+                      step="1"
+                      required
+                      className="sh-settings-limit"
+                      value={draft.max_snapshots_per_playlist}
+                      onChange={(event) =>
+                        change(
+                          "max_snapshots_per_playlist",
+                          event.currentTarget.value,
+                        )
+                      }
+                    />
+                  )}
+                </Field>
+              </section>
+              <section
+                className="sh-settings-section"
+                aria-labelledby="library-settings-title"
+              >
+                <h2 className="sh-heading" id="library-settings-title">
+                  Library
+                </h2>
+                <SettingsToggle
+                  name="dashboard_show_recent_activity"
+                  checked={draft.dashboard_show_recent_activity}
+                  help="Show recent shuffle and raid activity in your library."
+                  {...(fields.dashboard_show_recent_activity
+                    ? { error: fields.dashboard_show_recent_activity }
+                    : {})}
+                  onChange={(value) =>
+                    change("dashboard_show_recent_activity", value)
+                  }
+                />
+              </section>
+            </fieldset>
+            {problem && (
+              <div
+                id="settings-error"
+                className="sh-form-error"
+                role="alert"
+                tabIndex={-1}
+                ref={errorRef}
+              >
+                <p>{problem.message}</p>
+                {Object.keys(fields).length > 0 && (
+                  <ul>
+                    {(Object.keys(fields) as (keyof SettingsDraft)[]).map(
+                      (key) => (
+                        <li key={key}>
+                          <a
+                            href={`#${key}`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              document.getElementById(key)?.focus();
+                            }}
+                          >
+                            {labels[key]}
+                          </a>
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
+            {seconds > 0 && (
+              <p
+                className="sh-field-help sh-settings-retry"
+                aria-live="off"
+              >
+                Try again in {seconds}{" "}
+                {seconds === 1 ? "second" : "seconds"}.
+              </p>
+            )}
+            <div className="sh-settings-save">
+              <p className="sh-field-help">Saves your app preferences.</p>
+              <Button
+                type="submit"
+                busy={saving}
+                aria-disabled={seconds > 0 || unavailableDefault}
+              >
+                {saving ? "Saving…" : "Save settings"}
+              </Button>
+            </div>
+          </form>
+        </>
+      )
+    )}
+    {toast && (
+      <Toast
+        id={toast.id}
+        message={toast.message}
+        onDismiss={() => setToast(null)}
+      />
+    )}
+    </>
   );
 }

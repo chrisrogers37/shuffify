@@ -3,6 +3,20 @@ import type { Page, Route } from "@playwright/test";
 import initial from "../../fixtures/valid/settings-custom-params.json" with { type: "json" };
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
 import signedOut from "../../fixtures/valid/session-signed-out.json" with { type: "json" };
+const activeAccount = {
+  state: "active",
+  paused: false,
+  connected: true,
+  requested_at: null,
+  settled_at: null,
+  purge_at: null,
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/account/status", (route) =>
+    route.fulfill({ json: { success: true, ...activeAccount } }),
+  );
+});
 const error = (message: string, extra: object = {}) => ({
   success: false,
   error_code: "settings_error",
@@ -572,4 +586,142 @@ test("storage failure cannot block a clean native signout", async ({ page }) => 
   await page.getByRole("button", { name: "Log out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Signed out" })).toBeVisible();
   expect(calls).toEqual(["POST"]);
+});
+
+test("pause, resume and disconnect are explicit account actions", async ({ page }) => {
+  const posts: { action: string; csrf: string | undefined; body: unknown }[] = [];
+  let account = { ...activeAccount, reconnect_ready: true };
+  await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: account.connected } },
+  }));
+  await page.route("**/api/account/*", async (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    if (action === "status") {
+      await route.fulfill({ json: { success: true, ...account } });
+      return;
+    }
+    expect(route.request().method()).toBe("POST");
+    const body = route.request().postDataJSON();
+    posts.push({ action, csrf: route.request().headers()["x-csrftoken"], body });
+    account = action === "pause"
+      ? { ...account, paused: body.paused }
+      : { ...account, paused: true, connected: false, reconnect_ready: false };
+    await route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Pause new work" }).click();
+  await expect(page.getByText("New work is paused.")).toBeVisible();
+  await page.getByRole("button", { name: "Resume new work" }).click();
+  await expect(page.getByText("New work is enabled.")).toBeVisible();
+  await page.getByRole("button", { name: "Disconnect Spotify" }).click();
+  await expect(page.getByText(/finishes removing data/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toHaveCount(0);
+  account.reconnect_ready = true;
+  await page.getByRole("button", { name: "Check account status" }).click();
+  await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toHaveAttribute("href", "/spotify/connect");
+  await expect(page.getByRole("button", { name: "Close account" })).toBeVisible();
+  expect(posts).toEqual([
+    { action: "pause", csrf: signedIn.csrf_token, body: { paused: true } },
+    { action: "pause", csrf: signedIn.csrf_token, body: { paused: false } },
+    { action: "disconnect", csrf: signedIn.csrf_token, body: null },
+  ]);
+});
+
+test("account closure confirms once, shows pending and allows undo before the server deadline", async ({ page }, testInfo) => {
+  const requestedAt = "2026-12-01T14:15:22.625Z";
+  const deadline = "2026-12-15T14:15:22.625Z";
+  const requests: string[] = [];
+  await page.clock.setFixedTime(new Date("2026-12-02T16:00:00Z"));
+  let account: { state: string; paused: boolean; connected: boolean; requested_at: string | null; settled_at: string | null; purge_at: string | null } = { ...activeAccount };
+  await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: account.connected } },
+  }));
+  await page.route("**/api/account/*", async (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    if (action === "status") {
+      await route.fulfill({ json: account });
+      return;
+    }
+    expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
+    expect(route.request().postData()).toBeNull();
+    requests.push(action);
+    account = action === "close"
+      ? { ...account, state: "closing", paused: true, connected: false, requested_at: requestedAt }
+      : { ...activeAccount, paused: true, connected: false };
+    await route.fulfill({ json: account });
+  });
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Close account", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Close your Raccoon account?" });
+  await expect(dialog).toBeVisible();
+  expect(requests).toEqual([]);
+  await dialog.getByRole("button", { name: "Close account", exact: true }).click();
+  await expect(page.getByText(/Account closure is pending/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo account closure" })).toHaveCount(0);
+  account = { ...account, state: "closed", settled_at: requestedAt, purge_at: deadline };
+  await page.getByRole("button", { name: "Check account status" }).click();
+  await expect(page.getByText("Your account is closed.")).toBeVisible();
+  await expect(page.locator("time")).toHaveAttribute("datetime", deadline);
+  await expect(page.locator("time")).toHaveText("2026-12-15 14:15:22.625 UTC");
+  await page.screenshot({ path: testInfo.outputPath("account-closed.png") });
+  await page.getByRole("button", { name: "Undo account closure" }).click();
+  await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toBeVisible();
+  expect(requests).toEqual(["close", "restore"]);
+});
+
+test("a returning Google-only closed account reaches Settings without a Spotify request", async ({ page }) => {
+  const deadline = "2026-12-15T14:15:22.625+00:00";
+  await page.clock.setFixedTime(new Date("2026-12-02T16:00:00Z"));
+  let authenticated = false;
+  const productRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (["/api/settings", "/api/library", "/spotify/connect"].includes(path)) {
+      productRequests.push(path);
+    }
+  });
+  await page.route("**/api/waitlist", (route) =>
+    route.fulfill({ json: { open: false, success: true } }),
+  );
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: authenticated ? {
+      ...signedIn,
+      setup: { ...signedIn.setup, spotify_connected: false },
+    } : signedOut,
+  }));
+  await page.route("**/login?legal_consent=*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<a href="/auth/google/callback?code=synthetic">Allow synthetic Google account</a>',
+    }),
+  );
+  await page.route("**/auth/google/callback?code=synthetic", (route) => {
+    authenticated = true;
+    return route.fulfill({ status: 302, headers: { Location: "/settings" } });
+  });
+  await page.route("**/api/account/status", (route) => route.fulfill({
+    json: {
+      state: "closed",
+      paused: true,
+      connected: false,
+      requested_at: "2026-12-01T13:00:00+00:00",
+      settled_at: "2026-12-01T14:15:22.625+00:00",
+      purge_at: deadline,
+    },
+  }));
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: /I agree/ }).check();
+  await page.getByRole("button", { name: /Continue with Google/ }).click();
+  await page.getByRole("link", { name: "Allow synthetic Google account" }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.locator("time")).toHaveAttribute("datetime", deadline);
+  await expect(page.getByRole("button", { name: "Undo account closure" })).toBeVisible();
+  await page.clock.setFixedTime(new Date(deadline));
+  await page.reload();
+  await expect(page.getByText("The deadline to undo closure has passed.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo account closure" })).toHaveCount(0);
+  expect(productRequests).toEqual([]);
 });

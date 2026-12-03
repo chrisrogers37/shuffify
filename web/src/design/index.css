@@ -231,6 +231,15 @@
 }
 
 @layer components {
+  .sh-account-controls,
+  .sh-account-controls > div {
+    display: grid;
+    justify-items: start;
+    gap: var(--sh-space-3);
+  }
+  .sh-account-controls {
+    gap: var(--sh-space-5);
+  }
   .sh-settings-retry {
     margin-top: var(--sh-space-4);
   }
