@@ -12,6 +12,12 @@ const activeAccount = {
   settled_at: null,
   purge_at: null,
 };
+const disconnectHelp =
+  "This immediately withdraws Spotify access. A change already sent to Spotify may still happen. Raccoon then deletes what it keeps about your playlists, such as snapshots and activity. Reconnecting does not bring them back. Your playlists stay in Spotify.";
+const disconnectWords =
+  "This immediately withdraws Spotify access and stops new work. A change already sent to Spotify may still happen. Once Raccoon records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Reconnecting does not bring them back. Your playlists stay in Spotify.";
+const closeWords =
+  "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. Once Raccoon records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/account/status", (route) =>
@@ -634,6 +640,8 @@ test("disconnect blocks setup until erasure, then opens workspace BYO and Spotif
   await page.getByRole("button", { name: "Resume new work" }).click();
   await expect(page.getByText("New work is enabled.")).toBeVisible();
   await page.getByRole("button", { name: "Disconnect Spotify" }).click();
+  await page.getByRole("dialog", { name: "Disconnect Spotify?" })
+    .getByRole("button", { name: "Disconnect Spotify", exact: true }).click();
   await expect(page.getByText(/finishes removing data/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Reconnect Spotify" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Set up Spotify" })).toHaveCount(0);
@@ -665,6 +673,32 @@ test("disconnect blocks setup until erasure, then opens workspace BYO and Spotif
   ]);
 });
 
+test("disconnect asks first, says what it deletes, and sends nothing when canceled", async ({ page }, testInfo) => {
+  const requests: string[] = [];
+  await page.route("**/api/settings", (route) => route.fulfill({ json: initial }));
+  await page.route("**/api/session", (route) => route.fulfill({ json: signedIn }));
+  await page.route("**/api/account/disconnect", async (route) => {
+    requests.push(route.request().method());
+    await route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/settings");
+  await expect(page.getByText(disconnectHelp, { exact: true })).toBeVisible();
+  const disconnect = page.getByRole("button", { name: "Disconnect Spotify", exact: true });
+  await disconnect.click();
+  const dialog = page.getByRole("dialog", { name: "Disconnect Spotify?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription(disconnectWords);
+  await page.screenshot({ path: testInfo.outputPath("disconnect-dialog.png") });
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(disconnect).toBeFocused();
+  expect(requests).toEqual([]);
+  await disconnect.click();
+  await dialog.getByRole("button", { name: "Disconnect Spotify", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => requests).toEqual(["POST"]);
+});
+
 test("account closure confirms once, shows pending and allows undo before the server deadline", async ({ page }, testInfo) => {
   const requestedAt = "2026-12-01T14:15:22.625Z";
   const deadline = "2026-12-15T14:15:22.625Z";
@@ -693,7 +727,8 @@ test("account closure confirms once, shows pending and allows undo before the se
   await page.getByRole("button", { name: "Close account", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Close your Raccoon account?" });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText("This immediately disconnects Spotify");
+  await expect(dialog).toHaveAccessibleDescription(closeWords);
+  await page.screenshot({ path: testInfo.outputPath("close-dialog.png") });
   expect(requests).toEqual([]);
   await dialog.getByRole("button", { name: "Close account", exact: true }).click();
   await expect(page.getByText(/Account closure is pending/)).toBeVisible();
@@ -784,6 +819,7 @@ test("lost disconnect response hides connected settings until status is checked 
   const state = await setup(page);
   await limit(page).fill("24");
   await page.getByRole("button", { name: "Disconnect Spotify", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Disconnect Spotify", exact: true }).click();
 
   await expect(page.getByRole("alert")).toHaveText(/change could not be confirmed/i);
   await expect(page.getByRole("link", { name: "Change Spotify app" })).toHaveCount(0);

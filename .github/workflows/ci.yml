@@ -59,6 +59,45 @@ jobs:
           npm --prefix .railway run typecheck
           npm --prefix .railway test
 
+  # The settings page's browser suite, in a job of its own: against the
+  # production build with mocked responses and against the fixture build.
+  # Its screens are kept.
+  settings-screens:
+    name: Settings screens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, v7.0.1
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7, v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci --prefix web
+
+      - name: Install headless Chromium
+        working-directory: web
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Settings page browser suite
+        working-directory: web
+        run: |
+          npm run test:settings-browser
+          npm run test:settings-fixtures
+
+      - name: Settings page screens
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, v7.0.2
+        with:
+          name: settings-screens
+          path: |
+            web/test-results/settings-build/
+            web/test-results/settings-fixtures/
+          if-no-files-found: ignore
+
   # Everything about the backend that does not depend on how the test suite is
   # divided runs once, here, beside the test shards: the Python locks, lint, the
   # migration chain and the storage integration tests.
