@@ -12,10 +12,12 @@ from shuffify.routes import (
     json_error,
     json_success,
     load_schedule_context,
+    no_store,
     require_auth_and_db,
     spotify_redirect_url,
     usable_connection,
 )
+from shuffify.routes.operations import can_show_spotify_history, local_operation_statuses
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
 from shuffify.services import (
     ActivityLogService,
@@ -100,12 +102,25 @@ def session_context():
     )
 
 
-@api_bp.route("/activity")
-@require_auth_and_db
-def activity_context(api=None, workspace=None):
-    """Read bounded activity and execution histories with their full stored detail."""
+@api_bp.get("/activity")
+@no_store
+def activity_context():
+    """Read local activity and hide Spotify details when the grant cannot act."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace()
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    stats = DashboardService.get_quick_stats(workspace.id)
+    if not can_show_spotify_history(workspace):
+        return json_success(
+            "Activity loaded.", stats=stats, activities=[], executions=[],
+            operations=local_operation_statuses(workspace.id),
+        )
     return json_success(
-        "Activity loaded.", stats=DashboardService.get_quick_stats(workspace.id),
+        "Activity loaded.", stats=stats,
         activities=[activity_row(row) for row in ActivityLogService.get_recent(workspace.id, limit=100)],
         executions=[execution_row(row) for row in DashboardService.get_recent_executions(workspace.id, limit=20)],
     )

@@ -4,7 +4,7 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, PlaylistPreference, Schedule, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.playlist_service import PlaylistService
@@ -198,7 +198,8 @@ def test_library_orders_sections_projects_rows_and_preserves_undo(auth_client, c
     assert summary["spotify_url"] == sections["favorites"][0]["spotify_url"]
 
 
-def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_api, db_app):
+def test_activity_preserves_metadata_and_limits_each_feed(auth_client, db_app, monkeypatch):
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Activity must not construct Spotify"))
     with db_app.app_context():
         workspace = workspace_of("user123")
         db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="Example action",
@@ -210,6 +211,51 @@ def test_activity_preserves_metadata_and_limits_each_feed(auth_client, context_a
     assert response.json["activities"][0]["triggered_by"] == "manual"
     assert len(response.json["activities"]) <= 100
     assert len(response.json["executions"]) <= 20
+
+
+def test_disconnected_activity_lists_bounded_local_status_without_spotify_payloads(auth_client, monkeypatch):
+    def forbidden_spotify():
+        pytest.fail("Activity must not construct Spotify")
+
+    monkeypatch.setattr("shuffify.routes.require_auth", forbidden_spotify)
+    workspace = workspace_of("user123")
+    other = make_workspace("foreign-owner")
+    schedule = Schedule(
+        workspace_id=workspace.id, job_type="shuffle", target_playlist_id="private-target",
+        target_playlist_name="private-schedule", algorithm_name="BasicShuffle", schedule_type="interval",
+        schedule_value="daily", is_enabled=True,
+    )
+    db.session.add(schedule)
+    db.session.flush()
+    db.session.add(ActivityLog(workspace_id=workspace.id, activity_type="shuffle", description="private-event"))
+    db.session.add_all(JobExecution(
+        workspace_id=workspace.id, kind="workshop_commit", state="succeeded", status="success",
+    ) for _ in range(21))
+    unknown, foreign = [JobExecution(
+        workspace_id=owner.id, kind="shuffle", state="needs_attention", status="unknown",
+        schedule_id=schedule.id if owner == workspace else None, targets=["private-target"],
+        journal={"result": {"message": "private-result"}}, error_message="private-error",
+    ) for owner in (workspace, other)]
+    db.session.add_all([unknown, foreign])
+    db.session.commit()
+    assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
+
+    response = auth_client.get("/api/activity")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json["activities"] == response.json["executions"] == []
+    assert "private" not in response.get_data(as_text=True)
+    operations = response.json["operations"]
+    assert len(operations) == 20
+    assert (operations[0]["id"], operations[0]["state"]) == (unknown.id, "needs_attention")
+    assert operations[0] == auth_client.get(f"/api/operations/{unknown.id}").json["operation"]
+    assert foreign.id not in [item["id"] for item in operations]
+
+    # A user/subject pair must never gain access by swapping the workspace ID.
+    with auth_client.session_transaction() as session:
+        session["workspace_id"] = other.id
+    assert auth_client.get("/api/activity").status_code == 401
 
 
 def test_routines_include_machine_state_and_playlist_refs(auth_client, context_api, db_app, monkeypatch):
