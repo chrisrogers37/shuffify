@@ -1,4 +1,9 @@
-from shuffify.models.db import WaitlistEntry, db
+import time
+from types import SimpleNamespace
+
+import limits.storage.memory as limit_memory
+
+from shuffify.models.db import WaitlistEntry, WaitlistOperatorEmailOutbox, db
 
 
 def test_waitlist_flag_and_duplicate_acknowledgement(app, client):
@@ -32,8 +37,54 @@ def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
         assert db.session.scalar(db.select(db.func.count()).select_from(WaitlistEntry)) == 0
 
 
-def test_waitlist_rate_limits_duplicate_submissions(app, client):
-    app.config["WAITLIST_ENABLED"] = True
-    for _ in range(5):
-        assert client.post("/api/waitlist", json={"email": "a@example.test"}).status_code == 202
-    assert client.post("/api/waitlist", json={"email": "a@example.test"}).status_code == 429
+def test_ssr_waitlist_status_is_public_and_uncached(app, client):
+    for enabled in (False, True):
+        app.config["WAITLIST_ENABLED"] = enabled
+        response = client.get("/api/waitlist")
+        assert response.status_code == 200
+        assert response.json == {"open": enabled, "success": True}
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+def _submit(client, index, address="192.0.2.10"):
+    return client.post(
+        "/api/waitlist",
+        json={"email": f"waitlist-{index}@example.test"},
+        environ_overrides={"REMOTE_ADDR": address},
+    ).status_code
+
+
+def _assert_intake_count(app, expected):
+    with app.app_context():
+        for model in (WaitlistEntry, WaitlistOperatorEmailOutbox):
+            assert db.session.scalar(db.select(db.func.count()).select_from(model)) == expected
+
+
+def test_waitlist_per_ip_minute_exact_and_one_over(app, client):
+    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    for index in range(5):
+        assert _submit(client, index) == 202
+    assert _submit(client, 5) == 429
+    _assert_intake_count(app, 5)
+
+
+def test_waitlist_per_ip_day_exact_and_one_over(app, client, monkeypatch):
+    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    start = time.time()
+    elapsed = 0
+    monkeypatch.setattr(limit_memory, "time", SimpleNamespace(time=lambda: start + elapsed))
+
+    for index in range(30):
+        elapsed = (index // 5) * 60
+        assert _submit(client, index) == 202
+    elapsed += 60
+    assert _submit(client, 30) == 429
+    _assert_intake_count(app, 30)
+
+
+def test_waitlist_global_hour_exact_and_one_over_across_addresses(app, client):
+    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    for index in range(300):
+        assert _submit(client, index, f"192.0.2.{index // 5 + 1}") == 202
+    assert _submit(client, 300, "192.0.2.61") == 429
+    _assert_intake_count(app, 300)

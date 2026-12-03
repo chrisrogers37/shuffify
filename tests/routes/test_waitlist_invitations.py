@@ -192,3 +192,138 @@ def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitation
         invitations.erase_waitlist_data(999, EMAIL)
         db.session.commit()
         assert db.session.scalars(db.select(WaitlistOperatorEmailOutbox)).all() == []
+
+
+def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, client, invitations_enabled):
+    with app.app_context():
+        first_id = invitations.issue(invitations_enabled)
+        waitlist.join("second@example.test")
+        second_entry = db.session.scalar(
+            db.select(WaitlistEntry.id).where(WaitlistEntry.email == "second@example.test")
+        )
+        second_id = invitations.issue(second_entry)
+        first = invitations._signer().dumps(first_id)
+        second = invitations._signer().dumps(second_id)
+
+    for _ in range(10):
+        assert client.post(CLAIM, json={"token": first}).status_code == 200
+    assert client.post(CLAIM, json={"token": second}).status_code == 429
+    with client.session_transaction() as state:
+        assert state["pending_invitation_token"] == first
+    with app.app_context():
+        assert db.session.get(WaitlistInvitation, first_id).consumed_at is None
+        assert db.session.get(WaitlistInvitation, second_id).consumed_at is None
+        assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
+
+
+def _invitation_state():
+    return db.session.execute(
+        db.select(
+            WaitlistInvitation.id,
+            WaitlistInvitation.revoked_at,
+            InvitationEmailOutbox.status,
+        ).join(InvitationEmailOutbox).order_by(WaitlistInvitation.id)
+    ).all()
+
+
+def test_resend_rolling_cap_cooldown_and_reopening(app, invitations_enabled, monkeypatch):
+    now = invitations.now_utc()
+    start = now
+    monkeypatch.setattr(invitations, "now_utc", lambda: now)
+
+    with app.app_context():
+        invitations.issue(invitations_enabled)
+        first_resend = invitations.issue(invitations_enabled, resend=True)
+        before = _invitation_state()
+        now = start + timedelta(hours=1) - timedelta(microseconds=1)
+        with pytest.raises(invitations.InvitationRefused, match="one hour"):
+            invitations.issue(invitations_enabled, resend=True)
+        assert _invitation_state() == before
+
+        now = start + timedelta(hours=1)
+        invitations.issue(invitations_enabled, resend=True)
+        now = start + timedelta(hours=2)
+        last_resend = invitations.issue(invitations_enabled, resend=True)
+        assert first_resend != last_resend
+        before = _invitation_state()
+        assert len(before) == 4
+        assert db.session.get(InvitationEmailOutbox, last_resend).status == "pending"
+
+        now = start + timedelta(days=1) - timedelta(microseconds=1)
+        with pytest.raises(invitations.InvitationRefused, match="rolling 24 hours"):
+            invitations.issue(invitations_enabled, resend=True)
+        assert _invitation_state() == before
+
+        now = start + timedelta(days=1)
+        invitations.issue(invitations_enabled, resend=True)
+        assert len(_invitation_state()) == 5
+
+
+def test_admit_batch_default_cap_and_one_over_have_atomic_outcomes(app, invitations_enabled):
+    with app.app_context():
+        for index in range(21):
+            waitlist.join(f"batch-{index}@example.test")
+        entry_ids = list(db.session.scalars(db.select(WaitlistEntry.id).order_by(WaitlistEntry.id)))
+
+    allowed = tuple(map(str, entry_ids[-10:]))
+    over = tuple(map(str, entry_ids[:11]))
+    assert _cli(app, "admit", *allowed).exit_code == 0
+    with app.app_context():
+        before = _invitation_state()
+        assert len(before) == 10
+    rejected = _cli(app, "admit", *over)
+    assert rejected.exit_code == 1
+    assert "between 1 and 10" in rejected.output
+    # The smaller ID is queued first, then the existing invitation refuses the batch.
+    assert _cli(app, "admit", str(entry_ids[-1]), str(entry_ids[0])).exit_code == 1
+    with app.app_context():
+        assert _invitation_state() == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("resend", [False, True], ids=["admit", "resend"])
+def test_postgres_concurrent_operator_attempts_enqueue_once(postgres_app, resend):
+    postgres_app.config["WAITLIST_INVITATIONS_ENABLED"] = True
+    with postgres_app.app_context():
+        waitlist.join(EMAIL)
+        entry_id = db.session.scalar(db.select(WaitlistEntry.id))
+        if resend:
+            invitations.issue(entry_id)
+    simultaneous = Barrier(2)
+
+    def issue():
+        with postgres_app.app_context():
+            simultaneous.wait(timeout=10)
+            try:
+                invitations.issue(entry_id, resend=resend)
+            except invitations.InvitationRefused:
+                return False
+            return True
+
+    with ThreadPoolExecutor(2) as pool:
+        attempts = [pool.submit(issue) for _ in range(2)]
+        assert sorted(attempt.result(timeout=15) for attempt in attempts) == [False, True]
+
+    with postgres_app.app_context():
+        rows = _invitation_state()
+        assert len(rows) == (2 if resend else 1)
+        assert [row.status for row in rows].count("pending") == 1
+        assert [row.status for row in rows].count("cancelled") == int(resend)
+
+
+def test_dispatch_default_cap_leaves_one_over_pending(app, invitations_enabled):
+    with app.app_context():
+        for index in range(10):
+            waitlist.join(f"dispatch-{index}@example.test")
+        entry_ids = list(db.session.scalars(db.select(WaitlistEntry.id).order_by(WaitlistEntry.id)))
+        invitations.admit_batch(entry_ids[:10])
+        last = invitations.issue(entry_ids[-1])
+    sent = []
+    app.config["EMAIL_TRANSPORT"] = sent.append
+
+    assert "sent=10" in _cli(app, "dispatch").output
+    assert len(sent) == 10
+    with app.app_context():
+        assert db.session.get(InvitationEmailOutbox, last).status == "pending"
+    assert "sent=1" in _cli(app, "dispatch").output
+    assert len(sent) == 11

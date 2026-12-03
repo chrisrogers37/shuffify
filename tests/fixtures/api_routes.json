@@ -437,6 +437,13 @@
   {
     "path": "/api/waitlist",
     "methods": [
+      "GET"
+    ],
+    "endpoint": "api.waitlist_status"
+  },
+  {
+    "path": "/api/waitlist",
+    "methods": [
       "POST"
     ],
     "endpoint": "api.join_waitlist"

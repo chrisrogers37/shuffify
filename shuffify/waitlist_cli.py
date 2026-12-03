@@ -49,26 +49,26 @@ def register_waitlist_cli(app):
                     fields.append(f"{status}/{delivery}")
             click.echo("\t".join(fields))
 
-    def issue(entry_id, resend):
+    def queue(issue):
         try:
-            invitations.issue(entry_id, resend=resend)
+            issued = issue()
         except invitations.InvitationRefused as error:
             raise click.ClickException(str(error)) from None
         except SQLAlchemyError:
             raise click.ClickException("Invitation write failed") from None
-        click.echo("Invitation queued.")
+        click.echo(f"Invitations queued: {len(issued)}.")
 
     @waitlist_group.command("admit")
-    @click.argument("entry_id", type=click.IntRange(min=1))
-    def admit(entry_id):
-        """Queue the first invitation for an entry."""
-        issue(entry_id, resend=False)
+    @click.argument("entry_ids", nargs=-1, required=True, type=click.IntRange(min=1))
+    def admit(entry_ids):
+        """Queue first invitations for up to 10 explicit entry IDs atomically."""
+        queue(lambda: invitations.admit_batch(entry_ids))
 
     @waitlist_group.command("resend")
     @click.argument("entry_id", type=click.IntRange(min=1))
     def resend(entry_id):
         """Revoke the old link and queue a replacement invitation."""
-        issue(entry_id, resend=True)
+        queue(lambda: [invitations.issue(entry_id, resend=True)])
 
     @waitlist_group.command("dispatch")
     @click.option("--limit", type=click.IntRange(1, 100), default=10)

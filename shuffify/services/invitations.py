@@ -14,6 +14,10 @@ from shuffify.services.email_delivery import EmailMessage, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
 INVITATION_LIFETIME = timedelta(days=7)
+ADMIT_BATCH_LIMIT = 10
+RESEND_LIMIT = 3
+RESEND_WINDOW = timedelta(days=1)
+RESEND_COOLDOWN = timedelta(hours=1)
 _INVITATION_ID = re.compile(r"[a-f0-9]{32}")
 
 
@@ -75,36 +79,66 @@ def _cancel_pending(invitation_ids, now):
 
 
 def issue(entry_id, *, resend=False):
-    """Commit an invitation and its pending message together."""
+    """Commit one invitation and its pending message together."""
+    return _issue_batch((entry_id,), resend=resend)[0]
+
+
+def admit_batch(entry_ids):
+    """Admit a bounded set of explicit waitlist IDs in one transaction."""
+    return _issue_batch(entry_ids, resend=False)
+
+
+def _issue_batch(entry_ids, *, resend):
     if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
         raise InvitationRefused("Waitlist invitations are disabled")
+    if not 1 <= len(entry_ids) <= ADMIT_BATCH_LIMIT:
+        raise InvitationRefused(f"Provide between 1 and {ADMIT_BATCH_LIMIT} waitlist entry IDs")
+    if len(set(entry_ids)) != len(entry_ids):
+        raise InvitationRefused("Waitlist entry IDs must be distinct")
     try:
-        if not _lock_entry(entry_id):
-            raise InvitationRefused("Waitlist entry does not exist")
-        now = now_utc()
-        invitations = db.session.scalars(
-            db.select(WaitlistInvitation).where(WaitlistInvitation.entry_id == entry_id)
-        ).all()
-        if any(invitation.consumed_at is not None for invitation in invitations):
-            raise InvitationRefused("Waitlist entry is already redeemed")
-        if resend != bool(invitations):
-            raise InvitationRefused("Use resend for an existing invitation and admit for a new one")
-        for invitation in invitations:
-            if invitation.revoked_at is None:
-                invitation.revoked_at = now
-        if invitations:
-            _cancel_pending([invitation.id for invitation in invitations], now)
-
-        invitation_id = secrets.token_hex(16)
-        db.session.add(
-            WaitlistInvitation(id=invitation_id, entry_id=entry_id, expires_at=now + INVITATION_LIFETIME)
-        )
-        db.session.flush()
-        db.session.add(InvitationEmailOutbox(invitation_id=invitation_id, status="pending", updated_at=now))
+        # Acquire overlapping batches in a consistent order.
+        invitation_ids = [_issue_one(entry_id, resend=resend) for entry_id in sorted(entry_ids)]
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
+    return invitation_ids
+
+
+def _issue_one(entry_id, *, resend):
+    if not _lock_entry(entry_id):
+        raise InvitationRefused(f"Waitlist entry {entry_id} does not exist")
+    now = now_utc()
+    current = db.session.scalar(
+        db.select(WaitlistInvitation)
+        .where(WaitlistInvitation.entry_id == entry_id, WaitlistInvitation.revoked_at.is_(None))
+        .limit(1)
+    )
+    if current is not None and current.consumed_at is not None:
+        raise InvitationRefused("Waitlist entry is already redeemed")
+    if resend != (current is not None):
+        raise InvitationRefused("Use resend for an existing invitation and admit for a new one")
+    if current is not None:
+        recent = db.session.scalars(
+            db.select(WaitlistInvitation.revoked_at)
+            .where(
+                WaitlistInvitation.entry_id == entry_id,
+                WaitlistInvitation.revoked_at > now - RESEND_WINDOW,
+            )
+            .order_by(WaitlistInvitation.revoked_at.desc())
+            .limit(RESEND_LIMIT)
+        ).all()
+        if len(recent) == RESEND_LIMIT:
+            raise InvitationRefused("At most three resends are allowed in a rolling 24 hours")
+        if recent and recent[0] > now - RESEND_COOLDOWN:
+            raise InvitationRefused("Wait one hour between resends")
+        _cancel_pending([current.id], now)
+        current.revoked_at = now
+
+    invitation_id = secrets.token_hex(16)
+    db.session.add(WaitlistInvitation(id=invitation_id, entry_id=entry_id, expires_at=now + INVITATION_LIFETIME))
+    db.session.flush()
+    db.session.add(InvitationEmailOutbox(invitation_id=invitation_id, status="pending", updated_at=now))
     return invitation_id
 
 

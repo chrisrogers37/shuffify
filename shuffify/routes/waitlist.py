@@ -25,6 +25,11 @@ def public_json():
     return body if isinstance(body, dict) else {}
 
 
+@api_bp.get("/waitlist")
+def waitlist_status():
+    return jsonify(open=current_app.config["WAITLIST_ENABLED"])
+
+
 @api_bp.post("/waitlist")
 def join_waitlist():
     if not current_app.config["WAITLIST_ENABLED"]:
