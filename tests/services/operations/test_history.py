@@ -9,12 +9,14 @@ from shuffify.models.db import db
 from shuffify.services.operations.history import HistoryError, HistoryStore, get_history_scope
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.state_service import StaleHistoryError, StateService
+from tests.workspaces import add_owners
 
 
 @pytest.fixture
 def stores(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'history.sqlite'}")
     db.metadata.create_all(engine)
+    add_owners(engine, [1, 2])
     yield OperationRepository(engine), HistoryStore(engine)
     engine.dispose()
 
