@@ -336,13 +336,16 @@ def test_queue_failures_past_the_window_end_the_worker_with_a_failure_status(db_
     assert failures[-1] - failures[0] >= worker_module.QUEUE_FAILURE_SECONDS > failures[-2] - failures[0]
 
 
-def test_a_worker_whose_first_claim_query_fails_ends_at_once(db_app, queue, monkeypatch):
+def test_a_worker_whose_first_claim_query_fails_ends_at_once(db_app, queue, monkeypatch, caplog):
+    from shuffify.services.blocking_incidents import BlockingIncident
+
     repository, _ = queue
-    claims = []
+    claims, incidents = [], []
+    monkeypatch.setattr("shuffify.worker.report_blocking_incident", incidents.append)
 
     def unavailable(**kwargs):
         claims.append(True)
-        raise OperationalError("SELECT next operation", {}, Exception("database unavailable"))
+        raise OperationalError("SELECT next operation", {}, Exception("fake-private-dsn"))
 
     def wait(timeout=None):
         if len(claims) > 1:
@@ -355,13 +358,29 @@ def test_a_worker_whose_first_claim_query_fails_ends_at_once(db_app, queue, monk
     with pytest.raises(SystemExit) as ended:
         runner._serve_waiting()
     assert ended.value.code == 1 and len(claims) == 1
+    assert incidents == [BlockingIncident.OPERATION_UNAVAILABLE]
+    assert "fake-private-dsn" not in caplog.text
 
 
-def test_health_is_ready_once_the_first_claim_query_returns(db_app, queue, monkeypatch):
+def test_health_is_ready_once_the_first_claim_query_returns(tmp_path, monkeypatch):
     import requests
 
-    repository, workspace_id = queue
-    repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={"version": 1})
+    from config import TestConfig
+    from shuffify import create_app
+    from shuffify.services.operations.repository import OperationRepository
+
+    # The queue and account maintenance open independent transactions in
+    # separate threads. In-memory SQLite would share one driver connection.
+    monkeypatch.setattr(TestConfig, "SQLALCHEMY_DATABASE_URI", f"sqlite:///{tmp_path / 'worker.sqlite'}")
+    db_app = create_app("testing")
+    with db_app.app_context():
+        db.create_all()
+        workspace = new_workspace(spotify_id="alice", display_name="Alice")
+        workspace.spotify_connection.grant_probe_at = datetime.now(timezone.utc) + timedelta(days=1)
+        db.session.add(workspace)
+        db.session.commit()
+        repository = OperationRepository()
+        repository.enqueue(kind="example", workspace_id=workspace.id, targets=["a"], payload={"version": 1})
     monkeypatch.setitem(db_app.config, "WORKER_CONTROL_TOKEN", "test-secret")
     monkeypatch.setitem(db_app.config, "WORKER_CONTROL_PORT", 0)
     claim, claiming, release = repository.claim, threading.Event(), threading.Event()
@@ -396,6 +415,8 @@ def test_health_is_ready_once_the_first_claim_query_returns(db_app, queue, monke
         finish.set()
         runner.request_stop()
         thread.join(timeout=5)
+        with db_app.app_context():
+            db.engine.dispose()
 
 
 def test_pause_allows_active_worker_to_finish_and_cancels_queued_work(db_app, queue):
@@ -467,3 +488,16 @@ def test_restart_can_complete_active_operation_while_workspace_is_paused(db_app,
     assert worker(db_app, repository, {"example": recover}).run_once()
     assert repository.get(active.id).state == "succeeded"
     assert repository.get(queued.id).journal["result"]["error_code"] == "workspace_paused"
+
+
+def test_worker_failure_logs_omit_provider_error_text(db_app, queue, caplog):
+    repository, workspace_id = queue
+    accepted = repository.enqueue(kind="example", workspace_id=workspace_id, targets=["a"], payload={})
+
+    def fail(_runtime):
+        raise RuntimeError("fake-private-playlist-content")
+
+    assert worker(db_app, repository, {"example": fail}).run_once()
+    assert repository.get(accepted.id).state == "failed"
+    assert "did not complete (RuntimeError)" in caplog.text
+    assert "fake-private-playlist-content" not in caplog.text

@@ -18,6 +18,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, RequestException, Timeout
 
 from .deadline import SpotifyDeadlineError, bounded_sleep, check_deadline, remaining_timeout
+from .dispatch_guard import SpotifyDispatchBlocked
 from .endpoints import API_BASE_URL
 from .exceptions import (
     SpotifyAPIError,
@@ -383,6 +384,7 @@ class SpotifyHTTPClient:
                             continue
                         except (
                             SpotifyDeadlineError,
+                            SpotifyDispatchBlocked,
                             SpotifyRateLimitError,
                             SpotifyReadTransientError,
                             SpotifyRefreshUnavailable,
@@ -392,7 +394,7 @@ class SpotifyHTTPClient:
                             raise
                         except Exception as e:
                             check_deadline()
-                            logger.error("Token refresh failed: %s", e)
+                            logger.error("Token refresh failed (%s)", type(e).__name__)
                     raise SpotifyTokenExpiredError("Token expired or invalid")
 
                 # --- 404 Not Found ---
@@ -491,11 +493,11 @@ class SpotifyHTTPClient:
                     ) from e
                 delay = _calculate_backoff_delay(attempt)
                 logger.warning(
-                    "Network error, retry %d/%d in %ss: %s",
+                    "Network error, retry %d/%d in %ss (%s)",
                     attempt + 1,
                     MAX_RETRIES + 1,
                     delay,
-                    e,
+                    type(e).__name__,
                 )
                 bounded_sleep(delay, sleep=time.sleep)
                 attempt += 1

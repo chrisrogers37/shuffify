@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
 from shuffify.services.operations.wake import direct_url
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
@@ -38,6 +39,9 @@ from shuffify.services.worker_control import valid_ids
 logger = logging.getLogger(__name__)
 LOCK_ID = 88442211
 BUSY_RETRY_SECONDS = 5
+_BLOCKING_EVENTS = frozenset({
+    "admission_errors", "admission_retries", "history_retries", "leader_retries", "refresh_failures",
+})
 
 
 def now_utc():
@@ -87,7 +91,7 @@ class DurableAdmissionExecutor(BaseExecutor):
 
         def complete(result):
             if result.exception() is not None:
-                self._run_job_error(job.id, result.exception())
+                self._run_job_error(job.id, RuntimeError("Scheduled admission executor failed"))
             else:
                 self._run_job_success(job.id, result.result())
 
@@ -185,11 +189,17 @@ class WorkerScheduler:
     def _emit(self, name, value=None):
         with self._state_lock:
             self._metrics[name] = self._metrics.get(name, 0) + 1
+        if name in _BLOCKING_EVENTS:
+            self._report_unavailable()
         if self._event_callback:
             try:
                 self._event_callback(name, value)
             except Exception as error:
                 logger.warning("Scheduler event callback failed (%s)", type(error).__name__)
+
+    def _report_unavailable(self):
+        with self.app.app_context():
+            report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
 
     @property
     def metrics(self):
@@ -281,6 +291,7 @@ class WorkerScheduler:
         except Exception as error:
             logger.warning("Scheduler leadership lost (%s)", type(error).__name__)
             self._lose_leadership()
+            self._report_unavailable()
             return False
 
     def _lose_leadership(self):
@@ -408,6 +419,8 @@ class WorkerScheduler:
                     try:
                         if not self._refresh():
                             continue
+                        if refresh_retry is not None:
+                            self._report_unavailable()
                         delay, refresh_retry = self._retry_initial, None
                     except Exception as error:
                         logger.warning("Scheduler refresh unavailable (%s)", type(error).__name__)
@@ -485,6 +498,7 @@ class WorkerScheduler:
     def _fire(self, schedule_id, expected_cadence, generation, retry_due=None, *, scheduled_for=None,
               history_only=False):
         due, delay = utc(retry_due or scheduled_for), self._retry_initial
+        retried = False
         while True:
             if not self._probe(generation):
                 result = AdmissionResult("skipped", due, code="leadership_lost")
@@ -510,9 +524,12 @@ class WorkerScheduler:
                     self._emit("history_retries")
                     return AdmissionResult("retrying", due, code="history_unavailable")
                 self._emit("admission_retries")
+                retried = True
                 self._stop.wait(delay)
                 delay = min(self._retry_max, delay * 2)
                 continue
+            if retried:
+                self._report_unavailable()
             break
         if result.state == "deferred":
             try:

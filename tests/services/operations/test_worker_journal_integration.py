@@ -517,11 +517,13 @@ def test_withdrawal_during_sent_write_preserves_response_and_stops_next_batch(se
     row = repository.get(accepted.id)
     assert row.state == "needs_attention"
     assert row.journal["plans"][0]["batches"][0]["last_http_status"] == 200
+    assert row.journal["result"]["target_status"] == "unknown"
+    assert row.journal["result"]["confirmed_batches"] == 1
     with Session(repository.engine) as storage:
         assert withdrawal_is_settled(storage, accepted.workspace_id)
 
 
-def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_worker):
+def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_worker, monkeypatch):
     from sqlalchemy.orm import Session
 
     from shuffify.services.workspace_control import withdraw_workspace, withdrawal_is_settled
@@ -530,6 +532,8 @@ def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_work
     world = SpotifyWorld(["spotify:track:baseline"])
     world.cut = 1
     accepted = accept()
+    incidents = []
+    monkeypatch.setattr("shuffify.worker.report_blocking_incident", incidents.append)
 
     def handler(runtime):
         return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
@@ -546,5 +550,11 @@ def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_work
     row = repository.get(accepted.id)
     assert row.state == "needs_attention"
     assert row.journal["plans"][0]["batches"][0]["state"] == "dispatched"
+    assert row.journal["result"]["target_status"] == "unknown"
+    assert row.journal["result"]["confirmed_batches"] == 0
+    assert row.journal["result"]["message"].startswith("Outcome unknown")
+    from shuffify.services.blocking_incidents import BlockingIncident
+
+    assert incidents == [BlockingIncident.OPERATION_OUTCOME_UNKNOWN]
     with Session(repository.engine) as storage:
         assert withdrawal_is_settled(storage, accepted.workspace_id)

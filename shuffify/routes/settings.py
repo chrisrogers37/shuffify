@@ -9,6 +9,7 @@ from flask import (
     session,
 )
 from pydantic import ValidationError
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from shuffify.error_handlers import (
@@ -44,8 +45,11 @@ def pause_account():
     body = request.get_json(silent=True) if request.is_json else {}
     if not isinstance(body, dict) or type(body.get("paused", True)) is not bool:
         return json_error("Use a boolean paused value.", 400)
-    with Session(db.engine) as storage, storage.begin():
-        status = set_workspace_paused(storage, workspace.id, body.get("paused", True))
+    try:
+        with Session(db.engine) as storage, storage.begin():
+            status = set_workspace_paused(storage, workspace.id, body.get("paused", True))
+    except NoResultFound:
+        return json_error("Please log in first.", 401)
     if status.blocks_spotify:
         return json_error("Connect Spotify before resuming work.", 409)
     return json_success("Workspace controls saved.", **status.to_dict())
@@ -57,8 +61,11 @@ def disconnect_account():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please log in first.", 401)
-    with Session(db.engine) as storage, storage.begin():
-        status = disconnect_workspace(storage, workspace.id)
+    try:
+        with Session(db.engine) as storage, storage.begin():
+            status = disconnect_workspace(storage, workspace.id)
+    except NoResultFound:
+        return json_error("Please log in first.", 401)
     session.pop("spotify_token", None)
     return json_success("Spotify disconnected.", **status.to_dict())
 

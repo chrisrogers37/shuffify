@@ -50,6 +50,10 @@ def guard_spotify_wire(reserve):
         _wire_guard.reset(token)
 
 
+def spotify_wire_is_guarded():
+    return _wire_guard.get() is not None
+
+
 @contextmanager
 def authorize_spotify_wire():
     reserve = _wire_guard.get()

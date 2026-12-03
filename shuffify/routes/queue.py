@@ -14,7 +14,8 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.state_service import PLAYLIST_STATES_KEY, StateError
-from shuffify.services.workspace_control import WorkspaceAdmissionBlocked
+from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, require_current_grant
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
 
 class AdmissionRejected(Exception):
@@ -62,7 +63,13 @@ def enqueue_command(workspace, kind, intent, build, *, schedule_id=None):
     if key is not None and (not key.strip() or len(key) > 128):
         return jsonify(error_payload("Use an idempotency key of 1 to 128 characters.", 400)), 400
 
+    connection = workspace.spotify_connection
+    grant = (connection.id, connection.credential_generation, connection.control_generation)
+
     def factory(storage):
+        # These facts came from the signed-in request. Under the workspace lock,
+        # a stale request cannot enter the queue using a replacement grant.
+        require_current_grant(*grant, storage=storage, workspace_id=workspace.id)
         # The repository has resolved the key and checked outstanding capacity
         # under its owner lock. Only a new interactive command reaches build.
         with current_app.extensions["interactive_queue_limit"]:
@@ -76,6 +83,9 @@ def enqueue_command(workspace, kind, intent, build, *, schedule_id=None):
     try:
         accepted = repository.enqueue(kind=kind, workspace_id=workspace.id, intent=intent, command_factory=factory,
                                       request_key=key, schedule_id=schedule_id)
+    except SpotifyDispatchBlocked:
+        return jsonify(error_payload("Reload the current Spotify connection.", 409,
+                                     error_code="spotify_not_connected", retryable=False)), 409
     except WorkspaceAdmissionBlocked as error:
         return jsonify(error_payload(str(error), 409, error_code=error.code, retryable=False)), 409
     except AdmissionRejected as error:

@@ -112,8 +112,12 @@ def withdraw_workspace(storage, workspace_id):
     ))
     storage.execute(update(Schedule).where(
         Schedule.workspace_id == workspace_id, Schedule.is_enabled.is_(True),
-    ).values(is_enabled=False))
+    ).values(is_enabled=False, definition_changed_at=status.changed_at))
     cancel_queued(storage, workspace_id, status.changed_at, ended_before_write())
+    if storage.get_bind().dialect.name == "postgresql":
+        from shuffify.services.operations.wake import SCHEDULE_CHANNEL
+
+        storage.execute(select(func.pg_notify(SCHEDULE_CHANNEL, "")))
     return status
 
 
@@ -139,7 +143,8 @@ def cancel_queued(storage, workspace_id, now, result, *, operation_id=None):
 def disconnect_workspace(storage, workspace_id):
     current = lock_control(storage, workspace_id)
     if current.state == "disconnected" and can_start_connect(storage, workspace_id, current):
-        return current
+        # A reconnect can already have started while the workspace is disconnected.
+        return _set_control(storage, workspace_id, "disconnected", current.generation + 1, current=current)
     return withdraw_workspace(storage, workspace_id)
 
 
@@ -197,14 +202,17 @@ def require_current_attempt(workspace_id, generation):
         _check_attempt(storage, workspace_id, read_control(storage, workspace_id), generation)
 
 
+def lock_dispatch_control(storage, workspace_id):
+    try:
+        return lock_control(storage, workspace_id)
+    except NoResultFound as error:
+        raise SpotifyDispatchBlocked() from error
+
+
 @contextmanager
 def _locked_dispatch(engine, workspace_id):
     with Session(engine) as storage, storage.begin():
-        try:
-            current = lock_control(storage, workspace_id)
-        except NoResultFound as error:
-            raise SpotifyDispatchBlocked() from error
-        yield storage, current
+        yield storage, lock_dispatch_control(storage, workspace_id)
 
 
 @contextmanager
@@ -230,7 +238,9 @@ def reserve_grant_dispatch(workspace_id, connection_id, credential_generation, c
     with _locked_dispatch(db.engine, workspace_id) as (storage, current):
         if current.blocks_spotify:
             raise SpotifyDispatchBlocked()
-        require_current_grant(connection_id, credential_generation, control_generation, storage=storage)
+        require_current_grant(
+            connection_id, credential_generation, control_generation, storage=storage, workspace_id=workspace_id,
+        )
         check_spotify_under_lock(storage)
         yield
 
@@ -240,16 +250,24 @@ def grant_dispatch_hooks(workspace_id, connection_id, credential_generation, con
     grant = (connection_id, credential_generation, control_generation)
     return {
         "reserve_dispatch": partial(reserve_grant_dispatch, workspace_id, *grant),
-        "before_dispatch": partial(require_current_grant, *grant),
+        "before_dispatch": partial(require_current_grant, *grant, workspace_id=workspace_id),
     }
 
 
-def require_current_grant(connection_id, credential_generation, control_generation=None, *, storage=None):
+def require_current_grant(
+    connection_id, credential_generation, control_generation=0, *, storage=None, workspace_id=None,
+):
     """Authorize one outbound attempt using a fresh read of its bound credential."""
     if storage is None:
         with Session(db.engine) as own_storage:
-            return require_current_grant(connection_id, credential_generation, control_generation, storage=own_storage)
-    _require_grant(storage, connection_id, credential_generation, control_generation, (ConnectionStatus.OK,))
+            return require_current_grant(
+                connection_id, credential_generation, control_generation,
+                storage=own_storage, workspace_id=workspace_id,
+            )
+    _require_grant(
+        storage, connection_id, credential_generation, control_generation, (ConnectionStatus.OK,),
+        workspace_id=workspace_id,
+    )
 
 
 def require_retained_grant_for_probe(connection_id, credential_generation, control_generation, *, storage):
@@ -260,17 +278,18 @@ def require_retained_grant_for_probe(connection_id, credential_generation, contr
     )
 
 
-def _require_grant(storage, connection_id, credential_generation, control_generation, statuses):
-    statement = select(SpotifyConnection.id).outerjoin(
+def _require_grant(storage, connection_id, credential_generation, control_generation, statuses, *, workspace_id=None):
+    statement = select(SpotifyConnection.id).join(Workspace, Workspace.id == SpotifyConnection.workspace_id).outerjoin(
         WorkspaceControl, WorkspaceControl.workspace_id == SpotifyConnection.workspace_id,
     ).where(
         SpotifyConnection.id == connection_id,
         SpotifyConnection.credential_generation == credential_generation,
+        SpotifyConnection.control_generation == control_generation,
         SpotifyConnection.status.in_(statuses),
         SpotifyConnection.control_generation == func.coalesce(WorkspaceControl.generation, 0),
         (WorkspaceControl.state.is_(None) | WorkspaceControl.state.in_(("active", "paused"))),
     )
-    if control_generation is not None:
-        statement = statement.where(SpotifyConnection.control_generation == control_generation)
+    if workspace_id is not None:
+        statement = statement.where(SpotifyConnection.workspace_id == workspace_id)
     if storage.scalar(statement) is None:
         raise SpotifyDispatchBlocked()

@@ -314,7 +314,7 @@ class SpotifyAuthManager:
             raise
         except Exception as e:
             check_deadline()
-            logger.error(f"Token exchange failed: {e}", exc_info=True)
+            logger.error("Token exchange failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token exchange failed: {e}")
 
     def refresh_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -378,7 +378,7 @@ class SpotifyAuthManager:
             raise SpotifyReadTransientError("Spotify token refresh is temporarily unavailable.") from error
         except Exception as e:
             check_deadline()
-            logger.error(f"Token refresh failed: {e}", exc_info=True)
+            logger.error("Token refresh failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token refresh failed: {e}")
 
     def ensure_valid_token(self, token_info: TokenInfo) -> TokenInfo:
@@ -434,5 +434,5 @@ class SpotifyAuthManager:
             )
             return False
         except Exception as e:
-            logger.debug("Token revocation failed: %s", e)
+            logger.debug("Token revocation failed (%s)", type(e).__name__)
             return False

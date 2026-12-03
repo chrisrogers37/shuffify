@@ -4,15 +4,16 @@ The connection row is the refresh token's only home: the session keeps none,
 and the web and the worker both refresh through ``CredentialRefresher``. Spotify may
 answer a refresh with a new refresh token and stop accepting the one it
 replaced, so a refresh reads the stored token, refreshes and stores the new
-one as one serialised step: a short transaction of its own that locks the row
-and commits before the refresh returns. Nothing holds a lock around a whole
-run for it.
+one as one serialized step. Credential and workspace locks cover the send
+and the local store. A separate refresh lock protects rotation while Spotify
+answers without making account controls wait for the response.
 """
 
 import logging
 import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from time import monotonic
+from time import monotonic, sleep
 from typing import Callable, Optional, Union
 
 from sqlalchemy import select, text, update
@@ -23,6 +24,8 @@ from shuffify.models.db import SpotifyConnection, db
 from shuffify.services.base import begin_sqlite_write
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
+from shuffify.spotify.deadline import spotify_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyGrantRevoked,
@@ -37,6 +40,10 @@ logger = logging.getLogger(__name__)
 # raises SpotifyRefreshUnavailable, with this as its retry_after.
 LOCK_TIMEOUT_SECONDS = 10
 KEPT_TOKEN_TTL_SECONDS = 120
+REFRESH_DEADLINE_SECONDS = 30
+# PostgreSQL's two-int advisory key space is separate from playlist locks.
+_REFRESH_LOCK_NAMESPACE = 123004
+_memory_refresh_lock = threading.Lock()
 
 # The access token of a client built without one: already expired, so the
 # client refreshes from the stored refresh token before its first call.
@@ -52,7 +59,7 @@ def expired_token() -> TokenInfo:
 class _CredentialVersion:
     client_id: str
     generation: int
-    control_generation: int | None
+    control_generation: int
 
 
 class _KeptToken:
@@ -166,13 +173,80 @@ def _locked_stored_token(storage: Session, connection_id: int, version: _Credent
     ).one_or_none()
     if current is None:
         raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
-    if current[:2] != (version.client_id, version.generation) or (
-        version.control_generation is not None and current.control_generation != version.control_generation
-    ):
+    if current != (version.client_id, version.generation, version.control_generation):
         raise SpotifyRefreshUnavailable("The Spotify connection changed. Refresh through a new client.")
     return storage.scalar(
         select(SpotifyConnection.encrypted_refresh_token).where(SpotifyConnection.id == connection_id)
     )
+
+
+@contextmanager
+def _serialize_sqlite_refresh(engine):
+    database = engine.url.database
+    if database in (None, "", ":memory:"):
+        if not _memory_refresh_lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
+            raise SpotifyRefreshUnavailable("Another Spotify refresh is in progress.", retry_after=LOCK_TIMEOUT_SECONDS)
+        try:
+            yield
+        finally:
+            _memory_refresh_lock.release()
+        return
+
+    # flock is independent of SQLite's byte-range locks. Lock the database
+    # file across processes without opening a SQLite transaction during HTTP.
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    deadline = monotonic() + LOCK_TIMEOUT_SECONDS
+    with open(database, "rb") as handle:
+        while True:
+            try:
+                flock(handle, LOCK_EX | LOCK_NB)
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise SpotifyRefreshUnavailable(
+                        "Another Spotify refresh is in progress.", retry_after=LOCK_TIMEOUT_SECONDS,
+                    ) from None
+                sleep(0.01)
+        yield
+
+
+@contextmanager
+def _serialize_refresh(engine, connection_id):
+    with Session(engine) as storage:
+        if engine.dialect.name == "postgresql":
+            with storage.begin():
+                bound_lock_wait(storage)
+                storage.execute(
+                    text("SELECT pg_advisory_xact_lock(:namespace, :connection_id)"),
+                    {"namespace": _REFRESH_LOCK_NAMESPACE, "connection_id": connection_id},
+                )
+                yield storage
+        else:
+            with _serialize_sqlite_refresh(engine):
+                yield storage
+
+
+@contextmanager
+def _refresh_send_lock(storage):
+    # Rolled-back savepoints release PostgreSQL row locks acquired after the
+    # advisory lock, while the advisory lock survives until the rotation is stored.
+    postgres = storage.get_bind().dialect.name == "postgresql"
+    transaction = storage.begin_nested() if postgres else storage.begin()
+    try:
+        yield
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+
+
+def _workspace_for_refresh(storage, connection_id):
+    workspace_id = storage.scalar(
+        select(SpotifyConnection.workspace_id).where(SpotifyConnection.id == connection_id)
+    )
+    if workspace_id is None:
+        raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
+    return workspace_id
 
 
 def _store(storage: Session, connection_id: int, refresh_token: str) -> None:
@@ -216,10 +290,9 @@ class CredentialRefresher:
     The probe_retained_grant option allows a consent refresh on a retained
     grant. A probe returns no access token and cannot back a resource client.
 
-    Each refresh is one transaction: the lock timeout set for it alone, the
-    connection row locked, the stored token read and refreshed with Spotify, a
-    rotated token stored, then commit, which releases the lock. Any database
-    error in it raises ``SpotifyRefreshUnavailable``, which is transient.
+    Refreshes serialize on their own lock. The workspace and credential rows
+    are locked for dispatch and again for storing a rotation. A database
+    refusal is transient.
 
     ``connection_id`` is the connection row, or a callable that finds it when a
     refresh first needs it and returns None when the workspace has none.
@@ -236,14 +309,12 @@ class CredentialRefresher:
         *,
         client_id: str,
         credential_generation: int,
-        control_generation: int | None = None,
+        control_generation: int = 0,
         probe_retained_grant: bool = False,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
     ):
         self._auth_manager = auth_manager
         self._connection_id = connection_id
-        if probe_retained_grant and control_generation is None:
-            control_generation = 0
         self._version = _CredentialVersion(client_id, credential_generation, control_generation)
         self._probe_retained_grant = probe_retained_grant
         self._on_typed_failure = on_typed_failure
@@ -289,11 +360,14 @@ class CredentialRefresher:
         return connection_id
 
     def _refresh(self) -> TokenInfo:
-        from shuffify.services.workspace_control import require_current_grant, require_retained_grant_for_probe
+        from shuffify.services.workspace_control import (
+            lock_dispatch_control,
+            require_current_grant,
+            require_retained_grant_for_probe,
+        )
         from shuffify.spotify.dispatch_guard import (
             check_spotify_dispatch,
             check_spotify_under_lock,
-            guard_spotify_dispatch,
             guard_spotify_wire,
         )
 
@@ -302,33 +376,61 @@ class CredentialRefresher:
         connection_id = self._row()
         rotated = None
         try:
-            with Session(db.engine) as storage, storage.begin():
-                bound_lock_wait(storage)
-                stored = _locked_stored_token(storage, connection_id, self._version)
-                if not stored:
-                    raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
-                kept = _kept_for(connection_id, stored, self._version)
-                presented = kept if kept is not None else _decrypt(stored, connection_id)
+            with _serialize_refresh(db.engine, connection_id) as storage:
+                postgres = storage.get_bind().dialect.name == "postgresql"
+                workspace_id = _workspace_for_refresh(storage, connection_id)
+                if not postgres:
+                    storage.rollback()
+
+                def locked_token():
+                    lock_dispatch_control(storage, workspace_id)
+                    return _locked_stored_token(storage, connection_id, self._version)
 
                 def check_grant():
                     authorize(
                         connection_id, self._version.generation, self._version.control_generation, storage=storage,
                     )
 
-                check_spotify_under_lock(storage)
-                check_grant()
-                with guard_spotify_dispatch(check_grant), guard_spotify_wire(None):
-                    fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
-                check_spotify_under_lock(storage)
-                check_grant()
-                # Store what Spotify answered with whenever the stored token is
-                # behind it: after a rotation, or while a kept token stands in.
+                with _refresh_send_lock(storage):
+                    stored = locked_token()
+                    if not stored:
+                        raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
+                    check_spotify_under_lock(storage)
+                    check_grant()
+                    kept = _kept_for(connection_id, stored, self._version)
+                    presented = kept if kept is not None else _decrypt(stored, connection_id)
+
+                @contextmanager
+                def reserve():
+                    with _refresh_send_lock(storage):
+                        if locked_token() != stored:
+                            raise SpotifyRefreshUnavailable(
+                                "The Spotify connection changed. Refresh through a new client.",
+                            )
+                        check_spotify_under_lock(storage)
+                        check_grant()
+                        yield
+
+                # Preserve the operation's lease check under the short socket lock.
+                # The enclosing preflight was already checked above.
+                with guard_spotify_wire(reserve):
+                    with spotify_deadline(REFRESH_DEADLINE_SECONDS):
+                        fresh = self._auth_manager.refresh_token(replace(expired_token(), refresh_token=presented))
+
                 if kept is not None or fresh.refresh_token != presented:
+                    # A failed database reacquisition still leaves a provider rotation to store.
                     rotated = _KeptToken(fresh.refresh_token, stored, self._version)
-                    # Kept while the row is locked, before the commit can fail: a
-                    # refresh waiting for the lock takes it as soon as this one ends.
                     _keep(connection_id, rotated)
-                    _store(storage, connection_id, fresh.refresh_token)
+                with (nullcontext() if postgres else storage.begin()):
+                    if locked_token() != stored:
+                        raise SpotifyRefreshUnavailable("The Spotify connection changed. Refresh through a new client.")
+                    check_grant()
+                    if rotated is not None:
+                        _store(storage, connection_id, rotated.token)
+        except (SpotifyDispatchBlocked, SpotifyRefreshUnavailable, SpotifyTokenError):
+            if rotated is not None:
+                _forget(connection_id, rotated)
+            raise
         except SQLAlchemyError as error:
             # rotated is set only once Spotify has answered, so fresh is bound whenever the refresh goes on.
             if rotated is None:
@@ -349,16 +451,20 @@ class CredentialRefresher:
             "Storing the rotated refresh token for connection %s failed (%s); trying once more",
             connection_id, type(error).__name__,
         )
+        from shuffify.services.workspace_control import lock_dispatch_control
+
         try:
-            with Session(db.engine) as storage, storage.begin():
-                bound_lock_wait(storage)
+            with _serialize_refresh(db.engine, connection_id) as storage, (
+                nullcontext() if storage.in_transaction() else storage.begin()
+            ):
+                lock_dispatch_control(storage, _workspace_for_refresh(storage, connection_id))
                 if (_locked_stored_token(storage, connection_id, rotated.version) != rotated.replaces
                         or not _holds(connection_id, rotated)):
                     # A newer token was stored since, or a later refresh here used this one and kept its own.
                     _forget(connection_id, rotated)
                     return
                 _store(storage, connection_id, rotated.token)
-        except (SpotifyRefreshUnavailable, SpotifyTokenError):
+        except (SpotifyDispatchBlocked, SpotifyRefreshUnavailable, SpotifyTokenError):
             _forget(connection_id, rotated)
             raise
         except SQLAlchemyError as again:

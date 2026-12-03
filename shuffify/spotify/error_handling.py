@@ -47,8 +47,8 @@ def api_error_handler(func: Callable) -> Callable:
             raise
         except Exception as e:
             logger.error(
-                "Unexpected error in %s: %s",
-                func.__name__, e, exc_info=True,
+                "Unexpected error in %s (%s)",
+                func.__name__, type(e).__name__,
             )
             raise SpotifyAPIError("The Spotify request failed.") from e
 

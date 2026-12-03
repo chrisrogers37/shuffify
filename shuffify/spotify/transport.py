@@ -10,8 +10,8 @@ from http.client import HTTPResponse
 import requests
 from requests.adapters import HTTPAdapter
 
-from .deadline import remaining_seconds
-from .dispatch_guard import authorize_spotify_wire, check_spotify_dispatch
+from .deadline import check_deadline, remaining_seconds
+from .dispatch_guard import authorize_spotify_wire, check_spotify_dispatch, spotify_wire_is_guarded
 
 _before_read = ContextVar("before_spotify_read", default=None)
 
@@ -90,6 +90,7 @@ def _deadline_pool(pool_class):
             # urllib3 calls getresponse separately, after request has written
             # the headers and body. Release the fence before waiting for it.
             with authorize_spotify_wire():
+                check_deadline()
                 return super().request(*args, **kwargs)
 
     class Pool(pool_class):
@@ -138,11 +139,10 @@ class UnchangedAuth(requests.auth.AuthBase):
 
 
 def request_with_deadline(unscoped_request, method, url, **kwargs):
-    """Use a bounded response reader in a scope, retaining native transport outside it."""
+    """Use the socket adapter whenever a deadline or a dispatch fence is installed."""
     check_spotify_dispatch()
-    if remaining_seconds() is None:
-        with authorize_spotify_wire():
-            response = unscoped_request(url, **kwargs)
+    if remaining_seconds() is None and not spotify_wire_is_guarded():
+        response = unscoped_request(url, **kwargs)
     else:
         with requests.Session() as session:
             adapter = DeadlineHTTPAdapter()

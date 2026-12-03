@@ -245,8 +245,8 @@ class SchedulerService:
             except Exception as error:
                 db.session.rollback()
                 logger.error(
-                    "Failed to delete schedule %s: %s",
-                    schedule_id, error, exc_info=True,
+                    "Failed to delete schedule %s (%s)",
+                    schedule_id, type(error).__name__,
                 )
                 raise commit_failure(
                     ScheduleError, f"delete schedule {schedule_id}"

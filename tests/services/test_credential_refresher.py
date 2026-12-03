@@ -309,6 +309,25 @@ class TestFailedSave:
         assert TokenService.decrypt_token(stored(connection.id)) == "refresh-3"
         assert credential_refresher._kept == {}
 
+    def test_a_database_failure_after_the_refresh_response_preserves_the_rotation(self, connection, monkeypatch):
+        spotify = RotatingSpotify()
+        original = credential_refresher._locked_stored_token
+        failures = []
+
+        def read(storage, connection_id, version):
+            if spotify.presented and not failures:
+                failures.append(True)
+                raise OperationalError("SELECT current grant", {}, Exception("fixture connection loss"))
+            return original(storage, connection_id, version)
+
+        monkeypatch.setattr(credential_refresher, "_locked_stored_token", read)
+        fresh = bound_refresher(auth_manager(spotify), connection.id).refresh_token()
+
+        assert fresh.access_token == "access-1"
+        assert spotify.presented == ["refresh-1"]
+        assert failures == [True]
+        assert TokenService.decrypt_token(stored(connection.id)) == "refresh-2"
+
     def test_kept_rotation_expires_without_another_lookup_after_withdrawal(self, connection, commits_fail, monkeypatch):
         from shuffify.services.workspace_control import withdraw_workspace
 
@@ -806,7 +825,7 @@ class TestTheLockIsTransactionLocal:
             assert time.monotonic() - started < 5
             assert pooled_lock_timeout() == "0"
 
-    def test_a_refresh_holding_the_row_lock_does_not_block_inserts_that_reference_the_user(
+    def test_a_refresh_waiting_for_a_response_does_not_hold_the_connection_row(
         self, postgres_app, fake_spotify, postgres_repository,
     ):
         ids = add_workspace()
@@ -817,7 +836,7 @@ class TestTheLockIsTransactionLocal:
             refreshing = pool.submit(in_app(postgres_app, bound_refresher(held, ids.connection).refresh_token))
             try:
                 assert held.held.wait(10)
-                assert row_locked(engine, ids.connection)
+                assert not row_locked(engine, ids.connection)
                 with engine.begin() as connection:
                     connection.execute(text("SET LOCAL lock_timeout = '2s'"))
                     connection.execute(insert(ActivityLog).values(

@@ -14,7 +14,7 @@ from shuffify.services.workspace_control import grant_dispatch_hooks, require_cu
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
-from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds
+from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds, spotify_deadline
 from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyRefreshUnavailable, SpotifyTokenError
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,8 @@ def bound_session_token(token: Any, connection) -> Optional[Dict[str, Any]]:
     if not AuthService.validate_session_token(token):
         return None
     binding = token_binding(connection)
+    if token.get("control_generation", 0) != binding.get("control_generation", 0):
+        return None
     return token if all(token.get(key) == value for key, value in binding.items()) else None
 
 
@@ -116,7 +118,7 @@ class AuthService:
                 state=state, code_challenge=code_challenge, redirect_uri=redirect_uri
             )
         except Exception as e:
-            logger.error(f"Failed to generate auth URL: {e}", exc_info=True)
+            logger.error("Failed to generate auth URL (%s)", type(e).__name__)
             raise AuthenticationError(f"Failed to generate authorization URL: {e}", cause=e) from e
 
     @staticmethod
@@ -264,10 +266,10 @@ class AuthService:
                 raise
             raise AuthenticationError(f"Failed to create Spotify client: {error}", cause=error) from error
         except SpotifyTokenError as e:
-            logger.error("Token initialization failed: %s", e)
+            logger.error("Token initialization failed (%s)", type(e).__name__)
             raise AuthenticationError(f"Invalid or expired token: {e}", cause=e) from e
         except Exception as e:
-            logger.error(f"Failed to create Spotify API client: {e}", exc_info=True)
+            logger.error("Failed to create Spotify API client (%s)", type(e).__name__)
             raise AuthenticationError(f"Failed to create Spotify client: {e}", cause=e) from e
 
     @staticmethod
@@ -302,7 +304,7 @@ class AuthService:
             session.modified = True
             logger.debug("Persisted refreshed Spotify token to session")
         except Exception as e:
-            logger.warning("Failed to persist refreshed token to session: %s", e)
+            logger.warning("Failed to persist refreshed token to session (%s)", type(e).__name__)
 
     @staticmethod
     def revoke_access_token(credentials: SpotifyCredentials, access_token: str) -> bool:
@@ -320,7 +322,8 @@ class AuthService:
             True if the provider accepted the revocation.
         """
         try:
-            return AuthService._auth_manager(credentials).revoke_token(access_token)
+            with spotify_deadline(2):
+                return AuthService._auth_manager(credentials).revoke_token(access_token)
         except Exception as e:
-            logger.debug("Token revocation skipped: %s", e)
+            logger.debug("Token revocation skipped (%s)", type(e).__name__)
             return False

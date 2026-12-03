@@ -88,7 +88,11 @@ class OperationWorker:
                                        lease.operation_id, type(error).__name__)
                         continue
                     lost.set()
-                    logger.exception("Operation %s lost its lease heartbeat", lease.operation_id)
+                    logger.warning("Operation %s lost its lease heartbeat (%s)",
+                                   lease.operation_id, type(error).__name__)
+                    if isinstance(error, SQLAlchemyError):
+                        with self.app.app_context():
+                            report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                     return
 
         thread = None
@@ -118,6 +122,8 @@ class OperationWorker:
                 return False, False
             try:
                 row = self.repository.get(lease.operation_id)
+                if row is None:
+                    raise LeaseLost("The claimed operation no longer exists.")
                 try:
                     self.repository.check_dispatch(lease, row)
                 except SpotifyDispatchBlocked:
@@ -274,7 +280,7 @@ class OperationWorker:
             logger.warning("Operation %s stopped after losing its lease", lease.operation_id)
             return False
         except Exception as error:
-            logger.exception("Operation %s did not complete", lease.operation_id)
+            logger.warning("Operation %s did not complete (%s)", lease.operation_id, type(error).__name__)
             try:
                 if runtime is not None:
                     self.repository.check_dispatch(lease, runtime.operation)
@@ -318,19 +324,32 @@ class OperationWorker:
 
     def _settle_revoked(self, lease):
         """Publish local evidence from a withdrawn generation without re-entering its command."""
-        document = self.repository.get(lease.operation_id).journal or {}
+        row = self.repository.get(lease.operation_id)
+        if row is None:
+            return False
+        document = row.journal or {}
         terminal = document.get("runtime", {}).get("terminal_finalization")
         if terminal is not None and terminal.get("done"):
             state, result = terminal["state"], terminal["result"]
         elif self._has_dispatched(document):
-            state, result = "needs_attention", self._attention()
-            result["error_code"] = "spotify_access_ended"
+            state = "needs_attention"
+            result = dict(
+                self._attention(), error_code="spotify_access_ended", target_status="unknown",
+                message="Outcome unknown. Spotify access ended before the final playlist state could be verified.",
+                confirmed_batches=sum(
+                    batch.get("state") == "acknowledged"
+                    for plan in document.get("plans", []) + document.get("compensation", [])
+                    for batch in plan.get("batches", [])
+                ),
+            )
         else:
             state, result = "failed", ended_before_write()
         try:
             self.repository.finish(lease, state, result=result, error_message=self._error_message(state, result))
         except LeaseLost:
             return False
+        if result.get("target_status") == "unknown":
+            report_blocking_incident(BlockingIncident.OPERATION_OUTCOME_UNKNOWN)
         return True
 
     def _refuse(self, lease, runtime, code, message):
@@ -390,10 +409,11 @@ class OperationWorker:
                 with fresh_spotify_deadline(self.operation_timeout):
                     compensated = runtime.journal.compensate()
                 state = compensated["state"]
-            except (LeaseLost, OperationDeferred):
+            except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
                 raise
-            except Exception:
-                logger.exception("Operation %s compensation needs attention", lease.operation_id)
+            except Exception as error:
+                logger.warning("Operation %s compensation needs attention (%s)",
+                               lease.operation_id, type(error).__name__)
                 state = "needs_attention"
             if state == "needs_attention":
                 result = self._attention(result)
@@ -480,7 +500,7 @@ class OperationWorker:
                     try:
                         runtime.stage_history(state)
                     except HistoryError:
-                        logger.exception("Operation %s could not confirm its history", lease.operation_id)
+                        logger.warning("Operation %s could not confirm its history", lease.operation_id)
                         state = "needs_attention"
                         result = dict(result, success=False, error_code="history_confirmation_failed", category="error",
                                       message="The playlist was verified, but its saved history needs review.",
@@ -501,10 +521,11 @@ class OperationWorker:
                                    error_message=self._error_message(state, result),
                                    tracks_added=self._count(result.get("tracks_added")),
                                    tracks_total=self._count(result.get("tracks_total")))
-        except (LeaseLost, OperationDeferred):
+        except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
             raise
         except Exception as error:
-            logger.exception("Operation %s terminal publication is pending", lease.operation_id)
+            logger.warning("Operation %s terminal publication is pending (%s)",
+                           lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
     def _recover_terminal(self, lease, runtime, terminal):
@@ -568,7 +589,8 @@ class OperationWorker:
         except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
-            logger.exception("Operation %s terminal verification is pending", lease.operation_id)
+            logger.warning("Operation %s terminal verification is pending (%s)",
+                           lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
     @staticmethod
@@ -622,8 +644,9 @@ class OperationWorker:
                 state = outcome.state
             except (LeaseLost, OperationDeferred):
                 raise
-            except Exception:
-                logger.exception("Operation %s local finalization needs review", runtime.operation.id)
+            except Exception as error:
+                logger.warning("Operation %s local finalization needs review (%s)",
+                               runtime.operation.id, type(error).__name__)
                 state, result = "needs_attention", self._finalization_attention(original)
         self._save_terminal(runtime, state, result, done=True)
         return state, result
@@ -730,6 +753,8 @@ class OperationWorker:
                 except SQLAlchemyError as error:
                     # Repository calls and _run_one's app context roll back their sessions as the error leaves them.
                     self._queue_errors += 1
+                    with self.app.app_context():
+                        report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                     now = monotonic()
                     if failing_since is None:
                         failing_since = now
@@ -742,6 +767,10 @@ class OperationWorker:
                     logger.warning("Operation queue unavailable (%s); retrying in %.1f s", type(error).__name__, retry)
                     timeout, retry = retry, min(IDLE_POLL_SECONDS, retry * 2)
                     continue
+                if self._queue_errors:
+                    # A database outage may have prevented the first alert from being persisted.
+                    with self.app.app_context():
+                        report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                 self._queue_errors, retry, failing_since = 0, QUEUE_RETRY_SECONDS, None
                 timeout = IDLE_POLL_SECONDS
                 if ready_at:
