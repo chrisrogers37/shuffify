@@ -19,7 +19,7 @@ import requests
 
 from .credentials import SpotifyCredentials
 from .deadline import SpotifyDeadlineError, check_deadline, remaining_timeout
-from .dispatch_guard import raised_by_dispatch_guard
+from .dispatch_guard import is_dispatch_database_error, raised_by_dispatch_guard
 from .endpoints import ACCOUNTS_BASE_URL
 from .exceptions import (
     SpotifyAppRejected,
@@ -314,6 +314,8 @@ class SpotifyAuthManager:
         except SpotifyAuthError:
             raise
         except Exception as e:
+            if is_dispatch_database_error(e):
+                raise
             check_deadline()
             logger.error("Token exchange failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token exchange failed: {e}")

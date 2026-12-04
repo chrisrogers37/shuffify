@@ -24,6 +24,7 @@ from .dispatch_guard import (
     before_spotify_send,
     check_spotify_dispatch,
     guard_spotify_wire,
+    is_dispatch_database_error,
     raised_by_dispatch_guard,
 )
 from .endpoints import API_BASE_URL
@@ -396,6 +397,8 @@ class SpotifyHTTPClient:
                         ):
                             raise
                         except Exception as e:
+                            if is_dispatch_database_error(e):
+                                raise
                             check_deadline()
                             logger.error("Token refresh failed (%s)", type(e).__name__)
                     raise SpotifyTokenExpiredError("Token expired or invalid")
