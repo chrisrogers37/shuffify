@@ -895,7 +895,7 @@ test("a Google-only owner can check a local unknown outcome without Spotify acti
   let status = "pending";
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.hostname.endsWith("spotify.com") || url.pathname === "/api/activity" ||
+    if (url.hostname.endsWith(".spotify.com") || url.pathname === "/api/activity" ||
         url.pathname.startsWith("/spotify/") || request.method() === "POST") {
       productRequests.push(url.pathname);
     }

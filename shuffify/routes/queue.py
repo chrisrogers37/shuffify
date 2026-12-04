@@ -17,6 +17,15 @@ from shuffify.services.state_service import PLAYLIST_STATES_KEY, StateError
 from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, require_current_grant
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
+# The words of the 409 for each workspace state that takes no new commands, by error code. A reply takes them from
+# this list, never from an exception's text.
+_WORKSPACE_REFUSALS = {
+    "workspace_missing": "This workspace is missing.",
+    "workspace_paused": "This workspace is paused.",
+    "workspace_disconnected": "This workspace is disconnected.",
+    "workspace_withdrawn": "This workspace is withdrawn.",
+}
+
 
 class AdmissionRejected(Exception):
     """A route's locally validated command cannot be accepted."""
@@ -87,7 +96,7 @@ def enqueue_command(workspace, kind, intent, build, *, schedule_id=None):
         return jsonify(error_payload("Reload the current Spotify connection.", 409,
                                      error_code="spotify_not_connected", retryable=False)), 409
     except WorkspaceAdmissionBlocked as error:
-        return jsonify(error_payload(str(error), 409, error_code=error.code, retryable=False)), 409
+        return jsonify(error_payload(_WORKSPACE_REFUSALS[error.code], 409, error_code=error.code, retryable=False)), 409
     except AdmissionRejected as error:
         return error.response
     except PlaylistNeedsReview as error:

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Every job's token reads the repository and nothing more. A job that needs
+# more gets a permissions block of its own.
+permissions:
+  contents: read
+
 env:
   # How many parallel legs run the backend test suite. The backend-shard matrix
   # lists 1..TEST_SPLITS, and each leg refuses to run if the two disagree.
