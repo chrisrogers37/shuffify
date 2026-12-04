@@ -12,6 +12,7 @@ from shuffify.services.account_closure import maintain_page
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.services.workspace_control import read_control, withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
+from tests.busy_workspace import busy_workspace, over_the_wire
 from tests.routes.test_core_routes import APP_ID, PUBLIC_ORIGIN, set_flow, spotify_callback
 from tests.test_scheduler_registration import snapshot
 from tests.workspaces import make_workspace, workspace_of
@@ -421,6 +422,17 @@ def test_workshop_context_contains_tracks_navigation_and_history(auth_client, co
     assert response.json["previous"] == {"id": "before", "name": "before"}
     assert response.json["next"] == {"id": "after", "name": "after"}
     assert response.json["recently_loaded"][0]["id"] == "source"
+
+
+def test_the_workshop_loads_without_navigation_when_the_workspace_is_busy(auth_client, context_api):
+    playlists_over_the_wire = over_the_wire(lambda **kwargs: [raw_playlist("before"), raw_playlist("target")])
+    with patch("shuffify.routes.contexts.PlaylistService", autospec=PlaylistService) as playlists, busy_workspace():
+        playlists.return_value.get_playlist.return_value = Playlist(id="target", name="Target", owner_id="user123")
+        playlists.return_value.get_user_playlists.side_effect = playlists_over_the_wire
+        response = auth_client.get("/api/workshop/target")
+    assert response.status_code == 200
+    assert response.json["playlist"]["id"] == "target"
+    assert (response.json["previous"], response.json["next"]) == (None, None)
 
 
 @pytest.mark.parametrize("query", ["schedule_id=0", "schedule_id=-1", "schedule_id=１２", "schedule_id=" + "1" * 19,
