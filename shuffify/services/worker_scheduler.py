@@ -15,16 +15,15 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.base import STATE_RUNNING
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, DisconnectionError, OperationalError
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import NullPool
 
 from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
-from shuffify.services.operations.wake import direct_url
+from shuffify.services.operations.wake import direct_engine
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
 from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduled_admission import (
@@ -146,17 +145,7 @@ class WorkerScheduler:
         self._connect_timeout = connect_timeout
         self._connect, self._engine = connection_factory, None
         if self._requires_lock and connection_factory is None:
-            self._engine = create_engine(
-                direct_url(self.repository.engine.url),
-                poolclass=NullPool,
-                connect_args={
-                    "connect_timeout": connect_timeout,
-                    "keepalives": 1,
-                    "keepalives_idle": 10,
-                    "keepalives_interval": 5,
-                    "keepalives_count": 3,
-                },
-            )
+            self._engine = direct_engine(self.repository.engine.url, connect_timeout=connect_timeout)
             self._connect = self._engine.raw_connection
         self._retry_initial, self._retry_max = max(0.001, retry_initial), max(0.001, retry_initial, retry_max)
         self._leader_interval = max(0.001, leader_check_interval)

@@ -135,7 +135,8 @@ Keep the OAuth callback on the public frontend origin. API rewrites preserve the
 Railway does not provision the application database. Production uses the Neon
 project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`,
 the branch's pooled host; the worker reaches the direct host, without
-`-pooler`, for `LISTEN` and its scheduler lock. Every API deployment upgrades
+`-pooler`, for `LISTEN`, its scheduler lock and its operation target locks.
+Every API deployment upgrades
 the database in the pre-deploy step. Staging's database is a separate Neon
 project, not a branch of `shuffify-db` (a backup branch is not staging), and
 staging must never use production. Check the Neon project and endpoint in the

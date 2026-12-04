@@ -7,27 +7,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import requests
 from sqlalchemy import delete, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import Schedule, SpotifyConnection, db
+from shuffify.services import workspace_control
 from shuffify.services.auth_service import AuthService, bound_session_token
 from shuffify.services.credential_refresher import CredentialRefresher
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.user_service import UserService
 from shuffify.services.workspace_control import (
     WorkspaceAdmissionBlocked,
+    _locked_dispatch,
     disconnect_workspace,
+    lock_claim_control,
+    lock_control,
     read_control,
     reopen_workspace,
     reserve_attempt_dispatch,
     reserve_grant_dispatch,
+    reserve_operation_dispatch,
     set_workspace_paused,
     withdraw_workspace,
     withdrawal_is_settled,
 )
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_wire
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, guard_spotify_wire
 from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 from shuffify.spotify.http_client import SpotifyHTTPClient
 from shuffify.spotify.transport import request_with_deadline
@@ -35,7 +41,7 @@ from tests.services.operations.test_repository import postgres_repository as pos
 from tests.services.test_credential_refresher import add_workspace
 from tests.services.test_credential_refresher import make_postgres_app as make_postgres_app
 from tests.services.test_credential_refresher import postgres_app as postgres_app
-from tests.workspaces import saved_workspace, session_values
+from tests.workspaces import add_owners, saved_workspace, session_values
 
 
 def test_withdrawal_cancels_queue_and_fresh_bind_requires_manual_resume(db_app):
@@ -213,6 +219,32 @@ def test_pause_cutoff_survives_resume_when_another_transaction_locks_queued_row(
     assert canceled.journal["result"]["error_code"] == "workspace_paused"
     fresh = repository.enqueue(kind="example", workspace_id=ids.workspace, targets=["b"], payload={})
     assert repository.claim().operation_id == fresh.id
+
+
+@pytest.mark.integration
+def test_postgres_workspace_row_locks_bound_their_wait_inside_their_transaction(postgres_repository):
+    engine = postgres_repository.engine
+    add_owners(engine, [1])
+    with _locked_dispatch(engine, 1) as (storage, _control):
+        assert storage.scalar(text("SHOW lock_timeout")) == "10s"
+    with Session(engine) as storage, storage.begin():
+        lock_claim_control(storage, 1)
+        assert storage.scalar(text("SHOW lock_timeout")) == "2s"
+    with engine.connect() as connection:
+        assert connection.scalar(text("SHOW lock_timeout")) == "0"
+
+
+@pytest.mark.integration
+def test_postgres_dispatch_gives_up_on_a_workspace_row_another_transaction_holds(postgres_repository, monkeypatch):
+    monkeypatch.setattr(workspace_control, "DISPATCH_LOCK_TIMEOUT_SECONDS", 0.2)
+    engine = postgres_repository.engine
+    add_owners(engine, [1])
+    with Session(engine) as holder, holder.begin():
+        lock_control(holder, 1)
+        with pytest.raises(SpotifyDispatchBusy) as busy, reserve_operation_dispatch(engine, 1):
+            pytest.fail("The dispatch went ahead while another transaction kept its workspace row locked")
+    assert busy.value.retry_after == 0.2
+    assert isinstance(busy.value.__cause__, OperationalError) and busy.value.__cause__.orig.pgcode == "55P03"
 
 
 def test_reservation_requires_its_workspace_and_both_grant_generations(db_app):

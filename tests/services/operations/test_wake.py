@@ -7,11 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 
 from shuffify.services.operations.wake import (
     OPERATION_CHANNEL,
     SCHEDULE_CHANNEL,
     PostgresWakeListener,
+    direct_engine,
     direct_url,
     neon_endpoint_id,
 )
@@ -162,6 +164,16 @@ def test_direct_url_only_strips_the_neon_pooler_suffix(url, host):
     assert derived.host == host
     assert (derived.username, derived.password, derived.database) == ('u', 'p', 'db')
     assert dict(derived.query) == dict(make_url(url).query)
+
+
+def test_direct_engine_keeps_no_pool_and_connects_to_the_direct_host():
+    engine = direct_engine('postgresql+psycopg2://u:p@ep-foo-123-pooler.us-east-2.aws.neon.tech/db?sslmode=require')
+    try:
+        assert isinstance(engine.pool, NullPool)
+        assert engine.url.host == 'ep-foo-123.us-east-2.aws.neon.tech'
+        assert dict(engine.url.query) == {'sslmode': 'require'}
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize('url, endpoint', [

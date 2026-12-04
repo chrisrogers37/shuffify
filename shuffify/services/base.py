@@ -8,6 +8,8 @@ and entity ownership verification. Used across all service modules.
 import logging
 from typing import Optional, Type
 
+from sqlalchemy import text
+
 from shuffify.models.db import Workspace, db
 
 logger = logging.getLogger(__name__)
@@ -18,6 +20,23 @@ def begin_sqlite_write(storage) -> None:
     connection = storage.connection()
     if not connection.connection.driver_connection.in_transaction:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def set_lock_timeout(storage, seconds) -> None:
+    """Bound how long the current PostgreSQL transaction waits for any lock.
+
+    The setting ends with the transaction. Production connects through a
+    transaction-mode pooler, where a session-level setting would stay on the
+    server connection and reach whichever client gets it next. The bound is at
+    least 1 ms: PostgreSQL reads 0 as no limit.
+    """
+    storage.execute(text("SELECT set_config('lock_timeout', :timeout, true)"),
+                    {"timeout": f"{max(1, int(seconds * 1000))}ms"})
+
+
+def lock_not_available(error) -> bool:
+    """Whether a database error is PostgreSQL's lock_not_available (55P03), as when lock_timeout runs out."""
+    return getattr(getattr(error, "orig", None), "pgcode", None) == "55P03"
 
 
 def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
