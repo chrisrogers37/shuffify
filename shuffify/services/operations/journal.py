@@ -11,6 +11,7 @@ from shuffify.spotify.dispatch_guard import (
     SpotifyDispatchBlocked,
     SpotifyDispatchBlockedBeforeSend,
     SpotifyDispatchBusy,
+    raised_by_dispatch_guard,
 )
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
@@ -830,10 +831,6 @@ class DurableJournal:
                     if isinstance(error, SpotifyDispatchBlockedBeforeSend):
                         self._restore_unsent(item)
                     raise
-                except SpotifyDispatchBusy as error:
-                    # The workspace stayed locked before the request was written: send it once it is free.
-                    self._restore_unsent(item)
-                    raise _wait_for_workspace(error) from error
                 except SpotifyDeadlineError as error:
                     if item["attempts"] == prior_attempts:
                         item["state"] = prior_state
@@ -845,6 +842,13 @@ class DurableJournal:
                     if item["state"] != "acknowledged":
                         item["state"] = "rejected"
                         self._save()
+                    raise
+                except Exception as error:
+                    if raised_by_dispatch_guard(error):
+                        # The guard stopped the request before it was written: the batch keeps its evidence, and the
+                        # run waits to send it when the error is transient, as a busy workspace or a database error is.
+                        self._restore_unsent(item)
+                        self.defer_read(error, batch_key)
                     raise
                 finally:
                     self.active_batch = None
