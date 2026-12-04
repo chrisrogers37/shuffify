@@ -362,12 +362,15 @@ class TestGoogleCallback:
     def test_no_google_sign_in_notice_mentions_spotify(self):
         assert all("Spotify" not in message for message in AUTH_NOTICE_MESSAGES[GOOGLE_SIGN_IN].values())
 
-    def test_missing_code_redirects(self, db_app):
-        """No authorization code should redirect to index."""
-        with db_app.test_client() as client:
+    def test_missing_code_redirects_and_logs_at_info(self, db_app, caplog):
+        """No authorization code redirects to index. Anyone can send that callback, so it is logged at INFO,
+        below the WARNING level error reporting records."""
+        with caplog.at_level(logging.DEBUG, logger="shuffify.routes.core"), db_app.test_client() as client:
             resp = client.get(GOOGLE_CALLBACK)
             assert resp.status_code == 302
             assert session_of(client)["auth_notice"] == {"code": "missing_code", "flow": GOOGLE_SIGN_IN}
+        levels = {record.levelno for record in caplog.records if "No authorization code" in record.getMessage()}
+        assert levels == {logging.INFO}
 
     @pytest.mark.parametrize(
         "stored, returned",

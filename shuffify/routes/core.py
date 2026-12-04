@@ -216,7 +216,8 @@ def _callback_refusal(flow):
         _log_oauth_error(flow, error)
         return "access_denied" if error == "access_denied" else "oauth_failed"
     if not request.args.get("code"):
-        logger.error("No authorization code in the %s callback", flow)
+        # INFO, not ERROR: Sentry records WARNING and up, and anyone can send one.
+        logger.info("No authorization code in the %s callback", flow)
         return "missing_code"
     return None
 
