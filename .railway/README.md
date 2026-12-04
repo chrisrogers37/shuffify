@@ -8,7 +8,7 @@ The Railway PostgreSQL that held these services' data before the move to Neon wa
 
 There is no staging environment. A new nonproduction environment needs its own Neon branch in `shuffify-db` (a backup branch is not staging) and must never use the production URL. Verify the branch identity from Neon metadata before any migration.
 
-The split API also requires the owner-set shared `PUBLIC_ORIGIN`, `https://shuffify.app` in production. The private worker does not need `PUBLIC_ORIGIN`.
+The split API also requires the owner-set shared `PUBLIC_ORIGIN`, `https://raccoon.fm` in production. The private worker does not need `PUBLIC_ORIGIN`.
 
 Both application services declare the same owner-selected GitHub repository and branch. Before running `railway config plan` or `railway config apply`, set `SHUFFIFY_RAILWAY_GITHUB_REPO` to the exact `owner/repository` slug and `SHUFFIFY_RAILWAY_GITHUB_BRANCH` to the exact branch name in the authoring shell; production uses `chrisrogers37/shuffify` and `main`. Both nonsecret inputs are required; missing, partial, or invalid inputs stop configuration evaluation. There is no default branch. These inputs are not container variables or shared credentials.
 
