@@ -78,7 +78,11 @@ class TestEdgeVisitorAddress:
 
     @pytest.mark.parametrize(
         "visitor",
-        [None, "", "not-an-address", f"{VISITOR}, {OTHER_VISITOR}", f"{VISITOR}/32", "fe80::1%eth0"],
+        [
+            None, "", "not-an-address", f"{VISITOR}, {OTHER_VISITOR}", f"{VISITOR}/32", "fe80::1%eth0",
+            # A port, brackets, spaces at either end and a leading zero in a byte.
+            f"{VISITOR}:443", "[2001:db8::1]", f" {VISITOR} ", "203.0.113.042",
+        ],
     )
     def test_a_visitor_value_that_is_not_one_address_is_ignored(self, edge_app, visitor):
         assert _seen(edge_app, _edge(visitor=visitor)) == _unchanged()

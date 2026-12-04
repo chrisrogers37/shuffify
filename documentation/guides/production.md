@@ -63,8 +63,15 @@ the address Railway's edge reports.
 - Railway: the shared variable `EDGE_ORIGIN_SECRET`, which `.railway/railway.ts`
   passes to the API only. Production's API doesn't start without it.
 - Vercel: the environment variable `EDGE_ORIGIN_SECRET` with the same value,
-  Production scope only. Preview deployments don't receive it, so their
-  requests keep the address Railway reports.
+  Production scope only, added as a Sensitive variable so its value can't be
+  read back. Preview deployments don't receive it, so their requests keep the
+  address Railway reports.
+
+Make the value with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+Production's API doesn't start when `EDGE_ORIGIN_SECRET` or
+`EDGE_ORIGIN_SECRET_NEXT` is shorter than 32 characters or holds anything but
+ASCII letters, digits, `-` and `_`, the characters a header carries exactly as
+they were set.
 
 To change the value:
 

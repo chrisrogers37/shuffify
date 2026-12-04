@@ -309,8 +309,10 @@ class TestAddressKey:
 
 
 # Each limited endpoint, with its limit and the function that keys its bucket,
-# written out here rather than read from shuffify.RATE_LIMITS.
+# written out here rather than read from shuffify.RATE_LIMITS. The waitlist
+# join, which has two limits, has a test of its own.
 LIMITED_ENDPOINTS = {
+    "api.claim_waitlist_invitation": ("10 per 1 minute", shuffify._address_key),
     "auth.login": ("10 per 1 minute", shuffify._address_key),
     "auth.google_callback": ("10 per 1 minute", shuffify._address_key),
     "auth.spotify_connect": ("10 per 1 minute", shuffify._address_key),
@@ -331,23 +333,34 @@ def production_app(production_boot_env, production_redis, no_schema_check):
     return create_app("production")
 
 
+def _applied_limits(app, endpoint):
+    """The limits an endpoint's view runs under, as (limit, key function) pairs.
+
+    The two things Flask-Limiter reads when a wrapped view runs: the limiter
+    that made the wrapper, and the limits that limiter holds under the view's
+    qualified name.
+    """
+    (limiter,) = app.extensions["limiter"]
+    view = app.view_functions[endpoint]
+    assert getattr(view, "__wrapper-limiter-instance", None) == limiter, endpoint
+    return [
+        (str(limit.limit), limit.key_func)
+        for limit in limiter.limit_manager.decorated_limits(get_qualified_name(view))
+    ]
+
+
 class TestLimitsAtBoot:
     """Every limit is in place once the app is built, or the boot fails."""
 
     def test_production_wraps_each_limited_endpoint_in_its_limit(self, production_app):
-        # The two things Flask-Limiter reads when a wrapped view runs: the
-        # limiter that made the wrapper, and the limits that limiter holds
-        # under the view's qualified name.
-        (limiter,) = production_app.extensions["limiter"]
-        applied = {}
-        for endpoint in LIMITED_ENDPOINTS:
-            view = production_app.view_functions[endpoint]
-            assert getattr(view, "__wrapper-limiter-instance", None) == limiter, endpoint
-            applied[endpoint] = [
-                (str(limit.limit), limit.key_func)
-                for limit in limiter.limit_manager.decorated_limits(get_qualified_name(view))
-            ]
+        applied = {endpoint: _applied_limits(production_app, endpoint) for endpoint in LIMITED_ENDPOINTS}
         assert applied == {endpoint: [expected] for endpoint, expected in LIMITED_ENDPOINTS.items()}
+
+    def test_production_wraps_the_waitlist_join_in_both_its_limits(self, production_app):
+        assert _applied_limits(production_app, "api.join_waitlist") == [
+            ("5 per 1 minute", shuffify._address_key),
+            ("30 per 1 day", shuffify._address_key),
+        ]
 
     def test_every_sign_in_and_connect_view_has_a_limit(self, production_app):
         """A sign-in, connect or app-saving view added without a registered limit fails here.

@@ -34,7 +34,21 @@ function continuedWith(response) {
 
 test("a forwarded request continues with the visitor's address and the shared value, and its other headers", () => {
   withValue(value, () => {
-    for (const path of ["/api", "/api/session", "/login", "/logout/", "/health", "/auth/google/callback", "/spotify/connect", "/spotify/callback/"]) {
+    for (const path of [
+      "/api",
+      "/api/session",
+      "/login",
+      "/logout/",
+      "/health",
+      "/auth/google/callback",
+      "/spotify/connect",
+      "/spotify/callback/",
+      // The route matches without regard to case, and so does the middleware.
+      "/API/session",
+      "/Login",
+      "/LOGIN/",
+      "/HEALTH",
+    ]) {
       const headers = continuedWith(visitor(request(path, { cookie: "session=example", "x-forwarded-for": address })));
       assert.equal(headers["x-raccoon-visitor"], address, path);
       assert.equal(headers["x-raccoon-origin"], value, path);
@@ -64,7 +78,7 @@ test("without the shared value or the visitor's address, neither header continue
 
 test("a path the site does not forward is left alone", () => {
   withValue(value, () => {
-    for (const path of ["/", "/library", "/login-help", "/apiary", "/spotify/other", "/visitor"]) {
+    for (const path of ["/", "/library", "/login-help", "/Login-Help", "/apiary", "/APIARY", "/spotify/other", "/visitor"]) {
       const response = visitor(request(path, claimed));
       assert.equal(response.headers.get("x-middleware-next"), "1", path);
       assert.equal(response.headers.get("x-middleware-override-headers"), null, path);

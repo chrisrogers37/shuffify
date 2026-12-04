@@ -14,7 +14,9 @@ export const apiPaths = [
 /** Every forwarded path, as one route pattern. */
 export const forwardedPaths = `^/(?:${apiPaths.join("|")})$`;
 
-const forwarded = new RegExp(forwardedPaths);
+// Vercel matches a route's pattern without regard to case, so this check does
+// too: every request the route sends here is one it forwards.
+const forwarded = new RegExp(forwardedPaths, "i");
 
 /**
  * Routing Middleware for the forwarded paths. It sends the api the visitor's
