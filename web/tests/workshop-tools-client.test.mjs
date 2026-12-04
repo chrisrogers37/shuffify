@@ -67,9 +67,11 @@ test("catalog normalizes nullable presentation but skips absent track identity",
       query: "night",
       offset: 0,
       limit: 10,
+      more: false,
     }),
   );
   const result = await client.search("night", 0);
+  assert.equal(result.more, false);
   assert.equal(result.tracks.length, 1);
   assert.equal(result.tracks[0].added_at, null);
   assert.equal(result.tracks[0].is_local, false);
