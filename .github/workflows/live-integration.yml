@@ -5,6 +5,11 @@ name: Live integration tests
 on:
   workflow_dispatch:
 
+# Every job's token reads the repository and nothing more. A job that needs
+# more gets a permissions block of its own.
+permissions:
+  contents: read
+
 jobs:
   integration:
     name: Live scraper integration tests
