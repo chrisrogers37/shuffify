@@ -1,6 +1,7 @@
 """Split production API configuration requires its browser-facing origin."""
 
 import runpy
+import secrets
 
 import pytest
 from cryptography.fernet import Fernet
@@ -15,6 +16,7 @@ def set_production_credentials(monkeypatch):
         "DATABASE_URL", "postgresql+psycopg2://fixture@localhost/shuffify"
     )
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("EDGE_ORIGIN_SECRET", "fixture-edge-origin-value-for-tests")
     monkeypatch.delenv("PUBLIC_ORIGIN", raising=False)
 
 
@@ -127,6 +129,60 @@ def test_the_production_worker_needs_no_google_sign_in_settings(monkeypatch):
     for name in GOOGLE_SIGN_IN:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+
+    validate_required_env_vars("production")
+
+
+def test_the_production_api_requires_the_value_shared_with_the_site_edge(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.delenv("EDGE_ORIGIN_SECRET")
+
+    with pytest.raises(ValueError, match="EDGE_ORIGIN_SECRET"):
+        validate_required_env_vars("production")
+
+
+def test_the_production_worker_needs_no_value_shared_with_the_site_edge(monkeypatch):
+    set_production_credentials(monkeypatch)
+    monkeypatch.delenv("EDGE_ORIGIN_SECRET")
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+
+    validate_required_env_vars("production")
+
+
+@pytest.mark.parametrize("name", ["EDGE_ORIGIN_SECRET", "EDGE_ORIGIN_SECRET_NEXT"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "A" * 31,
+        "fixture-edge-origin-value-for-tests ",
+        "fixture-edge-origin-value-for-tests\n",
+        "fixture+edge/origin=value+for/tests",
+        "fixture-edge-origin-value-for-t\u00e9sts",
+    ],
+    ids=["31-characters", "trailing-space", "trailing-newline", "standard-base64", "non-ascii"],
+)
+def test_the_production_api_refuses_an_edge_value_that_is_short_or_outside_its_alphabet(monkeypatch, name, value):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=f"{name} must be at least 32 characters"):
+        validate_required_env_vars("production")
+
+
+def test_the_production_api_accepts_edge_values_of_the_documented_shape(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    # What the production guide's command makes, and the shortest value taken.
+    monkeypatch.setenv("EDGE_ORIGIN_SECRET", secrets.token_urlsafe(32))
+    monkeypatch.setenv("EDGE_ORIGIN_SECRET_NEXT", "A" * 32)
 
     validate_required_env_vars("production")
 

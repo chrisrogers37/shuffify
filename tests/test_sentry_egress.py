@@ -356,6 +356,62 @@ class TestPersonalDataEgress:
         assert self.DISPLAY_NAME not in payload
 
 
+class TestEdgeHeaderEgress:
+    """A report carries neither edge header's value, nor a value the api shares with the edge.
+
+    Sentry records request headers when the request arrives, before the app
+    removes the edge's two headers. Each case leaves the work to one redaction:
+    a header's value under its name, with no value registered, or a registered
+    value in an exception's text, with no header.
+    """
+
+    VISITOR = "203.0.113.42"
+    PRESENTED = "presented-edge-origin-value-4b8e1c0d"
+    EDGE_VALUE = "SECRETMARKER-edge-origin-0f5a9c1e7d3b"
+
+    @pytest.mark.parametrize(
+        ("header", "value"),
+        [("X-Raccoon-Visitor", VISITOR), ("X-Raccoon-Origin", PRESENTED)],
+        ids=["visitor", "origin"],
+    )
+    def test_an_edge_header_is_redacted_by_its_name(self, sentry_sink, sentry_client_teardown, header, value):
+        from flask import Flask
+
+        assert _init_sentry(_sink_config(sentry_sink))
+        app = Flask(__name__)
+
+        @app.get("/api/example")
+        def example():
+            _emit_error("the example request failed")
+            return "", 204
+
+        headers = {header: value, "X-Example-Marker": "kept-header-7c1d"}
+        assert app.test_client().get("/api/example", headers=headers).status_code == 204
+        payload = _flush_and_read(sentry_sink)
+
+        # The event arrived with the request's headers.
+        assert "the example request failed" in payload
+        assert "kept-header-7c1d" in payload
+        assert value not in payload
+
+    @pytest.mark.parametrize("attr", ["EDGE_ORIGIN_SECRET", "EDGE_ORIGIN_SECRET_NEXT"])
+    def test_a_configured_edge_value_is_redacted_from_an_exception(self, sentry_sink, sentry_client_teardown, attr):
+        config = _sink_config(sentry_sink)
+        setattr(config, attr, self.EDGE_VALUE)
+        assert _init_sentry(config)
+
+        # The value is in the exception's text alone: in a log line it would stay
+        # in the breadcrumbs of later reports, where nothing registers it.
+        try:
+            raise ValueError(f"the edge sent {self.EDGE_VALUE}")
+        except ValueError:
+            _emit_error("the edge request failed", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "the edge sent" in payload
+        assert self.EDGE_VALUE not in payload
+
+
 class TestIssuedTokenShapes:
     """Unit-level coverage of the shape locator: a code or token of a shape Spotify issues is redacted whole."""
 

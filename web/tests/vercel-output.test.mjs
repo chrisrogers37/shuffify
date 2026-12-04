@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { securityHeaders } from "../security-headers.ts";
 import { buildVercelOutput } from "../scripts/build-vercel-output.mjs";
 
@@ -49,6 +50,54 @@ test("API and root authentication paths route to the build-time origin before th
       for (const name of ["Cache-Control", "CDN-Cache-Control", "Vercel-CDN-Cache-Control"]) {
         assert.equal(route.headers[name], "no-store");
       }
+    }
+  });
+});
+
+test("the visitor middleware runs on exactly the paths rewritten to the API, ahead of their rewrites", async () => {
+  await fixture(async (root) => {
+    const config = await buildVercelOutput({ root, apiUrl: "https://api.example.invalid" });
+    const middleware = config.routes.findIndex((route) => route.middlewarePath);
+    assert.deepEqual(Object.keys(config.routes[middleware]).sort(), ["continue", "middlewarePath", "src"]);
+    assert.equal(config.routes[middleware].middlewarePath, "visitor");
+    assert.equal(config.routes[middleware].continue, true);
+    assert.equal(config.routes.filter((route) => route.middlewarePath).length, 1);
+    const rewrites = config.routes.flatMap((route, index) => (route.dest?.startsWith("https://") ? [index] : []));
+    assert.ok(rewrites.length > 0 && rewrites.every((index) => index > middleware));
+    const forwarded = ["/api", "/api/session", "/login", "/logout/", "/health", "/auth/google/callback", "/spotify/connect", "/spotify/callback/"];
+    const other = ["/", "/library", "/login-help", "/apiary", "/callback", "/spotify/other", "/terms", "/assets/app-example.js", "/visitor"];
+    for (const path of [...forwarded, ...other]) {
+      const runs = new RegExp(config.routes[middleware].src).test(path);
+      assert.equal(runs, forwarded.includes(path), path);
+      assert.equal(runs, destination(config, path) === `https://api.example.invalid${path}`, path);
+    }
+  });
+});
+
+test("the middleware is one Edge Runtime module that reads the shared value when it runs", async () => {
+  await fixture(async (root) => {
+    const previous = process.env.EDGE_ORIGIN_SECRET;
+    process.env.EDGE_ORIGIN_SECRET = "fixture-value-at-build-5e0d7a";
+    try {
+      await buildVercelOutput({ root, apiUrl: "https://api.example.invalid" });
+      const output = join(root, ".vercel", "output");
+      for (const entry of await readdir(output, { recursive: true, withFileTypes: true })) {
+        if (entry.isFile()) assert.ok(!(await readFile(join(entry.parentPath, entry.name), "utf8")).includes("fixture-value-at-build-5e0d7a"), entry.name);
+      }
+      const func = join(output, "functions", "visitor.func");
+      assert.deepEqual((await readdir(func)).sort(), [".vc-config.json", "index.js"]);
+      assert.deepEqual(JSON.parse(await readFile(join(func, ".vc-config.json"), "utf8")), { runtime: "edge", entrypoint: "index.js" });
+      assert.doesNotMatch(await readFile(join(func, "index.js"), "utf8"), /^\s*import\b|\brequire\(/m);
+
+      process.env.EDGE_ORIGIN_SECRET = "fixture-value-at-run-91c4b2";
+      const { default: middleware } = await import(pathToFileURL(join(func, "index.js")).href);
+      const response = middleware(new Request("https://site.example.invalid/login", { headers: { "x-real-ip": "203.0.113.42" } }));
+      assert.equal(response.headers.get("x-middleware-next"), "1");
+      assert.equal(response.headers.get("x-middleware-request-x-raccoon-visitor"), "203.0.113.42");
+      assert.equal(response.headers.get("x-middleware-request-x-raccoon-origin"), "fixture-value-at-run-91c4b2");
+    } finally {
+      if (previous === undefined) delete process.env.EDGE_ORIGIN_SECRET;
+      else process.env.EDGE_ORIGIN_SECRET = previous;
     }
   });
 });

@@ -278,17 +278,49 @@ class TestRateLimitKeys:
         assert _status(alice, "POST", SHUFFLE, OTHER_ADDRESS) != 429
 
 
+class TestAddressKey:
+    """An IPv6 address counts by its /64; an IPv4-mapped one counts as its IPv4 address."""
+
+    @pytest.mark.parametrize(
+        ("address", "key"),
+        [
+            ("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("::ffff:192.0.2.10", "192.0.2.10"),
+            ("192.0.2.10", "192.0.2.10"),
+            ("not-an-address", "not-an-address"),
+        ],
+    )
+    def test_the_key_for_an_address(self, app, address, key):
+        with app.test_request_context(environ_base={"REMOTE_ADDR": address}):
+            assert shuffify._address_key() == key
+            assert shuffify._user_or_address_key() == f"ip:{key}"
+
+    def test_addresses_in_one_ipv6_64_share_a_bucket(self, app):
+        client = app.test_client()
+        _allowed_before_429(client, "GET", "/login", "2001:db8:1:2::1")
+        assert _status(client, "GET", "/login", "2001:db8:1:2:ffff:ffff:ffff:9") == 429
+        assert _status(client, "GET", "/login", "2001:db8:1:3::1") != 429
+
+    def test_an_ipv4_mapped_address_shares_its_ipv4_bucket(self, app):
+        client = app.test_client()
+        _allowed_before_429(client, "GET", "/login", SHARED_ADDRESS)
+        assert _status(client, "GET", "/login", f"::ffff:{SHARED_ADDRESS}") == 429
+
+
 # Each limited endpoint, with its limit and the function that keys its bucket,
-# written out here rather than read from shuffify.RATE_LIMITS.
+# written out here rather than read from shuffify.RATE_LIMITS. The waitlist
+# join, which has two limits, has a test of its own.
 LIMITED_ENDPOINTS = {
-    "auth.login": ("10 per 1 minute", get_remote_address),
-    "auth.google_callback": ("10 per 1 minute", get_remote_address),
-    "auth.spotify_connect": ("10 per 1 minute", get_remote_address),
-    "auth.spotify_callback": ("10 per 1 minute", get_remote_address),
-    "api.shuffle": ("5 per 1 minute", get_remote_address),
-    "api.workshop_commit": ("10 per 1 minute", get_remote_address),
-    "api.run_schedule_now": ("5 per 1 minute", get_remote_address),
-    "api.playlist_setup_create_playlist": ("10 per 1 minute", get_remote_address),
+    "api.claim_waitlist_invitation": ("10 per 1 minute", shuffify._address_key),
+    "auth.login": ("10 per 1 minute", shuffify._address_key),
+    "auth.google_callback": ("10 per 1 minute", shuffify._address_key),
+    "auth.spotify_connect": ("10 per 1 minute", shuffify._address_key),
+    "auth.spotify_callback": ("10 per 1 minute", shuffify._address_key),
+    "api.shuffle": ("5 per 1 minute", shuffify._address_key),
+    "api.workshop_commit": ("10 per 1 minute", shuffify._address_key),
+    "api.run_schedule_now": ("5 per 1 minute", shuffify._address_key),
+    "api.playlist_setup_create_playlist": ("10 per 1 minute", shuffify._address_key),
     "api.save_spotify_app": ("10 per 1 minute", shuffify._user_or_address_key),
 }
 
@@ -301,23 +333,34 @@ def production_app(production_boot_env, production_redis, no_schema_check):
     return create_app("production")
 
 
+def _applied_limits(app, endpoint):
+    """The limits an endpoint's view runs under, as (limit, key function) pairs.
+
+    The two things Flask-Limiter reads when a wrapped view runs: the limiter
+    that made the wrapper, and the limits that limiter holds under the view's
+    qualified name.
+    """
+    (limiter,) = app.extensions["limiter"]
+    view = app.view_functions[endpoint]
+    assert getattr(view, "__wrapper-limiter-instance", None) == limiter, endpoint
+    return [
+        (str(limit.limit), limit.key_func)
+        for limit in limiter.limit_manager.decorated_limits(get_qualified_name(view))
+    ]
+
+
 class TestLimitsAtBoot:
     """Every limit is in place once the app is built, or the boot fails."""
 
     def test_production_wraps_each_limited_endpoint_in_its_limit(self, production_app):
-        # The two things Flask-Limiter reads when a wrapped view runs: the
-        # limiter that made the wrapper, and the limits that limiter holds
-        # under the view's qualified name.
-        (limiter,) = production_app.extensions["limiter"]
-        applied = {}
-        for endpoint in LIMITED_ENDPOINTS:
-            view = production_app.view_functions[endpoint]
-            assert getattr(view, "__wrapper-limiter-instance", None) == limiter, endpoint
-            applied[endpoint] = [
-                (str(limit.limit), limit.key_func)
-                for limit in limiter.limit_manager.decorated_limits(get_qualified_name(view))
-            ]
+        applied = {endpoint: _applied_limits(production_app, endpoint) for endpoint in LIMITED_ENDPOINTS}
         assert applied == {endpoint: [expected] for endpoint, expected in LIMITED_ENDPOINTS.items()}
+
+    def test_production_wraps_the_waitlist_join_in_both_its_limits(self, production_app):
+        assert _applied_limits(production_app, "api.join_waitlist") == [
+            ("5 per 1 minute", shuffify._address_key),
+            ("30 per 1 day", shuffify._address_key),
+        ]
 
     def test_every_sign_in_and_connect_view_has_a_limit(self, production_app):
         """A sign-in, connect or app-saving view added without a registered limit fails here.

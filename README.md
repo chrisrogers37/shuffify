@@ -124,9 +124,10 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 | --- | --- |
 | API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set Neon URL; production's is the pooled host), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
 | API pre-deploy migration | Inherits the API environment, including the same `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
-| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in) |
+| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in), `EDGE_ORIGIN_SECRET` ([visitor address](documentation/guides/production.md#visitor-address)) |
 | Worker | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_HOST`, `WORKER_CONTROL_PORT` |
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
+| Frontend middleware (Production) | `EDGE_ORIGIN_SECRET`, the same value as the API's |
 
 On the production API, new Google accounts need an invitation through `GOOGLE_SIGNUP_SUBJECTS`. Existing users can sign in with an empty list. [Google invitation setup](documentation/guides/production.md#inviting-a-google-account)
 

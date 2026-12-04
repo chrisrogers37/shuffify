@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 import re
@@ -208,8 +209,27 @@ def _init_login_session(app):
     init_spotify_flow_store(app)
 
 
+def _address_key():
+    """Rate-limit key for the client address.
+
+    An IPv6 address counts by its /64, the smallest block a network is
+    assigned, so one network can't spread its requests over many buckets. An
+    IPv4-mapped IPv6 address counts as its IPv4 address.
+    """
+    address = get_remote_address()
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 4:
+        return address
+    if parsed.ipv4_mapped is not None:
+        return str(parsed.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(parsed), 64), strict=False))
+
+
 def _user_or_address_key():
-    """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the client address.
+    """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the address key.
 
     A person keeps one bucket whatever address a request comes from, and
     people who share an address keep separate buckets.
@@ -217,7 +237,7 @@ def _user_or_address_key():
     from shuffify.routes import get_db_workspace
 
     workspace = get_db_workspace()
-    return f"user:{workspace.user_id}" if workspace is not None else f"ip:{get_remote_address()}"
+    return f"user:{workspace.user_id}" if workspace is not None else f"ip:{_address_key()}"
 
 
 def _signed_in_queue_request():
@@ -234,16 +254,16 @@ def _signed_in_queue_request():
 # a budget at command capture so a route guard cannot intercept a replay or
 # key conflict.
 RATE_LIMITS = {
-    "api.claim_waitlist_invitation": ("10/minute", None, get_remote_address),
-    "api.join_waitlist": ("5/minute; 30/day", None, get_remote_address),
-    "auth.login": ("10/minute", None, get_remote_address),
-    "auth.google_callback": ("10/minute", None, get_remote_address),
-    "auth.spotify_connect": ("10/minute", None, get_remote_address),
-    "auth.spotify_callback": ("10/minute", None, get_remote_address),
-    "api.shuffle": ("5/minute", _signed_in_queue_request, get_remote_address),
-    "api.workshop_commit": ("10/minute", _signed_in_queue_request, get_remote_address),
-    "api.run_schedule_now": ("5/minute", _signed_in_queue_request, get_remote_address),
-    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.claim_waitlist_invitation": ("10/minute", None, _address_key),
+    "api.join_waitlist": ("5/minute; 30/day", None, _address_key),
+    "auth.login": ("10/minute", None, _address_key),
+    "auth.google_callback": ("10/minute", None, _address_key),
+    "auth.spotify_connect": ("10/minute", None, _address_key),
+    "auth.spotify_callback": ("10/minute", None, _address_key),
+    "api.shuffle": ("5/minute", _signed_in_queue_request, _address_key),
+    "api.workshop_commit": ("10/minute", _signed_in_queue_request, _address_key),
+    "api.run_schedule_now": ("5/minute", _signed_in_queue_request, _address_key),
+    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request, _address_key),
     "api.save_spotify_app": ("10/minute", None, _user_or_address_key),
 }
 
@@ -622,6 +642,11 @@ _SENTRY_PII_EXACT_KEYS = (
     "client_id",
     "previous_client_id",
     "dashboard_url",
+    # The site's edge headers (shuffify.edge_origin): a visitor's address and
+    # the value shared with the edge. Sentry records request headers before
+    # the app removes them.
+    "x-raccoon-visitor",
+    "x-raccoon-origin",
 )
 
 # Whole query fields are redacted in structured events only.
@@ -652,6 +677,8 @@ _SENTRY_SECRET_CONFIG_ATTRS = (
     "EMAIL_SMTP_PASSWORD",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
+    "EDGE_ORIGIN_SECRET",
+    "EDGE_ORIGIN_SECRET_NEXT",
 )
 
 # Config attributes holding a URL whose password component is a secret. The
@@ -1091,6 +1118,7 @@ def create_app(config_name=None):
     app.config.from_object(config[config_name])
 
     from shuffify.csrf_origin import CanonicalCsrfOrigin, is_local_http_origin
+    from shuffify.edge_origin import EdgeVisitorAddress
 
     # Trust one level of proxy so request.remote_addr reflects the real client IP.
     public_origin = app.config.get("PUBLIC_ORIGIN", "")
@@ -1102,6 +1130,9 @@ def create_app(config_name=None):
             app.wsgi_app, public_origin,
             app.config.get("WTF_CSRF_METHODS", {"POST", "PUT", "PATCH", "DELETE"}),
         )
+    # Inside ProxyFix, so a request the site's edge forwarded can replace the
+    # address ProxyFix sets with the visitor's.
+    app.wsgi_app = EdgeVisitorAddress(app.wsgi_app, app.config)
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
