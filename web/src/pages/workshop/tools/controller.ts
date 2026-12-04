@@ -397,7 +397,7 @@ export function createToolsController(
         tracks: [...previous, ...result.tracks] as WorkshopTrack[],
         loadedQuery: query,
         offset: offset + result.limit,
-        more: result.tracks.length === result.limit,
+        more: result.more,
         message: result.tracks.length ? "" : "No tracks found.",
       });
     } catch (e) {

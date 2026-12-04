@@ -445,6 +445,7 @@ export function createWorkshopToolsFixtures(
             duration_ms: i === 1 ? null : t.duration_ms,
           };
         }),
+        more: offset === 0,
       });
     }
     if (

@@ -24,6 +24,7 @@ from shuffify.schemas import (
     WorkshopSearchRequest,
     parse_shuffle_request,
 )
+from shuffify.schemas.requests import search_page_fits
 from shuffify.services import (
     PlaylistAccessError,
     PlaylistError,
@@ -208,12 +209,20 @@ def workshop_search(api=None, workspace=None):
         f"returned {len(tracks)} tracks"
     )
 
+    # A full page can have more results behind it, and the next page must
+    # still end inside the results Spotify's search serves.
+    next_offset = search_request.offset + search_request.limit
+    more = len(raw_tracks) == search_request.limit and search_page_fits(
+        next_offset, search_request.limit
+    )
+
     return jsonify({
         "success": True,
         "tracks": tracks,
         "query": search_request.query,
         "offset": search_request.offset,
         "limit": search_request.limit,
+        "more": more,
     })
 
 
