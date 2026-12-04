@@ -366,12 +366,14 @@ def behind_api_error(cause):
     return error
 
 
-@pytest.mark.parametrize(("refusal", "status"), [
-    (SpotifyForbiddenError("API error 403: synthetic"), 403),
-    (SpotifyReadRejectedError("API error 400: synthetic"), 400),
-    (SpotifyWriteRejectedError("API error 400: synthetic"), 400),
+@pytest.mark.parametrize(("refusal", "status", "level"), [
+    (SpotifyForbiddenError("API error 403: synthetic"), 403, logging.INFO),
+    (SpotifyReadRejectedError("API error 400: synthetic"), 400, logging.WARNING),
+    (SpotifyWriteRejectedError("API error 400: synthetic"), 400, logging.WARNING),
 ], ids=["forbidden", "read-rejected", "write-rejected"])
-def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(app, refusal, status):
+def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
+    app, shuffify_logs, refusal, status, level
+):
     app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
 
     def refuse():
@@ -382,6 +384,11 @@ def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(app
     assert response.status_code == status
     assert response.json["message"] == "Spotify refused this request."
     assert alerts(app) == []
+    levels = [
+        record.levelno for record in shuffify_logs.records
+        if record.getMessage().startswith("Spotify refused the request")
+    ]
+    assert levels == [level]
 
 
 @pytest.mark.parametrize("failure", [
@@ -404,7 +411,7 @@ def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
 @pytest.mark.parametrize(
     "alert_database", [pytest.param("postgres", marks=pytest.mark.integration)], indirect=True,
 )
-@pytest.mark.parametrize("delay", ["held_lock", "slow_statement"])
+@pytest.mark.parametrize("delay", ["kept_lock", "slow_statement"])
 def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, monkeypatch, caplog, delay):
     caplog.set_level(logging.INFO)
     app = Flask("incident-wait")
@@ -414,7 +421,7 @@ def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, mo
     with app.app_context():
         BlockingIncidentAlert.__table__.create(db.engine)
         holder = db.engine.connect()
-    if delay == "held_lock":
+    if delay == "kept_lock":
         # Another report of the same code keeps the lock until its transaction ends.
         holder.execute(text("SELECT pg_advisory_xact_lock(12305, hashtext('spotify_unavailable'))"))
     else:
