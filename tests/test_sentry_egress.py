@@ -12,6 +12,7 @@ import gzip
 import json
 import logging
 import string
+import sys
 import threading
 import time
 import zlib
@@ -245,14 +246,20 @@ class TestSentryEgress:
             assert secret not in payload, f"{secret[:24]}... survived scrubbing"
 
 
-def _emit_error(message, *args, **kwargs):
+def _emit_error(message, *args, exc_info=False, extra=None):
     """Log a real ERROR through a shuffify logger so the integration sees it.
 
-    event_level=WARNING means this becomes a Sentry event, taking the same
-    LoggingIntegration path production log calls take.
+    The record goes to Logger.handle, where logger.error sends its records,
+    so every handler, the Sentry LoggingIntegration included, takes it the
+    way it takes a production log call. event_level=WARNING means it becomes
+    a Sentry event.
     """
     logger = logging.getLogger("shuffify.tests.free_text_egress")
-    logger.error(message, *args, **kwargs)
+    record = logging.LogRecord(
+        logger.name, logging.ERROR, __file__, 0, message, args, sys.exc_info() if exc_info else None
+    )
+    record.__dict__.update(extra or {})
+    logger.handle(record)
 
 
 class TestFreeTextEgress:

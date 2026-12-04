@@ -686,7 +686,7 @@ test("artwork stays contained with official attribution, safe backlinks, and red
   ).toEqual({ height: 24, margin: "12px" });
   await expect(
     row.getByRole("link", { name: "Open First Light on Spotify", exact: true }),
-  ).toHaveAttribute("href", /^https:\/\/open.spotify.com\/track\//);
+  ).toHaveAttribute("href", /^https:\/\/open\.spotify\.com\/track\//);
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect(await row.evaluate((el) => getComputedStyle(el).animationName)).toBe(
     "none",
