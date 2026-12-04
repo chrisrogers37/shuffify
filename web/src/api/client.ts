@@ -1,4 +1,10 @@
-import { authNoticeCodes, operationStates } from "./contracts.ts";
+import {
+  authNoticeCodes,
+  brokenReasons,
+  connectNoticeCodes,
+  operationStates,
+  spotifyAppStatuses,
+} from "./contracts.ts";
 import type {
   ApiError,
   Operation,
@@ -32,6 +38,8 @@ export interface ApiRequestInit extends Omit<
 > {
   /** JSON serialization is explicit; FormData and other native bodies are left intact. */
   json?: unknown;
+  /** Accept a 200 DTO without the success envelope; the caller validates its fields. */
+  allowBareDto?: boolean;
 }
 export type ApiResult<T> =
   | { status: "accepted"; operation: Operation }
@@ -40,6 +48,9 @@ export type ApiResult<T> =
 type RecordValue = Record<string, unknown>;
 const states = new Set<string>(operationStates);
 const noticeCodes = new Set<string>(authNoticeCodes);
+const appStatuses = new Set<string>(spotifyAppStatuses);
+const reasons = new Set<string>(brokenReasons);
+const connectNotices = new Set<string>(connectNoticeCodes);
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === "string";
 
@@ -158,7 +169,8 @@ function assertSession(value: unknown): asserts value is SessionContext {
       (isRecord(value.notice) &&
         typeof value.notice.code === "string" &&
         noticeCodes.has(value.notice.code) &&
-        ["error", "success", "info"].includes(String(value.notice.category)) &&
+        typeof value.notice.category === "string" &&
+        ["error", "success", "info"].includes(value.notice.category) &&
         typeof value.notice.message === "string")
     )
   ) {
@@ -171,6 +183,25 @@ function assertSession(value: unknown): asserts value is SessionContext {
       value.user.id.length === 0 ||
       !isNullableString(value.user.display_name) ||
       !isNullableString(value.user.image_url) ||
+      !isRecord(value.workspace) ||
+      !isId(value.workspace.id) ||
+      typeof value.workspace.name !== "string" ||
+      !isRecord(value.setup) ||
+      typeof value.setup.spotify_app !== "string" ||
+      !appStatuses.has(value.setup.spotify_app) ||
+      typeof value.setup.spotify_connected !== "boolean" ||
+      typeof value.setup.spotify_app_pending !== "boolean" ||
+      !isNullableString(value.setup.redirect_url) ||
+      !(
+        value.setup.connect_notice === null ||
+        (typeof value.setup.connect_notice === "string" &&
+          connectNotices.has(value.setup.connect_notice))
+      ) ||
+      !(value.setup.spotify_app === "broken"
+        ? typeof value.setup.broken_reason === "string" &&
+          reasons.has(value.setup.broken_reason)
+        : value.setup.broken_reason === null) ||
+      !isCount(value.setup.enabled_schedule_count) ||
       typeof value.csrf_token !== "string" ||
       value.csrf_token.length === 0
     ) {
@@ -179,7 +210,12 @@ function assertSession(value: unknown): asserts value is SessionContext {
         200,
       );
     }
-  } else if (value.user !== null || value.csrf_token !== undefined) {
+  } else if (
+    value.user !== null ||
+    value.workspace !== null ||
+    value.setup !== null ||
+    value.csrf_token !== undefined
+  ) {
     throw new ProtocolError(
       "The signed-out session response is inconsistent.",
       200,
@@ -189,6 +225,7 @@ function assertSession(value: unknown): asserts value is SessionContext {
 
 export function createApiClient(options: ApiClientOptions = {}) {
   const transport = options.transport ?? fetchTransport;
+  let lastSession: { identity: string; csrfToken: string } | null | undefined;
   function request<T>(
     path: string,
     init: ApiRequestInit = {},
@@ -202,7 +239,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     csrfToken?: string,
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
-    const { json, ...fetchInit } = init;
+    const sessionBeforeSend = lastSession;
+    const { json, allowBareDto, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -257,6 +295,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
         { cause: error },
       );
     }
+    if (allowBareDto && response.status === 200 && isRecord(data) &&
+        !("success" in data) && !("operation_id" in data)) {
+      return { status: "completed", data: data as T };
+    }
     if (!isRecord(data) || typeof data.success !== "boolean")
       throw new ProtocolError(
         "The response envelope is missing.",
@@ -276,7 +318,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (response.status === 429) throw new RateLimitError(data, hint);
       if (csrfToken === undefined && isCsrfRejection(response.status, data)) {
         const renewed = await options.refreshCsrfToken?.();
-        if (renewed) return send<T>(path, init, renewed);
+        // Another tab can replace the browser session during the request.
+        // Bind both tokens to their observed identities, even if session reads race.
+        const sameSession = sessionBeforeSend && lastSession &&
+          sessionBeforeSend.identity === lastSession.identity &&
+          sessionBeforeSend.csrfToken === headers.get("X-CSRFToken") &&
+          lastSession.csrfToken === renewed;
+        const untrackedSession = sessionBeforeSend === undefined && lastSession === undefined;
+        if (renewed && (sameSession || untrackedSession))
+          return send<T>(path, init, renewed);
       }
       throw new ApiRequestError(response.status, data, hint);
     }
@@ -319,11 +369,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function getSession(
     init: Pick<ApiRequestInit, "signal"> = {},
   ): Promise<SessionContext> {
-    const result = await request<SessionContext>("/api/session", init);
+    const result = await request<unknown>("/api/session", init);
     if (result.status !== "completed")
       throw new ProtocolError("Session reads cannot accept operations.", 202);
-    assertSession(result.data);
-    return result.data;
+    const data = result.data;
+    // During a rolling deploy the previous API omits this field on signed-in sessions.
+    if (isRecord(data) && data.signed_in === true && isRecord(data.setup) && !("spotify_app_pending" in data.setup)) {
+      data.setup.spotify_app_pending = false;
+    }
+    assertSession(data);
+    lastSession = data.signed_in
+      ? {
+          identity: JSON.stringify([data.user.id, data.workspace.id]),
+          csrfToken: data.csrf_token,
+        }
+      : null;
+    return data;
   }
   async function getOperation(
     id: number,

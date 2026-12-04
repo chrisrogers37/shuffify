@@ -3,5 +3,7 @@
   "category": "success",
   "signed_in": false,
   "user": null,
+  "workspace": null,
+  "setup": null,
   "notice": null
 }

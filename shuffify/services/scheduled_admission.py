@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule, SpotifyConnection
 from shuffify.scheduler import InvalidSchedule, _parse_schedule
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.operations.commands.routine_capture import CaptureNotFound, CaptureRejected, capture_schedule
@@ -23,6 +24,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.routine_policy import RoutineCronTrigger, uses_advanced_cron
+from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, read_control
 
 logger = logging.getLogger(__name__)
 # How late a scheduled fire may still be admitted, in seconds.
@@ -82,27 +84,27 @@ def recovery_evidence(storage, schedules):
     )
     fires = {}
     for row in storage.execute(select(
-        JobExecution.schedule_id, JobExecution.user_id, JobExecution.scheduled_for,
+        JobExecution.schedule_id, JobExecution.workspace_id, JobExecution.scheduled_for,
     ).join(latest, and_(
         JobExecution.schedule_id == latest.c.schedule_id, JobExecution.scheduled_for == latest.c.due,
     ))):
         schedule = owners[row.schedule_id]
-        if row.user_id == schedule.user_id and row.scheduled_for >= schedule.created_at:
+        if row.workspace_id == schedule.workspace_id and row.scheduled_for >= schedule.created_at:
             fires[row.schedule_id] = row
     activations = {}
-    for schedule_id, user_id, incarnation, accepted in storage.execute(
+    for schedule_id, workspace_id, incarnation, accepted in storage.execute(
         select(
-            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.user_id,
+            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.workspace_id,
             RoutineActivationReceipt.schedule_created_at, func.max(RoutineActivationReceipt.accepted_at),
         )
         .where(RoutineActivationReceipt.schedule_id.in_(owners))
         .group_by(
-            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.user_id,
+            RoutineActivationReceipt.schedule_id, RoutineActivationReceipt.workspace_id,
             RoutineActivationReceipt.schedule_created_at,
         )
     ):
         schedule = owners[schedule_id]
-        if user_id == schedule.user_id and incarnation == schedule.created_at:
+        if workspace_id == schedule.workspace_id and incarnation == schedule.created_at:
             activations[schedule_id] = accepted
     return fires, activations
 
@@ -114,7 +116,7 @@ def eligibility_floor(schedule, activation_at=None):
     return max(floor, utc(activation_at)) if activation_at is not None else floor
 
 
-def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None):
+def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None, active_since=None):
     """Coalesce to the latest eligible slot, never to a new admission-time identity.
 
     A persisted start and current definition/activation floors bound catch-up;
@@ -122,6 +124,8 @@ def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, acti
     """
     now = utc(now)
     floor = max(eligibility_floor(schedule, activation_at), now - timedelta(seconds=grace_seconds))
+    if active_since is not None:
+        floor = max(floor, utc(active_since))
     if isinstance(cadence.trigger, IntervalTrigger):
         # The anchor defines cadence phase; the first run follows one full interval.
         floor = max(floor, utc(cadence.trigger.start_date) + cadence.trigger.interval)
@@ -159,6 +163,16 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         return "schedule_missing"
     if not current.is_enabled:
         return "schedule_disabled"
+    control = read_control(storage, current.workspace_id)
+    if control.state != "active":
+        return f"workspace_{control.state}"
+    if revalidate_due and control.changed_at is not None and due < control.changed_at:
+        return "eligibility_changed"
+    status = storage.scalar(
+        select(SpotifyConnection.status).where(SpotifyConnection.workspace_id == current.workspace_id)
+    )
+    if status != ConnectionStatus.OK:
+        return "app_broken"
     try:
         if build_cadence(current, default_timezone).fingerprint != expected_cadence:
             return "cadence_changed"
@@ -167,7 +181,7 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
     if revalidate_due:
         activation = storage.scalar(select(func.max(RoutineActivationReceipt.accepted_at)).where(
             RoutineActivationReceipt.schedule_id == current.id,
-            RoutineActivationReceipt.user_id == current.user_id,
+            RoutineActivationReceipt.workspace_id == current.workspace_id,
             RoutineActivationReceipt.schedule_created_at == current.created_at,
         ))
         if due < eligibility_floor(current, activation):
@@ -198,19 +212,19 @@ def admit_scheduled(
         # any fresh definition/state check, including a subsequent Pause.
         with (nullcontext(storage) if storage is not None else Session(repository.engine)) as lookup:
             owner = lookup.scalar(
-                select(JobExecution.user_id).where(
+                select(JobExecution.workspace_id).where(
                     JobExecution.schedule_id == schedule_id,
                     JobExecution.scheduled_for == due,
                 )
             )
             if owner is None:
-                owner = lookup.scalar(select(Schedule.user_id).where(Schedule.id == schedule_id))
+                owner = lookup.scalar(select(Schedule.workspace_id).where(Schedule.id == schedule_id))
         if owner is None:
             raise AdmissionSkipped("schedule_missing")
 
         def capture(storage):
             require_leader()
-            current = storage.scalar(select(Schedule).where(Schedule.id == schedule_id, Schedule.user_id == owner))
+            current = storage.scalar(select(Schedule).where(Schedule.id == schedule_id, Schedule.workspace_id == owner))
             reason = ineligible_fire(storage, current, expected_cadence, due, default_timezone, revalidate_due)
             if reason:
                 raise AdmissionSkipped(reason)
@@ -221,7 +235,7 @@ def admit_scheduled(
         intent = {"purpose": "scheduled-fire.v1", "schedule_id": schedule_id, "scheduled_for": due.isoformat()}
         row = repository.enqueue(
             kind="schedule_run",
-            user_id=owner,
+            workspace_id=owner,
             schedule_id=schedule_id,
             scheduled_for=due,
             intent=intent,
@@ -229,6 +243,8 @@ def admit_scheduled(
             storage=storage, before_insert=before_insert,
         )
         return AdmissionResult("admitted", due, operation_id=row.id)
+    except WorkspaceAdmissionBlocked as blocked:
+        return AdmissionResult("skipped", due, code=blocked.code)
     except AdmissionSkipped as skipped:
         return AdmissionResult("skipped", due, code=skipped.code)
     except PlaylistNeedsReview as blocked:

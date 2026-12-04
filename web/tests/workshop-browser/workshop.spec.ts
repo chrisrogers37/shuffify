@@ -570,7 +570,7 @@ test("empty playlist and signed-in missing playlist have explicit states", async
     page.getByRole("heading", { name: "Playlist unavailable", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toHaveCount(0);
 });
 test("authentication loss hides retained task contents and disables original request reuse", async ({
@@ -580,7 +580,7 @@ test("authentication loss hides retained task contents and disables original req
   await edit(page);
   await reviewSave(page);
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText("Confirm the original account", { exact: true }),
@@ -686,7 +686,7 @@ test("artwork stays contained with official attribution, safe backlinks, and red
   ).toEqual({ height: 24, margin: "12px" });
   await expect(
     row.getByRole("link", { name: "Open First Light on Spotify", exact: true }),
-  ).toHaveAttribute("href", /^https:\/\/open.spotify.com\/track\//);
+  ).toHaveAttribute("href", /^https:\/\/open\.spotify\.com\/track\//);
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect(await row.evaluate((el) => getComputedStyle(el).animationName)).toBe(
     "none",

@@ -10,7 +10,7 @@ import pytest
 from flask.sessions import SecureCookieSession
 from requests import Response
 
-from shuffify.models.db import ActivityLog, PlaylistSnapshot, TrackLock, User, UserSettings, db
+from shuffify.models.db import ActivityLog, PlaylistSnapshot, TrackLock, WorkspaceSettings, db
 from shuffify.services.operations.history import HistoryError, HistoryStore, get_history_scope
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
@@ -19,6 +19,7 @@ from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.http_client import SpotifyHTTPClient
 from tests.services.test_workshop_commit_service import A, B, C, PlaylistAPI
+from tests.workspaces import new_workspace
 
 MODULE = "shuffify.services.workshop_commit_service"
 
@@ -39,7 +40,7 @@ def context():
         patch(f"{MODULE}.ActivityLogService", autospec=True) as activity,
     ):
         yield SimpleNamespace(
-            api=api, user=SimpleNamespace(id=7, spotify_id="alice"),
+            api=api, workspace=SimpleNamespace(id=7, spotify_connection=SimpleNamespace(spotify_id="alice")),
             history=SecureCookieSession(), service=WorkshopCommitService(api),
             snapshots=snapshots, locks=locks, activity=activity,
         )
@@ -47,7 +48,7 @@ def context():
 
 def prepare(context, baseline=None, desired=None):
     return context.service.prepare_commit(
-        "playlist", context.user, [A, A, B] if baseline is None else baseline,
+        "playlist", context.workspace, [A, A, B] if baseline is None else baseline,
         [B, A, A] if desired is None else desired,
     )
 
@@ -77,7 +78,7 @@ def test_preparation_freezes_json_and_duplicate_occurrence_metadata_without_effe
 
 def test_prepare_already_applied_precedes_stale_baseline(context):
     prepared = prepare(context, baseline=[C], desired=[A, A, B])
-    result = context.service.apply_prepared(prepared, context.user, context.history)
+    result = context.service.apply_prepared(prepared, context.workspace, context.history)
     assert prepared["changed"] is False
     assert result.target_status == "already_applied"
     assert result.confirmed_batches == result.total_batches == 0
@@ -89,7 +90,7 @@ def test_prepare_already_applied_precedes_stale_baseline(context):
 def test_stale_draft_preparation_retains_refresh_fields_without_effects(context):
     prepared = prepare(context, baseline=[A, B])
     context.api.uris = [C]
-    result = context.service.apply_prepared(prepared, context.user, context.history)
+    result = context.service.apply_prepared(prepared, context.workspace, context.history)
     assert result.error_code == "stale_draft"
     assert result.http_status == 409
     assert result.to_dict()["current_track_uris"] == [A, A, B]
@@ -127,7 +128,7 @@ def test_worker_controls_are_never_converted_to_workshop_outcomes(context, stage
         if stage == "read":
             prepare(context)
         else:
-            context.service.apply_prepared(prepared, context.user, context.history)
+            context.service.apply_prepared(prepared, context.workspace, context.history)
     assert raised.value is signal
 
 
@@ -137,11 +138,11 @@ class Crash(BaseException):
 
 @pytest.fixture
 def queued(db_app):
-    user = User(spotify_id="alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice")
+    db.session.add(workspace)
     db.session.flush()
-    db.session.add(UserSettings(user_id=user.id, auto_snapshot_enabled=True))
-    db.session.add(TrackLock(user_id=user.id, spotify_playlist_id="playlist", track_uri=A, position=0))
+    db.session.add(WorkspaceSettings(workspace_id=workspace.id, auto_snapshot_enabled=True))
+    db.session.add(TrackLock(workspace_id=workspace.id, spotify_playlist_id="playlist", track_uri=A, position=0))
     db.session.commit()
     world = PlaylistAPI([A, A, B])
     world.status = 200
@@ -182,9 +183,9 @@ def queued(db_app):
             "track_uris": [B, A, A] if desired is None else desired,
         }
         operation = repository.enqueue(
-            kind="workshop_commit", user_id=user.id, targets=["playlist"],
+            kind="workshop_commit", workspace_id=workspace.id, targets=["playlist"],
             payload={"version": 1, "command": command,
-                     "history": store.capture(user.id, scope, ["playlist"])},
+                     "history": store.capture(workspace.id, scope, ["playlist"])},
         )
         lease = repository.claim(operation_id=operation.id)
         return operation, lease
@@ -192,7 +193,7 @@ def queued(db_app):
     def runtime(lease):
         return OperationRuntime(repository, lease, api_factory=lambda _user: api)
 
-    yield SimpleNamespace(world=world, user=user, api=api, repository=repository, store=store,
+    yield SimpleNamespace(world=world, workspace=workspace, api=api, repository=repository, store=store,
                           scope=scope, accept=accept, runtime=runtime)
     api.close()
 
@@ -225,20 +226,20 @@ def test_durable_save_replays_after_lost_step_output_with_original_history_and_l
     assert result.result["playlist_state"] == {"states": [[A, A, B], [B, A, A]], "current_index": 1}
     assert len(queued.world.requests) == 1
     assert PlaylistSnapshot.query.filter_by(job_execution_id=operation.id).count() == 1
-    assert ActivityLog.query.filter_by(user_id=queued.user.id).count() == 1
+    assert ActivityLog.query.filter_by(workspace_id=queued.workspace.id).count() == 1
     # The existing URI-scoped lock service maps a duplicate to its final occurrence.
-    assert TrackLock.query.filter_by(user_id=queued.user.id).one().position == 2
+    assert TrackLock.query.filter_by(workspace_id=queued.workspace.id).one().position == 2
     latest = queued.runtime(lease)
     latest.stage_history("succeeded")
     queued.repository.finish(lease, "succeeded", result=result.result)
-    assert queued.store.load(queued.user.id, queued.scope, "playlist")[0] == result.result["playlist_state"]
+    assert queued.store.load(queued.workspace.id, queued.scope, "playlist")[0] == result.result["playlist_state"]
 
 
 def test_prepared_save_refuses_external_edit_in_journal_freeze_without_dispatch(queued):
     _operation, lease = queued.accept()
     runtime = queued.runtime(lease)
     runtime.prepare("direct.action.v1", lambda: WorkshopCommitService(queued.api).prepare_commit(
-        "playlist", runtime.user, [A, A, B], [B, A, A],
+        "playlist", runtime.workspace, [A, A, B], [B, A, A],
     ))
     queued.world.uris, queued.world.revision = [C], 2
     with pytest.raises(NeedsAttention, match="prepared_baseline_changed"):
@@ -367,7 +368,7 @@ def test_verified_save_with_failed_history_keeps_saved_facts_and_stages_no_histo
     assert queued.repository.get(operation.id).journal["runtime"]["history_unconfirmed"] is True
     with pytest.raises(HistoryError):
         queued.runtime(lease).stage_history("succeeded")
-    assert queued.store.load(queued.user.id, queued.scope, "playlist") == (None, None)
+    assert queued.store.load(queued.workspace.id, queued.scope, "playlist") == (None, None)
 
 
 @pytest.mark.parametrize("version", [True, 1.0, "1", None])

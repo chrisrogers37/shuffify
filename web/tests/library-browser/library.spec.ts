@@ -649,7 +649,7 @@ test("auth loss hides retained task and requires connection; reduced motion leav
   const panel = await review(page);
   await panel.getByRole("button", { name: "Run shuffle", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await expect(panel).toBeHidden();
   expect(commands(state.calls)).toHaveLength(1);

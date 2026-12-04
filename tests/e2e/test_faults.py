@@ -16,6 +16,7 @@ from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
 from tests.e2e.conftest import pid
+from tests.paths import api_path
 from tests.routine_flow import create_routine
 
 LONG_HAUL = pid("alice-long-haul")  # 250 tracks: a PUT of 100, then two POSTs
@@ -30,30 +31,67 @@ def _last_run(alice, schedule_id) -> dict:
 
 
 @pytest.mark.parametrize(
-    "fault, code",
+    "fault, broken_reason",
     [
-        ({"operation": "POST /api/token", "kind": "app_rejected"}, "spotify_app_rejected"),
-        ({"operation": "POST /api/token", "kind": "grant_revoked"}, "spotify_grant_revoked"),
+        ({"operation": "POST /api/token", "kind": "app_rejected"}, "app_rejected"),
+        ({"operation": "POST /api/token", "kind": "grant_revoked"}, None),
         ({"operation": "PUT /playlists/{playlist_id}/items", "kind": "user_not_allowed", "playlist_id": LONG_HAUL},
-         "spotify_user_not_allowed"),
+         "user_not_allowed"),
     ],
     ids=["app-rejected", "grant-revoked", "user-not-allowed"],
 )
-def test_a_scheduled_shuffle_that_spotify_refuses_says_why(alice, fake, fault, code):
-    """Each refusal ends the run before any write, with its own error code.
-
-    The job's client refreshes the stored refresh token before its first
-    call, so a token refusal stops it there; the 403 refuses its first write.
-    """
+def test_a_scheduled_shuffle_that_spotify_refuses_says_why_and_breaks_the_app(alice, fake, fault, broken_reason):
+    """A refused run has a local receipt, and only an actual revocation withdraws the grant."""
     before = fake.uris(LONG_HAUL)
     schedule_id = _daily_shuffle(alice)
+    calls_before = len(fake.calls())
     fake.arm(**fault)
 
-    operation = alice.queued(f"/schedules/{schedule_id}/run")
+    accepted = alice.post(api_path(f"/schedules/{schedule_id}/run"))
+    assert accepted.status_code == 202, accepted.text
+    operation_id = accepted.json()["operation_id"]
+    location = accepted.headers["Location"]
+    assert location.endswith(api_path(f"/operations/{operation_id}"))
+    deadline = time.monotonic() + 45
+    while True:
+        receipt = alice.get(location)
+        if receipt.status_code == 404 and broken_reason is None:
+            # The maintenance worker can erase the settled run before this poll sees it.
+            assert alice.ok("get", "/account/status")["reconnect_ready"] is True
+            break
+        assert receipt.status_code == 200, receipt.text
+        operation = receipt.json()["operation"]
+        assert operation["id"] == operation_id
+        if operation["state"] == "failed":
+            assert operation["targets"] == []
+            assert operation["result"] is None
+            assert operation["recovery"]["available"] is False
+            break
+        assert operation["state"] in {"queued", "running", "compensating"}, operation
+        assert time.monotonic() < deadline, operation
+        time.sleep(.05)
 
-    assert operation["state"] == "failed", operation
-    assert operation["result"]["operation"]["error_code"] == code
-    assert _last_run(alice, schedule_id)["status"] == "failed"
+    session = alice.ok("get", "/session")
+    assert session["signed_in"] is True
+    setup = session["setup"]
+    assert setup["spotify_connected"] is False
+    assert setup["broken_reason"] == broken_reason
+    if broken_reason is None:
+        assert (setup["spotify_app"], setup["enabled_schedule_count"]) == ("none", 0)
+        error_code = "spotify_not_connected"
+    else:
+        assert (setup["spotify_app"], setup["enabled_schedule_count"]) == ("broken", 1)
+        error_code = "spotify_app_broken"
+    refused = alice.get(api_path("/library"))
+    assert (refused.status_code, refused.json()["error_code"], refused.json()["retryable"]) == (
+        401, error_code, False,
+    )
+    activity = alice.ok("get", "/activity")
+    assert activity["activities"] == activity["executions"] == []
+    assert alice.ok("get", "/activity/withdrawal")["withdrawal_status"] == "none"
+
+    writes = [call["operation"] for call in fake.calls()[calls_before:] if not call["operation"].startswith("GET ")]
+    assert writes == ([fault["operation"]] if broken_reason == "user_not_allowed" else [])
     assert fake.uris(LONG_HAUL) == before
     assert [f["fired"] for f in fake.faults()] == [1]
 

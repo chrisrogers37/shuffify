@@ -1,5 +1,5 @@
 """
-Activity log service for recording and querying user actions.
+Activity log service for recording and querying workspace actions.
 
 All logging methods are designed to be non-blocking: if logging fails,
 the error is caught and logged but never propagated to the caller.
@@ -24,11 +24,11 @@ class ActivityLogError(Exception):
 
 
 class ActivityLogService:
-    """Service for recording and querying user activity."""
+    """Service for recording and querying workspace activity."""
 
     @staticmethod
     def log(
-        user_id: int,
+        workspace_id: int,
         activity_type: str,
         description: str,
         playlist_id: Optional[str] = None,
@@ -39,10 +39,10 @@ class ActivityLogService:
         session=None,
     ) -> Optional[ActivityLog]:
         """
-        Record a user activity. Non-blocking when it commits: never raises.
+        Record a workspace activity. Non-blocking when it commits: never raises.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             activity_type: One of the ActivityType enum values.
             description: Human-readable description of the action.
             playlist_id: Spotify playlist ID (if applicable).
@@ -60,7 +60,7 @@ class ActivityLogService:
         storage = session if session is not None else db.session
         try:
             activity = ActivityLog(
-                user_id=user_id,
+                workspace_id=workspace_id,
                 activity_type=activity_type,
                 description=description[:500],
                 playlist_id=playlist_id,
@@ -74,7 +74,7 @@ class ActivityLogService:
                 commit_or_stage(
                     commit,
                     f"log activity {activity_type} "
-                    f"for user {user_id}",
+                    f"for workspace {workspace_id}",
                     ActivityLogError,
                 )
             return activity
@@ -87,15 +87,15 @@ class ActivityLogService:
 
     @staticmethod
     def get_recent(
-        user_id: int,
+        workspace_id: int,
         limit: int = 20,
         activity_type: Optional[str] = None,
     ) -> List[ActivityLog]:
         """
-        Get recent activity for a user.
+        Get recent activity for a workspace.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             limit: Maximum number of records to return.
             activity_type: Optional filter by activity type.
 
@@ -104,7 +104,7 @@ class ActivityLogService:
         """
         try:
             query = ActivityLog.query.filter_by(
-                user_id=user_id
+                workspace_id=workspace_id
             )
             if activity_type:
                 query = query.filter_by(
@@ -120,8 +120,8 @@ class ActivityLogService:
         except Exception as e:
             logger.warning(
                 "Failed to get recent activity "
-                "for user %s: %s",
-                user_id,
+                "for workspace %s: %s",
+                workspace_id,
                 e,
             )
             return []

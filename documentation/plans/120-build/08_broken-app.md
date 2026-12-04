@@ -9,6 +9,12 @@ tags: [enhancement, workspaces]
 repos: chrisrogers37/shuffify
 ---
 
+> **#123 withdrawal and recovery.** The #120 connection-health behavior
+> below predates account controls. If Spotify access is withdrawn, #123
+> erases covered grant data before reconnect. Use the same owned app and
+> fresh consent, reselect targets where needed and re-enable routines
+> individually. Follow the [#123 erasure drill](123_pilot-and-release.md#real-pilot-gate).
+
 ## Summary
 
 Part of [the #120 build plan](00_overview.md) (integration). Size: M.
@@ -87,7 +93,7 @@ together.
 
 | `broken_reason` | Spotify said | The person sees | The fix | Status changes | `mark_ok` after |
 |---|---|---|---|---|---|
-| `app_rejected` | `invalid_client`: the app was deleted, or Spotify no longer knows its client ID | "Spotify no longer recognises your app" | Create a new app (setup steps 1 to 3; delete the old one first if it still exists), then connect | `broken` → saving the new client ID sets `unchecked`, clears the reason and the refresh token → connect succeeds → `ok` | a successful connect with the new app, by the same Spotify account |
+| `app_rejected` | `invalid_client`: the app was deleted, or Spotify no longer knows its client ID | "Spotify no longer recognises your app" | Choose or create another app in setup and connect the same Spotify account | `broken` → stage the replacement Dashboard app URL → connect succeeds → `ok` | a successful connect with the new app, by the same Spotify account |
 | `access_revoked` | `invalid_grant` at a refresh: the refresh token no longer works, for example because the person removed the app they created for Raccoon in their Spotify account's apps page | "Spotify access was removed" | Connect Spotify again through the same app | `broken` → connect succeeds → `ok` | a successful connect (the exchange succeeds and the account matches the bound one) |
 | `user_not_allowed` | a 403 saying the user isn't registered for the app | "Your account isn't on your app's list" | Add the account under User Management in Spotify's dashboard, then connect again (an app allows five users) | `broken` → connect succeeds → `ok`; a connect that still says "not registered" stays `broken` | a successful connect |
 
@@ -283,16 +289,13 @@ together.
   (from 06) break the app; `/api/session` says `broken` with the reason, an
   ordinary call gets the 401, and the fix resumes the schedules. The page
   appearing is phase 07's harness e2e.
-- **On staging:** the owner breaks the app for real (reset or remove the
-  account's grant, remove the account from User Management) and confirms the
-  server side as the harness e2e does: `/api/session` says `broken` with the
-  reason, an ordinary call gets the 401, and the fix resumes the schedules;
-  the page on real Spotify is phase 07's staging walk. Removing the account
-  from User Management is the case that a service can swallow, so watch that
-  an ordinary call still gets the 401 on the next
-  request. **Each of these also stops production,** because staging shares
-  the owner's app and account with it (overview, Staging): after the drill,
-  sign in again on production and watch its next scheduled run.
+- **On real Spotify:** after the cutover, phase 09 step 13's drill breaks
+  the owner's app for real (Raccoon's access removed in the Spotify account)
+  and confirms the server side as the harness e2e does: `/api/session` says
+  `broken` with the reason, an ordinary call gets the 401, and the fix
+  resumes the schedules. Removing the account from User Management is the
+  case that a service can swallow: if a drill uses it, watch that an
+  ordinary call still gets the 401 on the next request.
 
 ## Verification Checklist
 - [ ] `pytest tests/services/test_spotify_connection_health.py tests/services/test_scheduled_admission_broken.py`
@@ -305,7 +308,6 @@ together.
       `schedules` table has no pause column, and that `is_enabled` is
       unchanged by `mark_broken` and `mark_ok`. (A grep for `paused_reason`
       would pass today, so it proves nothing.)
-- [ ] The staging drill passes.
 - [ ] CI is green on `feat/workspaces`.
 
 ## What NOT To Do

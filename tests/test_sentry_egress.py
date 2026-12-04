@@ -12,6 +12,7 @@ import gzip
 import json
 import logging
 import string
+import sys
 import threading
 import time
 import zlib
@@ -19,11 +20,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
+from sentry_sdk.transport import Transport
 
 from shuffify import _init_sentry, _strip_pii
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.exceptions import SpotifyTokenError
+from tests.google_sign_in import unsigned_id_token
 
 # Distinctive values so a substring search over the payload cannot produce a
 # false negative through coincidental encoding.
@@ -31,7 +34,11 @@ AUTH_CODE = "SECRETMARKER-auth-code-8f14e45fceea"
 ACCESS_TOKEN = "SECRETMARKER-access-token-c9f0f895fb98"
 REFRESH_TOKEN = "SECRETMARKER-refresh-token-45c48cce2e2d"
 CLIENT_SECRET = "SECRETMARKER-client-secret-d3d9446802a4"
-ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET)
+SPOTIFY_VERIFIER = "SECRETMARKER-spotify-verifier-6512bd43d9caa6e02c990b0a82652dca"
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
+# URL-safe characters to fill a Spotify-shaped token to the lengths Spotify issues.
+SPOTIFY_TOKEN_FILLER = "SECRETMARKERspotify" * 20
+ALL_SECRETS = (AUTH_CODE, ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET, SPOTIFY_VERIFIER)
 
 # The markers above are deliberately unlike real OAuth material, so they
 # exercise the key and known-secret paths. This one carries the BQ prefix
@@ -102,10 +109,10 @@ def _sink_config(server):
         SENTRY_TRACES_SAMPLE_RATE = 0.0
         SENTRY_PROFILES_SAMPLE_RATE = 0.0
         SENTRY_RELEASE = ""
-        # Production always holds this, and _init_sentry registers it for
-        # exact-match free-text redaction. Declaring it here keeps the
+        # Production's API always holds this, and _init_sentry registers it
+        # for exact-match free-text redaction. Declaring it here keeps the
         # sink boot faithful to the real one.
-        SPOTIFY_CLIENT_SECRET = CLIENT_SECRET
+        GOOGLE_CLIENT_SECRET = CLIENT_SECRET
 
     return SinkConfig
 
@@ -113,14 +120,11 @@ def _sink_config(server):
 def _trigger_token_exchange_error():
     """Drive the real exchange_code failure path.
 
-    A malformed expires_in makes TokenInfo.from_dict raise, which lands in
-    the generic handler that logs at ERROR with exc_info=True. At that
-    moment code, token_data, and the credentials object are live locals.
+    A malformed expires_in makes TokenInfo.from_dict raise while OAuth
+    material is still in scope. The error log reports only the exception type.
     """
     credentials = SpotifyCredentials(
         client_id="test-client-id",
-        client_secret=CLIENT_SECRET,
-        redirect_uri="http://localhost:8000/callback",
     )
     manager = SpotifyAuthManager(credentials)
 
@@ -139,7 +143,7 @@ def _trigger_token_exchange_error():
 
     with patch("shuffify.spotify.auth.requests.post", return_value=_MalformedResponse):
         with pytest.raises(SpotifyTokenError):
-            manager.exchange_code(AUTH_CODE)
+            manager.exchange_code(AUTH_CODE, code_verifier=SPOTIFY_VERIFIER, redirect_uri=REDIRECT)
 
 
 def _flush_and_read(server):
@@ -158,6 +162,32 @@ def _flush_and_read(server):
 class TestSentryEgress:
     """What actually leaves the process on a token-path exception."""
 
+    @pytest.mark.parametrize("path,flow", [("/spotify/callback", "Spotify"), ("/auth/google/callback", "Google")])
+    def test_callback_query_is_absent_from_logs_and_reports(
+        self, path, flow, sentry_sink, sentry_client_teardown, caplog
+    ):
+        from flask import Flask, request
+
+        from shuffify.routes.core import _log_oauth_error
+
+        config = _sink_config(sentry_sink)
+        config.SENTRY_TRACES_SAMPLE_RATE = 1.0
+        assert _init_sentry(config)
+        app = Flask(__name__)
+
+        @app.get(path)
+        def callback():
+            _log_oauth_error(flow, request.args["error"])
+            return "", 204
+
+        query = {name: f"sample-{name}-value" for name in ("code", "state", "error", "error_description")}
+        assert app.test_client().get(path, query_string=query).status_code == 204
+        payload = _flush_and_read(sentry_sink)
+        assert "returned an authorization error" in payload
+        assert '"transaction"' in payload
+        assert f"{flow} returned an authorization error: other" in caplog.text
+        assert all(value not in payload and value not in caplog.text for value in query.values())
+
     def test_token_exchange_error_sends_no_secrets(
         self, sentry_sink, sentry_client_teardown
     ):
@@ -169,7 +199,8 @@ class TestSentryEgress:
 
         # The report must still be delivered — scrubbing is not silencing.
         assert payload, "no envelope was sent; the error path stopped reporting"
-        assert '"exception"' in payload
+        assert "Token exchange failed (TypeError)" in payload
+        assert '"exception"' not in payload
 
         for secret in ALL_SECRETS:
             assert secret not in payload, f"{secret[:24]}... egressed to Sentry"
@@ -194,25 +225,41 @@ class TestSentryEgress:
         with patch("sentry_sdk.init", side_effect=_init_with_locals):
             assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        _trigger_token_exchange_error()
+        def emit_with_locals(code, code_verifier, token_data, client_secret, diagnostic):
+            try:
+                raise RuntimeError("Simulated application failure")
+            except RuntimeError:
+                _emit_error("Simulated frame redaction check", exc_info=True)
+
+        emit_with_locals(
+            AUTH_CODE, SPOTIFY_VERIFIER, {"access_token": ACCESS_TOKEN, "refresh_token": REFRESH_TOKEN},
+            CLIENT_SECRET, "safe-frame-local-2e17",
+        )
         payload = _flush_and_read(sentry_sink)
 
         assert '"vars"' in payload, (
             "frame locals were not captured; this test no longer exercises "
             "the scrubber walk it exists to pin"
         )
+        assert "safe-frame-local-2e17" in payload
         for secret in ALL_SECRETS:
             assert secret not in payload, f"{secret[:24]}... survived scrubbing"
 
 
-def _emit_error(message, *args, **kwargs):
+def _emit_error(message, *args, exc_info=False, extra=None):
     """Log a real ERROR through a shuffify logger so the integration sees it.
 
-    event_level=WARNING means this becomes a Sentry event, taking the same
-    LoggingIntegration path production log calls take.
+    The record goes to Logger.handle, where logger.error sends its records,
+    so every handler, the Sentry LoggingIntegration included, takes it the
+    way it takes a production log call. event_level=WARNING means it becomes
+    a Sentry event.
     """
     logger = logging.getLogger("shuffify.tests.free_text_egress")
-    logger.error(message, *args, **kwargs)
+    record = logging.LogRecord(
+        logger.name, logging.ERROR, __file__, 0, message, args, sys.exc_info() if exc_info else None
+    )
+    record.__dict__.update(extra or {})
+    logger.handle(record)
 
 
 class TestFreeTextEgress:
@@ -368,6 +415,13 @@ class TestStripPiiExceptionFrames:
         assert frame["vars"]["token_info"] == "[Filtered]"
         assert AUTH_CODE not in json.dumps(scrubbed)
 
+    def test_redacts_a_client_id_under_its_key(self):
+        event = self._event_with_vars({"client_id": "fedcba9876543210fedcba9876543210"})
+
+        frame = _strip_pii(event, None)["exception"]["values"][0]["stacktrace"]["frames"][0]
+
+        assert frame["vars"]["client_id"] == "[Filtered]"
+
     def test_keeps_diagnostic_keys_that_merely_contain_code(self):
         """Over-redaction defeats the point of the error reporter."""
         event = self._event_with_vars({"status_code": 500, "error_code": "E42"})
@@ -401,18 +455,248 @@ class TestStripPiiExceptionFrames:
         assert _strip_pii(event, None) == event
 
 
-class TestCredentialsRepr:
-    """The secret must not be renderable, independent of Sentry."""
+class TestSpotifyConnectEgress:
+    """What leaves the process when Spotify connect material reaches an event."""
 
-    def test_repr_omits_client_secret(self):
-        credentials = SpotifyCredentials(
-            client_id="public-id",
-            client_secret=CLIENT_SECRET,
-            redirect_uri="http://localhost:8000/callback",
-        )
+    def test_a_refresh_token_and_a_kept_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
 
-        rendered = repr(credentials)
+        kept = {
+            "state": "connect-state", "verifier": SPOTIFY_VERIFIER, "workspace_id": 7,
+            "client_id": "fedcba9876543210fedcba9876543210", "credential_generation": 3,
+            "previous_client_id": "beef" * 8,
+        }
+        _emit_error("spotify connect failed", extra={
+            "refresh_token": REFRESH_TOKEN, "spotify_connect": kept, "dashboard_url": "cafe" * 8,
+        })
+        payload = _flush_and_read(sentry_sink)
 
-        assert CLIENT_SECRET not in rendered
-        assert "public-id" in rendered
-        assert credentials.client_secret == CLIENT_SECRET
+        assert "spotify connect failed" in payload
+        assert '"refresh_token"' in payload and '"spotify_connect"' in payload
+        assert REFRESH_TOKEN not in payload
+        assert SPOTIFY_VERIFIER not in payload
+        assert "fedcba9876543210fedcba9876543210" not in payload
+        assert "beef" * 8 not in payload
+        assert "cafe" * 8 not in payload
+
+    @pytest.mark.parametrize("prefix, length", list(TestIssuedTokenShapes.SHAPES.values()),
+                             ids=list(TestIssuedTokenShapes.SHAPES))
+    def test_a_token_of_an_issued_shape_in_a_message_or_an_exception_does_not_egress(
+        self, sentry_sink, sentry_client_teardown, prefix, length
+    ):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+        token = prefix + SPOTIFY_TOKEN_FILLER[: length - len(prefix)]
+
+        try:
+            raise ValueError(f"Spotify answered with {token}")
+        except ValueError:
+            _emit_error(f"the connect kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Spotify answered with" in payload and "the connect kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
+
+
+# Google sign-in material: an ID token as the sign-in receives one (unsigned,
+# an empty third segment), the same token signed, a Google access token, and a
+# PKCE code verifier, which has no shape a scrubber could know.
+ID_TOKEN = unsigned_id_token("marker-state", sub="SECRETMARKER-google-sub-1679091c")
+SIGNED_ID_TOKEN = ID_TOKEN + "c2lnbmF0dXJlLW1hcmtlci04ZjE0ZTQ1Zg"
+GOOGLE_ACCESS_TOKEN = "ya29." + "SECRETMARKERgoogleaccesstoken" + "A" * 30
+CODE_VERIFIER = "SECRETMARKER-code-verifier-c81e728d9d4c2f636f067f89cc14862c"
+
+
+class TestGoogleSignInEgress:
+    """What leaves the process when Google sign-in material reaches an event."""
+
+    def test_an_id_token_and_a_code_verifier_under_keys_do_not_egress(self, sentry_sink, sentry_client_teardown):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        _emit_error("google sign-in failed", extra={"id_token": ID_TOKEN, "code_verifier": CODE_VERIFIER})
+        payload = _flush_and_read(sentry_sink)
+
+        assert "google sign-in failed" in payload
+        assert '"id_token"' in payload and '"code_verifier"' in payload
+        assert ID_TOKEN not in payload
+        assert CODE_VERIFIER not in payload
+
+    @pytest.mark.parametrize(
+        "token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN], ids=["unsigned-jwt", "jwt", "google-access-token"]
+    )
+    def test_a_token_in_a_message_or_an_exception_does_not_egress(self, sentry_sink, sentry_client_teardown, token):
+        assert _init_sentry(_sink_config(sentry_sink)) is True
+
+        try:
+            raise ValueError(f"Google answered with {token}")
+        except ValueError:
+            _emit_error(f"the sign-in kept {token}", exc_info=True)
+        payload = _flush_and_read(sentry_sink)
+
+        assert "Google answered with" in payload and "the sign-in kept" in payload
+        assert token not in payload
+        assert "SECRETMARKER" not in payload
+
+    def test_the_id_token_key_redacts_a_value_of_any_shape(self):
+        # The key carries it: a value cut short or wrapped has no token shape to match.
+        opaque = "SECRETMARKER-opaque-sign-in-value"
+
+        event = _strip_pii({"extra": {"id_token": opaque}, "message": f"kept id_token={opaque}"}, None)
+
+        assert event["extra"]["id_token"] == "[Filtered]"
+        assert event["message"] == "kept id_token=[Filtered]"
+
+    @pytest.mark.parametrize("token", [ID_TOKEN, SIGNED_ID_TOKEN, GOOGLE_ACCESS_TOKEN])
+    def test_a_token_is_redacted_whole(self, token):
+        event = _strip_pii({"message": f"Google sent {token} back"}, None)
+
+        assert event["message"] == "Google sent [Filtered] back"
+
+
+class _RecordingTransport(Transport):
+    """Keeps each envelope the SDK hands over instead of sending it.
+
+    The HTTP sink above receives envelopes on the SDK's worker thread, so it
+    cannot show that no second event is still on its way. This transport is
+    called as each event is captured, so a count of its events is exact, and
+    serialize() gives the bytes an HTTP transport would send.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.envelopes = []
+
+    def capture_envelope(self, envelope):
+        self.envelopes.append(envelope)
+
+    def events(self):
+        return [event for envelope in self.envelopes if (event := envelope.get_event()) is not None]
+
+    def payload(self):
+        return b"".join(envelope.serialize() for envelope in self.envelopes).decode("utf-8", errors="replace")
+
+
+class _RecordedConfig:
+    # The recording transport stands in for HTTP, so this DSN is never contacted.
+    SENTRY_DSN = "http://aaaabbbbccccdddd@127.0.0.1:9/1"
+    SENTRY_ENVIRONMENT = "test"
+    SENTRY_TRACES_SAMPLE_RATE = 0.0
+    SENTRY_PROFILES_SAMPLE_RATE = 0.0
+    SENTRY_RELEASE = ""
+
+
+class _NoDsnConfig(_RecordedConfig):
+    SENTRY_DSN = ""
+
+
+def _init_recording(config):
+    """Run the real _init_sentry, handing the SDK a recording transport."""
+    import sentry_sdk
+
+    transport = _RecordingTransport()
+    real_init = sentry_sdk.init
+
+    def init(*args, **kwargs):
+        return real_init(*args, transport=transport, **kwargs)
+
+    with patch("sentry_sdk.init", side_effect=init):
+        initialized = _init_sentry(config)
+    return initialized, transport
+
+
+def _app_failing_in(where):
+    """A Flask app with the real error handlers whose one API route fails in the view or after it."""
+    from flask import Flask
+
+    from shuffify.error_handlers import register_error_handlers
+
+    app = Flask(__name__)
+    register_error_handlers(app)
+
+    def fail():
+        raise RuntimeError(f"the request carried {SHAPED_ACCESS_TOKEN}")
+
+    @app.post("/api/failure")
+    def failure():
+        if where == "view":
+            fail()
+        return {"success": True}
+
+    @app.after_request
+    def after(response):
+        # Flask runs this again on the error response, so it fails only once.
+        if where == "after_request" and response.status_code == 200:
+            fail()
+        return response
+
+    return app
+
+
+def _stack(event):
+    [exception] = event["exception"]["values"]
+    return exception["type"], [frame["function"] for frame in exception["stacktrace"]["frames"]]
+
+
+class TestUnexpectedFailureReports:
+    """An unexpected failure reaches Sentry as one event carrying its stack."""
+
+    @pytest.mark.parametrize("where", ["view", "after_request"])
+    def test_an_unhandled_route_error_sends_one_event_with_its_stack(
+        self, sentry_client_teardown, shuffify_logs, where
+    ):
+        initialized, transport = _init_recording(_RecordedConfig)
+        assert initialized
+        body = {"note": "Marker playlist note 7e2a"}
+
+        response = _app_failing_in(where).test_client().post("/api/failure", json=body)
+
+        assert response.status_code == 500
+        [event] = transport.events()
+        kind, functions = _stack(event)
+        assert kind == "RuntimeError" and "fail" in functions
+        payload = transport.payload()
+        assert "the request carried" in payload
+        assert body["note"] not in payload
+        assert "SECRETMARKER" not in payload
+        [line] = [record for record in shuffify_logs.records if record.msg == "Internal server error in %s (%s)"]
+        assert line.exc_info is None and line.module == "error_handlers"
+
+    def test_a_worker_failure_sends_one_event_with_its_stack(self, db_app, sentry_client_teardown, shuffify_logs):
+        from shuffify.models.db import db
+        from shuffify.services.operations.repository import OperationRepository
+        from shuffify.worker import OperationWorker
+        from tests.workspaces import new_workspace
+
+        workspace = new_workspace(spotify_id="alice", display_name="Alice")
+        db.session.add(workspace)
+        db.session.commit()
+        repository = OperationRepository()
+        accepted = repository.enqueue(kind="example", workspace_id=workspace.id, targets=["a"], payload={})
+
+        def fail(_runtime):
+            raise RuntimeError(f"the command carried {SHAPED_ACCESS_TOKEN}")
+
+        initialized, transport = _init_recording(_RecordedConfig)
+        assert initialized
+        worker = OperationWorker(db_app, repository=repository, handlers={"example": fail}, heartbeat_interval=0)
+
+        assert worker.run_once()
+
+        assert repository.get(accepted.id).state == "failed"
+        [event] = transport.events()
+        kind, functions = _stack(event)
+        assert kind == "RuntimeError" and "fail" in functions
+        assert "SECRETMARKER" not in transport.payload()
+        [line] = [record for record in shuffify_logs.records if record.msg == "Operation %s did not complete (%s)"]
+        assert line.getMessage() == f"Operation {accepted.id} did not complete (RuntimeError)"
+        assert line.exc_info is None and line.module == "worker"
+
+    def test_without_a_dsn_a_route_error_is_logged_and_nothing_is_sent(self, sentry_client_teardown, shuffify_logs):
+        initialized, transport = _init_recording(_NoDsnConfig)
+        assert initialized is False
+
+        response = _app_failing_in("view").test_client().post("/api/failure", json={})
+
+        assert response.status_code == 500
+        assert "Internal server error in failure (RuntimeError)" in shuffify_logs.text
+        assert transport.envelopes == []

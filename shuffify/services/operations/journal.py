@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 from shuffify.spotify.deadline import SpotifyDeadlineError, check_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBlockedBeforeSend
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyForbiddenError,
@@ -29,6 +30,7 @@ READ_DEADLINE_LIMIT = 3
 # could otherwise defer forever. Nothing but a new phase resets this total.
 PHASE_DEFERRAL_LIMIT = 24
 READ_BUDGET_FIELDS = ("attempts", "first_deferred_at", "deadline_expiries")
+DISPATCH_FIELDS = ("state", "attempts", "dispatched_at", "snapshot_before")
 
 
 class JournalError(RuntimeError):
@@ -75,6 +77,7 @@ class DurableJournal:
         self.read_metadata = read_metadata
         self.read_snapshot = read_snapshot
         self.active_batch = None
+        self._prior_dispatch = None
         self.cursor = 0
         self._observation_depth = 0
         self.doc = self._document(get_journal())
@@ -778,6 +781,7 @@ class DurableJournal:
             for position, item in enumerate(step["batches"]):
                 if item["state"] == "acknowledged":
                     continue
+                prior_dispatch = self._dispatch_evidence(item)
                 batch_key = self._read_key("batch", step["id"], position)
                 resource = step["resource"]
                 if resource is not None:
@@ -793,10 +797,18 @@ class DurableJournal:
                 item.update(state="dispatched", dispatched_at=datetime.now(timezone.utc).isoformat())
                 self._save()
                 self.active_batch = (step, item)
+                self._prior_dispatch = prior_dispatch
                 try:
                     with self.observe():
                         response = self.dispatch(item["method"], item["path"], deepcopy(item["body"]))
                     self._ack(step, item, response)
+                except SpotifyDispatchBlocked as error:
+                    if isinstance(error, SpotifyDispatchBlockedBeforeSend) and self._prior_dispatch is not None:
+                        for key in DISPATCH_FIELDS:
+                            item.pop(key, None)
+                        item.update(self._prior_dispatch)
+                        self._save()
+                    raise
                 except SpotifyDeadlineError as error:
                     if item["attempts"] == prior_attempts:
                         item["state"] = prior_state
@@ -811,6 +823,7 @@ class DurableJournal:
                     raise
                 finally:
                     self.active_batch = None
+                    self._prior_dispatch = None
                 self._release_read_budget(batch_key)
         conflict = self._reconcile(on_verified=on_verified)
         if conflict:
@@ -966,6 +979,10 @@ class DurableJournal:
         if kind != "details":
             return True
 
+    @staticmethod
+    def _dispatch_evidence(item):
+        return {key: item[key] for key in DISPATCH_FIELDS if key in item}
+
     def before_http(self, method, path, body):
         if self.active_batch is None:
             raise JournalError("A Spotify write has no frozen batch")
@@ -977,6 +994,10 @@ class DurableJournal:
             if self._verdict(step["resource"], observed, before) == CHANGED:
                 self._attention("external_edit", {step["resource"]: observed})
                 raise NeedsAttention("external_edit")
+        # The first attempt inherits the write-ahead checkpoint's prior evidence.
+        # An HTTP retry starts from the evidence left by the previous response.
+        if self._prior_dispatch is None:
+            self._prior_dispatch = self._dispatch_evidence(item)
         item["state"] = "dispatched"
         item["attempts"] += 1
         self._save()
@@ -984,6 +1005,7 @@ class DurableJournal:
 
     def after_http(self, ticket, response):
         step, item = ticket
+        self._prior_dispatch = None
         item["last_http_status"] = response.status_code
         if 200 <= response.status_code < 300:
             try:
@@ -1013,5 +1035,6 @@ class DurableJournal:
 
     def http_failed(self, ticket, error):
         _step, item = ticket
+        self._prior_dispatch = None
         item["transport_error"] = type(error).__name__
         self._save()

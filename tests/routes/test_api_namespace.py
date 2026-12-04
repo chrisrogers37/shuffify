@@ -36,7 +36,10 @@ def test_api_rules_all_answer_with_uncached_envelopes(app):
         for method in sorted(rule.methods):
             response = client.open(path, method=method)
             assert_envelope(response)
-            assert response.status_code in (200, 401), (path, method, response.get_json())
+            expected = (200, 401)
+            if rule.endpoint in {"api.join_waitlist", "api.claim_waitlist_invitation"} and method == "POST":
+                expected = (404,)  # Public enrollment is disabled by default.
+            assert response.status_code in expected, (path, method, response.get_json())
 
 
 @pytest.mark.parametrize("path,method,status", [
@@ -96,7 +99,9 @@ def test_api_normalization_preserves_operation_details(app):
 
 @pytest.mark.parametrize("endpoint,path,method,limit", [
     ("auth.login", "/login", "GET", 10),
-    ("auth.callback", "/callback", "GET", 10),
+    ("auth.google_callback", "/auth/google/callback", "GET", 10),
+    ("auth.spotify_connect", "/spotify/connect", "GET", 10),
+    ("auth.spotify_callback", "/spotify/callback", "GET", 10),
     ("api.shuffle", "/api/shuffle/example-playlist", "POST", 5),
     ("api.workshop_commit", "/api/workshop/example-playlist/commit", "POST", 10),
     ("api.run_schedule_now", "/api/schedules/1/run", "POST", 5),
@@ -136,22 +141,47 @@ def test_api_normalization_keeps_list_data_and_rejects_non_json_success(app, pay
 
 def test_only_oauth_assets_and_health_remain_outside_the_api(app):
     assert {rule.endpoint for rule in app.url_map.iter_rules() if not rule.rule.startswith("/api/")} == {
-        "static", "auth.login", "auth.callback", "auth.logout", "site.health",
+        "static", "auth.login", "auth.google_callback", "auth.spotify_connect", "auth.spotify_callback", "auth.logout",
+        "site.health",
     }
 
 
 @pytest.mark.parametrize("value,saved,status", [("17", True, 200), ("invalid", False, 400)])
 def test_settings_form_encoding_uses_the_same_json_api_contract(auth_client, db_app, value, saved, status):
-    from shuffify.models.db import UserSettings
+    from shuffify.models.db import WorkspaceSettings
 
     with db_app.app_context():
-        before = UserSettings.query.one().max_snapshots_per_playlist
-    with patch("shuffify.routes.require_auth", return_value=object(), autospec=True), patch(
-        "shuffify.routes.AuthService.get_user_data", return_value={"id": "user123"}, autospec=True
-    ):
+        before = WorkspaceSettings.query.one().max_snapshots_per_playlist
+    with patch("shuffify.routes.require_auth", return_value=object(), autospec=True):
         response = auth_client.post("/api/settings", data={"max_snapshots_per_playlist": value})
     assert response.status_code == status
     assert_envelope(response)
     with db_app.app_context():
-        settings = UserSettings.query.first()
+        settings = WorkspaceSettings.query.first()
         assert settings.max_snapshots_per_playlist == (17 if saved else before)
+
+
+def test_manual_admission_refuses_a_grant_replaced_after_preflight(auth_client, db_app, monkeypatch):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+
+    from shuffify.models.db import JobExecution, SpotifyConnection, db
+    from shuffify.services.operations.repository import OperationRepository
+
+    enqueue = OperationRepository.enqueue
+
+    def after_preflight(repository, **kwargs):
+        with Session(db.engine) as storage, storage.begin():
+            storage.execute(
+                update(SpotifyConnection).where(SpotifyConnection.workspace_id == kwargs["workspace_id"]).values(
+                    credential_generation=SpotifyConnection.credential_generation + 1,
+                )
+            )
+        return enqueue(repository, **kwargs)
+
+    monkeypatch.setattr(OperationRepository, "enqueue", after_preflight)
+    result = auth_client.post("/api/playlist/faketarget/toggle-visibility", json={"public": False})
+    assert result.status_code == 409
+    assert result.get_json()["error_code"] == "spotify_not_connected"
+    with db_app.app_context():
+        assert JobExecution.query.count() == 0

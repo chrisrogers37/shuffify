@@ -2,19 +2,21 @@
 
 import json as json_module
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
 import requests
 from sqlalchemy import update
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.exceptions import SpotifyWriteRejectedError
 from shuffify.worker import OperationWorker
+from tests.workspaces import new_workspace
 
 PLAYLIST = "A" * 22
 
@@ -88,15 +90,18 @@ class SpotifyWorld:
 
 @pytest.fixture
 def setup_worker(db_app, monkeypatch, sample_token):
-    user = User(spotify_id="alice", display_name="Alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice", display_name="Alice")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
 
-    def build(world, handler):
+    def build(world, handler, *, use_http_transport=False, auth_manager=None):
         def api_factory(_user):
-            api = SpotifyAPI(TokenInfo.from_dict(sample_token), auto_refresh=False)
-            monkeypatch.setattr(api._http._session, "request", world.send)
+            api = SpotifyAPI(TokenInfo.from_dict(sample_token), auth_manager=auth_manager)
+            if use_http_transport:
+                api._http._session.trust_env = False
+            else:
+                monkeypatch.setattr(api._http._session, "request", world.send)
             return api
 
         monkeypatch.setattr(OperationRuntime, "read_resource", lambda self, key: world.observe(key))
@@ -105,7 +110,7 @@ def setup_worker(db_app, monkeypatch, sample_token):
                                api_factory=api_factory, heartbeat_interval=0)
 
     def accept():
-        return repository.enqueue(kind="example", user_id=user.id, targets=[PLAYLIST], payload={"version": 1})
+        return repository.enqueue(kind="example", workspace_id=workspace.id, targets=[PLAYLIST], payload={"version": 1})
 
     def expire(operation_id):
         with repository.engine.begin() as connection:
@@ -480,3 +485,268 @@ def test_crash_before_compensation_planning_retains_the_abort_direction(setup_wo
     assert repository.get(accepted.id).state == "rolled_back"
     assert world.uris == baseline
     assert handler_calls == [True]
+
+
+@pytest.mark.parametrize("boundary", ["pre-wire", "pre-wire interrupted", "post-wire"])
+def test_worker_withdrawal_at_the_wire_boundary(setup_worker, monkeypatch, boundary):
+    from contextlib import contextmanager
+
+    from sqlalchemy.orm import Session
+    from urllib3.connection import HTTPSConnection
+    from urllib3.connectionpool import HTTPSConnectionPool
+
+    from shuffify.models.db import SpotifyGrantErasure
+    from shuffify.services.account_closure import maintain_page
+    from shuffify.services.blocking_incidents import BlockingIncident
+    from shuffify.services.withdrawal_status import read_withdrawal_status
+    from shuffify.services.workspace_control import reserve_operation_dispatch, withdraw_workspace
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+
+    repository, build, accept, expire = setup_worker
+    baseline = ["spotify:track:baseline"]
+    desired = ["spotify:track:desired"]
+    world = SpotifyWorld(baseline)
+    accepted = accept()
+    incidents = []
+    wire_writes = []
+    withdrawal = None
+
+    def withdraw():
+        nonlocal withdrawal
+        with Session(repository.engine) as storage, storage.begin():
+            withdrawal = withdraw_workspace(storage, accepted.workspace_id)
+
+    @contextmanager
+    def reserve(engine, workspace_id):
+        batch = repository.get(accepted.id).journal["plans"][0]["batches"][0]
+        assert batch["state"] == "dispatched" and batch["attempts"] == 1
+        if boundary != "post-wire":
+            withdraw()
+        with reserve_operation_dispatch(engine, workspace_id):
+            yield
+        if boundary == "post-wire":
+            withdraw()
+            raise SpotifyDispatchBlocked()
+
+    def fake_write(_connection, method, url, *, body, **kwargs):
+        wire_writes.append((method, url, json_module.loads(body)))
+        world.uris = desired
+
+    monkeypatch.setattr("shuffify.worker.reserve_operation_dispatch", reserve)
+    monkeypatch.setattr("shuffify.worker.report_blocking_incident", incidents.append)
+    monkeypatch.setattr(HTTPSConnectionPool, "_validate_conn", lambda *_: None)
+    monkeypatch.setattr(HTTPSConnection, "request", fake_write)
+    monkeypatch.setattr(HTTPSConnection, "getresponse", lambda *_: pytest.fail("No response is available"))
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, desired)}
+
+    worker = build(world, handler, use_http_transport=True)
+    if boundary == "pre-wire interrupted":
+        checkpoint = repository.checkpoint
+
+        def interrupt_after_checkpoint(*args, **kwargs):
+            saved = checkpoint(*args, **kwargs)
+            if withdrawal is not None:
+                raise ProcessStopped()
+            return saved
+
+        monkeypatch.setattr(repository, "checkpoint", interrupt_after_checkpoint)
+        with pytest.raises(ProcessStopped):
+            worker.run_once(accepted.id)
+        expire(accepted.id)
+    assert worker.run_once(accepted.id)
+    row = repository.get(accepted.id)
+    batch = row.journal["plans"][0]["batches"][0]
+    result = row.journal["result"]
+    assert result["error_code"] == "spotify_access_ended"
+    if boundary != "post-wire":
+        assert wire_writes == [] and world.uris == baseline
+        assert row.state == "failed" and result["target_status"] == "not_written"
+        assert incidents == []
+        assert batch["state"] == "prepared" and batch["attempts"] == 0
+        assert batch["snapshot_before"] is None
+        assert "dispatched_at" not in batch and "transport_error" not in batch
+    else:
+        assert wire_writes == [("PUT", f"/v1/playlists/{PLAYLIST}/items", {"uris": desired})]
+        assert world.uris == desired
+        assert row.state == "needs_attention" and result["target_status"] == "unknown"
+        assert result["confirmed_batches"] == 0
+        assert incidents == [BlockingIncident.OPERATION_OUTCOME_UNKNOWN]
+        assert batch["state"] == "dispatched" and batch["attempts"] == 1
+
+    outcome_unknown = boundary == "post-wire"
+    expected_status = "outcome_unknown" if outcome_unknown else "none"
+    cache = Mock()
+    cache.purge_account_page.return_value = (0, True)
+    monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
+    with Session(repository.engine) as storage:
+        assert read_withdrawal_status(storage, accepted.workspace_id) == expected_status
+        maintain_page(storage)
+        assert storage.get(JobExecution, accepted.id) is None
+        receipt = storage.get(SpotifyGrantErasure, (accepted.workspace_id, withdrawal.generation))
+        assert receipt.outcome_unknown is outcome_unknown
+        assert read_withdrawal_status(storage, accepted.workspace_id) == expected_status
+
+
+@pytest.mark.parametrize("attempts_before_denial", [0, 1], ids=["runtime-api", "http-preflight"])
+def test_worker_restores_dispatch_when_preflight_is_denied(setup_worker, monkeypatch, attempts_before_denial):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import withdraw_workspace
+
+    repository, build, accept, _expire = setup_worker
+    world = SpotifyWorld(["spotify:track:baseline"])
+    accepted = accept()
+    check_dispatch = repository.check_dispatch
+
+    def withdraw_at_preflight(lease, operation, *, storage=None):
+        document = repository.get(accepted.id).journal or {}
+        if any(batch["state"] == "dispatched" and batch["attempts"] == attempts_before_denial
+               for step in document.get("plans", []) for batch in step["batches"]):
+            with Session(repository.engine) as session, session.begin():
+                withdraw_workspace(session, accepted.workspace_id)
+        return check_dispatch(lease, operation, storage=storage)
+
+    monkeypatch.setattr(repository, "check_dispatch", withdraw_at_preflight)
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
+
+    assert build(world, handler).run_once(accepted.id)
+    assert world.attempts == 0
+    row = repository.get(accepted.id)
+    assert row.state == "failed" and row.journal["result"]["target_status"] == "not_written"
+    batch = row.journal["plans"][0]["batches"][0]
+    assert batch["state"] == "prepared" and batch["attempts"] == 0
+    assert "dispatched_at" not in batch and "transport_error" not in batch
+
+
+def test_worker_pre_wire_denial_restores_only_the_blocked_http_retry(setup_worker, monkeypatch):
+    from contextlib import contextmanager
+
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import reserve_operation_dispatch, withdraw_workspace
+    from shuffify.spotify.dispatch_guard import authorize_spotify_wire
+
+    repository, build, accept, _expire = setup_worker
+    world = SpotifyWorld(["spotify:track:baseline"])
+    accepted = accept()
+    sent, rejected = [], []
+
+    def send(method, url, **kwargs):
+        with authorize_spotify_wire():
+            sent.append((method, url))
+        response = requests.Response()
+        response.status_code = 401
+        return response
+
+    def refresh_token(token):
+        rejected.append(repository.get(accepted.id).journal["plans"][0]["batches"][0])
+        return token
+
+    @contextmanager
+    def reserve(engine, workspace_id):
+        if rejected:
+            batch = repository.get(accepted.id).journal["plans"][0]["batches"][0]
+            assert batch["state"] == "dispatched" and batch["attempts"] == 2
+            with Session(engine) as storage, storage.begin():
+                withdraw_workspace(storage, workspace_id)
+        with reserve_operation_dispatch(engine, workspace_id):
+            yield
+
+    monkeypatch.setattr(world, "send", send)
+    monkeypatch.setattr("shuffify.worker.reserve_operation_dispatch", reserve)
+    auth_manager = Mock()
+    auth_manager.refresh_token.side_effect = refresh_token
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
+
+    assert build(world, handler, auth_manager=auth_manager).run_once(accepted.id)
+    assert len(sent) == len(rejected) == 1
+    assert rejected[0]["state"] == "rejected" and rejected[0]["last_http_status"] == 401
+    assert rejected[0]["attempts"] == 1
+    row = repository.get(accepted.id)
+    assert row.journal["plans"][0]["batches"][0] == rejected[0]
+    assert row.state == "failed" and row.journal["result"]["target_status"] == "not_written"
+
+
+@pytest.mark.parametrize("track_count", [5, 150])
+def test_withdrawal_during_sent_write_preserves_response_and_stops_next_batch(setup_worker, track_count):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import withdraw_workspace, withdrawal_is_settled
+    from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+
+    repository, build, accept, _expire = setup_worker
+    baseline = [f"spotify:track:{index:022d}" for index in range(track_count)]
+    accepted = accept()
+
+    class DisconnectingSpotify(SpotifyWorld):
+        def observe(self, playlist_id):
+            check_spotify_dispatch()
+            return super().observe(playlist_id)
+
+        def send(self, method, url, **kwargs):
+            response = super().send(method, url, **kwargs)
+            with Session(repository.engine) as storage, storage.begin():
+                status = withdraw_workspace(storage, accepted.workspace_id)
+                assert status.state == "withdrawn"
+                assert not withdrawal_is_settled(storage, accepted.workspace_id)
+            return response
+
+    world = DisconnectingSpotify(baseline)
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, list(reversed(baseline)))}
+
+    assert build(world, handler).run_once()
+    assert world.attempts == 1
+    row = repository.get(accepted.id)
+    assert row.state == "needs_attention"
+    assert row.journal["plans"][0]["batches"][0]["last_http_status"] == 200
+    assert row.journal["result"]["target_status"] == "unknown"
+    assert row.journal["result"]["confirmed_batches"] == 1
+    with Session(repository.engine) as storage:
+        assert withdrawal_is_settled(storage, accepted.workspace_id)
+
+
+def test_restart_after_withdrawal_settles_unknown_without_provider_io(setup_worker, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from shuffify.services.workspace_control import withdraw_workspace, withdrawal_is_settled
+
+    repository, build, accept, expire = setup_worker
+    world = SpotifyWorld(["spotify:track:baseline"])
+    world.cut = 1
+    accepted = accept()
+    incidents = []
+    monkeypatch.setattr("shuffify.worker.report_blocking_incident", incidents.append)
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
+
+    with pytest.raises(ProcessStopped):
+        build(world, handler).run_once()
+    sent_batch = repository.get(accepted.id).journal["plans"][0]["batches"][0]
+    with Session(repository.engine) as storage, storage.begin():
+        withdraw_workspace(storage, accepted.workspace_id)
+    assert not build(world, handler).run_once()
+    expire(accepted.id)
+
+    assert build(world, lambda _: pytest.fail("A revoked command cannot restart")).run_once()
+    assert world.attempts == 1
+    row = repository.get(accepted.id)
+    assert row.state == "needs_attention"
+    assert sent_batch["state"] == "dispatched"
+    assert row.journal["plans"][0]["batches"][0] == sent_batch
+    assert row.journal["result"]["target_status"] == "unknown"
+    assert row.journal["result"]["confirmed_batches"] == 0
+    assert row.journal["result"]["message"].startswith("Outcome unknown")
+    from shuffify.services.blocking_incidents import BlockingIncident
+
+    assert incidents == [BlockingIncident.OPERATION_OUTCOME_UNKNOWN]
+    with Session(repository.engine) as storage:
+        assert withdrawal_is_settled(storage, accepted.workspace_id)

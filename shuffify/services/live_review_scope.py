@@ -39,9 +39,9 @@ class InvalidSettings(ValueError):
     """A routine's saved settings cannot run as saved."""
 
 
-def read_sources(user_id, target_id):
+def read_sources(workspace_id, target_id):
     return (
-        UpstreamSource.query.filter_by(user_id=user_id, target_playlist_id=target_id)
+        UpstreamSource.query.filter_by(workspace_id=workspace_id, target_playlist_id=target_id)
         .order_by(UpstreamSource.id)
         .all()
     )
@@ -152,7 +152,7 @@ def fresh_reads():
         _FRESH_READS.reset(token)
 
 
-def read_inputs(steps, user_id, target_id):
+def read_inputs(steps, workspace_id, target_id):
     """The fresh rows a run's steps consume, each row type read once.
 
     Each SELECT runs with populate_existing (fresh_reads), so a row this
@@ -161,7 +161,7 @@ def read_inputs(steps, user_id, target_id):
     """
     names = dict.fromkeys(name for step in steps for name in STEP_ROWS[step])
     with fresh_reads():
-        return {name: _READERS[name](user_id, target_id) for name in names}
+        return {name: _READERS[name](workspace_id, target_id) for name in names}
 
 
 def build_part(step, inputs, *, extras=(), algorithm=None, params=None):
@@ -219,7 +219,7 @@ def routine_parts(schedule, steps, rows=None):
     a reviewed Collect's transient routine carries only the request's extras.
     """
     if rows is None:
-        rows = read_inputs(steps, schedule.user_id, schedule.target_playlist_id)
+        rows = read_inputs(steps, schedule.workspace_id, schedule.target_playlist_id)
     return {
         step: build_part(
             step, rows, extras=schedule.source_playlist_ids or [],

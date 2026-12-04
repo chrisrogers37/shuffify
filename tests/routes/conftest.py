@@ -7,8 +7,9 @@ from unittest.mock import patch
 import pytest
 from itsdangerous import URLSafeTimedSerializer
 
-from shuffify.models.db import RaidPlaylistLink, User, db
+from shuffify.models.db import RaidPlaylistLink, db
 from shuffify.services.upstream_source_service import UpstreamSourceService
+from tests.workspaces import workspace_of
 
 CSRF_SESSION_TOKEN = "test-session-csrf"
 
@@ -19,24 +20,27 @@ def limiter_app(monkeypatch, tmp_path):
     from config import TestConfig
     from shuffify import create_app
 
-    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test_id")
-    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "test_secret")
     monkeypatch.setattr(TestConfig, "REDIS_URL", None)
     monkeypatch.chdir(tmp_path)
     return create_app("testing")
 
 
 @pytest.fixture
-def signed_in_limiter_client(limiter_app, sample_token):
-    from shuffify.services import UserService
+def signed_in_limiter_client(limiter_app):
+    """``sign_in(spotify_id)``: a new client signed in as the person whose workspace has that Spotify account.
 
-    def sign_in(user_id):
-        profile = {"id": user_id, "display_name": "Workshop user"}
+    Every client for one account shares that person and workspace.
+    """
+    from tests.workspaces import make_workspace, session_values, workspace_or_none
+
+    def sign_in(spotify_id):
         with limiter_app.app_context():
-            UserService.upsert_from_spotify(profile)
+            workspace = workspace_or_none(spotify_id) or make_workspace(spotify_id, "Workshop user")
+            db.session.commit()
+            values = session_values(workspace)
         client = limiter_app.test_client()
         with client.session_transaction() as session:
-            session.update(user_data=profile, spotify_token=sample_token)
+            session.update(values)
         return client
 
     return sign_in
@@ -77,15 +81,15 @@ def csrf_headers(db_app):
 @pytest.fixture
 def raid_target(auth_client):
     """user123's 'target', linked to its 'collection' (Drip paused, one track per run), watching 'persisted'."""
-    user = User.query.filter_by(spotify_id="user123").one()
+    workspace = workspace_of("user123")
     link = RaidPlaylistLink(
-        user_id=user.id, target_playlist_id="target", target_playlist_name="Saved target",
+        workspace_id=workspace.id, target_playlist_id="target", target_playlist_name="Saved target",
         raid_playlist_id="collection", raid_playlist_name="Saved collection",
         drip_count=1, drip_enabled=False,
     )
     db.session.add(link)
     db.session.commit()
     source = UpstreamSourceService.add_source(
-        "user123", "target", "persisted", source_type="own", source_name="Persisted source",
+        workspace.id, "target", "persisted", source_type="own", source_name="Persisted source",
     )
-    return SimpleNamespace(client=auth_client, user=user, link=link, source=source)
+    return SimpleNamespace(client=auth_client, workspace=workspace, link=link, source=source)

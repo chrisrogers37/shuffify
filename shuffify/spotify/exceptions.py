@@ -30,7 +30,8 @@ class SpotifyTokenExpiredError(SpotifyTokenError):
 
 
 class SpotifyAppUnavailable(SpotifyError):
-    """There is no Spotify app to act with: its client ID, secret or redirect URI is not set."""
+    """There is no Spotify app to act with: the workspace has saved none, or the
+    site has no public origin for the Spotify callback."""
 
 
 class _TypedFailure:

@@ -10,7 +10,7 @@ import pytest
 import requests
 from sqlalchemy import update
 
-from shuffify.models.db import JobExecution, User, db
+from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.journal import OperationDeferred
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.spotify.api import SpotifyAPI
@@ -19,6 +19,7 @@ from shuffify.spotify.deadline import SpotifyDeadlineError
 from shuffify.spotify.exceptions import SpotifyAPIError, SpotifyQuotaExceededError
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import World, uri
+from tests.workspaces import new_workspace
 
 TARGET = "A" * 22
 
@@ -83,8 +84,8 @@ class Provider:
 
 @pytest.fixture
 def environment(db_app, sample_token, monkeypatch):
-    user = User(spotify_id="alice")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="alice")
+    db.session.add(workspace)
     db.session.commit()
     repository, clock = OperationRepository(), [0.0]
     monkeypatch.setattr("shuffify.spotify.deadline.time.monotonic", lambda: clock[0])
@@ -105,7 +106,7 @@ def environment(db_app, sample_token, monkeypatch):
                                api_factory=api_factory, heartbeat_interval=0, operation_timeout=budget)
 
     def accept():
-        return repository.enqueue(kind="example", user_id=user.id, targets=[TARGET], payload={"version": 1})
+        return repository.enqueue(kind="example", workspace_id=workspace.id, targets=[TARGET], payload={"version": 1})
 
     def due(operation_id, *, clear_read_retry=True):
         row = repository.get(operation_id)

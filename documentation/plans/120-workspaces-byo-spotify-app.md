@@ -1,6 +1,6 @@
 # Workspaces and bring-your-own Spotify app
 
-Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, staging, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) · Build plan: [`120-build/`](120-build/00_overview.md)
+Issue: #120 · Epic: #119 · Status: design approved, amended 2026-11-10 (PKCE, early domain move, no naming step, a dedicated Spotify callback path, a published Google consent screen) and 2026-12-02 (no staging environment). Google stays in Testing for the cutover; publishing is a [#123 gate](120-build/123_pilot-and-release.md#public-invite-gate) · Build plan: [`120-build/`](120-build/00_overview.md)
 
 The product is being renamed Raccoon, at raccoon.fm (#122). This doc uses the
 new name. The rename of what users see ships before this project's code does,
@@ -72,11 +72,9 @@ screenshots are drafts.
   belong to account deletion in #123. Until then a person swaps to another
   app (see Decisions) and the owner fixes anything else by hand.
 - Launch safeguards for strangers: abuse limits, account deletion and legal
-  pages (#123). Sign-up has no gate in #120 and the production Google consent
-  screen is published at cutover, so anyone with a Google account can sign
-  up. The owner is the only user at first. Until #123 ships, the only
-  sign-up safeguard is #139's per-address limit of 10 requests a minute on
-  the sign-in views. Google may require brand verification for the consent
+  pages (#123). Until public launch, first sign-in in production requires a
+  Google subject on the API's invitation list. The sign-in views also have
+  #139's per-address limit of 10 requests a minute. Google may require brand verification for the consent
   screen; the basic `openid`, `email` and `profile` scopes need no
   sensitive-scope review.
 - Migrating today's accounts (see Cutover).
@@ -128,15 +126,14 @@ These would make the project a failure even if it technically works:
   routines through the new flow is part of their acceptance testing.
 - **A broken app pauses the workspace's scheduled runs** and sends the person
   to an "uh oh" page with the fix that matches what Spotify reported: start
-  setup again with a new app, reconnect, or add their account to the
+  setup again with another app they own, reconnect, or add their account to the
   allow-list and reconnect.
 - **Paused schedules resume on their own once the app works again.** They run
-  at their next scheduled time. Runs missed while paused are not made up.
-- **No sign-up gate.** Sign-up is open when this ships and the Google consent
-  screen is published, but the owner is the only user. The launch safeguards
-  wait for #123.
-- **Update, 2026-11-25:** sign-up does not open at the cutover. The consent
-  screen stays in Testing mode until #123, and the owner adds people by hand.
+  at their next scheduled time under the original #120 behavior. With #123,
+  Spotify withdrawal erases covered grant data and leaves routines disabled
+  until the owner explicitly re-enables them. Missed runs are skipped.
+- **Updated cutover decision.** Sign-up stays invitation-only at the cutover.
+  The owner adds each new person's Google subject to the API's `GOOGLE_SIGNUP_SUBJECTS`.
   The build plan in documentation/plans/120-build/ governs ship, and #123
   reopens sign-up.
 
@@ -149,23 +146,25 @@ These amend the decisions above.
    per client ID. Spotify also says development mode shouldn't be the
    foundation of a business. The owner accepts this as a policy risk of the
    whole bring-your-own-app model. Setup step 1 says Premium is required.
-   "Use a different app" means deleting the old app in Spotify's dashboard
-   first (one client ID per developer), then creating a new one.
+   The historical one-client-ID limit is dated context. Each workspace owner
+   supplies an independently owned app. “Use a different app” returns to
+   setup to choose or create another app and reconnect.
 2. **PKCE with the client ID only; no client secret anywhere.** This
    replaces "app secrets are stored encrypted" and the separate secret key.
    - Raccoon authorizes with `code_challenge_method=S256`. The code verifier
      is kept in the session next to the connect state.
    - The code exchange and every refresh send `client_id` in the request
      body, with no Basic authorization header.
-   - People paste a client ID and nothing else. There is nothing to encrypt,
+   - People paste the Dashboard app URL. Raccoon extracts its public
+     client ID. There is no Spotify app secret to encrypt,
      rotate, scrub or leak, and no "secret rejected" case.
    - The refresh token stays encrypted with the existing `TokenService`
      (`TOKEN_ENCRYPTION_KEY`).
    - A keyring and a rotate command for secrets would repeat what PR #44
      (d30081a) removed for the token key; PKCE avoids bringing them back.
-3. **Staging runs `feat/workspaces` against real Spotify and Google from
-   phase 06 onward**, so the first real-service run isn't the wipe. See the
-   build plan's Staging section.
+3. **There is no staging environment** (build plan fork F10): the cutover
+   is the first run against real Spotify and Google, and every failure is
+   fixed forward. See the build plan's Staging section.
 4. **The domain moves early, on main.** raccoon.fm serves the current site,
    `PUBLIC_ORIGIN` and `SPOTIFY_REDIRECT_URI` switch to it, the new
    `https://raccoon.fm/spotify/callback` redirect URL is added to the current
@@ -274,10 +273,11 @@ These amend the decisions above.
 
 ## Cutover
 
-The domain has already moved (phase 01b), the pre-deploy script already knows
-how to build a new database (phase 06), and the project has run on staging
-against real Spotify and Google. The owner is the only user, so cutover is one
-sitting: wipe, merge, then set up from scratch.
+The domain has already moved (phase 01b) and the pre-deploy script already
+knows how to build a new database (phase 06). There is no staging
+environment, so the cutover is the project's first run against real Spotify
+and Google. The owner is the only user, so cutover is one sitting: wipe,
+merge, then reconnect the existing Spotify app.
 
 1. Before the switch, the owner clears their raid inbox and notes their
    schedule settings. Playlists and archive playlists live on Spotify and are
@@ -285,18 +285,19 @@ sitting: wipe, merge, then set up from scratch.
 2. Stop the old worker, snapshot the database, wipe it and merge straight
    away. The new build creates the schema, and the worker is redeployed once
    it has.
-3. The owner deletes their old Spotify app in Spotify's dashboard and signs up
-   as the first new user. They create a new app by following the in-product
-   guide alone, timed, which is the real test of the ten-minute goal (the
-   target is under 15 minutes from step 1 to their own playlists), and the
-   setup copy gets checked against Spotify's live dashboard.
+3. The owner signs up with Google in Testing and follows the existing-app
+   path with the original Raccoon registration, name and client ID. They give
+   fresh Spotify consent using the Dashboard app URL and time setup from
+   opening the form to their playlists (under 15 minutes). Record any
+   discrepancies with the live dashboard.
 4. The owner rebuilds their schedules and routines through the product, then
    watches the first scheduled run of each routine and restores one from its
    snapshot. This is the acceptance test.
-5. The retired Spotify settings are removed from Railway and the staging
-   environment is deleted.
+5. The retired Spotify settings are removed from Railway.
 
-Other people who had accounts sign up fresh like anyone else.
+New owners enroll through the invitation gate and each supplies an
+independently owned Spotify app. See [the #123 pilot and release
+gates](120-build/123_pilot-and-release.md) before opening public invites.
 
 ## Left to the builder
 

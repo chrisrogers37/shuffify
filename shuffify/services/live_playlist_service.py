@@ -52,7 +52,7 @@ class LivePlaylistService:
     def __init__(self, api):
         self.api = api
 
-    def shuffle(self, playlist_id, user, session, *, algorithm, params, runtime, reviewed=None):
+    def shuffle(self, playlist_id, workspace, session, *, algorithm, params, runtime, reviewed=None):
         def select(before):
             # A reviewed run compares inside the lock, before any algorithm or write.
             if reviewed is not None:
@@ -65,9 +65,9 @@ class LivePlaylistService:
                 raise DirectFailure(502, "invalid_shuffle_result", "The shuffle could not be safely applied.")
             return desired, None
 
-        return self._execute("shuffle", playlist_id, user, session, select, runtime, algorithm=algorithm)
+        return self._execute("shuffle", playlist_id, workspace, session, select, runtime, algorithm=algorithm)
 
-    def undo(self, playlist_id, user, session, *, runtime, selected, reviewed=None):
+    def undo(self, playlist_id, workspace, session, *, runtime, selected, reviewed=None):
         def select(before):
             selection = StateService.peek_undo(session, playlist_id)
             if reviewed is not None:
@@ -76,10 +76,10 @@ class LivePlaylistService:
             StateService.assert_undo_selection(session, playlist_id, selected)
             return list(selection.desired_uris), selection
 
-        return self._execute("undo", playlist_id, user, session, select, runtime)
+        return self._execute("undo", playlist_id, workspace, session, select, runtime)
 
-    def restore_snapshot(self, snapshot, user, session, *, runtime, reviewed=None):
-        if snapshot.user_id != user.id:
+    def restore_snapshot(self, snapshot, workspace, session, *, runtime, reviewed=None):
+        if snapshot.workspace_id != workspace.id:
             return direct_rejected_result(
                 "snapshot_restore", error_code="snapshot_not_found", http_status=404, message="Snapshot not found."
             )
@@ -97,7 +97,7 @@ class LivePlaylistService:
                 require_bindings(reviewed, snapshot_bindings(playlist_id, snapshot_id, desired, before.track_uris))
             return desired, None
 
-        result = self._execute("snapshot_restore", playlist_id, user, session, select, runtime)
+        result = self._execute("snapshot_restore", playlist_id, workspace, session, select, runtime)
         result.update(playlist_id=playlist_id, snapshot=snapshot_data)
         return result
 
@@ -107,16 +107,18 @@ class LivePlaylistService:
 
         propagate_control(error)
 
-    def _execute(self, kind, playlist_id, user, session, select, runtime, *, algorithm=None):
+    def _execute(self, kind, playlist_id, workspace, session, select, runtime, *, algorithm=None):
         """Freeze original observations once; replay only the journaled target effect."""
         from shuffify.services.state_service import UndoSelection
         from shuffify.services.workshop_commit_service import IncompletePlaylistRead, ObservedPlaylist
 
-        operation = LiveOperation(kind, self.api, user)
+        operation = LiveOperation(kind, self.api, workspace)
         try:
             def prepare():
                 before = operation.read(playlist_id)
-                fresh = PlaylistService(self.api).validate_user_can_edit(playlist_id, user.spotify_id, skip_cache=True)
+                fresh = PlaylistService(self.api).validate_user_can_edit(
+                    playlist_id, workspace.spotify_connection.spotify_id, skip_cache=True
+                )
                 if fresh.get("snapshot_id") != before.snapshot_id:
                     raise IncompletePlaylistRead("Playlist changed during preparation")
                 desired, selection = select(before)
@@ -142,7 +144,7 @@ class LivePlaylistService:
                 def snapshot(db_session):
                     from shuffify.services.operations.bookkeeping import OperationBookkeeping
 
-                    bookkeeping = OperationBookkeeping(db_session, user.id, runtime.operation.id)
+                    bookkeeping = OperationBookkeeping(db_session, workspace.id, runtime.operation.id)
                     return bookkeeping.optional(lambda: bookkeeping.snapshot(
                         playlist_id, before.name, list(before.track_uris),
                         SnapshotType.AUTO_PRE_SHUFFLE if kind == "shuffle" else SnapshotType.AUTO_PRE_COMMIT,
@@ -186,7 +188,7 @@ class LivePlaylistService:
                                 "metadata": {key: metadata.get(key) for key in ("name", "public", "description")}}
                     runtime.journal.ensure_replace(playlist_id, desired, expected_baseline=expected)
                     self.api.update_playlist_tracks(playlist_id, desired)
-                after = operation.reader.read_complete(playlist_id, user.spotify_id)
+                after = operation.reader.read_complete(playlist_id, workspace.spotify_connection.spotify_id)
                 if list(after.track_uris) != desired:
                     from shuffify.services.executors.base_executor import PlaylistVerificationError
 
@@ -223,7 +225,7 @@ class LivePlaylistService:
                 def activity(db_session):
                     from shuffify.services.operations.bookkeeping import OperationBookkeeping
 
-                    bookkeeping = OperationBookkeeping(db_session, user.id, runtime.operation.id)
+                    bookkeeping = OperationBookkeeping(db_session, workspace.id, runtime.operation.id)
                     return bookkeeping.optional(lambda: bookkeeping.activity(
                         ActivityType.SHUFFLE if kind == "shuffle" else ActivityType.SNAPSHOT_RESTORE,
                         f"{kind.replace('_', ' ').capitalize()} completed on '{after.name}'",
@@ -392,8 +394,8 @@ class LivePlaylistService:
             "operation": operation.outcome(),
         }
 
-    def inspect_tracks(self, playlist_id, user, *, desired_track_uris=None):
-        operation = LiveOperation("track_inspection", self.api, user)
+    def inspect_tracks(self, playlist_id, workspace, *, desired_track_uris=None):
+        operation = LiveOperation("track_inspection", self.api, workspace)
         try:
             desired = None if desired_track_uris is None else list(desired_track_uris)
             if desired is not None:

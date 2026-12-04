@@ -1,0 +1,57 @@
+"""Read-only identity checks for development startup and SQLite migrations."""
+
+from alembic.migration import MigrationContext
+from sqlalchemy import inspect
+
+
+def rebuild_guidance(target):
+    return (
+        f"Keep the original database for recovery. Point DATABASE_URL at a new, empty {target} "
+        "and run `FLASK_APP=run:app SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask create-schema`."
+    )
+
+
+SQLITE_REBUILD = rebuild_guidance("SQLite file")
+
+
+def workspace_owner_problem(connection):
+    """Check the workspace's declared owner even when SQLite foreign keys are disabled."""
+    if connection.dialect.name == "sqlite" and connection.exec_driver_sql(
+        "SELECT 1 FROM pragma_foreign_key_check('workspaces') WHERE parent = 'users' LIMIT 1"
+    ).first():
+        return f"A workspace has no matching user. Its owner cannot be determined. {SQLITE_REBUILD}"
+    return None
+
+
+def google_subject_problem(connection):
+    if connection.exec_driver_sql("SELECT 1 FROM users WHERE google_sub IS NULL LIMIT 1").first():
+        return f"A user has no Google subject. {SQLITE_REBUILD}"
+    return None
+
+
+def startup_problem(connection, *, creates_tables):
+    """Development creates missing tables without upgrading existing ones."""
+    schema = inspect(connection)
+    sqlite = connection.dialect.name == "sqlite"
+    if sqlite and schema.has_table("workspaces"):
+        problem = workspace_owner_problem(connection)
+        if problem:
+            return problem
+    if sqlite and schema.has_table("users") and any(
+        col["name"] == "google_sub" and col["nullable"] for col in schema.get_columns("users")
+    ):
+        problem = google_subject_problem(connection)
+        if problem:
+            return problem
+    if creates_tables and schema.has_table("spotify_connections") and not any(
+        check["name"] == "ck_spotify_connections_app_has_grant"
+        for check in schema.get_check_constraints("spotify_connections")
+    ):
+        if MigrationContext.configure(connection).get_current_heads():
+            return (
+                "The Spotify app bindings require migration. Run "
+                "`FLASK_APP=run:app SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db upgrade`."
+            )
+        target = "SQLite file" if sqlite else "PostgreSQL database"
+        return f"This unstamped database has legacy Spotify app bindings. {rebuild_guidance(target)}"
+    return None

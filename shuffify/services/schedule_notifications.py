@@ -11,7 +11,7 @@ from shuffify.services.operations.wake import SCHEDULE_CHANNEL
 from shuffify.services.schedule_utils import DEFINITION_COLUMNS
 
 logger = logging.getLogger(__name__)
-_FIELDS = frozenset((*DEFINITION_COLUMNS, "user_id", "is_enabled", "created_at"))
+_FIELDS = frozenset((*DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at"))
 _KEY = "schedule_definition_notification"
 _installed = False
 
@@ -62,6 +62,12 @@ def _after_flush(storage, *_args):
         publish(storage)
 
 
+def invalidate_on_commit(storage):
+    """Invalidate scheduling after a change made outside the Schedule model."""
+    _changed(storage)
+    _after_flush(storage)
+
+
 def _bulk(execution):
     # Current definition writers use ORM rows; also cover explicit Session bulk UPDATE/DELETE.
     statement = execution.statement
@@ -87,8 +93,7 @@ def _bulk(execution):
                     if isinstance(execution.parameters, list) else stamp(execution.parameters)
                 )
         result = execution.invoke_statement(params=parameters)
-        _changed(execution.session)
-        _after_flush(execution.session)
+        invalidate_on_commit(execution.session)
         return result
 
 

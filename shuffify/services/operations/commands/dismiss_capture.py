@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from shuffify.models.db import PendingRaidTrack, RaidPlaylistLink, User
+from shuffify.models.db import PendingRaidTrack, RaidPlaylistLink, Workspace
 from shuffify.services.operations.control import propagate_control
 
 from .dismiss_schemas import DismissObservation, PendingDismissCommand
@@ -46,20 +46,20 @@ def _selection_changed():
     return DismissRejected("selection_changed", "The selected inbox tracks changed. Review the captured selection.")
 
 
-def _owner(storage, user_id):
+def _owner(storage, workspace_id):
     if (
-        type(user_id) is not int
-        or user_id < 1
-        or storage.execute(select(User.id).where(User.id == user_id)).scalar_one_or_none() is None
+        type(workspace_id) is not int
+        or workspace_id < 1
+        or storage.execute(select(Workspace.id).where(Workspace.id == workspace_id)).scalar_one_or_none() is None
     ):
         raise DismissRejected("user_not_found", "The authenticated user is unavailable.", 404)
 
 
-def _source(storage, user_id, target, *, lock=False):
+def _source(storage, workspace_id, target, *, lock=False):
     statement = (
         select(RaidPlaylistLink.__table__)
         .where(
-            RaidPlaylistLink.user_id == user_id,
+            RaidPlaylistLink.workspace_id == workspace_id,
             RaidPlaylistLink.target_playlist_id == target,
         )
         .order_by(RaidPlaylistLink.id)
@@ -74,11 +74,11 @@ def _source(storage, user_id, target, *, lock=False):
     return {"id": rows[0]["id"], "playlist_id": rows[0]["raid_playlist_id"]}
 
 
-def _rows(storage, user_id, target, ids=None, *, pending=False, lock=False):
+def _rows(storage, workspace_id, target, ids=None, *, pending=False, lock=False):
     statement = (
         select(PendingRaidTrack.__table__)
         .where(
-            PendingRaidTrack.user_id == user_id,
+            PendingRaidTrack.workspace_id == workspace_id,
             PendingRaidTrack.target_playlist_id == target,
         )
         .order_by(PendingRaidTrack.id)
@@ -104,15 +104,15 @@ def _command(value):
         raise _invalid() from None
 
 
-def _capture(storage, user_id, target, selection, ids):
+def _capture(storage, workspace_id, target, selection, ids):
     try:
         skeleton = PendingDismissCommand(playlist_id=target, selection=selection, source_binding=None, pending_rows=[])
     except ValidationError:
         raise _invalid() from None
     with storage.no_autoflush:
-        _owner(storage, user_id)
-        source = _source(storage, user_id, skeleton.playlist_id)
-        rows = _rows(storage, user_id, skeleton.playlist_id, ids, pending=True)
+        _owner(storage, workspace_id)
+        source = _source(storage, workspace_id, skeleton.playlist_id)
+        rows = _rows(storage, workspace_id, skeleton.playlist_id, ids, pending=True)
     try:
         return PendingDismissCommand(playlist_id=target, selection=selection, source_binding=source, pending_rows=rows)
     except ValidationError:
@@ -120,17 +120,17 @@ def _capture(storage, user_id, target, selection, ids):
 
 
 @_read_errors
-def capture_dismiss(storage, user_id, playlist_id, *, track_ids):
+def capture_dismiss(storage, workspace_id, playlist_id, *, track_ids):
     """Capture only owned pending intersection, ignoring foreign/nonpending IDs."""
     if not isinstance(track_ids, (list, tuple)) or any(type(value) is not int or value < 1 for value in track_ids):
         raise _invalid()
-    return _capture(storage, user_id, playlist_id, "selected", sorted(set(track_ids)))
+    return _capture(storage, workspace_id, playlist_id, "selected", sorted(set(track_ids)))
 
 
 @_read_errors
-def capture_dismiss_all(storage, user_id, playlist_id):
+def capture_dismiss_all(storage, workspace_id, playlist_id):
     """Freeze all currently owned pending rows once; empty is an explicit no-op."""
-    return _capture(storage, user_id, playlist_id, "all", None)
+    return _capture(storage, workspace_id, playlist_id, "all", None)
 
 
 def assert_revalidated(captured, current, *, allow_dismissed=False):
@@ -153,12 +153,12 @@ def assert_revalidated(captured, current, *, allow_dismissed=False):
     return current
 
 
-def _observe(storage, user_id, captured, *, lock=False, allow_dismissed=False):
+def _observe(storage, workspace_id, captured, *, lock=False, allow_dismissed=False):
     captured = _command(captured)
     with storage.no_autoflush:
-        _owner(storage, user_id)
-        source = _source(storage, user_id, captured.playlist_id, lock=lock)
-        rows = _rows(storage, user_id, captured.playlist_id, captured.track_ids, lock=lock)
+        _owner(storage, workspace_id)
+        source = _source(storage, workspace_id, captured.playlist_id, lock=lock)
+        rows = _rows(storage, workspace_id, captured.playlist_id, captured.track_ids, lock=lock)
     expected_source = captured.source_binding.model_dump() if captured.source_binding is not None else None
     if source != expected_source:
         raise DismissRejected("source_changed", "The linked collection changed. Review the captured source.")
@@ -172,12 +172,12 @@ def _observe(storage, user_id, captured, *, lock=False, allow_dismissed=False):
 
 
 @_read_errors
-def recapture(storage, user_id, captured, *, allow_dismissed=False):
+def recapture(storage, workspace_id, captured, *, allow_dismissed=False):
     """Read only the frozen row IDs and binding; never expand or mutate the command."""
-    return _observe(storage, user_id, captured, allow_dismissed=allow_dismissed)
+    return _observe(storage, workspace_id, captured, allow_dismissed=allow_dismissed)
 
 
-def dismiss_captured(storage, user_id, captured, *, now=None):
+def dismiss_captured(storage, workspace_id, captured, *, now=None):
     """Lock, validate and dismiss exact captured identities; flush without commit.
 
     Storage errors propagate so the caller cannot publish an unconfirmed required
@@ -187,7 +187,7 @@ def dismiss_captured(storage, user_id, captured, *, now=None):
     when = now if now is not None else datetime.now(timezone.utc)
     if not isinstance(when, datetime) or when.tzinfo is None or when.utcoffset() is None:
         raise _invalid()
-    current = _observe(storage, user_id, captured, lock=True, allow_dismissed=True)
+    current = _observe(storage, workspace_id, captured, lock=True, allow_dismissed=True)
     changed = []
     with storage.no_autoflush:
         for row in current.pending_rows:
@@ -197,7 +197,7 @@ def dismiss_captured(storage, user_id, captured, *, now=None):
                 update(PendingRaidTrack.__table__)
                 .where(
                     PendingRaidTrack.id == row.id,
-                    PendingRaidTrack.user_id == user_id,
+                    PendingRaidTrack.workspace_id == workspace_id,
                     PendingRaidTrack.target_playlist_id == current.playlist_id,
                     PendingRaidTrack.track_uri == row.track_uri,
                     PendingRaidTrack.status == "pending",

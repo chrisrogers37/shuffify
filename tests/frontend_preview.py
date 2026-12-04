@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-PROXIED = {"/login", "/callback", "/logout", "/health", "/api"}
+PROXIED = {"/login", "/auth/google/callback", "/spotify/connect", "/spotify/callback", "/logout", "/health", "/api"}
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                "transfer-encoding", "upgrade", "content-length"}
 
@@ -25,7 +25,7 @@ def security_headers(root):
         items = json.loads(re.sub(r",\s*]", "]", value[1]))
         return json.dumps(value[2].join(items))
 
-    literal = re.sub(r'(\[\s*(?:"(?:\\.|[^"\\])*"\s*,?\s*)+])\.join\("([^"]*)"\)', join_literals, match[1])
+    literal = re.sub(r'(\[\s*(?:"(?:\\.|[^"\\])*"\s*(?:,\s*)?)+])\.join\("([^"]*)"\)', join_literals, match[1])
     return json.loads(re.sub(r",\s*}", "}", literal))
 
 
@@ -108,8 +108,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
             data = response.read()
             self.send_response(response.status)
             for key, value in response.getheaders():
-                if key.lower() not in HOP_HEADERS:
-                    self.send_header(key, value)
+                # A header line ends at a line break, so a name or value holding one is not passed on.
+                name, text = key.replace("\r", "").replace("\n", ""), value.replace("\r", "").replace("\n", "")
+                if key.lower() in HOP_HEADERS or (name, text) != (key, value):
+                    continue
+                self.send_header(name, text)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":
@@ -141,18 +144,18 @@ def local_origin(value):
     return backend
 
 
-def make_server(root, port, api_url, *, fake_origin=None):
+def make_server(root, port, api_url, *, fake_origins=()):
     root = Path(root).resolve()
     backend = local_origin(api_url)
-    if fake_origin is not None:
+    for fake_origin in fake_origins:
         local_origin(fake_origin)
     headers = security_headers(root)
-    if fake_origin is not None:
+    if fake_origins:
         policy = headers["Content-Security-Policy"].split("; ")
         form = next((i for i, directive in enumerate(policy) if directive.startswith("form-action ")), None)
         if form is None:
             raise ValueError("The canonical frontend form policy is missing")
-        policy[form] += " " + fake_origin
+        policy[form] += "".join(" " + fake_origin for fake_origin in fake_origins)
         headers["Content-Security-Policy"] = "; ".join(policy)
     handler = functools.partial(PreviewHandler, root=root, backend=backend, headers=headers)
     return ThreadingHTTPServer(("127.0.0.1", port), handler)
@@ -162,10 +165,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--api-url", required=True)
-    parser.add_argument("--fake-origin", help="Explicit local OAuth fake origin for this isolated test harness")
+    parser.add_argument(
+        "--fake-origin", action="append", default=[], dest="fake_origins",
+        help="Explicit local OAuth fake origin for this isolated test harness; repeat for each fake",
+    )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    server = make_server(args.root, args.port, args.api_url, fake_origin=args.fake_origin)
+    server = make_server(args.root, args.port, args.api_url, fake_origins=args.fake_origins)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

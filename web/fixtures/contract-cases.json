@@ -80,6 +80,8 @@
       "category": "success",
       "signed_in": false,
       "user": null,
+      "workspace": null,
+      "setup": null,
       "notice": null,
       "csrf_token": "forbidden"
     }
@@ -97,6 +99,19 @@
         "display_name": "Alice",
         "image_url": null
       },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "ok",
+        "spotify_connected": true,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
       "notice": null
     }
   },
@@ -109,6 +124,8 @@
       "category": "success",
       "signed_in": false,
       "user": null,
+      "workspace": null,
+      "setup": null,
       "notice": {
         "code": "query-text",
         "category": "error",
@@ -130,6 +147,242 @@
         "image_url": null,
         "displayName": "Alice"
       },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "ok",
+        "spotify_connected": true,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "signed-in-requires-workspace-setup",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "spotify-app-status-must-be-known",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "gone",
+        "spotify_connected": true,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "connect-notice-is-a-listed-code",
+    "schema": "session-context",
+    "valid": true,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "unchecked",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": "access_denied",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "connect-notice-code-must-be-listed",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "unchecked",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": "query-text",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "signed-out-cannot-have-a-connect-notice",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": false,
+      "user": null,
+      "workspace": null,
+      "setup": {
+        "spotify_app": "none",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": null,
+        "connect_notice": "access_denied",
+        "broken_reason": null,
+        "enabled_schedule_count": 0
+      },
+      "notice": null
+    }
+  },
+  {
+    "name": "broken-reason-is-a-listed-reason",
+    "schema": "session-context",
+    "valid": true,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "user_not_allowed",
+        "enabled_schedule_count": 3
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "broken-reason-must-be-listed",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "query-text",
+        "enabled_schedule_count": 3
+      },
+      "csrf_token": "fixture-only-csrf-token",
+      "notice": null
+    }
+  },
+  {
+    "name": "enabled-schedule-count-is-not-negative",
+    "schema": "session-context",
+    "valid": false,
+    "data": {
+      "success": true,
+      "category": "success",
+      "signed_in": true,
+      "user": {
+        "id": "alice",
+        "display_name": "Alice",
+        "image_url": null
+      },
+      "workspace": {
+        "id": 1,
+        "name": "My workspace"
+      },
+      "setup": {
+        "spotify_app": "broken",
+        "spotify_connected": false,
+        "spotify_app_pending": false,
+        "redirect_url": "https://raccoon.example/spotify/callback",
+        "connect_notice": null,
+        "broken_reason": "access_revoked",
+        "enabled_schedule_count": -1
+      },
       "csrf_token": "fixture-only-csrf-token",
       "notice": null
     }
@@ -144,7 +397,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -197,7 +449,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -249,7 +500,6 @@
       "message": "Settings loaded.",
       "settings": {
         "id": 1,
-        "user_id": 1,
         "default_algorithm": "BasicShuffle",
         "default_algorithm_params": {
           "keep_first": 1
@@ -328,7 +578,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -344,7 +593,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -465,7 +713,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -481,7 +728,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -601,7 +847,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -617,7 +862,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -738,7 +982,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -754,7 +997,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -875,7 +1117,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -891,7 +1132,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1012,7 +1252,6 @@
       "activities": [
         {
           "id": 1,
-          "user_id": 1,
           "activity_type": "schedule_run",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1028,7 +1267,6 @@
         },
         {
           "id": 2,
-          "user_id": 1,
           "activity_type": "shuffle",
           "description": "Collected tracks for Alice mix",
           "playlist_id": "alice-mix",
@@ -1188,7 +1426,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1206,7 +1443,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1242,7 +1478,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1397,7 +1632,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1415,7 +1649,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1451,7 +1684,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1606,7 +1838,6 @@
         "recent_activity": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1624,7 +1855,6 @@
         "activity_since_last_login": [
           {
             "id": 1,
-            "user_id": 1,
             "activity_type": "schedule_run",
             "description": "Collected tracks for Alice mix",
             "playlist_id": "alice-mix",
@@ -1660,7 +1890,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1770,7 +1999,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1826,7 +2054,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1882,7 +2109,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -1922,7 +2148,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,
@@ -1939,7 +2165,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2016,7 +2241,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2071,7 +2295,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2127,7 +2350,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2167,7 +2389,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,
@@ -2184,7 +2406,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2261,7 +2482,6 @@
             "schedule_value": "daily",
             "timezone": "UTC",
             "id": 1,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2317,7 +2537,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 2,
-            "user_id": 1,
             "is_enabled": false,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2373,7 +2592,6 @@
             "schedule_value": "30 9 * * mon",
             "timezone": "UTC",
             "id": 3,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2413,7 +2631,7 @@
             "effective_timezone": "UTC"
           },
           "state": "needs_attention",
-          "state_label": "Saved\u2014registration needs attention"
+          "state_label": "Saved—registration needs attention"
         },
         {
           "schedule_id": 4,
@@ -2430,7 +2648,6 @@
             "schedule_value": "30 9 * * *",
             "timezone": "UTC",
             "id": 4,
-            "user_id": 1,
             "is_enabled": true,
             "last_run_at": "2026-01-01T12:00:00+00:00",
             "last_status": "success",
@@ -2540,7 +2757,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2627,7 +2843,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2713,7 +2928,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,
@@ -2791,7 +3005,6 @@
         "alice-mix": [
           {
             "id": 1,
-            "user_id": 1,
             "target_playlist_id": "alice-mix",
             "source_playlist_id": "bob-mix",
             "source_url": null,

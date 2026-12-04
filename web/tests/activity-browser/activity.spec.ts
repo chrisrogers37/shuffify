@@ -343,7 +343,7 @@ test("authentication loss hides all protected records and renders native reconne
   });
   await page.goto("/activity");
   await expect(
-    page.getByRole("heading", { name: "Connect to Spotify", exact: true }),
+    page.getByRole("heading", { name: "Sign in to continue", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Activity", exact: true }),

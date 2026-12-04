@@ -2,7 +2,7 @@
 Upstream source service for managing persistent source configurations.
 
 Handles CRUD operations for UpstreamSource records, which link a source
-playlist to a target playlist for a specific user.
+playlist to a target playlist for a specific workspace.
 """
 
 import logging
@@ -12,8 +12,8 @@ from shuffify.models.db import UpstreamSource, db
 from shuffify.services.base import (
     commit_or_stage,
     get_owned_entity,
-    get_user_or_raise,
-    lock_user_inventory,
+    get_workspace_or_raise,
+    lock_workspace_inventory,
     safe_commit,
 )
 from shuffify.services.playlist_lock import locked_commit_target
@@ -42,10 +42,10 @@ class UpstreamSourceLimitError(UpstreamSourceError):
 MAX_SOURCES_PER_TARGET = 10
 
 
-def _enforce_source_limit(user_id: int, target_playlist_id: str) -> None:
+def _enforce_source_limit(workspace_id: int, target_playlist_id: str) -> None:
     """Refuse another source for a playlist already at the limit."""
     count = UpstreamSource.query.filter_by(
-        user_id=user_id,
+        workspace_id=workspace_id,
         target_playlist_id=target_playlist_id,
     ).count()
     if count >= MAX_SOURCES_PER_TARGET:
@@ -67,7 +67,7 @@ class UpstreamSourceService:
     @staticmethod
     @locked_commit_target("target_playlist_id")
     def add_source(
-        spotify_id: str,
+        workspace_id: int,
         target_playlist_id: str,
         source_playlist_id: str,
         source_type: str = "external",
@@ -80,7 +80,7 @@ class UpstreamSourceService:
         Add an upstream source configuration.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
             target_playlist_id: The playlist being built/modified.
             source_playlist_id: The playlist to pull tracks from.
             source_type: Either 'own' or 'external'.
@@ -91,7 +91,7 @@ class UpstreamSourceService:
             The created UpstreamSource instance.
 
         Raises:
-            UpstreamSourceError: If user not found or creation fails.
+            UpstreamSourceError: If workspace not found or creation fails.
         """
         if source_type not in (
             "own", "external", "search_query"
@@ -102,14 +102,14 @@ class UpstreamSourceService:
                 f"'search_query'."
             )
 
-        user = get_user_or_raise(
-            spotify_id, UpstreamSourceError
+        workspace = get_workspace_or_raise(
+            workspace_id, UpstreamSourceError
         )
-        lock_user_inventory(user.id)
+        lock_workspace_inventory(workspace.id)
 
-        # Check for duplicate: same user, target, and source
+        # Check for duplicate: same workspace, target, and source
         existing = UpstreamSource.query.filter_by(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,
             source_playlist_id=source_playlist_id,
         ).first()
@@ -118,14 +118,14 @@ class UpstreamSourceService:
             logger.info(
                 f"Upstream source already exists: "
                 f"{source_playlist_id} -> "
-                f"{target_playlist_id} for user {user.id}"
+                f"{target_playlist_id} for workspace {workspace.id}"
             )
             return existing
 
-        _enforce_source_limit(user.id, target_playlist_id)
+        _enforce_source_limit(workspace.id, target_playlist_id)
 
         source = UpstreamSource(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,
             source_playlist_id=source_playlist_id,
             source_url=source_url,
@@ -137,7 +137,7 @@ class UpstreamSourceService:
             commit,
             f"add upstream source: "
             f"{source_playlist_id} -> "
-            f"{target_playlist_id} for user {user.id} "
+            f"{target_playlist_id} for workspace {workspace.id} "
             f"(type={source_type})",
             UpstreamSourceError,
         )
@@ -146,7 +146,7 @@ class UpstreamSourceService:
     @staticmethod
     @locked_commit_target("target_playlist_id")
     def add_search_source(
-        spotify_id: str,
+        workspace_id: int,
         target_playlist_id: str,
         search_query: str,
         source_name: Optional[str] = None,
@@ -157,7 +157,7 @@ class UpstreamSourceService:
         Add a search-query upstream source.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
             target_playlist_id: The target playlist ID.
             search_query: The Spotify search query string.
             source_name: Optional display name.
@@ -166,16 +166,16 @@ class UpstreamSourceService:
             The created UpstreamSource instance.
 
         Raises:
-            UpstreamSourceError: If user not found or creation fails.
+            UpstreamSourceError: If workspace not found or creation fails.
         """
-        user = get_user_or_raise(
-            spotify_id, UpstreamSourceError
+        workspace = get_workspace_or_raise(
+            workspace_id, UpstreamSourceError
         )
-        lock_user_inventory(user.id)
+        lock_workspace_inventory(workspace.id)
 
-        # Deduplicate on (user, target, search_query)
+        # Deduplicate on (workspace, target, search_query)
         existing = UpstreamSource.query.filter_by(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,
             search_query=search_query,
         ).first()
@@ -183,17 +183,17 @@ class UpstreamSourceService:
         if existing:
             logger.info(
                 "Search source already exists: "
-                "'%s' -> %s for user %s",
+                "'%s' -> %s for workspace %s",
                 search_query,
                 target_playlist_id,
-                user.id,
+                workspace.id,
             )
             return existing
 
-        _enforce_source_limit(user.id, target_playlist_id)
+        _enforce_source_limit(workspace.id, target_playlist_id)
 
         source = UpstreamSource(
-            user_id=user.id,
+            workspace_id=workspace.id,
             target_playlist_id=target_playlist_id,
             source_playlist_id=None,
             source_type="search_query",
@@ -204,32 +204,32 @@ class UpstreamSourceService:
         commit_or_stage(
             commit,
             f"add search source: '{search_query}' -> "
-            f"{target_playlist_id} for user {user.id}",
+            f"{target_playlist_id} for workspace {workspace.id}",
             UpstreamSourceError,
         )
         return source
 
     @staticmethod
     def list_sources(
-        spotify_id: str, target_playlist_id: str
+        workspace_id: int, target_playlist_id: str
     ) -> List[UpstreamSource]:
         """
-        List all upstream sources for a user's target playlist.
+        List all upstream sources for a workspace's target playlist.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
             target_playlist_id: The target playlist ID.
 
         Returns:
             List of UpstreamSource instances.
         """
-        user = get_user_or_raise(spotify_id)
-        if not user:
+        workspace = get_workspace_or_raise(workspace_id)
+        if not workspace:
             return []
 
         return (
             UpstreamSource.query.filter_by(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 target_playlist_id=target_playlist_id,
             )
             .order_by(UpstreamSource.created_at.desc())
@@ -239,7 +239,7 @@ class UpstreamSourceService:
     @staticmethod
     def get_source(
         source_id: int,
-        spotify_id: str,
+        workspace_id: int,
         target_playlist_id: str = None,
     ) -> UpstreamSource:
         """
@@ -247,7 +247,7 @@ class UpstreamSourceService:
 
         Args:
             source_id: The upstream source database ID.
-            spotify_id: The Spotify user ID (for ownership check).
+            workspace_id: The workspace's internal database ID (for ownership check).
             target_playlist_id: When given, the source must also be
                 configured against this playlist. Callers reached through a
                 ``/playlist/<playlist_id>/`` route must pass it, so the
@@ -261,13 +261,13 @@ class UpstreamSourceService:
             UpstreamSourceNotFoundError: If not found, not owned, or not
                 configured against ``target_playlist_id``.
         """
-        user = get_user_or_raise(
-            spotify_id, UpstreamSourceNotFoundError
+        workspace = get_workspace_or_raise(
+            workspace_id, UpstreamSourceNotFoundError
         )
         source = get_owned_entity(
             UpstreamSource,
             source_id,
-            user.id,
+            workspace.id,
             UpstreamSourceNotFoundError,
         )
         if (
@@ -283,12 +283,12 @@ class UpstreamSourceService:
     @locked_commit_target(
         "target_playlist_id",
         fallback=lambda args: UpstreamSourceService.get_source(
-            args["source_id"], args["spotify_id"]
+            args["source_id"], args["workspace_id"]
         ).target_playlist_id,
     )
     def delete_source(
         source_id: int,
-        spotify_id: str,
+        workspace_id: int,
         target_playlist_id: str = None,
         *,
         commit: bool = True,
@@ -298,7 +298,7 @@ class UpstreamSourceService:
 
         Args:
             source_id: The upstream source database ID.
-            spotify_id: The Spotify user ID (for ownership check).
+            workspace_id: The workspace's internal database ID (for ownership check).
             target_playlist_id: When given, the source must also be
                 configured against this playlist.
 
@@ -310,14 +310,14 @@ class UpstreamSourceService:
                 configured against ``target_playlist_id``.
             UpstreamSourceError: If deletion fails.
         """
-        user = get_user_or_raise(spotify_id, UpstreamSourceNotFoundError)
+        workspace = get_workspace_or_raise(workspace_id, UpstreamSourceNotFoundError)
         # Bypass an identity-map copy read before lock acquisition. If the
         # original row was deleted and its ID reused, this reads the current
         # row and refuses a replacement on another target.
         source = db.session.get(UpstreamSource, source_id, populate_existing=True)
         if (
             source is None
-            or source.user_id != user.id
+            or source.workspace_id != workspace.id
             or (target_playlist_id is not None and source.target_playlist_id != target_playlist_id)
         ):
             raise UpstreamSourceNotFoundError(f"Source {source_id} not found")
@@ -333,7 +333,7 @@ class UpstreamSourceService:
     @staticmethod
     @locked_commit_target("target_playlist_id")
     def update_raid_count(
-        user_id: int,
+        workspace_id: int,
         target_playlist_id: str,
         source_id: int,
         raid_count: int,
@@ -350,7 +350,7 @@ class UpstreamSourceService:
         """
         source = UpstreamSource.query.filter_by(
             id=source_id,
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
         ).first()
         if not source:
@@ -367,14 +367,14 @@ class UpstreamSourceService:
 
     @staticmethod
     def update_track_count(
-        user_id: int,
+        workspace_id: int,
         target_playlist_id: str,
         source_playlist_id: str,
         track_count: int,
     ) -> None:
         """Update a source's last_track_count."""
         source = UpstreamSource.query.filter_by(
-            user_id=user_id,
+            workspace_id=workspace_id,
             target_playlist_id=target_playlist_id,
             source_playlist_id=source_playlist_id,
         ).first()
@@ -387,24 +387,24 @@ class UpstreamSourceService:
             )
 
     @staticmethod
-    def list_all_sources_for_user(
-        spotify_id: str,
+    def list_all_sources_for_workspace(
+        workspace_id: int,
     ) -> List[UpstreamSource]:
         """
-        List ALL upstream sources for a user, across all targets.
+        List ALL upstream sources for a workspace, across all targets.
 
         Args:
-            spotify_id: The Spotify user ID.
+            workspace_id: The workspace's internal database ID.
 
         Returns:
             List of UpstreamSource instances.
         """
-        user = get_user_or_raise(spotify_id)
-        if not user:
+        workspace = get_workspace_or_raise(workspace_id)
+        if not workspace:
             return []
 
         return (
-            UpstreamSource.query.filter_by(user_id=user.id)
+            UpstreamSource.query.filter_by(workspace_id=workspace.id)
             .order_by(UpstreamSource.created_at.desc())
             .all()
         )

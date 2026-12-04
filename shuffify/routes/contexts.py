@@ -3,17 +3,22 @@
 import logging
 from datetime import datetime
 
-from flask import session
+from flask import jsonify, session
 from flask_wtf.csrf import generate_csrf
 
+from shuffify.models.db import db
 from shuffify.routes import (
     api_bp,
-    is_authenticated,
+    get_db_workspace,
     json_error,
     json_success,
     load_schedule_context,
+    no_store,
     require_auth_and_db,
+    spotify_redirect_url,
+    usable_connection,
 )
+from shuffify.routes.operations import can_show_spotify_history
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
 from shuffify.services import (
     ActivityLogService,
@@ -23,7 +28,7 @@ from shuffify.services import (
     ShuffleService,
     UserSettingsService,
 )
-from shuffify.services.auth_notice import auth_notice
+from shuffify.services.auth_notice import CONNECT_NOTICE, auth_notice, connect_notice
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.page_context_service import (
     activity_row,
@@ -36,14 +41,17 @@ from shuffify.services.playlist_preference_service import PlaylistPreferenceServ
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.routine_activation_service import ROUTINE_STATES, schedule_payloads
 from shuffify.services.scheduler_service import SchedulerService
+from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
+from shuffify.services.user_service import verified_app_id
+from shuffify.services.withdrawal_status import read_withdrawal_status
 
 logger = logging.getLogger(__name__)
 
 
-def _playlist_sections(api, user, *, refresh=False):
+def _playlist_sections(api, workspace, *, refresh=False):
     playlists = PlaylistService(api).get_user_playlists(skip_cache=refresh)
     try:
-        preferences = PlaylistPreferenceService.get_user_preferences(user.id)
+        preferences = PlaylistPreferenceService.get_workspace_preferences(workspace.id)
         favorites, visible, hidden = PlaylistPreferenceService.apply_preferences(playlists, preferences)
     except Exception:
         logger.warning("Could not load library ordering preferences", exc_info=True)
@@ -51,55 +59,102 @@ def _playlist_sections(api, user, *, refresh=False):
     return favorites, visible, hidden, preferences
 
 
-def _previous_login(user):
+def _previous_login(workspace):
     stored = session.get("previous_login_at")
     if "previous_login_at" in session:
         return datetime.fromisoformat(stored) if stored else None
-    return user.last_login_at
+    return workspace.user.last_login_at
 
 
 @api_bp.route("/session")
 def session_context():
-    """Read session identity and consume one authored notice, including while signed out."""
+    """Read who is signed in, their workspace and its setup, and consume one authored notice.
+
+    A signed-in person with no Spotify connection that can act is still
+    signed in: ``setup`` says what the workspace needs, and the CSRF token
+    lets the setup pages save. ``setup.connect_notice`` is how the last
+    connect ended short of connecting, kept until something clears it.
+    ``setup.broken_reason`` is why a broken connection broke, and null
+    otherwise; ``setup.enabled_schedule_count`` is how many of the
+    workspace's schedules are enabled, so how many are paused while its
+    connection can't act.
+    """
     notice = auth_notice(session.pop("auth_notice", None))
-    profile = session.get("user_data")
-    if not is_authenticated() or not isinstance(profile, dict) or not isinstance(profile.get("id"), str):
-        return json_success("Session loaded.", signed_in=False, user=None, notice=notice)
-    images = profile.get("images")
-    image_url = images[0].get("url") if isinstance(images, list) and images and isinstance(images[0], dict) else None
-    display_name = profile.get("display_name")
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_success("Session loaded.", signed_in=False, user=None, workspace=None, setup=None, notice=notice)
+    person, connection = workspace.user, workspace.spotify_connection
+    flow = SpotifyConnectFlow(workspace.id).read()
+    pending = staged_app(flow) is not None
+    status = connection.status if verified_app_id(connection) else ("unchecked" if pending else "none")
     return json_success(
         "Session loaded.", signed_in=True,
-        user={"id": profile["id"], "display_name": display_name if isinstance(display_name, str) else None,
-              "image_url": image_url if isinstance(image_url, str) else None},
+        user={"id": str(person.id), "display_name": person.display_name, "image_url": person.profile_image_url},
+        workspace={"id": workspace.id, "name": workspace.name},
+        setup={
+            "spotify_app": status,
+            "spotify_app_pending": pending,
+            "spotify_connected": usable_connection(workspace) is not None,
+            "redirect_url": spotify_redirect_url(),
+            "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
+            "broken_reason": connection.broken_reason if status == "broken" else None,
+            "enabled_schedule_count": SchedulerService.count_enabled_schedules(workspace.id),
+        },
         csrf_token=generate_csrf(), notice=notice,
     )
 
 
-@api_bp.route("/activity")
-@require_auth_and_db
-def activity_context(api=None, user=None):
-    """Read bounded activity and execution histories with their full stored detail."""
+@api_bp.get("/activity")
+@no_store
+def activity_context():
+    """Read local activity and hide Spotify details when the grant cannot act."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace()
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    stats = DashboardService.get_quick_stats(workspace.id)
+    if not can_show_spotify_history(workspace):
+        return json_success("Activity loaded.", stats=stats, activities=[], executions=[])
     return json_success(
-        "Activity loaded.", stats=DashboardService.get_quick_stats(user.id),
-        activities=[activity_row(row) for row in ActivityLogService.get_recent(user.id, limit=100)],
-        executions=[execution_row(row) for row in DashboardService.get_recent_executions(user.id, limit=20)],
+        "Activity loaded.", stats=stats,
+        activities=[activity_row(row) for row in ActivityLogService.get_recent(workspace.id, limit=100)],
+        executions=[execution_row(row) for row in DashboardService.get_recent_executions(workspace.id, limit=20)],
     )
+
+
+@api_bp.get("/activity/withdrawal")
+@no_store
+def withdrawal_activity_context():
+    """Read just this signed-in workspace's local withdrawal status."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    return jsonify(success=True, withdrawal_status=read_withdrawal_status(db.session, workspace.id))
 
 
 @api_bp.route("/library")
 @require_auth_and_db
-def library_context(api=None, user=None):
+def library_context(api=None, workspace=None):
     """Read ordered library rows; refresh bypasses Spotify's playlist-list cache."""
     try:
-        favorites, visible, hidden, preferences = _playlist_sections(api, user, refresh=playlist_refresh_requested())
+        favorites, visible, hidden, preferences = _playlist_sections(
+            api, workspace, refresh=playlist_refresh_requested()
+        )
     except PlaylistError:
         logger.warning("Could not load the library playlists", exc_info=True)
         return json_error("Could not load your library. Please try again.", 500)
-    dashboard = dashboard_context(DashboardService.get_dashboard_data(user.id, last_login_at=_previous_login(user)))
-    profile = session.get("user_data") or {}
+    dashboard = dashboard_context(
+        DashboardService.get_dashboard_data(workspace.id, last_login_at=_previous_login(workspace))
+    )
     history = HistoryStore().session_for(
-        user.id, get_history_scope(session), [row["id"] for row in favorites + visible + hidden],
+        workspace.id, get_history_scope(session), [row["id"] for row in favorites + visible + hidden],
         legacy=session.get("playlist_states"),
     )
     return json_success(
@@ -108,9 +163,9 @@ def library_context(api=None, user=None):
                                       session_state=history) for row in rows]
                   for name, rows in (("favorites", favorites), ("playlists", visible), ("hidden", hidden))},
         algorithms=ShuffleService.list_algorithms(),
-        shuffle_defaults=UserSettingsService.get_default_shuffle_settings(user.id),
+        shuffle_defaults=UserSettingsService.get_default_shuffle_settings(workspace.id),
         greeting={"is_new_user": bool(session.get("is_new_user")),
-                  "is_returning_user": dashboard["is_returning_user"], "display_name": profile.get("display_name"),
+                  "is_returning_user": dashboard["is_returning_user"], "display_name": workspace.user.display_name,
                   "activity_since_last_login_count": dashboard["activity_since_last_login_count"]},
         dashboard=dashboard,
     )
@@ -118,28 +173,28 @@ def library_context(api=None, user=None):
 
 @api_bp.route("/routines")
 @require_auth_and_db
-def routines_context(api=None, user=None):
+def routines_context(api=None, workspace=None):
     """Read full routine rows and the editable playlist names used by their forms."""
     return json_success(
         "Routines loaded.",
         routines=[{**row, "state_label": ROUTINE_STATES[row["state"]]}
-                  for row in schedule_payloads(SchedulerService.get_user_schedules(user.id))],
+                  for row in schedule_payloads(SchedulerService.get_workspace_schedules(workspace.id))],
         playlists=[{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()],
     )
 
 
 @api_bp.route("/workshop/<playlist_id>")
 @require_auth_and_db
-def workshop_context(playlist_id, api=None, user=None):
+def workshop_context(playlist_id, api=None, workspace=None):
     """Read an editable playlist, its tracks, navigation and loaded source history."""
     playlists = PlaylistService(api)
     try:
-        playlists.validate_user_can_edit(playlist_id, user.spotify_id, lean=True)
+        playlists.validate_user_can_edit(playlist_id, workspace.spotify_connection.spotify_id, lean=True)
         playlist = playlists.get_playlist(playlist_id)
     except (PlaylistNotFoundError, PlaylistAccessError):
         return json_error("That playlist doesn't exist or is not accessible.", 404)
     try:
-        favorites, visible, _hidden, _preferences = _playlist_sections(api, user)
+        favorites, visible, _hidden, _preferences = _playlist_sections(api, workspace)
         ordered = favorites + visible
     except Exception:
         logger.warning("Could not load Workshop playlist navigation", exc_info=True)
@@ -148,7 +203,7 @@ def workshop_context(playlist_id, api=None, user=None):
     index = ids.index(playlist_id) if playlist_id in ids else None
     previous = ordered[index - 1] if index is not None and index > 0 else None
     following = ordered[index + 1] if index is not None and index < len(ordered) - 1 else None
-    sources, _pairs = load_schedule_context(user)
+    sources, _pairs = load_schedule_context(workspace)
     data = playlist.to_dict()
     tracks = data.pop("tracks")
     return json_success(

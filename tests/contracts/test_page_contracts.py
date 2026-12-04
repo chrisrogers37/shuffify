@@ -8,12 +8,15 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, User, db
+from shuffify.enums import BrokenReason, ConnectionStatus
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPreference, Schedule, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistNotFoundError, PlaylistService
-from shuffify.services.auth_notice import AUTH_NOTICE_MESSAGES
+from shuffify.services.auth_notice import AUTH_NOTICE_CODES, CONNECT_NOTICE, CONNECT_NOTICE_CODES
 from shuffify.services.operations.repository import ACTIVE_STATES, TERMINAL_STATES
 from tests.paths import api_path
+from tests.routes.test_core_routes import set_flow
+from tests.workspaces import workspace_of
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 CASES = json.loads((WEB / "fixtures" / "contract-cases.json").read_text())
@@ -94,11 +97,32 @@ def test_signed_in_session_projects_only_public_profile_fields(auth_client):
     payload = check_response(auth_client.get(api_path("/session")), "session-context")
     assert payload["signed_in"] is True
     assert set(payload["user"]) == {"id", "display_name", "image_url"}
+    assert set(payload["workspace"]) == {"id", "name"}
+    assert set(payload["setup"]) == {
+        "spotify_app", "spotify_connected", "spotify_app_pending", "redirect_url",
+        "connect_notice", "broken_reason", "enabled_schedule_count",
+    }
     assert payload["csrf_token"]
 
 
+@pytest.mark.parametrize("code", sorted(CONNECT_NOTICE_CODES))
+def test_the_session_reports_each_connect_notice_within_its_schema(auth_client, code):
+    set_flow(auth_client, {CONNECT_NOTICE: code})
+    payload = check_response(auth_client.get(api_path("/session")), "session-context")
+    assert payload["setup"]["connect_notice"] == code
+
+
+@pytest.mark.parametrize("reason", sorted(BrokenReason))
+def test_the_session_reports_each_broken_reason_within_its_schema(auth_client, reason):
+    connection = workspace_of("user123").spotify_connection
+    connection.status, connection.broken_reason = ConnectionStatus.BROKEN, reason
+    db.session.commit()
+    payload = check_response(auth_client.get(api_path("/session")), "session-context")
+    assert (payload["setup"]["spotify_app"], payload["setup"]["broken_reason"]) == ("broken", reason)
+
+
 def test_signed_out_callback_notice_is_consumed_once(client):
-    response = client.get("/callback?error=access_denied&error_description=untrusted-query-text")
+    response = client.get("/auth/google/callback?error=access_denied&error_description=untrusted-query-text")
     assert response.status_code == 302
     first = check_response(client.get(api_path("/session")), "session-context")
     assert first["notice"]["code"] == "access_denied"
@@ -110,7 +134,9 @@ def test_signed_out_callback_notice_is_consumed_once(client):
 def test_schema_enums_match_the_python_notice_codes_and_operation_states():
     session = json.loads((WEB / "schemas" / "session-context.schema.json").read_text())
     operation = json.loads((WEB / "schemas" / "operation-context.schema.json").read_text())
-    assert set(session["definitions"]["AuthNoticeCode"]["enum"]) == set(AUTH_NOTICE_MESSAGES)
+    assert set(session["definitions"]["AuthNoticeCode"]["enum"]) == AUTH_NOTICE_CODES
+    assert set(session["definitions"]["ConnectNoticeCode"]["enum"]) == CONNECT_NOTICE_CODES
+    assert set(session["definitions"]["BrokenReason"]["enum"]) == set(BrokenReason)
     assert set(operation["definitions"]["OperationState"]["enum"]) == ACTIVE_STATES | TERMINAL_STATES
 
 
@@ -137,10 +163,10 @@ def test_settings_save_returns_the_same_context_as_read(auth_client, page_reads)
 
 def test_library_sections_keep_preference_order_and_undo(auth_client, db_app, page_reads):
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         db.session.add_all([
-            PlaylistPreference(user_id=owner.id, spotify_playlist_id="second", is_pinned=True, sort_order=0),
-            PlaylistPreference(user_id=owner.id, spotify_playlist_id="hidden", is_hidden=True),
+            PlaylistPreference(workspace_id=owner.id, spotify_playlist_id="second", is_pinned=True, sort_order=0),
+            PlaylistPreference(workspace_id=owner.id, spotify_playlist_id="hidden", is_hidden=True),
         ])
         db.session.commit()
     with auth_client.session_transaction() as session:
@@ -165,28 +191,29 @@ def test_workshop_keeps_duplicate_occurrences_and_returns_missing_as_404(auth_cl
     assert payload["tracks"][0]["uri"] == payload["tracks"][1]["uri"]
     check_response(auth_client.get(api_path("/workshop/missing")), "api-error", 404)
     with auth_client.session_transaction() as session:
-        assert session["user_data"]["id"] == "user123"
+        assert session["google_sub"] == "google-user123"
 
 
 def test_populated_activity_and_routines_preserve_full_contract(auth_client, db_app, page_reads):
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         schedule = Schedule(
-            user_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
             algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily", is_enabled=False,
         )
         db.session.add(schedule)
         db.session.flush()
         for index in range(105):
             db.session.add(ActivityLog(
-                user_id=owner.id, activity_type="shuffle", description="Shuffled Morning Mix",
+                workspace_id=owner.id, activity_type="shuffle", description="Shuffled Morning Mix",
                 playlist_id="first", playlist_name="Morning Mix", created_at=now + timedelta(seconds=index),
                 metadata_json={"triggered_by": "manual", "algorithm": "BasicShuffle"},
             ))
         for index in range(25):
             db.session.add(JobExecution(
-                schedule_id=schedule.id, status="success", started_at=now + timedelta(seconds=index),
+                workspace_id=owner.id, schedule_id=schedule.id, status="success",
+                started_at=now + timedelta(seconds=index),
                 result_json={"version": 1, "operation": "shuffle", "execution_id": index + 1, "outcome": "complete",
                              "steps": [{"step": "shuffle", "status": "complete", "counts": {"tracks_reordered": 2},
                                         "resources": [{"resource": "first", "status": "complete", "kind": "target",
@@ -207,9 +234,9 @@ def test_populated_activity_and_routines_preserve_full_contract(auth_client, db_
 def test_stored_routine_parameters_remain_lossless_in_read_contexts(auth_client, db_app, page_reads):
     params = {"keep_first": "2", "retired_option": {"mode": "custom"}}
     with db_app.app_context():
-        owner = User.query.filter_by(spotify_id="user123").one()
+        owner = workspace_of("user123")
         db.session.add(Schedule(
-            user_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id="first", target_playlist_name="Morning Mix",
             algorithm_name="BasicShuffle", algorithm_params=params,
             schedule_type="interval", schedule_value="daily", is_enabled=True,
         ))

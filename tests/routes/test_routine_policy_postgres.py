@@ -10,10 +10,11 @@ from sqlalchemy import event, text
 
 from config import TestConfig
 from shuffify import create_app
-from shuffify.models.db import RoutineActivationReceipt, Schedule, UpstreamSource, User, db
+from shuffify.models.db import RoutineActivationReceipt, Schedule, UpstreamSource, db
 from tests.routes.test_routine_policy import activate, raid_watch, review, sign_in
 from tests.routes.test_routine_policy import provider as provider
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
@@ -37,16 +38,16 @@ def test_two_writers_compete_for_last_routine_slot(scope, postgres_repository, s
             assert release.wait(8), "The competing request did not reach its write"
 
     with app.app_context():
-        alice = User(spotify_id="user123", display_name="Alice")
-        db.session.add_all([alice, User(spotify_id="bob", display_name="Bob")])
+        alice = new_workspace(spotify_id="user123", display_name="Alice")
+        db.session.add_all([alice, new_workspace(spotify_id="bob", display_name="Bob")])
         db.session.flush()
         shared_owner = scope != "target"
         count = 19 if shared_owner else 5
-        db.session.add_all(Schedule(user_id=alice.id, job_type="shuffle", is_enabled=False,
+        db.session.add_all(Schedule(workspace_id=alice.id, job_type="shuffle", is_enabled=False,
                                     target_playlist_id=f"mix{i}" if shared_owner else "mix20") for i in range(count))
         db.session.commit()
-        first = sign_in(app, "user123", sample_token)
-        second = sign_in(app, "user123" if shared_owner else "bob", sample_token)
+        first = sign_in(app, "user123")
+        second = sign_in(app, "user123" if shared_owner else "bob")
         response, body = review(first, "mix20", create_another=True)
         assert response.status_code == 200, response.json
         if scope == "request_key":

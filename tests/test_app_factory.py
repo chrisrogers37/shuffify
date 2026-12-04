@@ -4,8 +4,10 @@ Tests for Flask app factory and Redis initialization.
 Tests cover create_app, Redis session storage, and cache helper functions.
 """
 
+import pickle
 from unittest.mock import MagicMock, Mock, patch
 
+import msgspec
 import pytest
 import redis
 
@@ -18,8 +20,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -35,8 +35,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "APP_CONFIG": "development",
                 "REDIS_URL": "",
             },
@@ -58,8 +56,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -70,14 +66,13 @@ class TestCreateApp:
 
                 assert app.config["SESSION_TYPE"] == "redis"
                 assert app.config.get("SESSION_REDIS") is mock_redis
+                assert app.session_interface.key_prefix == "shuffify:login:"
 
     def test_create_app_redis_connection_failure_fallback(self):
         """Should fall back to filesystem when Redis connection fails."""
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -98,10 +93,7 @@ class TestCreateApp:
         """Should use filesystem sessions when REDIS_URL not set."""
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=True,
         ):
             # Force no REDIS_URL
@@ -120,8 +112,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -141,8 +131,6 @@ class TestCreateApp:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "",
             },
         ):
@@ -306,10 +294,7 @@ class TestSecretKeyValidation:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=False,
         ):
             # Remove SECRET_KEY if present
@@ -326,8 +311,6 @@ class TestSecretKeyValidation:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "SECRET_KEY": "a-real-secret-from-env",
             },
         ):
@@ -339,10 +322,7 @@ class TestSecretKeyValidation:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
             clear=False,
         ):
             import os
@@ -413,8 +393,6 @@ class TestRedisProductionRequirement:
         with patch.dict(
             "os.environ",
             {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
                 "REDIS_URL": "redis://localhost:6379/0",
             },
         ):
@@ -429,6 +407,60 @@ class TestRedisProductionRequirement:
 
                 app = create_app("development")
                 assert app.config["SESSION_TYPE"] == "filesystem"
+
+
+class TestLoginSessionStore:
+    """Production's Redis session store keeps MessagePack maps and reads nothing else."""
+
+    @pytest.fixture
+    def stored(self, production_redis):
+        """The values on the Redis stand-in, by key."""
+        values = {}
+
+        def put(name, value, ex):
+            values[name] = value
+            return True
+
+        production_redis.get.side_effect = values.get
+        production_redis.set.side_effect = put
+        production_redis.delete.side_effect = lambda name: values.pop(name, None)
+        return values
+
+    @pytest.fixture
+    def production_app(self, production_boot_env, no_schema_check, stored):
+        from shuffify import create_app
+
+        return create_app("production")
+
+    @pytest.mark.parametrize(
+        "value",
+        [pickle.dumps({"workspace_id": 1}), msgspec.msgpack.encode([["workspace_id", 1]])],
+        ids=["pickled", "not_a_map"],
+    )
+    def test_a_value_that_is_not_a_msgpack_map_opens_a_new_empty_session(
+        self, production_app, stored, monkeypatch, value
+    ):
+        loads = Mock(side_effect=AssertionError("pickle.loads called"))
+        monkeypatch.setattr(pickle, "loads", loads)
+        stored[production_app.config["SESSION_KEY_PREFIX"] + "planted"] = value
+        client = production_app.test_client()
+        client.set_cookie(production_app.config["SESSION_COOKIE_NAME"], "planted")
+
+        with client.session_transaction() as login:
+            assert login.sid != "planted"
+            assert dict(login) == {}
+        loads.assert_not_called()
+
+    def test_a_session_round_trips_as_a_msgpack_map(self, production_app, stored):
+        client = production_app.test_client()
+        with client.session_transaction() as login:
+            login["workspace_id"] = 1
+            sid = login.sid
+
+        key = production_app.config["SESSION_KEY_PREFIX"] + sid
+        assert msgspec.msgpack.decode(stored[key]) == {"workspace_id": 1}
+        with client.session_transaction() as login:
+            assert (login.sid, dict(login)) == (sid, {"workspace_id": 1})
 
 
 class TestLimiterProductionRequirement:
@@ -455,7 +487,7 @@ class TestLimiterProductionRequirement:
         production_redis.ping.assert_called_once()
 
     def test_development_boots_without_a_limiter_when_it_fails(self):
-        env = {"SPOTIFY_CLIENT_ID": "test_id", "SPOTIFY_CLIENT_SECRET": "test_secret", "REDIS_URL": ""}
+        env = {"REDIS_URL": ""}
         with patch.dict("os.environ", env):
             with patch("shuffify.Limiter", autospec=True, side_effect=RuntimeError("storage unavailable")):
                 from shuffify import create_app
@@ -493,10 +525,7 @@ class TestSecurityHeaders:
 
         with patch.dict(
             "os.environ",
-            {
-                "SPOTIFY_CLIENT_ID": "test_id",
-                "SPOTIFY_CLIENT_SECRET": "test_secret",
-            },
+            {},
         ):
             from shuffify import create_app
 

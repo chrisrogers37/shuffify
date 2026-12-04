@@ -32,12 +32,16 @@ function destination(config, pathname) {
 test("API and root authentication paths route to the build-time origin before the SPA", async () => {
   await fixture(async (root) => {
     const config = await buildVercelOutput({ root, apiUrl: "https://api.example.invalid/" });
-    for (const path of ["/api", "/api/session", "/api/playlist/example/items", "/login", "/callback", "/logout", "/health", "/login/", "/callback/", "/logout/", "/health/"]) {
+    const paths = ["/api", "/api/session", "/api/playlist/example/items", "/login", "/logout", "/health",
+      "/auth/google/callback", "/spotify/connect", "/spotify/callback"];
+    for (const path of [...paths, ...paths.slice(3).map((path) => `${path}/`)]) {
       assert.equal(destination(config, path), `https://api.example.invalid${path}`);
     }
     assert.equal(destination(config, "/library"), "/index.html");
     assert.equal(destination(config, "/workshop/example"), "/index.html");
     assert.equal(destination(config, "/login-help"), "/index.html");
+    assert.equal(destination(config, "/callback"), "/index.html");
+    assert.equal(destination(config, "/spotify/other"), "/index.html");
     assert.equal(destination(config, "/terms"), "/terms.html");
     assert.equal(destination(config, "/privacy/"), "/privacy.html");
     const dynamic = config.routes.filter((route) => route.dest?.startsWith("https://"));
@@ -77,11 +81,13 @@ test("static responses use the strict application security policy", async () => 
     assert.equal(headers["X-Frame-Options"], "DENY");
     assert.equal(headers["Referrer-Policy"], "strict-origin-when-cross-origin");
     assert.equal(headers["Strict-Transport-Security"], "max-age=31536000; includeSubDomains; preload");
-    for (const directive of ["script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "connect-src 'self' https://*.scdn.co https://*.spotifycdn.com", "form-action 'self' https://accounts.spotify.com"]) {
+    for (const directive of ["script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "connect-src 'self' https://*.scdn.co https://*.spotifycdn.com", "form-action 'self' https://accounts.spotify.com https://accounts.google.com"]) {
       assert.ok(headers["Content-Security-Policy"].includes(directive));
     }
     assert.ok(!headers["Content-Security-Policy"].includes("unsafe-inline"));
-    assert.ok(!headers["Content-Security-Policy"].includes("cdn.jsdelivr.net"));
+    const sources = headers["Content-Security-Policy"].split(";").flatMap((directive) => directive.trim().split(/\s+/).slice(1));
+    assert.ok(sources.length > 0);
+    assert.ok(!sources.some((source) => /^(?:[a-z]+:\/\/)?(?:[^/]*\.)?cdn\.jsdelivr\.net(?:[:/]|$)/.test(source)));
   });
 });
 

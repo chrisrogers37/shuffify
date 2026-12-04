@@ -6,11 +6,13 @@
 
                 <section id="data-we-collect" aria-labelledby="data-we-collect-title">
                     <h2 id="data-we-collect-title">2. Data We Collect</h2>
-                    <p>When you sign in, Spotify shares your profile with Raccoon through its Web API. We store:</p>
+                    <p>Google provides your account identifier, email address and verification status, display name, and profile image when you sign in. Spotify provides information about your Spotify account and playlists after you connect it. We store:</p>
                     <ul>
+                        <li><strong>Waitlist and invitations:</strong> The email address you submit and records used to manage and verify invitations. Joining records a request for an invitation. Account access begins after you accept an invitation and sign in.</li>
+                        <li><strong>Google sign-in:</strong> Your Google account identifier, verified email address, display name, and profile image URL</li>
                         <li><strong>Profile Information:</strong> Your Spotify user ID, display name, profile image URL, country, and Spotify subscription level</li>
                         <li><strong>Authentication Tokens:</strong> The OAuth access and refresh tokens Spotify issues so that Raccoon can work with your playlists</li>
-                        <li><strong>Login History:</strong> When you log in and out, your IP address, your browser's user agent, and the session ID</li>
+                        <li><strong>Login History:</strong> Sign-in and sign-out times, your IP address and browser user agent, and a keyed fingerprint of the session identifier used to match sign-out to sign-in</li>
                         <li><strong>Playlist and Track Data:</strong> Playlist names and IDs, and the titles, artists, albums, cover art links, and track URIs of the songs Raccoon works with</li>
                     </ul>
                     <p>We also store what you create and do in Raccoon:</p>
@@ -30,7 +32,7 @@
                     <h2 id="how-we-use-your-data-title">3. How We Use Your Data</h2>
                     <p>We use your data exclusively for the following purposes:</p>
                     <ul>
-                        <li>To authenticate you with Spotify and keep you signed in</li>
+                        <li>To manage invitations, sign you in with Google, and connect your Spotify account</li>
                         <li>To display your playlists and make the changes you ask for</li>
                         <li>To run your schedules while you are away, which is why we keep your refresh token</li>
                         <li>To undo and restore playlist changes from your snapshots</li>
@@ -40,16 +42,21 @@
 
                 <section id="data-storage-security" aria-labelledby="data-storage-security-title">
                     <h2 id="data-storage-security-title">4. Data Storage and Security</h2>
-                    <p><strong>Session-Based Storage:</strong> Your session, including your Spotify tokens, is stored on our servers. Your browser holds only a cookie that identifies the session.</p>
-                    <p><strong>Persistent Storage:</strong> Everything else listed in section 2 is stored in our database. Our hosting and database providers store this data on our behalf.</p>
+                    <p><strong>Session-Based Storage:</strong> Your sign-in session is stored on our servers. Your browser holds a cookie that identifies the session. Raccoon stores Spotify credentials separately from your Google sign-in.</p>
+                    <p><strong>Persistent Storage:</strong> Our hosting and database providers store data on our behalf, including account and invitation records, app preferences, and saved playlist information. We store the public client ID from the Spotify app you provide for your workspace.</p>
                     <p><strong>What we do NOT store:</strong> We do not store your Spotify password, any audio, or any payment information. The copy of your refresh token that we keep for your schedules is encrypted at rest.</p>
-                    <p><strong>Data Retention:</strong> We keep your data while your account exists. Snapshots are capped per playlist by your settings, and deleting a schedule deletes its record of runs. You can delete snapshots, schedules, raid sources, track locks, and workshop sessions in the app. To delete your account and all of its data, including your login history and activity log, contact us.</p>
+                    <p><strong>Data Retention:</strong> Snapshots are capped per playlist by your settings. You can delete snapshots, schedules, raid sources, track locks, and workshop sessions in the app.</p>
+                    <p><strong>Spotify withdrawal:</strong> Raccoon deletes covered Spotify data from its live systems promptly and within five days of the earliest withdrawal of Spotify access, including when you disconnect Spotify, request account closure, or withdraw access through Spotify.</p>
+                    <p><strong>Account closure:</strong> After Raccoon finishes closing your account locally, a 14-day period begins in which you can undo closure. Sign in with Google to see the exact deadline in Settings. If you let that period expire, Raccoon purges the remaining live account records, including your Google-linked identity and login history. If you undo closure, authorize Spotify again so Raccoon can read your current playlists. Routines stay disabled until you choose to enable them individually.</p>
+                    <p>These deadlines apply to Raccoon’s live systems. Backup copies and provider-held records, such as hosting logs or error reports, may remain for the retention periods of those services. Google and Spotify apply their own retention policies to data they hold directly. Playlist changes already made in Spotify remain in Spotify.</p>
                     <p><strong>Security Measures:</strong> We use industry-standard security practices including encrypted token storage, HTTPS transport, and server-side session management.</p>
                 </section>
 
                 <section id="third-party-services" aria-labelledby="third-party-services-title">
                     <h2 id="third-party-services-title">5. Third-Party Services</h2>
                     <p><strong>Spotify:</strong> We integrate with Spotify's Web API to access your playlist data. Spotify's own privacy policy applies to data collected by their service.</p>
+                    <p><strong>Google:</strong> Google’s privacy policy applies to the information Google collects when you sign in.</p>
+                    <p><strong>Email delivery:</strong> Our email delivery provider receives the email addresses and message content needed to deliver invitations and notify us of waitlist requests.</p>
                     <p><strong>Error Monitoring:</strong> When something fails, a report of the error may be sent to our error-monitoring provider, Sentry. Reports are scrubbed of tokens and other secrets and do not include cookies.</p>
                     <p><strong>No Data Sharing:</strong> We do not sell, rent, or share your personal data with third parties for marketing or commercial purposes.</p>
                 </section>
@@ -59,8 +66,8 @@
                     <p>You have the following rights regarding your data:</p>
                     <ul>
                         <li><strong>Access:</strong> You can see your playlists, snapshots, schedules, activity, and settings in the app, and you can ask us for a copy of the data we hold about you</li>
-                        <li><strong>Deletion:</strong> You can delete what you create in the app, and you can ask us to delete your account and all of its data</li>
-                        <li><strong>Revoking Access:</strong> You can remove Raccoon's access to your Spotify account at any time in your Spotify account settings; after that, your schedules can no longer change your playlists</li>
+                        <li><strong>Deletion:</strong> You can delete items in the app and close your account from Settings</li>
+                        <li><strong>Revoking Access:</strong> You can disconnect Spotify in Settings to withdraw Raccoon’s access. Your Google sign-in continues to give you access to account controls. You can also manage app access in Spotify.</li>
                         <li><strong>Inquiries:</strong> You can contact us with questions about your data</li>
                     </ul>
                 </section>
@@ -86,6 +93,6 @@
                 </section>
 
                 <section class="legal-updated" aria-label="Last updated">
-                    <p>Last updated: October 14, 2026</p>
+                    <p>Last updated: December 3, 2026</p>
                 </section>
             </div>

@@ -4,19 +4,20 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistPair, User, db
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistPair, db
 from shuffify.services.operations.repository import OperationRepository
+from tests.workspaces import workspace_of
 
 A, B = ["spotify:track:" + letter * 22 for letter in "ab"]
 
 
 @pytest.fixture
 def paired(auth_client):
-    user = User.query.filter_by(spotify_id="user123").one()
-    pair = PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive")
+    workspace = workspace_of("user123")
+    pair = PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive")
     db.session.add(pair)
     db.session.commit()
-    return user, pair
+    return workspace, pair
 
 
 @pytest.fixture
@@ -38,13 +39,13 @@ def no_spotify(monkeypatch):
 def test_admission_captures_both_resources_and_replays_before_pair_or_history_recapture(
     auth_client, paired, no_spotify
 ):
-    user, pair = paired
+    workspace, pair = paired
     payload = {"track_uris": [A, A, B], "archive_playlist_id": "notauthoritative"}
     path = "/api/playlist/target/pair/unarchive"
     response = auth_client.post(path, json=payload, headers={"Idempotency-Key": "archive-move"})
     assert response.status_code == 202
     row = JobExecution.query.one()
-    assert row.kind == "unarchive" and row.user_id == user.id
+    assert row.kind == "unarchive" and row.workspace_id == workspace.id
     assert row.targets == ["archive", "target"]
     assert row.payload["command"] == {
         "pair_id": pair.id,

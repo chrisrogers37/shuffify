@@ -1,7 +1,7 @@
 """
 Tests for shared service base utilities.
 
-Tests cover safe_commit, commit_or_stage, get_user_or_raise,
+Tests cover safe_commit, commit_or_stage, get_workspace_or_raise,
 get_owned_entity and ensure_private.
 """
 
@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from shuffify.models.db import (
-    User,
+    SpotifyConnection,
     WorkshopSession,
     db,
 )
@@ -19,10 +19,11 @@ from shuffify.services.base import (
     commit_or_stage,
     ensure_private,
     get_owned_entity,
-    get_user_or_raise,
+    get_workspace_or_raise,
     safe_commit,
 )
 from shuffify.spotify.api import SpotifyAPI
+from tests.workspaces import new_workspace, workspace_of, workspace_or_none
 
 
 class FakeError(Exception):
@@ -38,40 +39,38 @@ class FakeNotFoundError(Exception):
 
 
 @pytest.fixture
-def test_user(app_ctx):
+def workspace(app_ctx):
     """Create a test user in the database."""
-    user = User(
+    workspace = new_workspace(
         spotify_id="base_test_user",
         display_name="Base Test User",
     )
-    db.session.add(user)
+    db.session.add(workspace)
     db.session.commit()
-    return user
+    return workspace
 
 
 class TestSafeCommit:
     """Tests for safe_commit utility."""
 
-    def test_success(self, app_ctx, test_user):
+    def test_success(self, app_ctx, workspace):
         """Should commit and persist changes."""
-        user2 = User(
+        user2 = new_workspace(
             spotify_id="new_user",
             display_name="New User",
         )
         db.session.add(user2)
         safe_commit("create test user", FakeError)
 
-        found = User.query.filter_by(
-            spotify_id="new_user"
-        ).first()
+        found = workspace_or_none("new_user")
         assert found is not None
-        assert found.display_name == "New User"
+        assert found.user.display_name == "New User"
 
     def test_rollback_on_failure(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should rollback and raise on commit failure."""
-        duplicate = User(
+        duplicate = new_workspace(
             spotify_id="base_test_user",
             display_name="Duplicate",
         )
@@ -81,10 +80,10 @@ class TestSafeCommit:
             safe_commit("create duplicate user", FakeError)
 
     def test_session_clean_after_rollback(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """After failed safe_commit, session should be clean."""
-        duplicate = User(
+        duplicate = new_workspace(
             spotify_id="base_test_user",
             display_name="Duplicate",
         )
@@ -94,22 +93,20 @@ class TestSafeCommit:
             safe_commit("create duplicate", FakeError)
 
         # Session should be usable after rollback
-        user2 = User(
+        user2 = new_workspace(
             spotify_id="after_rollback",
             display_name="After Rollback",
         )
         db.session.add(user2)
         db.session.commit()
-        found = User.query.filter_by(
-            spotify_id="after_rollback"
-        ).first()
+        found = workspace_or_none("after_rollback")
         assert found is not None
 
     def test_default_exception_class(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise plain Exception when no class given."""
-        duplicate = User(
+        duplicate = new_workspace(
             spotify_id="base_test_user",
             display_name="Duplicate",
         )
@@ -119,10 +116,10 @@ class TestSafeCommit:
             safe_commit("create duplicate user")
 
     def test_custom_exception_class(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise the specified custom exception."""
-        duplicate = User(
+        duplicate = new_workspace(
             spotify_id="base_test_user",
             display_name="Duplicate",
         )
@@ -135,27 +132,27 @@ class TestSafeCommit:
 class TestCommitOrStage:
     """commit=True is safe_commit; commit=False flushes and leaves the transaction to the caller."""
 
-    def test_committing_is_safe_commit(self, app_ctx, test_user):
-        db.session.add(User(spotify_id="committed", display_name="Committed"))
+    def test_committing_is_safe_commit(self, app_ctx, workspace):
+        db.session.add(new_workspace(spotify_id="committed", display_name="Committed"))
         commit_or_stage(True, "create a user", FakeError)
         db.session.rollback()
-        assert User.query.filter_by(spotify_id="committed").first() is not None
-        db.session.add(User(spotify_id="base_test_user", display_name="Duplicate"))
+        assert workspace_or_none("committed") is not None
+        db.session.add(new_workspace(spotify_id="base_test_user", display_name="Duplicate"))
         with pytest.raises(FakeError, match="Failed to create a duplicate"):
             commit_or_stage(True, "create a duplicate", FakeError)
-        assert User.query.filter_by(spotify_id="base_test_user").count() == 1
+        assert SpotifyConnection.query.filter_by(spotify_id="base_test_user").count() == 1
 
-    def test_staging_flushes_without_committing(self, app_ctx, test_user):
-        db.session.add(User(spotify_id="staged", display_name="Staged"))
+    def test_staging_flushes_without_committing(self, app_ctx, workspace):
+        db.session.add(new_workspace(spotify_id="staged", display_name="Staged"))
         with patch.object(db.session, "commit") as commit:
             commit_or_stage(False, "stage a user", FakeError)
         commit.assert_not_called()
-        assert User.query.filter_by(spotify_id="staged").one().id is not None
+        assert workspace_of("staged").id is not None
         db.session.rollback()
-        assert User.query.filter_by(spotify_id="staged").first() is None
+        assert workspace_or_none("staged") is None
 
-    def test_a_staging_error_propagates_unwrapped_and_is_not_rolled_back(self, app_ctx, test_user):
-        db.session.add(User(spotify_id="base_test_user", display_name="Duplicate"))
+    def test_a_staging_error_propagates_unwrapped_and_is_not_rolled_back(self, app_ctx, workspace):
+        db.session.add(new_workspace(spotify_id="base_test_user", display_name="Duplicate"))
         with patch.object(db.session, "rollback") as rollback, pytest.raises(IntegrityError):
             commit_or_stage(False, "stage a duplicate", FakeError)
         rollback.assert_not_called()
@@ -163,61 +160,61 @@ class TestCommitOrStage:
 
 
 class TestGetUserOrRaise:
-    """Tests for get_user_or_raise utility."""
+    """Tests for get_workspace_or_raise utility."""
 
     def test_returns_user_when_found(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        """Should return the user when found."""
-        user = get_user_or_raise(
-            "base_test_user", FakeError
+        """Should return the workspace when found."""
+        workspace = get_workspace_or_raise(
+            workspace.id, FakeError
         )
-        assert user is not None
-        assert user.spotify_id == "base_test_user"
+        assert workspace is not None
+        assert workspace.spotify_connection.spotify_id == "base_test_user"
 
     def test_raises_when_not_found(self, app_ctx):
-        """Should raise when user not found."""
+        """Should raise when the workspace is not found."""
         with pytest.raises(
-            FakeError, match="User not found"
+            FakeError, match="Workspace 987654 not found"
         ):
-            get_user_or_raise("ghost", FakeError)
+            get_workspace_or_raise(987654, FakeError)
 
     def test_returns_none_when_no_exception_class(
         self, app_ctx
     ):
         """Should return None when no exception class."""
-        result = get_user_or_raise("ghost")
+        result = get_workspace_or_raise(987654)
         assert result is None
 
-    def test_exception_message_contains_spotify_id(
+    def test_exception_message_contains_the_workspace_id(
         self, app_ctx
     ):
-        """Should include spotify_id in error message."""
+        """Should include the workspace id in the error message."""
         with pytest.raises(
-            FakeError, match="nonexistent_user"
+            FakeError, match="987654"
         ):
-            get_user_or_raise(
-                "nonexistent_user", FakeError
+            get_workspace_or_raise(
+                987654, FakeError
             )
 
     def test_returns_user_without_exception_class(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
-        """Should return user even when no exception class."""
-        user = get_user_or_raise("base_test_user")
-        assert user is not None
-        assert user.spotify_id == "base_test_user"
+        """Should return the workspace even when no exception class."""
+        workspace = get_workspace_or_raise(workspace.id)
+        assert workspace is not None
+        assert workspace.spotify_connection.spotify_id == "base_test_user"
 
 
 class TestGetOwnedEntity:
     """Tests for get_owned_entity utility."""
 
     def test_returns_entity_when_owned(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should return entity when ownership matches."""
         ws = WorkshopSession(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             session_name="Test",
         )
@@ -228,29 +225,29 @@ class TestGetOwnedEntity:
         result = get_owned_entity(
             WorkshopSession,
             ws.id,
-            test_user.id,
+            workspace.id,
             FakeNotFoundError,
         )
         assert result.id == ws.id
 
     def test_raises_when_not_found(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise when entity does not exist."""
         with pytest.raises(FakeNotFoundError):
             get_owned_entity(
                 WorkshopSession,
                 99999,
-                test_user.id,
+                workspace.id,
                 FakeNotFoundError,
             )
 
     def test_raises_when_wrong_owner(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should raise when user_id does not match."""
         ws = WorkshopSession(
-            user_id=test_user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             session_name="Test",
         )
@@ -267,7 +264,7 @@ class TestGetOwnedEntity:
             )
 
     def test_exception_message_contains_class_name(
-        self, app_ctx, test_user
+        self, app_ctx, workspace
     ):
         """Should include entity class name in message."""
         with pytest.raises(
@@ -277,7 +274,7 @@ class TestGetOwnedEntity:
             get_owned_entity(
                 WorkshopSession,
                 99999,
-                test_user.id,
+                workspace.id,
                 FakeNotFoundError,
             )
 
@@ -331,17 +328,17 @@ class TestCommitFailureText:
         from shuffify.models.db import Schedule
         from shuffify.services import ScheduleError, SchedulerService
 
-        user = User(spotify_id="sched_owner", display_name="Owner")
-        db.session.add(user)
+        workspace = new_workspace(spotify_id="sched_owner", display_name="Owner")
+        db.session.add(workspace)
         db.session.commit()
         schedule = Schedule(
-            user_id=user.id, job_type="shuffle", target_playlist_id="t", target_playlist_name="T",
+            workspace_id=workspace.id, job_type="shuffle", target_playlist_id="t", target_playlist_name="T",
             algorithm_name="BasicShuffle", algorithm_params={},
         )
         db.session.add(schedule)
         db.session.commit()
         failure, armed = self._fail()
         with armed, pytest.raises(ScheduleError) as raised:
-            SchedulerService.delete_schedule(schedule.id, user.id)
+            SchedulerService.delete_schedule(schedule.id, workspace.id)
         assert str(raised.value) == f"Failed to delete schedule {schedule.id}"
         assert raised.value.__cause__ is failure

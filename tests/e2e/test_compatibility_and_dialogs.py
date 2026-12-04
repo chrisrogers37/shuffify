@@ -66,6 +66,9 @@ def open_session(direct_browser):
         session = Session(direct_browser, width, height)
         opened.append(session)
         session.visit.log_in()
+        # The scenario starts with a connected workspace. Onboarding may stage its app once.
+        assert all((method, path) == ("PUT", "/api/workspace/spotify-app") for method, path, _ in session.sent)
+        session.sent.clear()
         return session
 
     yield open_

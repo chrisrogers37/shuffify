@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, JobExecution, User, db
+from shuffify.models.db import ActivityLog, JobExecution, db
 from shuffify.services.operations.history import HistoryError, HistoryStore, get_history_scope
 from shuffify.services.operations.journal import OperationDeferred
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
@@ -18,6 +18,7 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_worker_journal_integration import PLAYLIST, ProcessStopped, SpotifyWorld
+from tests.workspaces import new_workspace
 
 BEFORE = ["spotify:track:" + "1" * 22]
 AFTER = ["spotify:track:" + "2" * 22]
@@ -44,7 +45,7 @@ def record(runtime, state, result):
     def database_only(storage):
         activity = storage.get(ActivityLog, previous_id) if previous_id is not None else None
         if activity is None:
-            activity = ActivityLog(user_id=runtime.user.id, activity_type="schedule_run", description=state)
+            activity = ActivityLog(workspace_id=runtime.workspace.id, activity_type="schedule_run", description=state)
             storage.add(activity)
         else:
             activity.description = state
@@ -73,8 +74,8 @@ class Handler:
 
 @pytest.fixture
 def terminal(db_app, monkeypatch, sample_token):
-    user = User(spotify_id="terminal-owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="terminal-owner")
+    db.session.add(workspace)
     db.session.commit()
     repository = OperationRepository()
     world = SpotifyWorld(BEFORE)
@@ -90,7 +91,7 @@ def terminal(db_app, monkeypatch, sample_token):
     monkeypatch.setattr(OperationRuntime, "read_snapshot", lambda self, target: world.observe(target)["snapshot_id"])
 
     def accept(payload=None):
-        return repository.enqueue(kind="example", user_id=user.id, targets=[PLAYLIST], payload=payload or {})
+        return repository.enqueue(kind="example", workspace_id=workspace.id, targets=[PLAYLIST], payload=payload or {})
 
     def build(handler):
         return OperationWorker(db_app, repository=repository, handlers={"example": handler}, api_factory=api_factory,
@@ -105,7 +106,7 @@ def terminal(db_app, monkeypatch, sample_token):
         with Session(repository.engine) as storage:
             return [(row.id, row.description) for row in storage.scalars(select(ActivityLog)).all()]
 
-    return SimpleNamespace(repository=repository, world=world, factories=factories, user_id=user.id,
+    return SimpleNamespace(repository=repository, world=world, factories=factories, workspace_id=workspace.id,
                            accept=accept, build=build, expire=expire, activities=activities)
 
 
@@ -432,7 +433,7 @@ def test_history_downgrade_is_durable_before_finish_and_never_reverted_by_cached
 
 def test_crash_after_history_staging_keeps_receipt_unpublished_until_same_terminal_finish(terminal, monkeypatch):
     store, scope = HistoryStore(), get_history_scope({})
-    operation = terminal.accept({"history": store.capture(terminal.user_id, scope, [PLAYLIST])})
+    operation = terminal.accept({"history": store.capture(terminal.workspace_id, scope, [PLAYLIST])})
 
     def execute(runtime):
         result = verified(runtime)
@@ -458,10 +459,10 @@ def test_crash_after_history_staging_keeps_receipt_unpublished_until_same_termin
     with pytest.raises(ProcessStopped):
         terminal.build(handler).run_once(operation.id)
     assert "history" in terminal.repository.get(operation.id).journal
-    assert store.load(terminal.user_id, scope, PLAYLIST) == (None, None)
+    assert store.load(terminal.workspace_id, scope, PLAYLIST) == (None, None)
     terminal.expire(operation.id)
     assert terminal.build(handler).run_once(operation.id) is True
-    entry, revision = store.load(terminal.user_id, scope, PLAYLIST)
+    entry, revision = store.load(terminal.workspace_id, scope, PLAYLIST)
     assert revision == operation.id and entry["states"][-1] == AFTER
     assert handler.executions == 1 and len(handler.finalizations) == 1 and terminal.world.calls == 1
 

@@ -20,12 +20,12 @@ def workshop_commit(runtime):
         raise HistoryError("The command's saved history binding is unavailable.")
     service = WorkshopCommitService(runtime.api)
     prepared = runtime.prepare("direct.action.v1", lambda: service.prepare_commit(
-        command.playlist_id, runtime.user, command.baseline_track_uris, command.track_uris,
+        command.playlist_id, runtime.workspace, command.baseline_track_uris, command.track_uris,
     ))
 
     def apply():
         try:
-            result = service.apply_prepared(prepared, runtime.user, history, execution=runtime)
+            result = service.apply_prepared(prepared, runtime.workspace, history, execution=runtime)
             runtime.check_pending_control()
             if result.http_status != 200 and runtime.verified_step_failure is None:
                 # Persist the failure direction before a process interruption can

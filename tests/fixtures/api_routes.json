@@ -1,10 +1,52 @@
 [
   {
+    "path": "/api/account/close",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.close_account"
+  },
+  {
+    "path": "/api/account/disconnect",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.disconnect_account"
+  },
+  {
+    "path": "/api/account/pause",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.pause_account"
+  },
+  {
+    "path": "/api/account/restore",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.restore_account"
+  },
+  {
+    "path": "/api/account/status",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.account_status"
+  },
+  {
     "path": "/api/activity",
     "methods": [
       "GET"
     ],
     "endpoint": "api.activity_context"
+  },
+  {
+    "path": "/api/activity/withdrawal",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.withdrawal_activity_context"
   },
   {
     "path": "/api/library",
@@ -435,6 +477,27 @@
     "endpoint": "api.api_user_playlists"
   },
   {
+    "path": "/api/waitlist",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.waitlist_status"
+  },
+  {
+    "path": "/api/waitlist",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.join_waitlist"
+  },
+  {
+    "path": "/api/waitlist/claim",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.claim_waitlist_invitation"
+  },
+  {
     "path": "/api/workshop/<playlist_id>",
     "methods": [
       "GET"
@@ -538,5 +601,12 @@
       "PUT"
     ],
     "endpoint": "api.update_workshop_session"
+  },
+  {
+    "path": "/api/workspace/spotify-app",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint": "api.save_spotify_app"
   }
 ]

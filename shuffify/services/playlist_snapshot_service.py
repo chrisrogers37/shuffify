@@ -16,10 +16,11 @@ from shuffify.enums import SnapshotType  # noqa: F401
 from shuffify.models.db import PlaylistSnapshot, db
 from shuffify.services.base import commit_failure, get_owned_entity, safe_commit
 from shuffify.services.storage_limits import check_storage_growth, lock_storage_inventory
+from shuffify.spotify.dispatch_guard import check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
 
-# The snapshot limit for a user with no settings row, and for a settings read
+# The snapshot limit for a workspace with no settings row, and for a settings read
 # that fails without a caller's session.
 FALLBACK_SNAPSHOTS_LIMIT = 50
 
@@ -41,7 +42,7 @@ class PlaylistSnapshotService:
 
     @staticmethod
     def create_snapshot(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         playlist_name: str,
         track_uris: List[str],
@@ -59,7 +60,7 @@ class PlaylistSnapshotService:
         by deleting the oldest snapshots beyond the cap.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             playlist_id: The Spotify playlist ID.
             playlist_name: Human-readable playlist name at time
                 of snapshot.
@@ -75,12 +76,12 @@ class PlaylistSnapshotService:
             PlaylistSnapshotError: If creation fails.
         """
         return PlaylistSnapshotService.create_snapshots(
-            user_id, [(playlist_id, playlist_name, track_uris)], snapshot_type, trigger_description,
+            workspace_id, [(playlist_id, playlist_name, track_uris)], snapshot_type, trigger_description,
             job_execution_id, session=session, commit=commit,
         )[0]
 
     @staticmethod
-    def create_snapshots(user_id, playlists, snapshot_type, trigger_description=None, job_execution_id=None,
+    def create_snapshots(workspace_id, playlists, snapshot_type, trigger_description=None, job_execution_id=None,
                          *, session=None, commit=True):
         """Store one snapshot per destination as a unit. The result follows the caller's playlist order."""
         if session is not None and commit:
@@ -89,7 +90,7 @@ class PlaylistSnapshotService:
         snapshots = []
         for playlist_id, playlist_name, track_uris in playlists:
             snapshot = PlaylistSnapshot(
-                user_id=user_id, playlist_id=playlist_id, playlist_name=playlist_name,
+                workspace_id=workspace_id, playlist_id=playlist_id, playlist_name=playlist_name,
                 track_count=len(track_uris), snapshot_type=snapshot_type,
                 trigger_description=trigger_description, job_execution_id=job_execution_id,
             )
@@ -100,24 +101,28 @@ class PlaylistSnapshotService:
             raise ValueError("A snapshot set requires distinct playlists.")
         if not snapshots:
             return []
-        operation = f"create {snapshot_type} snapshot for user {user_id}"
+        operation = f"create {snapshot_type} snapshot for workspace {workspace_id}"
         try:
-            lock_storage_inventory(storage, user_id)
-            max_count = PlaylistSnapshotService._get_max_snapshots(user_id, session=session)
+            lock_storage_inventory(storage, workspace_id)
+            # Explicit operation sessions carry their caller's execution fence.
+            if session is None:
+                check_spotify_under_lock(storage)
+            max_count = PlaylistSnapshotService._get_max_snapshots(workspace_id, session=session)
             counts = dict(storage.execute(select(PlaylistSnapshot.playlist_id, func.count()).where(
-                PlaylistSnapshot.user_id == user_id, PlaylistSnapshot.playlist_id.in_(playlist_ids),
+                PlaylistSnapshot.workspace_id == workspace_id, PlaylistSnapshot.playlist_id.in_(playlist_ids),
             ).group_by(PlaylistSnapshot.playlist_id)).all())
             # Each destination ends with min(previous + 1, max_count) rows. A lowered playlist
             # setting can free multiple slots in the same save, independent of destination order.
             growth = sum(min(1, max_count - counts.get(key, 0)) for key in playlist_ids)
-            check_storage_growth(storage, PlaylistSnapshot, user_id, playlist_ids, row_growth=growth)
+            check_storage_growth(storage, PlaylistSnapshot, workspace_id, playlist_ids, row_growth=growth)
             storage.add_all(snapshots)
             rotation = [row for row in snapshots if counts.get(row.playlist_id, 0) >= max_count]
             if rotation:
                 storage.flush()
                 for row in rotation:
                     PlaylistSnapshotService.cleanup_old_snapshots(
-                        user_id, row.playlist_id, max_count, session=storage, commit=False, keep_snapshot_id=row.id,
+                        workspace_id, row.playlist_id, max_count,
+                        session=storage, commit=False, keep_snapshot_id=row.id,
                     )
             if commit:
                 safe_commit(operation, PlaylistSnapshotError)
@@ -140,7 +145,7 @@ class PlaylistSnapshotService:
 
     @staticmethod
     def get_snapshots(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         limit: int = 20,
     ) -> List[PlaylistSnapshot]:
@@ -148,7 +153,7 @@ class PlaylistSnapshotService:
         Get snapshots for a playlist, newest first.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             playlist_id: The Spotify playlist ID.
             limit: Maximum number of snapshots to return.
 
@@ -157,7 +162,7 @@ class PlaylistSnapshotService:
         """
         return (
             PlaylistSnapshot.query.filter_by(
-                user_id=user_id, playlist_id=playlist_id
+                workspace_id=workspace_id, playlist_id=playlist_id
             )
             .order_by(PlaylistSnapshot.created_at.desc(), PlaylistSnapshot.id.desc())
             .limit(limit)
@@ -166,14 +171,14 @@ class PlaylistSnapshotService:
 
     @staticmethod
     def get_snapshot(
-        snapshot_id: int, user_id: int, *, session=None,
+        snapshot_id: int, workspace_id: int, *, session=None,
     ) -> PlaylistSnapshot:
         """
         Get a specific snapshot by ID with ownership check.
 
         Args:
             snapshot_id: The snapshot database ID.
-            user_id: The internal database user ID (for ownership).
+            workspace_id: The internal database workspace ID (for ownership).
 
         Returns:
             PlaylistSnapshot instance.
@@ -183,20 +188,20 @@ class PlaylistSnapshotService:
                 not owned.
         """
         if session is not None:
-            snapshot = session.query(PlaylistSnapshot).filter_by(id=snapshot_id, user_id=user_id).first()
+            snapshot = session.query(PlaylistSnapshot).filter_by(id=snapshot_id, workspace_id=workspace_id).first()
             if snapshot is None:
                 raise PlaylistSnapshotNotFoundError(f"PlaylistSnapshot {snapshot_id} not found")
             return snapshot
         return get_owned_entity(
             PlaylistSnapshot,
             snapshot_id,
-            user_id,
+            workspace_id,
             PlaylistSnapshotNotFoundError,
         )
 
     @staticmethod
     def restore_snapshot(
-        snapshot_id: int, user_id: int
+        snapshot_id: int, workspace_id: int
     ) -> List[str]:
         """
         Get the track URIs from a snapshot for restoration.
@@ -206,7 +211,7 @@ class PlaylistSnapshotService:
 
         Args:
             snapshot_id: The snapshot database ID.
-            user_id: The internal database user ID (for ownership).
+            workspace_id: The internal database workspace ID (for ownership).
 
         Returns:
             List of track URIs in the snapshot's order.
@@ -216,25 +221,25 @@ class PlaylistSnapshotService:
                 not owned.
         """
         snapshot = PlaylistSnapshotService.get_snapshot(
-            snapshot_id, user_id
+            snapshot_id, workspace_id
         )
         logger.info(
-            f"Restoring snapshot {snapshot_id} for user "
-            f"{user_id}, playlist {snapshot.playlist_id} "
+            f"Restoring snapshot {snapshot_id} for workspace "
+            f"{workspace_id}, playlist {snapshot.playlist_id} "
             f"({snapshot.track_count} tracks)"
         )
         return snapshot.track_uris
 
     @staticmethod
     def delete_snapshot(
-        snapshot_id: int, user_id: int
+        snapshot_id: int, workspace_id: int
     ) -> bool:
         """
         Delete a snapshot with ownership check.
 
         Args:
             snapshot_id: The snapshot database ID.
-            user_id: The internal database user ID (for ownership).
+            workspace_id: The internal database workspace ID (for ownership).
 
         Returns:
             True if deleted successfully.
@@ -244,8 +249,8 @@ class PlaylistSnapshotService:
                 not owned.
             PlaylistSnapshotError: If deletion fails.
         """
-        lock_storage_inventory(db.session, user_id)
-        snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, user_id)
+        lock_storage_inventory(db.session, workspace_id)
+        snapshot = PlaylistSnapshotService.get_snapshot(snapshot_id, workspace_id)
 
         db.session.delete(snapshot)
         safe_commit(
@@ -256,7 +261,7 @@ class PlaylistSnapshotService:
 
     @staticmethod
     def cleanup_old_snapshots(
-        user_id: int,
+        workspace_id: int,
         playlist_id: str,
         max_count: int,
         *,
@@ -271,7 +276,7 @@ class PlaylistSnapshotService:
         any older ones.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             playlist_id: The Spotify playlist ID.
             max_count: Maximum number of snapshots to retain.
 
@@ -281,7 +286,7 @@ class PlaylistSnapshotService:
         if session is not None and commit:
             raise ValueError("An explicit snapshot session requires commit=False.")
         storage = session if session is not None else db.session
-        candidates = storage.query(PlaylistSnapshot).filter_by(user_id=user_id, playlist_id=playlist_id)
+        candidates = storage.query(PlaylistSnapshot).filter_by(workspace_id=workspace_id, playlist_id=playlist_id)
         if keep_snapshot_id is not None:
             # The new save owns one slot even if an older writer's wall clock was ahead.
             candidates = candidates.filter(PlaylistSnapshot.id != keep_snapshot_id)
@@ -302,7 +307,7 @@ class PlaylistSnapshotService:
             try:
                 safe_commit(
                     f"cleanup {deleted_count} old snapshots "
-                    f"for user {user_id}, "
+                    f"for workspace {workspace_id}, "
                     f"playlist {playlist_id}",
                     PlaylistSnapshotError,
                 )
@@ -312,25 +317,25 @@ class PlaylistSnapshotService:
         return deleted_count
 
     @staticmethod
-    def _get_max_snapshots(user_id: int, *, session=None) -> int:
+    def _get_max_snapshots(workspace_id: int, *, session=None) -> int:
         """
-        Get the max snapshots setting for a user.
+        Get the max snapshots setting for a workspace.
 
-        Reads from UserSettings if available,
+        Reads from WorkspaceSettings if available,
         otherwise returns FALLBACK_SNAPSHOTS_LIMIT.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
 
         Returns:
             Maximum number of snapshots per playlist.
         """
         try:
-            from shuffify.models.db import UserSettings
+            from shuffify.models.db import WorkspaceSettings
 
             storage = session if session is not None else db.session
-            settings = storage.query(UserSettings).filter_by(
-                user_id=user_id
+            settings = storage.query(WorkspaceSettings).filter_by(
+                workspace_id=workspace_id
             ).first()
             if (
                 settings
@@ -342,8 +347,8 @@ class PlaylistSnapshotService:
                 raise
             # Database errors can embed passwords, DSNs and hostnames; log only their type.
             logger.warning(
-                "Could not read the snapshot limit for user %s; falling back to %s (%s)",
-                user_id,
+                "Could not read the snapshot limit for workspace %s; falling back to %s (%s)",
+                workspace_id,
                 FALLBACK_SNAPSHOTS_LIMIT,
                 type(err).__name__,
             )
@@ -351,25 +356,25 @@ class PlaylistSnapshotService:
         return FALLBACK_SNAPSHOTS_LIMIT
 
     @staticmethod
-    def is_auto_snapshot_enabled(user_id: int, *, session=None) -> bool:
+    def is_auto_snapshot_enabled(workspace_id: int, *, session=None) -> bool:
         """
-        Check if auto-snapshot is enabled for a user.
+        Check if auto-snapshot is enabled for a workspace.
 
-        Reads from UserSettings if available,
+        Reads from WorkspaceSettings if available,
         otherwise defaults to True.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
 
         Returns:
             True if auto-snapshots are enabled.
         """
         try:
-            from shuffify.models.db import UserSettings
+            from shuffify.models.db import WorkspaceSettings
 
             storage = session if session is not None else db.session
-            settings = storage.query(UserSettings).filter_by(
-                user_id=user_id
+            settings = storage.query(WorkspaceSettings).filter_by(
+                workspace_id=workspace_id
             ).first()
             if settings is not None:
                 return settings.auto_snapshot_enabled

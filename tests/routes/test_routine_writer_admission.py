@@ -9,23 +9,25 @@ from shuffify.models.db import (
     RaidPlaylistLink,
     Schedule,
     UpstreamSource,
-    User,
     db,
 )
 from shuffify.services.operations.repository import OperationRepository
+from tests.workspaces import workspace_of
 
 
 @pytest.fixture
 def routine_sources(auth_client):
-    user = User.query.filter_by(spotify_id="user123").one()
+    workspace = workspace_of("user123")
     db.session.add_all([
-        PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"),
-        RaidPlaylistLink(user_id=user.id, target_playlist_id="target", raid_playlist_id="collection",
+        PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+        RaidPlaylistLink(workspace_id=workspace.id, target_playlist_id="target", raid_playlist_id="collection",
                          drip_enabled=True),
-        UpstreamSource(user_id=user.id, target_playlist_id="target", source_playlist_id="source", source_type="own"),
+        UpstreamSource(
+            workspace_id=workspace.id, target_playlist_id="target", source_playlist_id="source", source_type="own",
+        ),
     ])
     db.session.commit()
-    return user
+    return workspace
 
 
 @pytest.fixture
@@ -47,7 +49,7 @@ def forbid_spotify(monkeypatch):
 def test_run_now_accepts_one_row_and_replays_before_capturing_changed_configuration(
     auth_client, routine_sources, forbid_spotify, job_type, targets,
 ):
-    schedule = Schedule(user_id=routine_sources.id, job_type=job_type, target_playlist_id="target",
+    schedule = Schedule(workspace_id=routine_sources.id, job_type=job_type, target_playlist_id="target",
                         algorithm_name="BasicShuffle", algorithm_params={"target_size": 100}, is_enabled=False)
     db.session.add(schedule)
     db.session.commit()
@@ -56,7 +58,7 @@ def test_run_now_accepts_one_row_and_replays_before_capturing_changed_configurat
     assert response.status_code == 202
     operation_id = response.json["operation_id"]
     row = JobExecution.query.one()
-    assert (row.id, row.kind, row.user_id, row.schedule_id, row.targets) == (
+    assert (row.id, row.kind, row.workspace_id, row.schedule_id, row.targets) == (
         operation_id, "schedule_run", routine_sources.id, schedule.id, targets,
     )
     assert row.payload["command"]["triggered_by"] == "manual"
@@ -107,7 +109,7 @@ def test_explicit_writer_admission_has_one_identity_complete_reservations_and_no
     assert auth_client.get(response.headers["Location"]).json["operation"]["id"] == row.id
     repository = OperationRepository()
     repository.finish(repository.claim(operation_id=row.id), "succeeded")
-    link = RaidPlaylistLink.query.filter_by(user_id=routine_sources.id, target_playlist_id="target").one()
+    link = RaidPlaylistLink.query.filter_by(workspace_id=routine_sources.id, target_playlist_id="target").one()
     link.raid_playlist_id = "changed-collection"
     db.session.commit()
     replay = auth_client.post(url, headers={"Idempotency-Key": "explicit-action"})

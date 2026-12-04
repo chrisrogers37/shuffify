@@ -116,30 +116,34 @@ This project is licensed under the MIT License - see the `LICENSE` file for deta
 
 The API runs Gunicorn with one gthread worker, eight threads, a 30-second timeout, and application preload disabled. Its command is `gunicorn --config gunicorn.conf.py run:app`. The background service runs `python -m shuffify.worker`; it owns queued Spotify writes and the in-memory scheduler. Start one worker replica. API and worker each expose `/health` on their own listener. Worker health reports whether the command processor is serving; scheduler leadership and registration are reported separately by authenticated private control. A healthy standby can take the scheduler lock when the leader drains. Detailed worker control requires the shared bearer credential and stays on the private network.
 
-Run `SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db upgrade` as a separate pre-deploy step. `scripts/pre-deploy.sh` provides that command. Starting the image only executes the selected service command. An empty development database requires an explicit one-time `flask create-schema` bootstrap before upgrading; never stamp a populated database to bypass migration checks.
+Run `SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db upgrade` as a separate pre-deploy step. `scripts/pre-deploy.sh` provides that command. Starting the image only executes the selected service command. An empty development database requires an explicit one-time `flask create-schema` bootstrap before upgrading; never stamp a populated database to bypass migration checks. With `SHUFFIFY_PREDEPLOY_CREATE_SCHEMA` set on the api to the Neon endpoint id of a new database, read from Neon's metadata and not from `DATABASE_URL`, pre-deploy runs `flask create-schema` first, which refuses a database that isn't on that endpoint, builds one that has no revision and no tables, an empty version table aside, leaves one that has a revision to the upgrade, and refuses one that has any other table and no revision; the variable is set only while a new database is being built.
 
 The Railway infrastructure definition and setup instructions are in [.railway/README.md](.railway/README.md).
 
 | Service | Required environment variable names |
 | --- | --- |
-| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set direct, unpooled Neon URL), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
-| API pre-deploy migration | Inherits the API environment, including the direct, unpooled `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
-| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin) |
+| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set Neon URL; production's is the pooled host), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
+| API pre-deploy migration | Inherits the API environment, including the same `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
+| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in) |
 | Worker | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_HOST`, `WORKER_CONTROL_PORT` |
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
+
+On the production API, new Google accounts need an invitation through `GOOGLE_SIGNUP_SUBJECTS`. Existing users can sign in with an empty list. [Google invitation setup](documentation/guides/production.md#inviting-a-google-account)
 
 Keep the OAuth callback on the public frontend origin. API rewrites preserve the same-origin session and CSRF flow. Public legal content receives its contact address at build time. Store credentials in the hosting platforms and keep environment files out of Git and build artifacts.
 
 Railway does not provision the application database. Production uses the Neon
-project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`
-(direct and unpooled); every API deployment upgrades it in the pre-deploy step.
-A new nonproduction environment needs its own Neon branch: a backup branch is
-not staging, and staging must never use production. Check the Neon project and
-branch in the owner console before setting `DATABASE_URL`.
+project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`,
+the branch's pooled host; the worker reaches the direct host, without
+`-pooler`, for `LISTEN` and its scheduler lock. Every API deployment upgrades
+the database in the pre-deploy step. Staging's database is a separate Neon
+project, not a branch of `shuffify-db` (a backup branch is not staging), and
+staging must never use production. Check the Neon project and endpoint in the
+owner console before setting `DATABASE_URL`.
 [Production](documentation/guides/production.md) describes what runs where, the
 backups and how to roll back. See [.railway/README.md](.railway/README.md) for
 the Railway setup steps.
 
-For local development, the [local test harness](documentation/guides/testing-harness.md) runs the API, the operation worker, PostgreSQL, Redis and a fake Spotify on one machine; it runs on Linux only. To run the API alone, copy `.env.example` to `.env`, set the Spotify credentials and run `python run.py`: it uses `DevConfig`, listens on port 8000 (`FLASK_PORT` overrides it), stores data in SQLite unless `DATABASE_URL` is set, and treats Redis as optional (sessions fall back to the filesystem when `REDIS_URL` is unreachable). The API serves no pages, so to use the app, start it with `FLASK_HOST=127.0.0.1 FLASK_PORT=5000 python run.py` (on macOS, AirPlay Receiver holds port 5000 on every interface) and run `npm run dev` in `web/` (Node 24, after `npm ci`), which proxies `/api`, `/login`, `/callback`, `/logout` and `/health` to it. Open `http://127.0.0.1:5173`, not `localhost`, and send Spotify's login back through the dev server: set `SPOTIFY_REDIRECT_URI=http://127.0.0.1:5173/callback` and add that URI to the Spotify app. `npm run dev -- --mode fixture` serves recorded fixtures without an API.
+For local development, the [local test harness](documentation/guides/testing-harness.md) runs the API, the operation worker, PostgreSQL, Redis and a fake Spotify on one machine; it runs on Linux only. To run the API alone, copy `.env.example` to `.env`, set the Google credentials and `PUBLIC_ORIGIN` and run `python run.py`: it uses `DevConfig`, listens on port 8000 (`FLASK_PORT` overrides it), stores data in SQLite unless `DATABASE_URL` is set, and treats Redis as optional (sessions fall back to the filesystem when `REDIS_URL` is unreachable). The API serves no pages, so to use the app, start it with `FLASK_HOST=127.0.0.1 FLASK_PORT=5000 python run.py` (on macOS, AirPlay Receiver holds port 5000 on every interface) and run `npm run dev` in `web/` (Node 24, after `npm ci`), which proxies `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to it. Open `http://127.0.0.1:5173`, not `localhost`, and send Google's sign-in and Spotify's connect back through the dev server: set `GOOGLE_REDIRECT_URI=http://127.0.0.1:5173/auth/google/callback` and add it to the Google OAuth client, and set `PUBLIC_ORIGIN=http://127.0.0.1:5173` and add `http://127.0.0.1:5173/spotify/callback` to the redirect URIs of the Spotify app your workspace saves. `npm run dev -- --mode fixture` serves recorded fixtures without an API.
 
 The Vercel project root is `web/`. Its build command generates `.vercel/output/config.json` from `RAILWAY_API_URL` and copies only the built static files. Dynamic API/authentication/health routes precede static files and the SPA fallback, and use `no-store` headers. The API URL must be an HTTPS origin with no credentials or path. Set the API origin and any desired public-contact override in the platform, then build normally; generated output stays outside Git. See [web/README.md](web/README.md) for local routing, security-header and accessibility checks.

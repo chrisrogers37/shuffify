@@ -19,7 +19,7 @@ from typing import get_args
 import pytest
 import sqlalchemy as sa
 
-from shuffify.enums import JobType, PendingRaidStatus, ScheduleType, SnapshotType
+from shuffify.enums import BrokenReason, ConnectionStatus, JobType, PendingRaidStatus, ScheduleType, SnapshotType
 from shuffify.models.db import db
 from shuffify.services.operations.commands.routine_schemas import JobKind
 from shuffify.services.playlist_snapshot_service import FALLBACK_SNAPSHOTS_LIMIT
@@ -32,6 +32,8 @@ CHECKS = {
     "ck_schedules_schedule_type": ScheduleType,
     "ck_snapshot_type": SnapshotType,
     "ck_pending_raid_status": PendingRaidStatus,
+    "ck_spotify_connections_status": ConnectionStatus,
+    "ck_spotify_connections_broken_reason": BrokenReason,
 }
 # Each web union that lists an enum's values, by its definition name in web/schemas.
 UNIONS = {"JobType": JobType}
@@ -76,11 +78,11 @@ def test_each_copy_of_the_snapshot_cap_is_the_cap():
     assert [rule.le for rule in field.metadata if hasattr(rule, "le")] == [MAX_SNAPSHOTS_LIMIT]
     check = next(
         str(constraint.sqltext)
-        for constraint in db.metadata.tables["user_settings"].constraints
-        if constraint.name == "ck_user_settings_max_snapshots"
+        for constraint in db.metadata.tables["workspace_settings"].constraints
+        if constraint.name == "ck_workspace_settings_max_snapshots"
     )
     assert re.findall(r"<=\s*(\d+)", check) == [str(MAX_SNAPSHOTS_LIMIT)], (
-        "Change ck_user_settings_max_snapshots's text and add a migration that replaces the constraint"
+        "Change ck_workspace_settings_max_snapshots's text and add a migration that replaces the constraint"
     )
     maxima = {}
     for path in sorted(SCHEMAS.glob("*.schema.json")):

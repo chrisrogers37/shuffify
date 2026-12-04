@@ -49,10 +49,11 @@ class RestoreRequest(BaseModel):
     reviewed: RestoreReview
 
 
-def read_metadata(api, user, resource):
+def read_metadata(api, workspace, resource):
     reader = PlaylistService(api)
-    first = reader.validate_user_can_edit(resource, user.spotify_id, skip_cache=True)
-    second = reader.validate_user_can_edit(resource, user.spotify_id, skip_cache=True)
+    account = workspace.spotify_connection.spotify_id
+    first = reader.validate_user_can_edit(resource, account, skip_cache=True)
+    second = reader.validate_user_can_edit(resource, account, skip_cache=True)
     fields = ("name", "public", "description")
     if any(first.get(key) != second.get(key) for key in fields):
         raise IncompletePlaylistRead("Playlist metadata changed during review")
@@ -63,10 +64,11 @@ def read_metadata(api, user, resource):
     }
 
 
-def read_tracks(api, user, resource):
+def read_tracks(api, workspace, resource):
     reader = WorkshopCommitService(api)
-    first = reader.read_complete(resource, user.spotify_id)
-    second = reader.read_complete(resource, user.spotify_id)
+    account = workspace.spotify_connection.spotify_id
+    first = reader.read_complete(resource, account)
+    second = reader.read_complete(resource, account)
     metadata = api.get_playlist(resource, skip_cache=True)
     if (
         first.track_uris != second.track_uris

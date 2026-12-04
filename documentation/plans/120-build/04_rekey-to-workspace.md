@@ -192,10 +192,9 @@ b65d2d9; on main at dc4ec8b the foreign-key lines are 195, 283, 358, 446,
    a person (`google_sub` null), that person's workspace, and its connection.
    Until phase 05, this is the only sign-in.
    - The connection takes the site app's `client_id` and `status = ok`.
-     (These rows exist only on the branch's development databases, because
-     staging doesn't stand up until phase 06 and the stopgap is gone by
-     then; phase 06's migration still deletes any such rows before adding the
-     unique constraint.)
+     (These rows exist only on the branch's development databases; phase
+     06's migration still deletes any such rows before adding the unique
+     constraint.)
    - It records the connection's `spotify_id`, `spotify_display_name`,
      `country`, `spotify_product`, `spotify_uri` and refresh token. The
      person's own `display_name` and `profile_image_url` stay on `users`.

@@ -160,7 +160,7 @@ def test_revision_ignores_run_tracking_but_includes_timezone():
     from types import SimpleNamespace
 
     schedule = SimpleNamespace(
-        id=1, user_id=2, job_type="shuffle", target_playlist_id="target",
+        id=1, workspace_id=2, job_type="shuffle", target_playlist_id="target",
         target_playlist_name="Target", source_playlist_ids=[], algorithm_name="BasicShuffle",
         algorithm_params={}, schedule_type="interval", schedule_value="daily", timezone=None,
         is_enabled=True, last_status=None, last_run_at=None, updated_at=None,
@@ -178,19 +178,19 @@ def test_revision_of_null_sources_and_options_is_fixed():
     from types import SimpleNamespace
 
     schedule = SimpleNamespace(
-        id=1, user_id=2, job_type="shuffle", target_playlist_id="target",
+        id=1, workspace_id=2, job_type="shuffle", target_playlist_id="target",
         target_playlist_name="Target", source_playlist_ids=None, algorithm_name="BasicShuffle",
         algorithm_params=None, schedule_type="interval", schedule_value="daily", timezone=None,
         is_enabled=True,
     )
-    assert schedule_revision(schedule) == "9e79cb78a1aef1b3f5254294c3295be14343310a1b180edcd1a322daf242fa21"
+    assert schedule_revision(schedule) == "dfb359c1bacd548f5a6adc9ca81902e986e3c73f9dcb99a62882f7892435b7d9"
 
 
 @pytest.mark.parametrize("column", DEFINITION_COLUMNS)
 def test_the_revision_changes_with_each_definition_column(column):
     from types import SimpleNamespace
 
-    schedule = SimpleNamespace(id=1, user_id=2, is_enabled=True, **dict.fromkeys(DEFINITION_COLUMNS))
+    schedule = SimpleNamespace(id=1, workspace_id=2, is_enabled=True, **dict.fromkeys(DEFINITION_COLUMNS))
     before = schedule_revision(schedule)
     setattr(schedule, column, "changed")
     assert schedule_revision(schedule) != before

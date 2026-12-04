@@ -5,15 +5,17 @@ name: Live integration tests
 on:
   workflow_dispatch:
 
+# Every job's token reads the repository and nothing more. A job that needs
+# more gets a permissions block of its own.
+permissions:
+  contents: read
+
 jobs:
   integration:
     name: Live scraper integration tests
     runs-on: ubuntu-latest
     env:
       APP_CONFIG: testing
-      SPOTIFY_CLIENT_ID: test_client_id
-      SPOTIFY_CLIENT_SECRET: test_client_secret
-      SPOTIFY_REDIRECT_URI: http://localhost:8000/callback
       SECRET_KEY: ci-test-secret-key
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, v7.0.1

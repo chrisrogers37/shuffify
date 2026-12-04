@@ -28,7 +28,7 @@ from tests.services.operations.test_restore_command import restoration as restor
 from tests.services.operations.test_routine_commands import routine as routine
 
 
-def refused_refresh(_user):
+def refused_refresh(_workspace):
     """The worker's client, whose first refresh the database refuses as the refresher does at a lock timeout."""
     try:
         raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
@@ -88,8 +88,8 @@ def test_a_refresh_refused_inside_a_writes_401_retry_defers_the_run_with_no_furt
     """The cleanup's DELETE is answered 401, and the refresh its retry makes is refused."""
     sent = []
 
-    def answered_401(user):
-        api = inbox.factory(user)
+    def answered_401(workspace):
+        api = inbox.factory(workspace)
         world = api._http._session.request
 
         def expired_access_token(method, url, **kwargs):
@@ -102,12 +102,16 @@ def test_a_refresh_refused_inside_a_writes_401_retry_defers_the_run_with_no_furt
             return world(method, url, **kwargs)
 
         api._http._session.request = expired_access_token
-        # The worker's client refreshes from the users row on a 401.
-        api._auth_manager = CredentialRefresher(create_autospec(SpotifyAuthManager, instance=True), user.id)
+        # The worker's client refreshes from the connection row on a 401.
+        connection = workspace.spotify_connection
+        api._auth_manager = CredentialRefresher(
+            create_autospec(SpotifyAuthManager, instance=True), connection.id,
+            client_id=connection.client_id, credential_generation=connection.credential_generation,
+        )
         api._http._on_token_refresh = api._handle_token_refresh
         return api
 
-    def row_lock_held(storage, user_id):
+    def row_lock_held(storage, connection_id, version):
         raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
 
     monkeypatch.setattr(credential_refresher, "_locked_stored_token", row_lock_held)
@@ -126,11 +130,11 @@ def test_a_refresh_refused_inside_a_writes_401_retry_defers_the_run_with_no_furt
 def test_a_refusal_while_a_write_is_dispatched_is_settled_by_the_command_not_deferred(inbox):
     """The journal marks the DELETE dispatched before sending it, and the refusal is raised before it is sent."""
 
-    def refused_at_dispatch(user):
-        api = inbox.factory(user)
+    def refused_at_dispatch(workspace):
+        api = inbox.factory(workspace)
 
         def dispatch(method, path, body):
-            refused_refresh(user)
+            refused_refresh(workspace)
 
         api.dispatch_journaled_batch = dispatch
         return api

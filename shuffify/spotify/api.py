@@ -86,7 +86,7 @@ class SpotifyAPI:
     Supports optional Redis caching for improved performance.
 
     Example:
-        credentials = credentials_for(user)
+        credentials = credentials_for(connection)
         auth_manager = SpotifyAuthManager(credentials)
         token_info = TokenInfo.from_dict(session['spotify_token'])
 
@@ -116,6 +116,8 @@ class SpotifyAPI:
         *,
         authenticated_user_id: Optional[str] = None,
         on_typed_failure: Optional[Callable[[Exception], None]] = None,
+        before_dispatch: Optional[Callable[[], None]] = None,
+        reserve_dispatch=None,
     ):
         """
         Initialize the API client.
@@ -162,6 +164,8 @@ class SpotifyAPI:
                 self._handle_token_refresh if self._auto_refresh else None
             ),
             on_typed_failure=on_typed_failure,
+            before_dispatch=before_dispatch,
+            reserve_dispatch=reserve_dispatch,
         )
         # Web sessions already paired this token with /me at OAuth sign-in.
         # Other clients establish their own account before accessing private cache entries.
@@ -189,7 +193,7 @@ class SpotifyAPI:
         try:
             self._on_token_refresh(self._token_info)
         except Exception as e:  # pragma: no cover - defensive
-            logger.warning("on_token_refresh callback failed: %s", e)
+            logger.warning("on_token_refresh callback failed (%s)", type(e).__name__)
 
     def _handle_token_refresh(self) -> str:
         """Callback for SpotifyHTTPClient on 401 responses.
@@ -234,7 +238,7 @@ class SpotifyAPI:
             # Any refresh refused here reaches the caller as this generic API
             # error (api_error_handler wraps the rest); the typed failure is
             # its cause, where spotify_failure_of finds it.
-            logger.warning("Spotify refused the token refresh: %s", error)
+            logger.warning("Spotify refused the token refresh (%s)", type(error).__name__)
             raise SpotifyAPIError("The Spotify request failed.") from error
         self._http.update_token(self._token_info.access_token)
         self._notify_token_refresh()
@@ -356,7 +360,7 @@ class SpotifyAPI:
                 return cached
 
         playlist = self._http.get(f"/playlists/{playlist_id}")
-        logger.debug(f"Retrieved playlist: {playlist.get('name', 'Unknown')}")
+        logger.debug("Retrieved playlist")
 
         # Cache the result
         if self._cache:
@@ -535,10 +539,10 @@ class SpotifyAPI:
                 if not tracks:
                     raise
                 logger.warning(
-                    "Got %d of %d tracks before Spotify stopped answering: %s",
+                    "Got %d of %d tracks before Spotify stopped answering (%s)",
                     len(tracks),
                     len(track_uris),
-                    e,
+                    type(e).__name__,
                 )
                 break
             if track and track.get("uri"):
@@ -861,7 +865,7 @@ class SpotifyAPI:
                     }
                 )
 
-        logger.debug(f"Playlist search for '{query}' returned {len(playlists)} results")
+        logger.debug("Playlist search returned %d results", len(playlists))
 
         # Cache the results
         if self._cache and playlists:
@@ -923,10 +927,7 @@ class SpotifyAPI:
                 if item and item.get("uri"):
                     tracks.append(item)
 
-        logger.debug(
-            f"Search for '{query}' returned {len(tracks)} tracks "
-            f"(offset={offset}, limit={limit})"
-        )
+        logger.debug("Search returned %d tracks (offset=%d, limit=%d)", len(tracks), offset, limit)
 
         # Cache the results
         if self._cache and tracks:

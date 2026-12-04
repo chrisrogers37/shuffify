@@ -11,23 +11,24 @@ from unittest.mock import patch
 import pytest
 
 from shuffify.enums import ActivityType
-from shuffify.models.db import ActivityLog, User, db
+from shuffify.models.db import ActivityLog, Workspace, db
 from shuffify.services.activity_log_service import (
     ActivityLogService,
 )
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        user = User(
+        workspace = new_workspace(
             spotify_id="activity_test_user",
             display_name="Activity Test User",
         )
-        db.session.add(user)
+        db.session.add(workspace)
         db.session.commit()
-        yield user
+        yield workspace
 
 
 class TestActivityLogServiceLog:
@@ -35,9 +36,9 @@ class TestActivityLogServiceLog:
 
     def test_log_basic_activity(self, app_ctx):
         """Should create an activity log entry."""
-        user = app_ctx
+        workspace = app_ctx
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Shuffled 'My Playlist'",
         )
@@ -47,13 +48,13 @@ class TestActivityLogServiceLog:
         assert (
             result.description == "Shuffled 'My Playlist'"
         )
-        assert result.user_id == user.id
+        assert result.workspace_id == workspace.id
 
     def test_log_with_playlist_context(self, app_ctx):
         """Should store playlist ID and name."""
-        user = app_ctx
+        workspace = app_ctx
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=(
                 ActivityType.WORKSHOP_COMMIT
             ),
@@ -67,13 +68,13 @@ class TestActivityLogServiceLog:
 
     def test_log_with_metadata(self, app_ctx):
         """Should store JSON metadata."""
-        user = app_ctx
+        workspace = app_ctx
         meta = {
             "algorithm": "basic",
             "track_count": 42,
         }
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Shuffled",
             metadata=meta,
@@ -85,10 +86,10 @@ class TestActivityLogServiceLog:
         self, app_ctx
     ):
         """Should truncate descriptions over 500 chars."""
-        user = app_ctx
+        workspace = app_ctx
         long_desc = "x" * 600
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description=long_desc,
         )
@@ -103,7 +104,7 @@ class TestActivityLogServiceLog:
             side_effect=Exception("DB error"),
         ):
             result = ActivityLogService.log(
-                user_id=app_ctx.id,
+                workspace_id=app_ctx.id,
                 activity_type=ActivityType.SHUFFLE,
                 description="Should not crash",
             )
@@ -113,7 +114,7 @@ class TestActivityLogServiceLog:
         """commit=False adds and flushes the row; the caller commits or rolls back."""
         with patch.object(db.session, "commit") as commit:
             result = ActivityLogService.log(
-                user_id=app_ctx.id,
+                workspace_id=app_ctx.id,
                 activity_type=ActivityType.PLAYLIST_SETUP_SAVE,
                 description="x" * 600,
                 metadata={"changes": []},
@@ -130,7 +131,7 @@ class TestActivityLogServiceLog:
         with patch.object(db.session, "flush", side_effect=RuntimeError("DB error")), \
                 pytest.raises(RuntimeError, match="DB error"):
             ActivityLogService.log(
-                user_id=app_ctx.id,
+                workspace_id=app_ctx.id,
                 activity_type=ActivityType.SHUFFLE,
                 description="Staged",
                 commit=False,
@@ -138,10 +139,10 @@ class TestActivityLogServiceLog:
 
     def test_log_sets_created_at(self, app_ctx):
         """Should auto-set created_at to UTC now."""
-        user = app_ctx
+        workspace = app_ctx
         before = datetime.now(timezone.utc)
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.LOGIN,
             description="Logged in",
         )
@@ -153,10 +154,10 @@ class TestActivityLogServiceLog:
 
     def test_log_all_activity_types(self, app_ctx):
         """Should accept every ActivityType value."""
-        user = app_ctx
+        workspace = app_ctx
         for at in ActivityType:
             result = ActivityLogService.log(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 activity_type=at,
                 description=f"Testing {at.value}",
             )
@@ -164,9 +165,9 @@ class TestActivityLogServiceLog:
 
     def test_log_nullable_fields(self, app_ctx):
         """Should allow None for optional fields."""
-        user = app_ctx
+        workspace = app_ctx
         result = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.LOGOUT,
             description="Logged out",
             playlist_id=None,
@@ -192,54 +193,54 @@ class TestActivityLogServiceGetRecent:
 
     def test_get_recent_returns_ordered(self, app_ctx):
         """Should return most recent first."""
-        user = app_ctx
+        workspace = app_ctx
         for i in range(5):
             ActivityLogService.log(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 activity_type=ActivityType.SHUFFLE,
                 description=f"Shuffle {i}",
             )
 
-        results = ActivityLogService.get_recent(user.id)
+        results = ActivityLogService.get_recent(workspace.id)
         assert len(results) == 5
         assert results[0].description == "Shuffle 4"
 
     def test_get_recent_respects_limit(self, app_ctx):
         """Should return at most 'limit' entries."""
-        user = app_ctx
+        workspace = app_ctx
         for i in range(10):
             ActivityLogService.log(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 activity_type=ActivityType.SHUFFLE,
                 description=f"Shuffle {i}",
             )
 
         results = ActivityLogService.get_recent(
-            user.id, limit=3
+            workspace.id, limit=3
         )
         assert len(results) == 3
 
     def test_get_recent_filters_by_type(self, app_ctx):
         """Should filter by activity_type."""
-        user = app_ctx
+        workspace = app_ctx
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="A shuffle",
         )
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.LOGIN,
             description="A login",
         )
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Another shuffle",
         )
 
         results = ActivityLogService.get_recent(
-            user.id,
+            workspace.id,
             activity_type=ActivityType.SHUFFLE,
         )
         assert len(results) == 2
@@ -251,7 +252,7 @@ class TestActivityLogServiceGetRecent:
     def test_get_recent_isolates_users(self, app_ctx):
         """Should only return activities for user."""
         user1 = app_ctx
-        user2 = User(
+        user2 = new_workspace(
             spotify_id="other_activity_user",
             display_name="Other",
         )
@@ -259,12 +260,12 @@ class TestActivityLogServiceGetRecent:
         db.session.commit()
 
         ActivityLogService.log(
-            user_id=user1.id,
+            workspace_id=user1.id,
             activity_type=ActivityType.SHUFFLE,
             description="User 1 shuffle",
         )
         ActivityLogService.log(
-            user_id=user2.id,
+            workspace_id=user2.id,
             activity_type=ActivityType.SHUFFLE,
             description="User 2 shuffle",
         )
@@ -288,9 +289,9 @@ class TestActivityLogModel:
 
     def test_to_dict(self, app_ctx):
         """Should serialize to dict correctly."""
-        user = app_ctx
+        workspace = app_ctx
         activity = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Test shuffle",
             playlist_id="pl_1",
@@ -309,9 +310,9 @@ class TestActivityLogModel:
 
     def test_repr(self, app_ctx):
         """Should have a useful repr."""
-        user = app_ctx
+        workspace = app_ctx
         activity = ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Test",
         )
@@ -322,37 +323,37 @@ class TestActivityLogModel:
 
     def test_user_relationship(self, app_ctx):
         """Should be accessible via user.activities."""
-        user = app_ctx
+        workspace = app_ctx
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Test",
         )
 
-        refreshed = db.session.get(User, user.id)
+        refreshed = db.session.get(Workspace, workspace.id)
         assert refreshed.activities.count() == 1
 
     def test_cascade_delete(self, app_ctx):
         """Activities deleted when user is deleted."""
-        user = app_ctx
+        workspace = app_ctx
         ActivityLogService.log(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.SHUFFLE,
             description="Test",
         )
         assert (
             ActivityLog.query.filter_by(
-                user_id=user.id
+                workspace_id=workspace.id
             ).count()
             == 1
         )
 
-        db.session.delete(user)
+        db.session.delete(workspace)
         db.session.commit()
 
         assert (
             ActivityLog.query.filter_by(
-                user_id=user.id
+                workspace_id=workspace.id
             ).count()
             == 0
         )

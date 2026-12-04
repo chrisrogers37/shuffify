@@ -137,6 +137,10 @@ class Store:
             self.used_codes: set = set()
             # Refresh tokens a rotation replaced (faults.py rotate_refresh): refused from then on.
             self.replaced_refresh_tokens: set = set()
+            # Each request /_fake/redirect-target got (faults.py redirect): method and form field names.
+            self.redirected: List[dict] = []
+            # Each /v1 call let in: its operation, its user and the app its token was issued to.
+            self.calls: List[dict] = []
 
     # -- catalogue ----------------------------------------------------------
 

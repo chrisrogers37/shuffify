@@ -11,10 +11,11 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PlaylistPair, User, db
+from shuffify.models.db import ActivityLog, BlockingIncidentAlert, PlaylistPair, db
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.repository import OperationRepository
 from tests.services.operations.test_creation_executor import CreationWorld
+from tests.workspaces import new_workspace
 
 ROOT = Path(__file__).resolve().parents[3]
 CHILD = r"""
@@ -32,6 +33,7 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_creation_executor import CreationWorld
 app = create_app('testing')
+app.config['BLOCKING_INCIDENT_ALERTS_ENABLED'] = True
 statefile, mode, operation_id = Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 world = CreationWorld(ignored_private=True)
 saved = json.loads(statefile.read_text())
@@ -81,14 +83,14 @@ def test_process_exit_after_known_create_or_atomic_accept_never_recreates_or_dup
     db.metadata.create_all(engine)
     repository = OperationRepository(engine, lease_seconds=3)
     with Session(engine) as storage, storage.begin():
-        user = User(spotify_id="owner")
-        storage.add(user)
+        workspace = new_workspace(spotify_id="owner")
+        storage.add(workspace)
         storage.flush()
-        user_id = user.id
-        command = capture_asset(storage, user_id, "target", kind="pair_create")
+        workspace_id = workspace.id
+        command = capture_asset(storage, workspace_id, "target", kind="pair_create")
     row = repository.enqueue(
         kind=command.kind,
-        user_id=user_id,
+        workspace_id=workspace_id,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
         request_key="one-create",
@@ -119,11 +121,13 @@ def test_process_exit_after_known_create_or_atomic_accept_never_recreates_or_dup
         assert completed.journal["result"]["playlist"]["id"] == "created-1"
         assert completed.journal["result"]["privacy_confirmed"] is True
     with Session(engine) as storage:
+        incident_codes = storage.scalars(select(BlockingIncidentAlert.incident_code)).all()
+        assert incident_codes == (["operation_outcome_unknown"] if cut == "unknown_create" else [])
         assert len(storage.scalars(select(PlaylistPair)).all()) == int(cut != "unknown_create")
         assert len(storage.scalars(select(ActivityLog)).all()) == int(cut != "unknown_create")
     replay = repository.enqueue(
         kind=command.kind,
-        user_id=user_id,
+        workspace_id=workspace_id,
         targets=command.reserved_targets,
         payload={"version": 1, "command": command.model_dump(mode="json")},
         request_key="one-create",

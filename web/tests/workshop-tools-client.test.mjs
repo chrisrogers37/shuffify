@@ -67,9 +67,11 @@ test("catalog normalizes nullable presentation but skips absent track identity",
       query: "night",
       offset: 0,
       limit: 10,
+      more: false,
     }),
   );
   const result = await client.search("night", 0);
+  assert.equal(result.more, false);
   assert.equal(result.tracks.length, 1);
   assert.equal(result.tracks[0].added_at, null);
   assert.equal(result.tracks[0].is_local, false);
@@ -130,7 +132,6 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
       locks: [
         {
           id: 1,
-          user_id: 1,
           spotify_playlist_id: "other",
           track_uri: uri(1),
           position: 0,
@@ -146,7 +147,6 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
     response({
       snapshot: {
         id: 1,
-        user_id: 1,
         playlist_id: "other",
         playlist_name: "Other",
         track_uris: [uri(1)],

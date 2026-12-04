@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
+from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
 from shuffify.services.operations.wake import direct_url
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
@@ -38,6 +40,9 @@ from shuffify.services.worker_control import valid_ids
 logger = logging.getLogger(__name__)
 LOCK_ID = 88442211
 BUSY_RETRY_SECONDS = 5
+_BLOCKING_EVENTS = frozenset({
+    "admission_errors", "admission_retries", "history_retries", "leader_retries", "refresh_failures",
+})
 
 
 def now_utc():
@@ -87,7 +92,7 @@ class DurableAdmissionExecutor(BaseExecutor):
 
         def complete(result):
             if result.exception() is not None:
-                self._run_job_error(job.id, result.exception())
+                self._run_job_error(job.id, RuntimeError("Scheduled admission executor failed"))
             else:
                 self._run_job_success(job.id, result.result())
 
@@ -185,11 +190,17 @@ class WorkerScheduler:
     def _emit(self, name, value=None):
         with self._state_lock:
             self._metrics[name] = self._metrics.get(name, 0) + 1
+        if name in _BLOCKING_EVENTS:
+            self._report_unavailable()
         if self._event_callback:
             try:
                 self._event_callback(name, value)
             except Exception as error:
                 logger.warning("Scheduler event callback failed (%s)", type(error).__name__)
+
+    def _report_unavailable(self):
+        with self.app.app_context():
+            report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
 
     @property
     def metrics(self):
@@ -281,6 +292,7 @@ class WorkerScheduler:
         except Exception as error:
             logger.warning("Scheduler leadership lost (%s)", type(error).__name__)
             self._lose_leadership()
+            self._report_unavailable()
             return False
 
     def _lose_leadership(self):
@@ -322,21 +334,29 @@ class WorkerScheduler:
             request, generation = self._requested, self._generation
         specs = {}
         with Session(self.repository.engine) as storage:
-            schedules = list(storage.scalars(select(Schedule).where(Schedule.is_enabled.is_(True))))
+            eligible = storage.execute(
+                select(Schedule, WorkspaceControl.changed_at)
+                .outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Schedule.workspace_id)
+                .where(
+                    Schedule.is_enabled.is_(True), Schedule.target_playlist_id != "",
+                    WorkspaceControl.state.is_(None) | (WorkspaceControl.state == "active"),
+                )
+            ).all()
             pending = storage.execute(select(
                 DeferredScheduleFire.schedule_id, DeferredScheduleFire.cadence, DeferredScheduleFire.scheduled_for,
                 DeferredScheduleFire.blocking_operation_id,
             )).all()
-            fires, activations = recovery_evidence(storage, schedules)
+            fires, activations = recovery_evidence(storage, [row for row, _ in eligible])
             now = utc(self.clock())
-            for schedule in schedules:
+            for schedule, active_since in eligible:
                 try:
                     cadence = build_cadence(schedule, self.timezone)
                     missed = recoverable_fire(
                         schedule, cadence, now, latest=fires.get(schedule.id),
                         activation_at=activations.get(schedule.id), grace_seconds=GRACE_SECONDS,
+                        active_since=active_since,
                     )
-                    specs[schedule.id] = (schedule_revision(schedule), cadence, missed)
+                    specs[schedule.id] = (schedule_revision(schedule), cadence, missed, active_since)
                 except (ValueError, TypeError, ZoneInfoNotFoundError):
                     self._emit("invalid_schedules")
         if not self._probe(generation):
@@ -350,7 +370,7 @@ class WorkerScheduler:
                 if job.id.startswith("schedule_") and job.id not in expected_ids:
                     self._scheduler.remove_job(job.id)
             installed = {}
-            for schedule_id, (revision, cadence, missed) in specs.items():
+            for schedule_id, (revision, cadence, missed, active_since) in specs.items():
                 job_id = f"schedule_{schedule_id}"
                 job = self._scheduler.get_job(job_id)
                 args = (schedule_id, cadence.fingerprint, generation)
@@ -358,6 +378,7 @@ class WorkerScheduler:
                     job is None
                     or tuple(job.args) != args
                     or job.next_run_time is None
+                    or self._installed.get(schedule_id, {}).get("active_since") != active_since
                     or _trigger_identity(job.trigger) != _trigger_identity(cadence.trigger)
                 ):
                     next_fire = missed or cadence.trigger.get_next_fire_time(
@@ -373,6 +394,7 @@ class WorkerScheduler:
                     )
                 installed[schedule_id] = {
                     "installed_revision": revision,
+                    "active_since": active_since,
                     "cadence_fingerprint": cadence.fingerprint,
                     "trigger_identity": _trigger_identity(cadence.trigger),
                 }
@@ -408,6 +430,8 @@ class WorkerScheduler:
                     try:
                         if not self._refresh():
                             continue
+                        if refresh_retry is not None:
+                            self._report_unavailable()
                         delay, refresh_retry = self._retry_initial, None
                     except Exception as error:
                         logger.warning("Scheduler refresh unavailable (%s)", type(error).__name__)
@@ -485,6 +509,7 @@ class WorkerScheduler:
     def _fire(self, schedule_id, expected_cadence, generation, retry_due=None, *, scheduled_for=None,
               history_only=False):
         due, delay = utc(retry_due or scheduled_for), self._retry_initial
+        retried = False
         while True:
             if not self._probe(generation):
                 result = AdmissionResult("skipped", due, code="leadership_lost")
@@ -510,9 +535,12 @@ class WorkerScheduler:
                     self._emit("history_retries")
                     return AdmissionResult("retrying", due, code="history_unavailable")
                 self._emit("admission_retries")
+                retried = True
                 self._stop.wait(delay)
                 delay = min(self._retry_max, delay * 2)
                 continue
+            if retried:
+                self._report_unavailable()
             break
         if result.state == "deferred":
             try:

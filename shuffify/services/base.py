@@ -1,29 +1,35 @@
 """
 Shared service utilities to reduce CRUD boilerplate.
 
-Provides common patterns for database commit safety, user lookup,
+Provides common patterns for database commit safety, workspace lookup,
 and entity ownership verification. Used across all service modules.
 """
 
 import logging
 from typing import Optional, Type
 
-from shuffify.models.db import User, db
+from shuffify.models.db import Workspace, db
 
 logger = logging.getLogger(__name__)
 
 
-def lock_user_inventory(user_id: int, *, session=None) -> None:
-    """Serialize writes to one owner's inventory through commit on PostgreSQL.
+def begin_sqlite_write(storage) -> None:
+    """Reserve SQLite's writer before checking values used by the write."""
+    connection = storage.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
-    NO KEY UPDATE permits unrelated inserts with foreign keys to this user.
 
-    A caller must commit or roll back before it calls Spotify: a token
-    refresh locks the same row (CredentialRefresher), so a Spotify call made
-    while this lock is held waits for it until the refresh's lock timeout.
+def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
+    """Serialize writes to one workspace's inventory through commit on PostgreSQL.
+
+    NO KEY UPDATE permits unrelated inserts with foreign keys to this workspace.
+
+    A caller commits or rolls back before it calls Spotify, so no other
+    write to this inventory waits on a Spotify call.
     """
     storage = session if session is not None else db.session
-    storage.query(User.id).filter_by(id=user_id).with_for_update(key_share=True).one()
+    storage.query(Workspace.id).filter_by(id=workspace_id).with_for_update(key_share=True).one()
 
 
 def commit_failure(exception_class: Type[Exception], operation_name: str) -> Exception:
@@ -119,53 +125,52 @@ def commit_or_stage(
         db.session.flush()
 
 
-def get_user_or_raise(
-    spotify_id: str,
+def get_workspace_or_raise(
+    workspace_id: int,
     exception_class: Optional[Type[Exception]] = None,
-) -> Optional[User]:
+) -> Optional[Workspace]:
     """
-    Look up a User by spotify_id.
+    Look up a Workspace by its id.
 
-    If exception_class is provided, raises it when the user is not
+    If exception_class is provided, raises it when the workspace is not
     found. If exception_class is None, returns None when not found.
 
     Args:
-        spotify_id: The Spotify user ID to look up.
-        exception_class: Optional exception class to raise if user
-            not found. If None, returns None instead of raising.
+        workspace_id: The workspace's internal database ID.
+        exception_class: Optional exception class to raise if the
+            workspace is not found. If None, returns None instead of
+            raising.
 
     Returns:
-        The User instance, or None if not found and no
+        The Workspace instance, or None if not found and no
         exception_class was specified.
 
     Raises:
-        The specified exception_class if user is not found and
+        The specified exception_class if the workspace is not found and
         exception_class is not None.
     """
-    user = User.query.filter_by(spotify_id=spotify_id).first()
-    if not user and exception_class is not None:
-        raise exception_class(
-            f"User not found for spotify_id: {spotify_id}"
-        )
-    return user
+    workspace = db.session.get(Workspace, workspace_id)
+    if not workspace and exception_class is not None:
+        raise exception_class(f"Workspace {workspace_id} not found")
+    return workspace
 
 
 def get_owned_entity(
     entity_class,
     entity_id: int,
-    user_id: int,
+    workspace_id: int,
     exception_class: Type[Exception],
 ):
     """
     Fetch an entity by primary key and verify ownership.
 
     Uses db.session.get() to fetch the entity, then checks that
-    entity.user_id matches the provided user_id.
+    entity.workspace_id matches the provided workspace_id.
 
     Args:
         entity_class: The SQLAlchemy model class to query.
         entity_id: The primary key ID of the entity.
-        user_id: The expected owner's internal database user ID.
+        workspace_id: The expected owner's internal database workspace ID.
         exception_class: The exception class to raise if the entity
             is not found or ownership does not match.
 
@@ -174,10 +179,10 @@ def get_owned_entity(
 
     Raises:
         The specified exception_class if entity is not found or
-        user_id does not match.
+        workspace_id does not match.
     """
     entity = db.session.get(entity_class, entity_id)
-    if not entity or entity.user_id != user_id:
+    if not entity or entity.workspace_id != workspace_id:
         raise exception_class(
             f"{entity_class.__name__} {entity_id} not found"
         )

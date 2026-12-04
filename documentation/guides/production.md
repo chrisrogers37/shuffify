@@ -1,8 +1,8 @@
 # Production
 
-Production has run this repository since 2026-10-17. It has one environment.
-The Railway and Neon staging copies were removed on 2026-10-18, and the
-previous platform is gone.
+Production has run this repository since 2026-10-17. It is the only
+environment: there is no staging environment, and the previous platform
+is gone.
 
 ## What runs where
 
@@ -10,30 +10,59 @@ previous platform is gone.
 | --- | --- | --- |
 | Domain | Namecheap DNS, zone `raccoon.fm` | The apex `A` record (TTL 300) points at Vercel. The zone's MX and SPF `TXT` records are Namecheap's email forwarding; it has no `www` record. |
 | Previous domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel, which redirects the domain, and `shuffify.vercel.app` with it, to `raccoon.fm`. The zone has no MX, TXT or `www` records. |
-| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domain `raccoon.fm` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
-| API | Railway project `shuffify`, environment `production`, service `api` | Public at `https://api-production-391dd.up.railway.app`. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
+| Frontend | Vercel project `shuffify` (team `chrisrogers37`), domain `raccoon.fm` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
+| API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
-| Redis | Same environment, service `redis` | Sessions, rate-limit counters, Spotify caching and worker coordination. |
-| Database | Neon project `shuffify-db` (`proud-dew-57305636`), branch `production` (`br-snowy-bird-ai3vjw7w`), database `neondb` | The API, its pre-deploy migration and the worker use the branch's direct (unpooled) endpoint. Schema head `e1f2a3b4c5d6`. |
+| Redis | Same environment, service `redis` | Sessions, short-lived Spotify authorization state, rate-limit counters and Spotify caching. |
+| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 
-The `production` environment's shared variables hold every value that
-`.railway/railway.ts` reads:
+The `production` environment's required shared variables for
+`.railway/railway.ts` are:
 
 - `DATABASE_URL` (the Neon URL above)
-- `PUBLIC_ORIGIN` (`https://raccoon.fm`)
-- `SPOTIFY_REDIRECT_URI` (`https://raccoon.fm/callback`)
+- `PUBLIC_ORIGIN` (the browser-facing HTTPS origin, `https://raccoon.fm`
+  at cutover). Both the API and worker reference it.
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
-- `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
+  (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
+  which only the API reads
+- `GOOGLE_SIGNUP_SUBJECTS`, the API's list of Google accounts invited to enroll
 - `WORKER_CONTROL_TOKEN`
 
-The services reference these shared variables, so `railway config plan` proposes no
-variable changes. Change a value in the shared variable, not on a service.
+The services reference these shared variables, and the file sets none of them,
+so a plan never changes a shared value. Where the services were applied from an
+earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
+`SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
+proposes removing those three references from `api` and `worker`; the shared
+values themselves stay. Update shared settings in the target environment.
+Optional mail and release switches follow the [Railway configuration
+guide](../../.railway/README.md#optional-waitlist-and-incident-email).
 
 Vercel preview deployments also forward to the production API. They can render
-pages. Sign-in still returns to `https://raccoon.fm`, and the API accepts
-unsafe requests only from that origin.
+pages. Sign-in returns to the configured `PUBLIC_ORIGIN`, and the API
+requires that origin for unsafe browser requests.
+
+<a id="inviting-a-google-account"></a>
+
+## Owner enrollment and waitlist operations
+
+Keep Google's OAuth audience in Testing for the #120 cutover. The API
+admits the original owner by their exact `GOOGLE_SIGNUP_SUBJECTS` entry.
+Google's Testing audience permits authorization with the basic
+`openid email profile` scopes, so the API gate is required.
+[Google audience settings](https://support.google.com/cloud/answer/15549945)
+
+1. The owner can obtain their Google subject through Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes, exchange the code, then send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Copy only the `sub` field privately. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
+2. Put that exact, case-sensitive subject in the API's `GOOGLE_SIGNUP_SUBJECTS` shared-variable reference and deploy the staged change before the owner's first sign-in. Returning owners sign in by subject even if their entry is removed.
+3. Follow the [#123 release gates and operator commands](../plans/120-build/123_pilot-and-release.md) for the standalone waitlist, private pilot and public batches. Leave new owners out of the subject allowlist so they redeem an invitation bound to their verified Google email. Each supplies an independently owned Spotify app.
+
+The API closes new enrollment when the subject allowlist is blank and
+invitation signup is disabled. Waitlist intake has its own switch.
+Verify delivery through the [operator delivery gate](../plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
+before opening intake or releasing invitations. Use the
+[blocking incident guide](blocking-incidents.md) to review uncertain results.
 
 ## Interactive Spotify reads
 
@@ -60,7 +89,7 @@ Interactive checks embedded in setup saves, routine activation or state changes 
 
 ## Backups
 
-- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17` (`br-wispy-brook-aijw6fkz`), with no compute. It was taken from `production` on 2026-10-17, after the previous application stopped and before the cutover changed any data. It holds:
+- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17`, with no compute. It was taken from `production` on 2026-10-17, after the previous application stopped and before the cutover changed any data. It holds:
   - the pre-cutover schema (`f7a8b9c0d1e2`)
   - the original users and routines, with routines enabled
   - refresh tokens that the current encryption key cannot read
@@ -105,7 +134,7 @@ Stop the worker first, so no operation runs across the restore: in Railway, open
 
 ```sh
 npx neonctl branches restore production '^self@2026-10-20T12:00:00Z' \
-  --project-id proud-dew-57305636 --preserve-under-name production-before-restore
+  --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
 ```
 
 Connections drop briefly and the API reconnects. Then redeploy the API, then the worker. If the restore point
@@ -119,12 +148,12 @@ This discards everything since 2026-10-17.
 1. Stop the worker as described above.
 2. Restore `production` from the backup branch:
    ```sh
-   npx neonctl branches restore production br-wispy-brook-aijw6fkz \
-     --project-id proud-dew-57305636 --preserve-under-name production-before-restore
+   npx neonctl branches restore production backup-final-before-v2-cutover-2026-10-17 \
+     --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
    ```
 3. Clear the unreadable tokens and pause routines, as the cutover did. Use the branch's direct connection string:
    ```sh
-   psql "$(npx neonctl connection-string production --project-id proud-dew-57305636 --database-name neondb)" \
+   psql "$(npx neonctl connection-string production --project-id <project id of shuffify-db> --database-name neondb)" \
      -c "BEGIN; UPDATE users SET encrypted_refresh_token = NULL; UPDATE schedules SET is_enabled = false; COMMIT;"
    ```
 4. Redeploy the API. Its pre-deploy step upgrades the schema from `f7a8b9c0d1e2` to `e1f2a3b4c5d6`.

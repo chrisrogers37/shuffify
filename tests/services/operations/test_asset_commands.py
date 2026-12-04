@@ -10,7 +10,7 @@ import requests
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, User, db
+from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, db
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.commands.assets import HANDLERS
 from shuffify.services.operations.repository import OperationRepository
@@ -20,12 +20,13 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.spotify.exceptions import SpotifyForbiddenError
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_creation_executor import CreationWorld
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
 def asset_operation(db_app, sample_token):
-    user = User(spotify_id="owner")
-    db.session.add(user)
+    workspace = new_workspace(spotify_id="owner")
+    db.session.add(workspace)
     db.session.commit()
     world = CreationWorld(ignored_private=True)
     repository = OperationRepository()
@@ -59,10 +60,10 @@ def asset_operation(db_app, sample_token):
 
     def enqueue(kind="pair_create", **options):
         with Session(db.engine) as storage:
-            command = capture_asset(storage, user.id, "target", kind=kind, name="Chosen", **options)
+            command = capture_asset(storage, workspace.id, "target", kind=kind, name="Chosen", **options)
         return repository.enqueue(
             kind=command.kind,
-            user_id=user.id,
+            workspace_id=workspace.id,
             targets=command.reserved_targets,
             payload={"version": 1, "command": command.model_dump(mode="json")},
         )
@@ -75,7 +76,7 @@ def asset_operation(db_app, sample_token):
         return repository.get(row.id)
 
     return SimpleNamespace(
-        user=user,
+        workspace=workspace,
         world=world,
         repository=repository,
         enqueue=enqueue,
@@ -131,7 +132,9 @@ def test_receipt_outage_retains_created_identity_without_duplicate_creation(asse
 
 def test_existing_raid_link_is_worker_local_and_cannot_create_a_second_playlist(asset_operation):
     case = asset_operation
-    db.session.add(RaidPlaylistLink(user_id=case.user.id, target_playlist_id="target", raid_playlist_id="collection"))
+    db.session.add(
+        RaidPlaylistLink(workspace_id=case.workspace.id, target_playlist_id="target", raid_playlist_id="collection"),
+    )
     db.session.commit()
     completed = case.run(case.enqueue("raid_link_create"))
     assert completed.state == "succeeded"
@@ -208,7 +211,9 @@ def test_late_read_failure_cannot_undo_confirmed_private_visibility(asset_operat
 def test_binding_drift_refuses_before_authentication_or_creation(asset_operation):
     case = asset_operation
     row = case.enqueue()
-    db.session.add(PlaylistPair(user_id=case.user.id, production_playlist_id="target", archive_playlist_id="other"))
+    db.session.add(
+        PlaylistPair(workspace_id=case.workspace.id, production_playlist_id="target", archive_playlist_id="other"),
+    )
     db.session.commit()
     completed = case.run(row)
     assert completed.state == "failed"
@@ -218,20 +223,13 @@ def test_binding_drift_refuses_before_authentication_or_creation(asset_operation
     assert PlaylistPair.query.one().archive_playlist_id == "other"
 
 
-@pytest.mark.parametrize("setting", ["SPOTIFY_CLIENT_ID", "SPOTIFY_REDIRECT_URI"])
 @pytest.mark.parametrize("kind", ["pair_create", "raid_link_create", "setup_playlist_create"])
-def test_an_unset_spotify_app_setting_fails_creation_as_not_retryable(
-    asset_operation,
-    db_app,
-    monkeypatch,
-    kind,
-    setting,
-):
-    """The worker's own client, as in production, reads the app's settings before any Spotify call."""
+def test_a_connection_without_a_client_id_fails_creation_as_not_retryable(asset_operation, db_app, kind):
+    """The worker's own client, as in production, gets the connection's app before any Spotify call."""
     case = asset_operation
-    case.user.encrypted_refresh_token = TokenService.encrypt_token("stored-refresh")
+    case.workspace.spotify_connection.encrypted_refresh_token = TokenService.encrypt_token("stored-refresh")
+    case.workspace.spotify_connection.client_id = ""
     db.session.commit()
-    monkeypatch.setitem(db_app.config, setting, "")
     row = case.enqueue(kind)
     worker = OperationWorker(db_app, repository=case.repository, handlers=HANDLERS, heartbeat_interval=0)
     assert worker.run_once(row.id)

@@ -15,31 +15,23 @@ from shuffify.services.playlist_pair_service import (
     PlaylistPairNotFoundError,
     PlaylistPairService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
-def user(db_app):
+def workspace(db_app):
     """Provide a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
-        yield result.user
+        result = saved_workspace("user123", "Test User")
+        yield result
 
 
 @pytest.fixture
 def user2(db_app):
     """Provide a second test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify({
-            "id": "user456",
-            "display_name": "Test User 2",
-            "images": [],
-        })
-        yield result.user
+        result = saved_workspace("user456", "Test User 2")
+        yield result
 
 
 # =============================================================================
@@ -50,9 +42,9 @@ def user2(db_app):
 class TestCreatePair:
     """Tests for PlaylistPairService.create_pair."""
 
-    def test_create_pair_success(self, user):
+    def test_create_pair_success(self, workspace):
         pair = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
             production_playlist_name="My Playlist",
@@ -63,59 +55,59 @@ class TestCreatePair:
         assert pair.archive_playlist_id == "arch1"
         assert pair.auto_archive_on_remove is True
 
-    def test_create_pair_duplicate_raises(self, user):
+    def test_create_pair_duplicate_raises(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         with pytest.raises(PlaylistPairExistsError):
             PlaylistPairService.create_pair(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 production_playlist_id="prod1",
                 archive_playlist_id="arch2",
             )
 
-    def test_create_pair_different_playlists_ok(self, user):
+    def test_create_pair_different_playlists_ok(self, workspace):
         p1 = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         p2 = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod2",
             archive_playlist_id="arch2",
         )
         assert p1.id != p2.id
 
     def test_create_pair_different_users_same_playlist(
-        self, user, user2
+        self, workspace, user2
     ):
         p1 = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         p2 = PlaylistPairService.create_pair(
-            user_id=user2.id,
+            workspace_id=user2.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch_other",
         )
         assert p1.id != p2.id
 
-    def test_create_pair_without_names(self, user):
+    def test_create_pair_without_names(self, workspace):
         pair = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         assert pair.production_playlist_name is None
         assert pair.archive_playlist_name is None
 
-    def test_create_pair_with_auto_archive_off(self, user):
+    def test_create_pair_with_auto_archive_off(self, workspace):
         pair = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
             auto_archive_on_remove=False,
@@ -131,27 +123,27 @@ class TestCreatePair:
 class TestGetPair:
     """Tests for PlaylistPairService.get_pair_for_playlist."""
 
-    def test_get_pair_found(self, user):
+    def test_get_pair_found(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         pair = PlaylistPairService.get_pair_for_playlist(
-            user.id, "prod1"
+            workspace.id, "prod1"
         )
         assert pair is not None
         assert pair.production_playlist_id == "prod1"
 
-    def test_get_pair_not_found(self, user):
+    def test_get_pair_not_found(self, workspace):
         pair = PlaylistPairService.get_pair_for_playlist(
-            user.id, "nonexistent"
+            workspace.id, "nonexistent"
         )
         assert pair is None
 
-    def test_get_pair_wrong_user(self, user, user2):
+    def test_get_pair_wrong_user(self, workspace, user2):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
@@ -167,38 +159,38 @@ class TestGetPair:
 
 
 class TestListPairs:
-    """Tests for PlaylistPairService.get_pairs_for_user."""
+    """Tests for PlaylistPairService.get_pairs_for_workspace."""
 
-    def test_list_multiple(self, user):
+    def test_list_multiple(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod2",
             archive_playlist_id="arch2",
         )
-        pairs = PlaylistPairService.get_pairs_for_user(user.id)
+        pairs = PlaylistPairService.get_pairs_for_workspace(workspace.id)
         assert len(pairs) == 2
 
-    def test_list_empty(self, user):
-        pairs = PlaylistPairService.get_pairs_for_user(user.id)
+    def test_list_empty(self, workspace):
+        pairs = PlaylistPairService.get_pairs_for_workspace(workspace.id)
         assert pairs == []
 
-    def test_list_scoped_to_user(self, user, user2):
+    def test_list_scoped_to_user(self, workspace, user2):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         PlaylistPairService.create_pair(
-            user_id=user2.id,
+            workspace_id=user2.id,
             production_playlist_id="prod2",
             archive_playlist_id="arch2",
         )
-        pairs = PlaylistPairService.get_pairs_for_user(user.id)
+        pairs = PlaylistPairService.get_pairs_for_workspace(workspace.id)
         assert len(pairs) == 1
         assert pairs[0].production_playlist_id == "prod1"
 
@@ -211,27 +203,27 @@ class TestListPairs:
 class TestDeletePair:
     """Tests for PlaylistPairService.delete_pair."""
 
-    def test_delete_success(self, user):
+    def test_delete_success(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
-        PlaylistPairService.delete_pair(user.id, "prod1")
+        PlaylistPairService.delete_pair(workspace.id, "prod1")
         pair = PlaylistPairService.get_pair_for_playlist(
-            user.id, "prod1"
+            workspace.id, "prod1"
         )
         assert pair is None
 
-    def test_delete_nonexistent_raises(self, user):
+    def test_delete_nonexistent_raises(self, workspace):
         with pytest.raises(PlaylistPairNotFoundError):
             PlaylistPairService.delete_pair(
-                user.id, "nonexistent"
+                workspace.id, "nonexistent"
             )
 
-    def test_delete_wrong_user_raises(self, user, user2):
+    def test_delete_wrong_user_raises(self, workspace, user2):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
@@ -249,9 +241,9 @@ class TestDeletePair:
 class TestPlaylistPairToDict:
     """Tests for PlaylistPair.to_dict()."""
 
-    def test_to_dict_contains_expected_keys(self, user):
+    def test_to_dict_contains_expected_keys(self, workspace):
         pair = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
             production_playlist_name="My Playlist",
@@ -276,47 +268,47 @@ class TestPlaylistPairToDict:
 class TestUpdatePair:
     """Tests for PlaylistPairService.update_pair."""
 
-    def test_update_auto_archive_true(self, user):
+    def test_update_auto_archive_true(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         pair = PlaylistPairService.update_pair(
-            user.id, "prod1",
+            workspace.id, "prod1",
             auto_archive_on_remove=False,
         )
         assert pair.auto_archive_on_remove is False
 
-    def test_update_auto_archive_false(self, user):
+    def test_update_auto_archive_false(self, workspace):
         pair = PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         # Default is True, toggle to False then True
         PlaylistPairService.update_pair(
-            user.id, "prod1",
+            workspace.id, "prod1",
             auto_archive_on_remove=False,
         )
         pair = PlaylistPairService.update_pair(
-            user.id, "prod1",
+            workspace.id, "prod1",
             auto_archive_on_remove=True,
         )
         assert pair.auto_archive_on_remove is True
 
-    def test_update_nonexistent_raises(self, user):
+    def test_update_nonexistent_raises(self, workspace):
         with pytest.raises(PlaylistPairNotFoundError):
             PlaylistPairService.update_pair(
-                user.id, "nonexistent",
+                workspace.id, "nonexistent",
                 auto_archive_on_remove=True,
             )
 
     def test_update_wrong_user_raises(
-        self, user, user2
+        self, workspace, user2
     ):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
@@ -326,14 +318,14 @@ class TestUpdatePair:
                 auto_archive_on_remove=False,
             )
 
-    def test_update_none_skips_field(self, user):
+    def test_update_none_skips_field(self, workspace):
         PlaylistPairService.create_pair(
-            user_id=user.id,
+            workspace_id=workspace.id,
             production_playlist_id="prod1",
             archive_playlist_id="arch1",
         )
         pair = PlaylistPairService.update_pair(
-            user.id, "prod1",
+            workspace.id, "prod1",
             auto_archive_on_remove=None,
         )
         # None values are skipped, default remains True
@@ -343,30 +335,30 @@ class TestUpdatePair:
 class TestStagedWrites:
     """commit=False flushes, lets errors propagate and leaves the transaction to the caller."""
 
-    def test_staged_create_and_update_flush_without_committing(self, user):
+    def test_staged_create_and_update_flush_without_committing(self, workspace):
         with patch("shuffify.services.base.safe_commit") as commit:
-            pair = PlaylistPairService.create_pair(user.id, "prod1", "arch1", commit=False)
+            pair = PlaylistPairService.create_pair(workspace.id, "prod1", "arch1", commit=False)
             PlaylistPairService.update_pair(
-                user.id, "prod1", archive_playlist_id="arch2", auto_archive_on_remove=False, commit=False
+                workspace.id, "prod1", archive_playlist_id="arch2", auto_archive_on_remove=False, commit=False
             )
         commit.assert_not_called()
         assert pair.id is not None
-        staged = PlaylistPairService.get_pair_for_playlist(user.id, "prod1")
+        staged = PlaylistPairService.get_pair_for_playlist(workspace.id, "prod1")
         assert (staged.archive_playlist_id, staged.auto_archive_on_remove) == ("arch2", False)
         db.session.rollback()
-        assert PlaylistPairService.get_pair_for_playlist(user.id, "prod1") is None
+        assert PlaylistPairService.get_pair_for_playlist(workspace.id, "prod1") is None
 
-    def test_a_staged_delete_flushes_before_a_repair_and_errors_do_not_roll_back(self, user):
-        PlaylistPairService.create_pair(user.id, "prod1", "arch1")
+    def test_a_staged_delete_flushes_before_a_repair_and_errors_do_not_roll_back(self, workspace):
+        PlaylistPairService.create_pair(workspace.id, "prod1", "arch1")
         with patch("shuffify.services.base.safe_commit") as commit:
-            PlaylistPairService.delete_pair(user.id, "prod1", commit=False)
-            assert PlaylistPairService.get_pair_for_playlist(user.id, "prod1") is None
-            PlaylistPairService.create_pair(user.id, "prod1", "arch2", commit=False)
+            PlaylistPairService.delete_pair(workspace.id, "prod1", commit=False)
+            assert PlaylistPairService.get_pair_for_playlist(workspace.id, "prod1") is None
+            PlaylistPairService.create_pair(workspace.id, "prod1", "arch2", commit=False)
             with pytest.raises(PlaylistPairExistsError):
-                PlaylistPairService.create_pair(user.id, "prod1", "arch3", commit=False)
+                PlaylistPairService.create_pair(workspace.id, "prod1", "arch3", commit=False)
             with pytest.raises(PlaylistPairNotFoundError):
-                PlaylistPairService.delete_pair(user.id, "prod2", commit=False)
+                PlaylistPairService.delete_pair(workspace.id, "prod2", commit=False)
         commit.assert_not_called()
-        assert PlaylistPairService.get_pair_for_playlist(user.id, "prod1").archive_playlist_id == "arch2"
+        assert PlaylistPairService.get_pair_for_playlist(workspace.id, "prod1").archive_playlist_id == "arch2"
         db.session.rollback()
-        assert PlaylistPairService.get_pair_for_playlist(user.id, "prod1").archive_playlist_id == "arch1"
+        assert PlaylistPairService.get_pair_for_playlist(workspace.id, "prod1").archive_playlist_id == "arch1"

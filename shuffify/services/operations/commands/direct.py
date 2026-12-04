@@ -99,7 +99,7 @@ def shuffle(runtime):
     if failure is not None:
         return failure
     return _published(runtime, lambda: LivePlaylistService(runtime.api).shuffle(
-        command.playlist_id, runtime.user, history, algorithm=command.algorithm,
+        command.playlist_id, runtime.workspace, history, algorithm=command.algorithm,
         params=command.params, reviewed=command.reviewed, runtime=runtime,
     ), 'shuffle')
 
@@ -111,7 +111,7 @@ def undo(runtime):
         return failure
     selected = UndoSelection(tuple(tuple(uris) for uris in command.selection.states), command.selection.current_index)
     return _published(runtime, lambda: LivePlaylistService(runtime.api).undo(
-        command.playlist_id, runtime.user, history, reviewed=command.reviewed,
+        command.playlist_id, runtime.workspace, history, reviewed=command.reviewed,
         runtime=runtime, selected=selected,
     ), 'undo')
 
@@ -119,7 +119,7 @@ def undo(runtime):
 def visibility(runtime):
     command = validate_command(runtime, VisibilityCommand)
     return _published(runtime, lambda: LiveMetadataService(runtime.api).set_visibility(
-        command.playlist_id, runtime.user, public=command.public,
+        command.playlist_id, runtime.workspace, public=command.public,
         reviewed_scope=command.reviewed['reviewed_scope'] if command.reviewed else None, runtime=runtime,
     ), 'privacy')
 
@@ -130,5 +130,5 @@ def snapshot_restore(runtime):
     if failure is not None:
         return failure
     return _published(runtime, lambda: LivePlaylistService(runtime.api).restore_snapshot(
-        command.snapshot, runtime.user, history, reviewed=command.reviewed, runtime=runtime,
+        command.snapshot, runtime.workspace, history, reviewed=command.reviewed, runtime=runtime,
     ), 'snapshot_restore')

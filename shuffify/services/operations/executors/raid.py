@@ -35,7 +35,7 @@ class RaidSource:
 
 @dataclass(frozen=True)
 class RaidConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     collection_playlist_id: str | None = None
     archive_playlist_id: str | None = None

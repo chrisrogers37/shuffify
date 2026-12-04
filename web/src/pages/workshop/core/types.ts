@@ -213,7 +213,6 @@ export interface Receipt {
 }
 export interface NamedDraft {
   id: number;
-  user_id: number;
   playlist_id: string;
   session_name: string;
   track_uris: string[];

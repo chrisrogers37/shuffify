@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
+def _literal_pattern(value: str) -> str:
+    return "".join(f"\\{char}" if char in "\\*?[]" else char for char in value)
+
+
 class SpotifyCache:
     """
     Redis-based cache for Spotify API responses.
@@ -41,6 +45,8 @@ class SpotifyCache:
         default_ttl: int = 300,
         playlist_ttl: int = 60,
         user_ttl: int = 600,
+        *,
+        grant_scope: str | None = None,
     ):
         """
         Initialize the cache.
@@ -57,6 +63,12 @@ class SpotifyCache:
         self._default_ttl = default_ttl
         self._playlist_ttl = playlist_ttl
         self._user_ttl = user_ttl
+        self._grant_scope = grant_scope
+
+    def for_grant(self, scope: str) -> "SpotifyCache":
+        return SpotifyCache(
+            self._redis, self._prefix, self._default_ttl, self._playlist_ttl, self._user_ttl, grant_scope=scope,
+        )
 
     def _make_key(self, namespace: str, *parts: str) -> str:
         """
@@ -69,7 +81,8 @@ class SpotifyCache:
         Returns:
             Formatted cache key.
         """
-        return f"{self._prefix}{namespace}:{':'.join(parts)}"
+        grant = f"grant:{self._grant_scope}:" if self._grant_scope is not None else ""
+        return f"{self._prefix}{grant}{namespace}:{':'.join(parts)}"
 
     def _serialize(self, data: Any) -> bytes:
         """Serialize data to bytes for storage."""
@@ -444,6 +457,42 @@ class SpotifyCache:
     # Cache Management
     # =========================================================================
 
+    def purge_grant_page(self, scope: str, cursor: int = 0, limit: int = 100) -> tuple[int, bool]:
+        """Delete one page from the retired grant's opaque namespace."""
+        if not 1 <= limit <= 100:
+            raise ValueError("Cache purge limit is out of range")
+        prefix = _literal_pattern(f"{self._prefix}grant:{scope}:")
+        cursor, keys = self._redis.scan(cursor, match=f"{prefix}*", count=limit)
+        if keys:
+            self._redis.delete(*keys[:limit])
+        if len(keys) > limit:
+            return 0, False
+        return cursor, cursor == 0
+
+    def purge_account_page(self, account_id: str, cursor: int = 0, limit: int = 100) -> tuple[int, bool]:
+        """Delete one page of legacy account keys, which predate grant scopes."""
+        if not 1 <= limit <= 100:
+            raise ValueError("Cache purge limit is out of range")
+        digest = hashlib.sha256(account_id.encode("utf-8")).hexdigest()
+        prefix = _literal_pattern(self._prefix)
+        cursor, keys = self._redis.scan(cursor, match=f"{prefix}*:{digest}", count=limit)
+        namespaces = tuple(
+            f"{self._prefix}{namespace}_account_v2:" for namespace in ("playlist", "tracks")
+        )
+        scoped = [
+            key for key in keys if (
+                key.decode("utf-8", "replace") if isinstance(key, bytes) else key
+            ).startswith(namespaces)
+        ]
+        if scoped:
+            self._redis.delete(*scoped[:limit])
+        self._redis.delete(self._make_key("user", account_id), self._make_key("playlists", account_id))
+        # COUNT is a hint. If Redis supplied too many matching keys, restart
+        # the scan after deleting a bounded subset so none can be skipped.
+        if len(scoped) > limit:
+            return 0, False
+        return cursor, cursor == 0
+
     def invalidate_playlist(self, playlist_id: str) -> bool:
         """
         Invalidate metadata and tracks for every account caching a playlist.
@@ -457,34 +506,23 @@ class SpotifyCache:
             True if invalidation succeeded.
         """
         try:
-            keys = [
-                self._make_key("playlist", playlist_id),
-                self._make_key("tracks", playlist_id),
-            ]
-            self._redis.delete(*keys)
+            self._redis.delete(f"{self._prefix}playlist:{playlist_id}", f"{self._prefix}tracks:{playlist_id}")
             # A collaborative/public playlist may be cached by several accounts.
             # SCAN keeps Redis commands bounded; no persistent account index is
             # needed, and every scoped entry still has the ordinary playlist TTL.
+            digest = hashlib.sha256(playlist_id.encode("utf-8")).hexdigest()
+            prefix = _literal_pattern(self._prefix)
             for namespace in ("playlist", "tracks"):
-                prefix = self._make_key(
-                    f"{namespace}_account_v2",
-                    hashlib.sha256(playlist_id.encode("utf-8")).hexdigest(),
-                    "",
-                )
-                # Escape the configurable prefix, keeping only our final glob.
-                pattern = "".join(
-                    f"\\{char}" if char in "\\*?[]" else char for char in prefix
-                ) + "*"
-                cursor = 0
-                while True:
-                    cursor, scoped_keys = self._redis.scan(
-                        cursor, match=pattern, count=100
-                    )
-                    # COUNT is a Redis hint, so cap each DELETE explicitly too.
-                    for start in range(0, len(scoped_keys), 100):
-                        self._redis.delete(*scoped_keys[start:start + 100])
-                    if cursor == 0:
-                        break
+                suffix = f"{namespace}_account_v2:{digest}:*"
+                for pattern in (f"{prefix}{suffix}", f"{prefix}grant:*:{suffix}"):
+                    cursor = 0
+                    while True:
+                        cursor, scoped_keys = self._redis.scan(cursor, match=pattern, count=100)
+                        # COUNT is a Redis hint, so cap each DELETE explicitly too.
+                        for start in range(0, len(scoped_keys), 100):
+                            self._redis.delete(*scoped_keys[start:start + 100])
+                        if cursor == 0:
+                            break
             logger.debug(f"Invalidated cache for playlist: {playlist_id}")
             return True
         except redis.RedisError as e:

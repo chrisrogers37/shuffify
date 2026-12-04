@@ -30,13 +30,13 @@ from tests.routes.test_api_namespace import assert_envelope
 ])
 def test_retired_route_uses_routing_error_without_running_services(app, method, path, status):
     with patch("shuffify.routes.require_auth", autospec=True) as authenticate, patch(
-        "shuffify.routes.get_db_user", autospec=True
-    ) as user, patch("shuffify.spotify.http_client.SpotifyHTTPClient._request_url", autospec=True) as spotify:
+        "shuffify.routes.get_db_workspace", autospec=True
+    ) as workspace, patch("shuffify.spotify.http_client.SpotifyHTTPClient._request_url", autospec=True) as spotify:
         response = app.test_client().open(path, method=method, json={})
     assert response.status_code == status
     assert_envelope(response)
     authenticate.assert_not_called()
-    user.assert_not_called()
+    workspace.assert_not_called()
     spotify.assert_not_called()
 
 

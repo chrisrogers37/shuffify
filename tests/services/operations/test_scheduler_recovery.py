@@ -138,7 +138,7 @@ def test_restart_never_backfills_a_slot_before_current_definition_became_eligibl
         schedule.definition_changed_at = floor
     else:
         db.session.add(RoutineActivationReceipt(
-            user_id=schedule.user_id, request_key="activation", payload_hash="a" * 64,
+            workspace_id=schedule.workspace_id, request_key="activation", payload_hash="a" * 64,
             schedule_id=schedule.id, schedule_created_at=schedule.created_at, accepted_at=floor,
         ))
     db.session.commit()
@@ -313,3 +313,55 @@ def test_hourly_cron_keeps_elapsed_minimum_across_fractional_dst_and_restart(sch
     for previous in (first, None):
         after = trigger.get_next_fire_time(previous, before + timedelta(seconds=1))
         assert after.astimezone(timezone.utc) == before + timedelta(minutes=90)
+
+
+def test_workspace_pause_and_resume_skip_the_paused_slot_across_worker_restart(
+    schedule, db_app, scheduler_clock, monkeypatch,
+):
+    from shuffify.services.workspace_control import set_workspace_paused
+
+    class ControlDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return scheduler_clock[0].astimezone(tz)
+
+    monkeypatch.setattr("shuffify.services.workspace_control.datetime", ControlDateTime)
+    schedule.definition_changed_at = schedule.created_at
+    db.session.commit()
+    repository = OperationRepository()
+    schedule_id, workspace_id = schedule.id, schedule.workspace_id
+
+    def registration(worker):
+        return worker.registration_snapshot([schedule_id])["registrations"][str(schedule_id)]
+
+    def transition(paused):
+        with Session(repository.engine) as storage, storage.begin():
+            status = set_workspace_paused(storage, workspace_id, paused)
+        assert status.state == ("paused" if paused else "active")
+
+    with runtime(db_app, repository, scheduler_clock) as original:
+        assert original.ready.wait(2)
+        assert datetime.fromisoformat(registration(original)["next_run_at"]) == NOW
+
+        # Use the postcommit notification path used by the real API.
+        def refresh(_app):
+            assert original.wait_applied(original.request_refresh(), 2)
+
+        with monkeypatch.context() as mock:
+            mock.setattr("shuffify.services.schedule_notifications.poke", refresh)
+            transition(True)
+        assert registration(original) is None
+
+    scheduler_clock[0] = NOW + timedelta(minutes=5)
+    with runtime(db_app, repository, scheduler_clock) as restarted:
+        assert restarted.ready.wait(2)
+        assert registration(restarted) is None
+        assert executions(repository) == []
+
+    transition(False)
+    with runtime(db_app, repository, scheduler_clock) as resumed:
+        assert resumed.ready.wait(2)
+        assert datetime.fromisoformat(registration(resumed)["next_run_at"]) == NOW + timedelta(days=1)
+        assert executions(repository) == []
+        with Session(repository.engine) as storage:
+            assert storage.get(type(schedule), schedule_id).is_enabled is True

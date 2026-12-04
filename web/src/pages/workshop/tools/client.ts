@@ -65,7 +65,6 @@ function lock(v: unknown, target: string, uri?: string): TrackLock {
   if (
     !record(v) ||
     !id(v.id) ||
-    !id(v.user_id) ||
     v.spotify_playlist_id !== target ||
     !trackURI(v.track_uri) ||
     (uri !== undefined && v.track_uri !== uri) ||
@@ -84,7 +83,6 @@ function snapshot(v: unknown, target: string, expected?: number): Snapshot {
     !record(v) ||
     !id(v.id) ||
     (expected !== undefined && v.id !== expected) ||
-    !id(v.user_id) ||
     v.playlist_id !== target ||
     typeof v.playlist_name !== "string" ||
     !Array.isArray(v.track_uris) ||
@@ -194,7 +192,15 @@ export function createToolsClient(api: ApiClient, target: string) {
       });
       if (v.query !== query || v.offset !== offset || v.limit !== 10)
         return fail("The search page does not match this query.");
-      return { tracks: tracks(v.tracks), query, offset, limit: 10 };
+      if (typeof v.more !== "boolean")
+        return fail("The search page is incomplete.");
+      return {
+        tracks: tracks(v.tracks),
+        query,
+        offset,
+        limit: 10,
+        more: v.more,
+      };
     },
     external: async (intent: ExternalIntent): Promise<ExternalResult> => {
       const v = await completed("/api/workshop/load-external-playlist", {

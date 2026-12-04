@@ -1,5 +1,5 @@
 """
-User settings service for managing user preferences.
+Settings service for managing each workspace's preferences.
 
 Handles get-or-create, update, and convenience methods
 for reading specific preference values.
@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from shuffify.models.db import UserSettings, db
+from shuffify.models.db import WorkspaceSettings, db
 from shuffify.schemas.requests import ShuffleRequest
 from shuffify.services.base import safe_commit
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
@@ -30,46 +30,52 @@ class UserSettingsError(Exception):
 
 
 class UserSettingsService:
-    """Service for managing UserSettings records."""
+    """Service for managing WorkspaceSettings records."""
 
     @staticmethod
-    def get_or_create(user_id: int) -> UserSettings:
+    def get_or_create(workspace_id: int, *, commit=True) -> WorkspaceSettings:
         """
-        Get existing settings or create defaults for a user.
+        Get existing settings or create defaults for a workspace.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
 
         Returns:
-            UserSettings instance (existing or newly created).
+            WorkspaceSettings instance (existing or newly created).
 
         Raises:
             UserSettingsError: If the operation fails.
         """
-        settings = UserSettings.query.filter_by(
-            user_id=user_id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace_id
         ).first()
 
         if settings:
             return settings
 
-        settings = UserSettings(user_id=user_id)
+        settings = WorkspaceSettings(workspace_id=workspace_id)
         db.session.add(settings)
-        safe_commit(
-            f"create default settings for user {user_id}",
-            UserSettingsError,
-        )
+        if commit:
+            safe_commit(
+                f"create default settings for workspace {workspace_id}",
+                UserSettingsError,
+            )
         return settings
 
     @staticmethod
-    def get_default_shuffle_settings(user_id: int) -> dict[str, Any]:
+    def get_default_shuffle_settings(workspace_id: int) -> dict[str, Any]:
         """Return the saved method and only its valid, explicitly saved options.
 
         Missing or retired methods remain unselected. Missing and invalid
         options are omitted so the UI can use the algorithm's own defaults.
         Reading stale settings never rewrites the user's stored preferences.
         """
-        settings = UserSettingsService.get_or_create(user_id)
+        settings = UserSettingsService.get_or_create(workspace_id)
+        return UserSettingsService.valid_default_shuffle_settings(settings)
+
+    @staticmethod
+    def valid_default_shuffle_settings(settings: WorkspaceSettings) -> dict[str, Any]:
+        """Return the recognised shuffle method and its valid saved options."""
         algorithm = next(
             (
                 item for item in ShuffleRegistry.list_algorithms()
@@ -110,25 +116,32 @@ class UserSettingsService:
 
     @staticmethod
     def update(
-        user_id: int, **kwargs: Any
-    ) -> UserSettings:
+        workspace_id: int, **kwargs: Any
+    ) -> WorkspaceSettings:
         """
-        Update specific settings for a user.
+        Update specific settings for a workspace.
 
         Only provided keyword arguments are updated. Unknown keys
         are silently ignored to allow forward compatibility.
 
         Args:
-            user_id: The internal database user ID.
+            workspace_id: The internal database workspace ID.
             **kwargs: Setting fields to update.
 
         Returns:
-            Updated UserSettings instance.
+            Updated WorkspaceSettings instance.
 
         Raises:
             UserSettingsError: If validation or update fails.
         """
-        settings = UserSettingsService.get_or_create(user_id)
+        from shuffify.services.workspace_control import lock_control
+        from shuffify.spotify.dispatch_guard import check_spotify_under_lock
+
+        # Recheck a web request's grant with the same lock that withdrawal
+        # uses. Keep the lock through the settings transaction even on insert.
+        lock_control(db.session, workspace_id)
+        check_spotify_under_lock(db.session)
+        settings = UserSettingsService.get_or_create(workspace_id, commit=False)
 
         # Define the set of updatable fields
         updatable_fields = {
@@ -163,11 +176,11 @@ class UserSettingsService:
                         )
 
                 if key == "theme":
-                    if value not in UserSettings.VALID_THEMES:
+                    if value not in WorkspaceSettings.VALID_THEMES:
                         raise UserSettingsError(
                             f"Invalid theme '{value}'. "
                             f"Valid: "
-                            f"{', '.join(sorted(UserSettings.VALID_THEMES))}"
+                            f"{', '.join(sorted(WorkspaceSettings.VALID_THEMES))}"
                         )
 
                 if key == "max_snapshots_per_playlist":
@@ -191,7 +204,7 @@ class UserSettingsService:
 
             settings.updated_at = datetime.now(timezone.utc)
             safe_commit(
-                f"update settings for user {user_id}: "
+                f"update settings for workspace {workspace_id}: "
                 f"{list(kwargs.keys())}",
                 UserSettingsError,
             )

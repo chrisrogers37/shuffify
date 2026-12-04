@@ -30,7 +30,7 @@ def child(runtime, *, after_verify=None):
         }
 
     def commit(storage, applied):
-        item = OperationBookkeeping(storage, runtime.user.id, runtime.operation.id).activity("raid", "Collected")
+        item = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id).activity("raid", "Collected")
         return {**applied, "receipt": {"activity_id": item["id"]}}
 
     options = {"after_verify": after_verify} if after_verify is not None else {}

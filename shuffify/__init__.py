@@ -2,22 +2,25 @@ import logging
 import os
 import re
 from contextlib import nullcontext
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+import msgspec
 import redis
-from flask import Flask, Request, current_app, request, session
+from flask import Flask, Request, current_app, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_migrate import Migrate
 from flask_session import Session
+from flask_session.base import Serializer
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import config, validate_required_env_vars
+from shuffify.error_reporting import sent_separately
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +80,12 @@ def get_spotify_cache():
     except RuntimeError:
         # Not in Flask context - use defaults
         return SpotifyCache(_redis_client)
+
+
+def get_spotify_grant_cache(scope):
+    """Bind response storage to the same consent as the authenticated client."""
+    cache = get_spotify_cache()
+    return cache.for_grant(scope) if cache is not None and scope is not None else cache
 
 
 def is_db_available() -> bool:
@@ -150,32 +159,92 @@ def _init_redis(app):
     return None
 
 
-def _user_or_address_key():
-    """Rate-limit key: "user:" and the signed-in user's id, else "ip:" and the client address.
+class LoginSessionSerializer(Serializer):
+    """Login sessions as MessagePack maps, written and read by msgspec alone.
 
-    A signed-in user keeps one bucket whatever address a request comes
-    from, and users who share an address keep separate buckets.
+    A stored value that does not decode to a map with string keys counts as
+    no session, so the store opens a new, empty one, as for an unknown id.
+    No other decoder, pickle included, ever reads a stored value.
     """
-    user_id = (session.get("user_data") or {}).get("id")
-    return f"user:{user_id}" if user_id else f"ip:{get_remote_address()}"
+
+    def __init__(self):
+        self.encoder = msgspec.msgpack.Encoder()
+        self.decoder = msgspec.msgpack.Decoder(dict[str, Any])
+
+    def encode(self, session) -> bytes:
+        return self.encoder.encode(dict(session))
+
+    def decode(self, serialized_data: bytes) -> dict | None:
+        try:
+            return self.decoder.decode(serialized_data)
+        except msgspec.DecodeError:
+            return None
+
+
+def _init_login_session(app):
+    Session(app)
+    interface = app.session_interface
+    interface.serializer = LoginSessionSerializer()
+    save_session = interface.save_session
+
+    def save_login_session(app, session, response):
+        if request.endpoint == "api.claim_waitlist_invitation":
+            # Claiming an invitation uses its own cookie. A claim that raced
+            # logout or SID rotation must never resave the old login session.
+            response.vary.add("Cookie")
+            return
+        if request.endpoint in {"api.save_spotify_app", "auth.spotify_connect", "auth.spotify_callback"}:
+            # These routes store their changes in the dedicated Spotify flow.
+            # Any response can arrive after logout or a Google SID rotation.
+            # Saving the request's old snapshot would revive the retired login.
+            response.vary.add("Cookie")
+            return
+        save_session(app, session, response)
+
+    interface.save_session = save_login_session
+
+    from shuffify.services.spotify_connect_flow import init_spotify_flow_store
+
+    init_spotify_flow_store(app)
+
+
+def _user_or_address_key():
+    """Rate-limit key: "user:" and the signed-in person's id, else "ip:" and the client address.
+
+    A person keeps one bucket whatever address a request comes from, and
+    people who share an address keep separate buckets.
+    """
+    from shuffify.routes import get_db_workspace
+
+    workspace = get_db_workspace()
+    return f"user:{workspace.user_id}" if workspace is not None else f"ip:{get_remote_address()}"
 
 
 def _signed_in_queue_request():
-    from shuffify.routes import is_authenticated
+    """What the queue routes admit: a signed-in person whose Spotify connection can act."""
+    from shuffify.routes import signed_in_and_connected
 
-    return bool((session.get("user_data") or {}).get("id")) and is_authenticated()
+    return signed_in_and_connected()
 
 
-# Per-address guards on public endpoints. The four queue routes historically
-# also throttled signed-out traffic. Signed-in submissions share a budget at
-# command capture so a route guard cannot intercept a replay or key conflict.
+# Route guards: each row is the limit, when a request is exempt, and the
+# function that keys its bucket. Public endpoints are guarded per address; a
+# workspace's Spotify app save is guarded per person. The four queue routes
+# historically also throttled signed-out traffic. Signed-in submissions share
+# a budget at command capture so a route guard cannot intercept a replay or
+# key conflict.
 RATE_LIMITS = {
-    "auth.login": ("10/minute", None),
-    "auth.callback": ("10/minute", None),
-    "api.shuffle": ("5/minute", _signed_in_queue_request),
-    "api.workshop_commit": ("10/minute", _signed_in_queue_request),
-    "api.run_schedule_now": ("5/minute", _signed_in_queue_request),
-    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request),
+    "api.claim_waitlist_invitation": ("10/minute", None, get_remote_address),
+    "api.join_waitlist": ("5/minute; 30/day", None, get_remote_address),
+    "auth.login": ("10/minute", None, get_remote_address),
+    "auth.google_callback": ("10/minute", None, get_remote_address),
+    "auth.spotify_connect": ("10/minute", None, get_remote_address),
+    "auth.spotify_callback": ("10/minute", None, get_remote_address),
+    "api.shuffle": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.workshop_commit": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.run_schedule_now": ("5/minute", _signed_in_queue_request, get_remote_address),
+    "api.playlist_setup_create_playlist": ("10/minute", _signed_in_queue_request, get_remote_address),
+    "api.save_spotify_app": ("10/minute", None, _user_or_address_key),
 }
 
 
@@ -224,7 +293,7 @@ def _init_limiter(app, redis_client):
 
 
 def _apply_rate_limits(app, limiter):
-    """Bind the shared queue budget and the per-address route guards.
+    """Bind the shared queue budget and the route guards, each keyed by its own function.
 
     An endpoint that is not registered, such as a renamed route, stops the
     boot rather than go without its limit.
@@ -235,15 +304,22 @@ def _apply_rate_limits(app, limiter):
     app.extensions["interactive_queue_limit"] = (
         limiter.shared_limit("10/minute", scope="interactive-queue") if limiter is not None else nullcontext()
     )
+    app.extensions["waitlist_global_limit"] = (
+        limiter.shared_limit("300/hour", scope="waitlist-intake", key_func=lambda: "global")
+        if limiter is not None
+        else nullcontext()
+    )
     if limiter is None:
         return
     app.extensions["spotify_read_limit"] = limiter.shared_limit("200/minute", scope="interactive-spotify-resource")
-    for endpoint, (limit, exempt_when) in RATE_LIMITS.items():
-        guard = limiter.limit(limit, key_func=get_remote_address, exempt_when=exempt_when)
+    for endpoint, (limit, exempt_when, key_func) in RATE_LIMITS.items():
+        guard = limiter.limit(limit, key_func=key_func, exempt_when=exempt_when)
         app.view_functions[endpoint] = guard(app.view_functions[endpoint])
     logger.info(
-        "Per-address route guards: %s",
-        ", ".join(f"{endpoint}={limit}" for endpoint, (limit, _) in RATE_LIMITS.items()),
+        "Route guards: %s",
+        ", ".join(
+            f"{endpoint}={limit} by {key_func.__name__}" for endpoint, (limit, _, key_func) in RATE_LIMITS.items()
+        ),
     )
 
 
@@ -459,12 +535,25 @@ def _init_database(app):
         _migrate = Migrate(app, db)
 
         with app.app_context():
-            if _env_is_true(MIGRATION_STEP_VAR):
+            migration_step = _env_is_true(MIGRATION_STEP_VAR)
+            creates_tables = app.config.get("TESTING")
+            if not migration_step and (creates_tables or db.engine.dialect.name == "sqlite"):
+                from sqlalchemy.exc import SQLAlchemyError
+
+                from shuffify.identity_schema import startup_problem
+
+                try:
+                    with db.engine.connect() as connection:
+                        problem = startup_problem(connection, creates_tables=creates_tables)
+                except SQLAlchemyError as exc:
+                    raise SchemaOutOfDateError("Unable to verify the workspace identity schema.") from exc
+                if problem:
+                    raise SchemaOutOfDateError(problem)
+            if migration_step:
                 logger.info(
                     "Schema check skipped -- this process is the migration step"
                 )
-            elif app.config.get("TESTING"):
-                # Tests use in-memory SQLite -- create tables directly
+            elif creates_tables:
                 db.create_all()
             else:
                 migrations_dir = os.path.join(
@@ -515,6 +604,10 @@ _SENTRY_PII_DENYLIST = (
     "session",
     "token_data",
     "token_info",
+    # An OpenID Connect ID token names the person who signed in.
+    "id_token",
+    # A PKCE code verifier: no shape tells it from a state value.
+    "verifier",
 )
 
 # Keys redacted on an exact match rather than a substring match. An OAuth
@@ -526,7 +619,13 @@ _SENTRY_PII_EXACT_KEYS = (
     "password",
     "token",
     "secret",
+    "client_id",
+    "previous_client_id",
+    "dashboard_url",
 )
+
+# Whole query fields are redacted in structured events only.
+_SENTRY_QUERY_KEYS = frozenset({"query_string", "url.query", "http.query"})
 
 
 def _sentry_key_is_sensitive(key):
@@ -536,7 +635,7 @@ def _sentry_key_is_sensitive(key):
     that leaves uncovered.
     """
     lowered = str(key).lower()
-    if lowered in _SENTRY_PII_EXACT_KEYS:
+    if lowered in _SENTRY_QUERY_KEYS or lowered in _SENTRY_PII_EXACT_KEYS:
         return True
     return any(token in lowered for token in _SENTRY_PII_DENYLIST)
 
@@ -548,8 +647,9 @@ _SENTRY_REDACTED = "[Filtered]"
 # only covers what the process knows at startup. Per-user OAuth material is not
 # knowable here and is matched by shape instead.
 _SENTRY_SECRET_CONFIG_ATTRS = (
-    "SPOTIFY_CLIENT_SECRET",
+    "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
+    "EMAIL_SMTP_PASSWORD",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
 )
@@ -576,7 +676,7 @@ _SENTRY_BEARER_RE = re.compile(r"\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})", re.IGNO
 
 
 def _sentry_sensitive_key_pattern():
-    """Derive a key sub-pattern from the two lists _sentry_key_is_sensitive reads.
+    """Derive the free-text key pattern from the substring and exact denylists.
 
     Only a *sensitive* key may open a match. Letting any key open one lets a
     harmless pair swallow a sensitive pair inside its value span: in
@@ -630,6 +730,14 @@ _SENTRY_LABELLED_SUB = r"\g<key>\g<pre>\g<quote>" + _SENTRY_REDACTED
 # diagnostic content Sentry exists to show.
 _SENTRY_OAUTH_TOKEN_RE = re.compile(r"\b(?:BQ|AQ)[A-Za-z0-9_-]{38,}")
 _SENTRY_FERNET_RE = re.compile(r"\bgAAAAA[A-Za-z0-9_=-]{20,}")
+# A JSON Web Token, such as a Google ID token: a header and claims that each
+# open with '{"' (eyJ in base64url), then a signature, which an unsigned
+# token leaves empty. Google access tokens open with ya29.
+# A token starts only where the character before it can't belong to one, the
+# key pattern's guard. With \b, every eyJ after a hyphen in one long run would
+# open a scan to the end of that run, which is quadratic in the run's length.
+_SENTRY_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+_SENTRY_GOOGLE_TOKEN_RE = re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}")
 
 
 def _register_sentry_secret_values(config_class):
@@ -667,13 +775,17 @@ def _register_sentry_secret_values(config_class):
     return _sentry_known_secrets
 
 
+_CALLBACK_QUERY_RE = re.compile(r"""(/(?:auth/google/|spotify/)?callback/?)\?[^\s"'<>]*""")
+
+
 def _scrub_text(text):
     """Redact secret-shaped spans from free text.
 
     Only the matched span is replaced, never the whole string, so the
     surrounding diagnostic survives. Four locators run: exact known secrets,
-    Bearer values, values under a sensitive label, and Spotify OAuth material
-    matched by prefix and length.
+    Bearer values, values under a sensitive label, and OAuth material matched
+    by shape (Spotify's tokens and codes, Fernet ciphertext, JSON Web Tokens
+    and Google access tokens).
 
     One adjacency is load-bearing: Bearer must precede the label locator. On
     "Authorization: Bearer <token>" the label locator's value stops at
@@ -683,6 +795,7 @@ def _scrub_text(text):
     if not isinstance(text, str) or not text:
         return text
 
+    text = _CALLBACK_QUERY_RE.sub(r"\1", text)
     for secret in _sentry_known_secrets:
         text = text.replace(secret, _SENTRY_REDACTED)
 
@@ -691,8 +804,9 @@ def _scrub_text(text):
     # Only the value is dropped. The closing quote sits outside the match --
     # the value class excludes it -- so the opening one is all that is re-emitted.
     text = _SENTRY_LABELLED_RE.sub(_SENTRY_LABELLED_SUB, text)
-    text = _SENTRY_OAUTH_TOKEN_RE.sub(_SENTRY_REDACTED, text)
-    return _SENTRY_FERNET_RE.sub(_SENTRY_REDACTED, text)
+    for shape in (_SENTRY_OAUTH_TOKEN_RE, _SENTRY_FERNET_RE, _SENTRY_JWT_RE, _SENTRY_GOOGLE_TOKEN_RE):
+        text = shape.sub(_SENTRY_REDACTED, text)
+    return text
 
 
 def _strip_pii(event, hint):
@@ -720,14 +834,19 @@ def _strip_pii(event, hint):
     sensitive key escapes. Value matching is best-effort -- it recognises the
     secrets this process holds (including the password inside a configured
     connection string), Bearer values, values under a sensitive label, and
-    Spotify OAuth material by shape. It is a backstop for the credential
+    OAuth material by shape. It is a backstop for the credential
     someone interpolates into a message, not a licence to do so; prefer
     ``extra={"token": token}``, which the exact pass covers.
 
     Known bound: this governs the Sentry egress only. The same interpolated
     secret still reaches stderr and the platform log store through the ordinary
     logging handlers, which this hook is not in the path of.
+
+    An event made from a report_failure line is dropped instead: report_failure
+    sends that failure itself, stack included.
     """
+    if sent_separately(hint):
+        return None
 
     def _redact(obj):
         if isinstance(obj, dict):
@@ -761,6 +880,8 @@ def _strip_pii(event, hint):
         event["request"] = _redact(event["request"])
     if "extra" in event:
         event["extra"] = _redact(event["extra"])
+    if "spans" in event:
+        event["spans"] = _redact(event["spans"])
     if "contexts" in event:
         event["contexts"] = _redact(event["contexts"])
     if "breadcrumbs" in event:
@@ -830,6 +951,9 @@ def _init_sentry(config_class):
         # of the token-exchange and refresh paths, which log at ERROR with
         # exc_info. Capturing locals would ship them to a third-party store.
         include_local_variables=False,
+        # Request bodies carry what people enter. _strip_pii removes secrets
+        # but not names or addresses, so bodies are not sent at all.
+        max_request_body_size="never",
         release=release,
         integrations=[
             FlaskIntegration(),
@@ -842,6 +966,7 @@ def _init_sentry(config_class):
             ),
         ],
         before_send=_strip_pii,
+        before_send_transaction=_strip_pii,
     )
     logger.info(
         "Sentry initialized (environment=%s)",
@@ -965,26 +1090,27 @@ def create_app(config_name=None):
     app.request_class = BoundedRequest
     app.config.from_object(config[config_name])
 
+    from shuffify.csrf_origin import CanonicalCsrfOrigin, is_local_http_origin
+
     # Trust one level of proxy so request.remote_addr reflects the real client IP.
     public_origin = app.config.get("PUBLIC_ORIGIN", "")
-    if public_origin:
-        from shuffify.csrf_origin import CanonicalCsrfOrigin
-
+    # A local http origin, outside production, is the site the test harness
+    # serves: the browser and the app see the same host, so there is nothing
+    # to canonicalize. Any other origin must pass CanonicalCsrfOrigin's checks.
+    if public_origin and not (config_name != "production" and is_local_http_origin(public_origin)):
         app.wsgi_app = CanonicalCsrfOrigin(
             app.wsgi_app, public_origin,
             app.config.get("WTF_CSRF_METHODS", {"POST", "PUT", "PATCH", "DELETE"}),
         )
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-    # Log important config values
-    logger.info("SPOTIFY_REDIRECT_URI: %s", app.config.get("SPOTIFY_REDIRECT_URI"))
     logger.info("CONFIG_NAME: %s", app.config.get("CONFIG_NAME", config_name))
 
     # Initialize extensions
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
     global _redis_client, _limiter
     _redis_client = _init_redis(app)
-    Session(app)
+    _init_login_session(app)
     _limiter = _init_limiter(app, _redis_client)
     _init_token_encryption(app)
     _init_database(app)
@@ -996,11 +1122,16 @@ def create_app(config_name=None):
     app.register_blueprint(site_bp)
     app.register_blueprint(api_bp)
 
+    # Public waitlist POSTs take bounded JSON and check the browser origin.
+    csrf.exempt(app.view_functions["api.join_waitlist"])
+    csrf.exempt(app.view_functions["api.claim_waitlist_invitation"])
     _apply_rate_limits(app, _limiter)
 
     # Register global error handlers
     from shuffify.error_handlers import register_error_handlers
+    from shuffify.services.blocking_incidents import register_blocking_incidents
 
+    register_blocking_incidents(app)
     register_error_handlers(app)
 
     from shuffify.request_deadline import register_spotify_deadline

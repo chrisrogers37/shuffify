@@ -91,7 +91,7 @@ class PlaylistAPI:
 @pytest.fixture
 def context():
     api = PlaylistAPI([A, B])
-    user = SimpleNamespace(id=7, spotify_id="alice")
+    workspace = SimpleNamespace(id=7, spotify_connection=SimpleNamespace(spotify_id="alice"))
     session = SecureCookieSession({"retained": "draft"})
     with (
         patch(f"{MODULE}.PlaylistSnapshotService") as snapshots,
@@ -101,7 +101,7 @@ def context():
         snapshots.is_auto_snapshot_enabled.return_value = True
         yield SimpleNamespace(
             api=api,
-            user=user,
+            workspace=workspace,
             session=session,
             snapshots=snapshots,
             locks=locks,
@@ -113,7 +113,7 @@ def context():
 def commit(ctx, baseline=None, desired=None):
     return ctx.service.commit(
         "playlist",
-        ctx.user,
+        ctx.workspace,
         ctx.session,
         [A, B] if baseline is None else baseline,
         [B, A] if desired is None else desired,
@@ -306,7 +306,7 @@ def test_busy_lock_does_not_read_or_mutate(context, operation):
         result = (
             commit(context)
             if operation == "commit"
-            else context.service.read_current("playlist", context.user).to_dict()
+            else context.service.read_current("playlist", context.workspace).to_dict()
         )
     assert result["error_code"] == "operation_in_progress"
     assert context.api.reads == []
@@ -365,7 +365,7 @@ def test_raw_item_permission_error_remains_forbidden(context, operation):
         if operation == "commit":
             commit(context)
         else:
-            context.service.read_current("playlist", context.user)
+            context.service.read_current("playlist", context.workspace)
     assert_no_effects(context)
 
 
@@ -401,7 +401,7 @@ def test_verification_failure_is_unknown_even_if_auth_expires(context):
 
 def test_current_state_is_read_only_and_preserves_order_metadata(context):
     context.api.uris = [A, A, B]
-    body = context.service.read_current("playlist", context.user).to_dict()
+    body = context.service.read_current("playlist", context.workspace).to_dict()
     assert body["success"] is True
     assert body["current_track_uris"] == [A, A, B]
     assert [track["uri"] for track in body["current_tracks"]] == [A, A, B]
@@ -440,7 +440,7 @@ def test_newly_adopted_baseline_is_the_next_undo_target(context):
     StateService.initialize_playlist_state(context.session, "playlist", [A])
     context.api.uris = [A, B]
     # Read-only reconciliation itself must leave session history untouched.
-    context.service.read_current("playlist", context.user)
+    context.service.read_current("playlist", context.workspace)
     assert StateService.get_current_uris(context.session, "playlist") == [A]
     body = commit(context, [A, B], [B, C, A])
     assert body["target_status"] == "saved"

@@ -281,7 +281,7 @@ class TestVisibilityOutcomes:
         with patch(
             "shuffify.routes.require_auth", return_value=None if status == 401 and not missing_user else api
         ), patch("shuffify.is_db_available", return_value=status != 503), patch(
-            "shuffify.routes.get_db_user", return_value=None
+            "shuffify.routes.get_db_workspace", return_value=None
         ), patch("shuffify.routes.playlists.LiveMetadataService") as service:
             resp = post_and_run(auth_client, api, api_path("/playlist/p1/toggle-visibility"), json={"public": True})
         service.assert_not_called()

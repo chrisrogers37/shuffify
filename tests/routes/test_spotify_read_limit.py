@@ -13,12 +13,13 @@ import pytest
 import redis
 import requests
 
-from shuffify.models.db import JobExecution, PlaylistPair, User, db
+from shuffify.models.db import JobExecution, PlaylistPair, db
 from shuffify.services.operations.restore_review import read_metadata
 from shuffify.spotify import SpotifyAPI, SpotifyCache, TokenInfo
 from shuffify.spotify.http_client import BASE_URL
 from tests.services.operations.test_crash_recovery import World, uri
 from tests.spotify.test_private_playlist_cache import MemoryRedis
+from tests.workspaces import workspace_of
 
 CAPACITY = 200
 SHARED_IP = {"REMOTE_ADDR": "192.0.2.10"}
@@ -87,7 +88,6 @@ def fake_transport(monkeypatch):
 @pytest.fixture
 def spotify(monkeypatch, limiter_app, fake_transport):
     cache = SpotifyCache(MemoryRedis())
-    limiter_app.config.update(SPOTIFY_CLIENT_ID="fixture", SPOTIFY_CLIENT_SECRET="fixture")
     monkeypatch.setattr("shuffify.get_spotify_cache", lambda: cache)
     return fake_transport
 
@@ -148,9 +148,9 @@ def test_shared_account_capacity_cache_and_reset(spotify, signed_in_limiter_clie
 
     # Worker and recovery clients can still read with an app context alone.
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
+        workspace = workspace_of("alice")
         worker = SpotifyAPI(TokenInfo.from_dict(sample_token))
-        assert read_metadata(worker, user, "target")["metadata"]["public"] is True
+        assert read_metadata(worker, workspace, "target")["metadata"]["public"] is True
     assert bob.post(SEARCH, json={"query": "cold"}, environ_base=SHARED_IP).status_code == 200
     now.return_value += 31
     assert second.head(SETUP, environ_base=OTHER_IP).status_code == 200
@@ -240,24 +240,23 @@ def private_redis_url(tmp_path):
 
 
 @pytest.mark.integration
-def test_two_app_instances_share_capacity(private_redis_url, fake_transport, sample_token, tmp_path, monkeypatch):
+def test_two_app_instances_share_capacity(private_redis_url, fake_transport, tmp_path, monkeypatch):
     from config import TestConfig
     from shuffify import create_app
-    from shuffify.services import UserService
+    from shuffify.models.db import db
+    from tests.workspaces import make_workspace, session_values
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(TestConfig, "REDIS_URL", private_redis_url)
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_DATABASE_URI", f"sqlite:///{tmp_path}/accounts.db")
-    for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
-        monkeypatch.setenv(name, "fixture")
-        monkeypatch.setattr(TestConfig, name, "fixture")
-    profile = {"id": "alice", "display_name": "Alice"}
     first, second = (create_app("testing").test_client() for _ in range(2))
     with first.application.app_context():
-        UserService.upsert_from_spotify(profile)
+        workspace = make_workspace("alice", "Alice")
+        db.session.commit()
+        signed_in = session_values(workspace)
     for client in (first, second):
         with client.session_transaction() as session:
-            session.update(user_data=profile, spotify_token=sample_token)
+            session.update(signed_in)
     cold_searches(first, CAPACITY - 2)
     assert first.get("/api/user-playlists", environ_base=SHARED_IP).status_code == 200
     assert second.post(SEARCH, json={"query": "last unit"}, environ_base=OTHER_IP).status_code == 200
@@ -271,8 +270,10 @@ def test_inspect_only_finalizer_preserves_unverified_outcome(spotify, signed_in_
     alice = signed_in_limiter_client("alice")
     cold_searches(alice, CAPACITY)
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
-        db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"))
+        workspace = workspace_of("alice")
+        db.session.add(
+            PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+        )
         db.session.commit()
     inspection = alice.post("/api/playlist/target/pair/archive", json={
         "inspect_only": True, "source_playlist_id": "archive", "target_track_uris": [],
@@ -287,8 +288,10 @@ def test_inspect_only_finalizer_preserves_unverified_outcome(spotify, signed_in_
 def test_multi_playlist_review_stops_before_archive(spotify, signed_in_limiter_client):
     alice = signed_in_limiter_client("alice")
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
-        db.session.add(PlaylistPair(user_id=user.id, production_playlist_id="target", archive_playlist_id="archive"))
+        workspace = workspace_of("alice")
+        db.session.add(
+            PlaylistPair(workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive"),
+        )
         db.session.commit()
     cold_searches(alice, CAPACITY - 2)
     assert_limited(alice.get("/api/workshop/target/source-context?raid=0&archive=1"))
@@ -300,13 +303,13 @@ def test_multi_playlist_review_stops_before_archive(spotify, signed_in_limiter_c
 def test_full_playlist_restore_review_uses_two_units(spotify, signed_in_limiter_client):
     alice = signed_in_limiter_client("alice")
     with alice.application.app_context():
-        user = User.query.filter_by(spotify_id="alice").one()
+        workspace = workspace_of("alice")
         journal = World([uri(1)]).journal()
         journal.begin_step("original")
         journal.freeze_replace("target", [uri(9)])
         journal.resume()
         journal._attention("external_edit")
-        parent = JobExecution(user_id=user.id, kind="shuffle", targets=["target"], state="needs_attention",
+        parent = JobExecution(workspace_id=workspace.id, kind="shuffle", targets=["target"], state="needs_attention",
                               status="failed", journal=journal.doc)
         db.session.add(parent)
         db.session.commit()

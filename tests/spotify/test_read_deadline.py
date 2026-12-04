@@ -4,6 +4,7 @@ import math
 import time
 from contextvars import copy_context
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
@@ -65,9 +66,9 @@ def client():
     instance.close()
 
 
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
 CREDENTIALS = SpotifyCredentials(
-    client_id='fixture-client', client_secret='fixture-secret',
-    redirect_uri='https://example.invalid/callback',
+    client_id='fixture-client',
 )
 
 
@@ -271,7 +272,9 @@ def test_auth_service_does_not_turn_budget_exhaustion_into_invalid_login(clock, 
               side_effect=SpotifyDeadlineError("fixture deadline")),
     ):
         with pytest.raises(SpotifyDeadlineError):
-            AuthService.get_authenticated_api(CREDENTIALS, token().to_dict(), user_id=1)
+            AuthService.get_authenticated_api(
+                CREDENTIALS, token().to_dict(), connection=MagicMock(id=1, credential_generation=0, spotify_id='alice')
+            )
 
 
 def test_oauth_exchange_and_revocation_cap_http_timeout(clock, manager):
@@ -279,7 +282,7 @@ def test_oauth_exchange_and_revocation_cap_http_timeout(clock, manager):
         'access_token': 'fixture-exchanged', 'token_type': 'Bearer', 'expires_in': 3600,
     })) as post:
         with spotify_deadline(1.5):
-            manager.exchange_code('fixture-code')
+            manager.exchange_code('fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT)
             manager.revoke_token('fixture-token')
     assert [item.kwargs['timeout'] for item in post.call_args_list] == [1.5, 1.5]
 
@@ -290,7 +293,10 @@ def test_token_rate_limits_preserve_provider_delay(clock, manager, method):
     with patch('shuffify.spotify.auth.request_with_deadline', return_value=response(429, retry_after=25)):
         with spotify_deadline(5):
             with pytest.raises(SpotifyRateLimitError) as error:
-                getattr(manager, method)(argument)
+                if method == 'exchange_code':
+                    manager.exchange_code(argument, code_verifier='fixture-verifier', redirect_uri=REDIRECT)
+                else:
+                    manager.refresh_token(argument)
     assert error.value.retry_after == 25
     assert clock.sleeps == []
 
@@ -303,11 +309,17 @@ def test_expired_budget_never_starts_token_refresh(clock, manager):
     post.assert_not_called()
 
 
-def test_profile_service_preserves_typed_budget_error():
-    api = MagicMock(spec=SpotifyAPI)
-    api.get_current_user.side_effect = SpotifyDeadlineError('fixture deadline')
-    with pytest.raises(SpotifyDeadlineError):
-        AuthService.get_user_data(api)
+def test_the_connect_profile_read_preserves_typed_budget_error(manager):
+    with (
+        patch.object(AuthService, '_auth_manager', return_value=manager),
+        patch.object(manager, 'exchange_code', return_value=token()),
+        patch.object(SpotifyAPI, 'get_current_user', autospec=True,
+                     side_effect=SpotifyDeadlineError('fixture deadline')),
+    ):
+        with pytest.raises(SpotifyDeadlineError):
+            AuthService.exchange_code_for_account(
+                CREDENTIALS, 'fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT
+            )
 
 
 def test_long_operation_scope_keeps_short_attempts_and_remaining_time(clock, client):
@@ -535,27 +547,32 @@ def test_direct_oauth_exchange_checks_completed_budget(clock, manager, phase):
     with patch('shuffify.spotify.auth.request_with_deadline', side_effect=post):
         with spotify_deadline(5):
             with pytest.raises(SpotifyDeadlineError):
-                manager.exchange_code('fixture-code')
+                manager.exchange_code('fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT)
 
 
-def test_unscoped_oauth_rate_limit_keeps_authentication_error_contract(manager):
-    from shuffify.services.auth_service import AuthenticationError
+def test_oauth_callback_rate_limit_redirects_with_the_connect_notice(db_app, manager, monkeypatch):
+    from shuffify.models.db import db
+    from tests.workspaces import make_workspace, session_values
 
-    with patch.object(AuthService, '_auth_manager', return_value=manager):
-        with patch.object(manager, 'exchange_code', side_effect=SpotifyRateLimitError('fixture limit', retry_after=25)):
-            with pytest.raises(AuthenticationError):
-                AuthService.exchange_code_for_token(CREDENTIALS, 'fixture-code')
-
-
-def test_oauth_callback_rate_limit_redirects_and_keeps_one_time_notice(db_app, manager):
+    monkeypatch.setitem(db_app.config, 'PUBLIC_ORIGIN', 'http://127.0.0.1:5000')
+    workspace = make_workspace(None, encrypted_refresh_token=None)
+    db.session.commit()
+    signed_in = session_values(workspace)
+    client_id = "a" * 32
     with db_app.test_client() as web_client:
         with web_client.session_transaction() as saved_session:
-            saved_session['oauth_state'] = 'fixture-state'
+            saved_session.update(signed_in)
+        staged = web_client.put("/api/workspace/spotify-app", json={
+            "dashboard_url": f"https://developer.spotify.com/dashboard/{client_id}"
+        })
+        assert staged.status_code == 200
+        authorize = web_client.get('/spotify/connect')
+        state = parse_qs(urlsplit(authorize.location).query)['state'][0]
         with patch.object(AuthService, '_auth_manager', return_value=manager):
             with patch.object(manager, 'exchange_code',
-                              side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)):
-                reply = web_client.get('/callback?code=fixture-code&state=fixture-state')
+                              side_effect=SpotifyRateLimitError('fixture limited', retry_after=25)) as exchange:
+                reply = web_client.get('/spotify/callback', query_string={'code': 'fixture-code', 'state': state})
+        exchange.assert_called_once()
         assert reply.status_code == 302
-        assert reply.headers['Location'] == '/'
-        with web_client.session_transaction() as saved_session:
-            assert saved_session['auth_notice'] == 'authentication_failed'
+        assert reply.headers['Location'] == '/setup/4'
+        assert web_client.get('/api/session').get_json()['setup']['connect_notice'] == 'authentication_failed'

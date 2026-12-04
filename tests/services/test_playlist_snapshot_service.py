@@ -14,29 +14,25 @@ from shuffify.services.playlist_snapshot_service import (
     PlaylistSnapshotNotFoundError,
     PlaylistSnapshotService,
 )
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace
 
 
 @pytest.fixture
 def app_ctx(db_app):
     """Provide app context with a test user."""
     with db_app.app_context():
-        result = UserService.upsert_from_spotify({
-            "id": "user123",
-            "display_name": "Test User",
-            "images": [],
-        })
-        yield result.user
+        result = saved_workspace("user123", "Test User")
+        yield result
 
 
 class TestPlaylistSnapshotServiceCreate:
     """Tests for create_snapshot."""
 
     def test_create_snapshot(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         uris = ["spotify:track:a", "spotify:track:b"]
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="playlist1",
             playlist_name="My Playlist",
             track_uris=uris,
@@ -50,9 +46,9 @@ class TestPlaylistSnapshotServiceCreate:
         assert snap.playlist_name == "My Playlist"
 
     def test_create_snapshot_auto_type(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:x"],
@@ -69,9 +65,9 @@ class TestPlaylistSnapshotServiceCreate:
         )
 
     def test_create_snapshot_empty_uris(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Empty",
             track_uris=[],
@@ -83,9 +79,9 @@ class TestPlaylistSnapshotServiceCreate:
     def test_create_snapshot_with_trigger_description(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -97,9 +93,9 @@ class TestPlaylistSnapshotServiceCreate:
     def test_create_snapshot_without_trigger_description(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -108,9 +104,9 @@ class TestPlaylistSnapshotServiceCreate:
         assert snap.trigger_description is None
 
     def test_create_snapshot_pre_raid_type(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -124,9 +120,9 @@ class TestPlaylistSnapshotServiceCreate:
     def test_create_snapshot_pre_commit_type(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -140,9 +136,9 @@ class TestPlaylistSnapshotServiceCreate:
     def test_create_snapshot_scheduled_type(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -159,17 +155,17 @@ class TestPlaylistSnapshotServiceCreate:
         self, app_ctx
     ):
         """Should delete oldest snapshots beyond the max."""
-        user = app_ctx
-        # Read the actual max for this user (UserSettings
+        workspace = app_ctx
+        # Read the actual max for this workspace (WorkspaceSettings
         # may already exist with a different default)
         max_count = (
             PlaylistSnapshotService._get_max_snapshots(
-                user.id
+                workspace.id
             )
         )
         for i in range(max_count + 2):
             PlaylistSnapshotService.create_snapshot(
-                user_id=user.id,
+                workspace_id=workspace.id,
                 playlist_id="p1",
                 playlist_name="Test",
                 track_uris=[f"spotify:track:{i}"],
@@ -177,7 +173,7 @@ class TestPlaylistSnapshotServiceCreate:
             )
 
         snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p1", limit=200
+            workspace.id, "p1", limit=200
         )
         assert len(snaps) == max_count
 
@@ -185,12 +181,12 @@ class TestPlaylistSnapshotServiceCreate:
         self, app_ctx
     ):
         """Should handle large playlists."""
-        user = app_ctx
+        workspace = app_ctx
         uris = [
             f"spotify:track:{i}" for i in range(500)
         ]
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Big Playlist",
             track_uris=uris,
@@ -202,9 +198,9 @@ class TestPlaylistSnapshotServiceCreate:
     def test_create_snapshot_has_created_at(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -219,16 +215,16 @@ class TestPlaylistSnapshotServiceGet:
     def test_get_snapshots_returns_newest_first(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "First",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
         PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Second",
             ["spotify:track:b"],
@@ -236,7 +232,7 @@ class TestPlaylistSnapshotServiceGet:
         )
 
         snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p1"
+            workspace.id, "p1"
         )
         assert len(snaps) == 2
         assert snaps[0].playlist_name == "Second"
@@ -244,16 +240,16 @@ class TestPlaylistSnapshotServiceGet:
     def test_get_snapshots_filters_by_playlist(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "A",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
         PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p2",
             "B",
             ["spotify:track:b"],
@@ -261,17 +257,17 @@ class TestPlaylistSnapshotServiceGet:
         )
 
         snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p1"
+            workspace.id, "p1"
         )
         assert len(snaps) == 1
 
     def test_get_snapshots_respects_limit(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         for i in range(5):
             PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p1",
                 f"S{i}",
                 [f"spotify:track:{i}"],
@@ -279,21 +275,21 @@ class TestPlaylistSnapshotServiceGet:
             )
 
         snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p1", limit=3
+            workspace.id, "p1", limit=3
         )
         assert len(snaps) == 3
 
     def test_get_snapshots_empty(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "nonexistent"
+            workspace.id, "nonexistent"
         )
         assert snaps == []
 
     def test_get_snapshot_by_id(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
@@ -301,44 +297,40 @@ class TestPlaylistSnapshotServiceGet:
         )
 
         result = PlaylistSnapshotService.get_snapshot(
-            snap.id, user.id
+            snap.id, workspace.id
         )
         assert result.id == snap.id
 
     def test_get_snapshot_wrong_user_raises(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.upsert_from_spotify({
-            "id": "other_user",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other_user", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.get_snapshot(
-                snap.id, other_result.user.id
+                snap.id, other_result.id
             )
 
     def test_get_snapshot_nonexistent_raises(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.get_snapshot(
-                99999, user.id
+                99999, workspace.id
             )
 
 
@@ -346,14 +338,14 @@ class TestPlaylistSnapshotServiceRestore:
     """Tests for restore_snapshot."""
 
     def test_restore_returns_track_uris(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         uris = [
             "spotify:track:a",
             "spotify:track:b",
             "spotify:track:c",
         ]
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             uris,
@@ -361,61 +353,57 @@ class TestPlaylistSnapshotServiceRestore:
         )
 
         result = PlaylistSnapshotService.restore_snapshot(
-            snap.id, user.id
+            snap.id, workspace.id
         )
         assert result == uris
 
     def test_restore_wrong_user_raises(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.upsert_from_spotify({
-            "id": "other",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.restore_snapshot(
-                snap.id, other_result.user.id
+                snap.id, other_result.id
             )
 
     def test_restore_nonexistent_raises(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.restore_snapshot(
-                99999, user.id
+                99999, workspace.id
             )
 
     def test_restore_preserves_track_order(
         self, app_ctx
     ):
         """Track URIs should come back in the same order."""
-        user = app_ctx
+        workspace = app_ctx
         uris = [
             "spotify:track:z",
             "spotify:track:a",
             "spotify:track:m",
         ]
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             uris,
             SnapshotType.MANUAL,
         )
         result = PlaylistSnapshotService.restore_snapshot(
-            snap.id, user.id
+            snap.id, workspace.id
         )
         assert result == uris
 
@@ -424,9 +412,9 @@ class TestPlaylistSnapshotServiceDelete:
     """Tests for delete_snapshot."""
 
     def test_delete_snapshot(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
@@ -435,7 +423,7 @@ class TestPlaylistSnapshotServiceDelete:
         snap_id = snap.id
 
         result = PlaylistSnapshotService.delete_snapshot(
-            snap_id, user.id
+            snap_id, workspace.id
         )
         assert result is True
 
@@ -443,54 +431,50 @@ class TestPlaylistSnapshotServiceDelete:
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.get_snapshot(
-                snap_id, user.id
+                snap_id, workspace.id
             )
 
     def test_delete_wrong_user_raises(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
 
-        other_result = UserService.upsert_from_spotify({
-            "id": "other",
-            "display_name": "Other",
-            "images": [],
-        })
+        other_result = saved_workspace("other", "Other")
 
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.delete_snapshot(
-                snap.id, other_result.user.id
+                snap.id, other_result.id
             )
 
     def test_delete_nonexistent_raises(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         with pytest.raises(
             PlaylistSnapshotNotFoundError
         ):
             PlaylistSnapshotService.delete_snapshot(
-                99999, user.id
+                99999, workspace.id
             )
 
     def test_delete_does_not_affect_other_snapshots(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         snap1 = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "A",
             ["spotify:track:a"],
             SnapshotType.MANUAL,
         )
         snap2 = PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "B",
             ["spotify:track:b"],
@@ -498,12 +482,12 @@ class TestPlaylistSnapshotServiceDelete:
         )
 
         PlaylistSnapshotService.delete_snapshot(
-            snap1.id, user.id
+            snap1.id, workspace.id
         )
 
         # snap2 should still exist
         result = PlaylistSnapshotService.get_snapshot(
-            snap2.id, user.id
+            snap2.id, workspace.id
         )
         assert result.id == snap2.id
 
@@ -512,10 +496,10 @@ class TestPlaylistSnapshotServiceCleanup:
     """Tests for cleanup_old_snapshots."""
 
     def test_cleanup_deletes_oldest(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         for i in range(5):
             PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p1",
                 f"S{i}",
                 [f"spotify:track:{i}"],
@@ -524,14 +508,14 @@ class TestPlaylistSnapshotServiceCleanup:
 
         deleted = (
             PlaylistSnapshotService.cleanup_old_snapshots(
-                user.id, "p1", max_count=3
+                workspace.id, "p1", max_count=3
             )
         )
         assert deleted == 2
 
         remaining = (
             PlaylistSnapshotService.get_snapshots(
-                user.id, "p1", limit=100
+                workspace.id, "p1", limit=100
             )
         )
         assert len(remaining) == 3
@@ -539,9 +523,9 @@ class TestPlaylistSnapshotServiceCleanup:
     def test_cleanup_noop_when_under_limit(
         self, app_ctx
     ):
-        user = app_ctx
+        workspace = app_ctx
         PlaylistSnapshotService.create_snapshot(
-            user.id,
+            workspace.id,
             "p1",
             "Test",
             ["spotify:track:a"],
@@ -550,23 +534,23 @@ class TestPlaylistSnapshotServiceCleanup:
 
         deleted = (
             PlaylistSnapshotService.cleanup_old_snapshots(
-                user.id, "p1", max_count=10
+                workspace.id, "p1", max_count=10
             )
         )
         assert deleted == 0
 
     def test_cleanup_is_per_playlist(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         for i in range(3):
             PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p1",
                 f"S{i}",
                 [f"spotify:track:{i}"],
                 SnapshotType.MANUAL,
             )
             PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p2",
                 f"S{i}",
                 [f"spotify:track:{i}"],
@@ -574,34 +558,34 @@ class TestPlaylistSnapshotServiceCleanup:
             )
 
         PlaylistSnapshotService.cleanup_old_snapshots(
-            user.id, "p1", max_count=1
+            workspace.id, "p1", max_count=1
         )
 
         p1_snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p1", limit=100
+            workspace.id, "p1", limit=100
         )
         p2_snaps = PlaylistSnapshotService.get_snapshots(
-            user.id, "p2", limit=100
+            workspace.id, "p2", limit=100
         )
         assert len(p1_snaps) == 1
         assert len(p2_snaps) == 3  # Untouched
 
     def test_cleanup_noop_when_empty(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         deleted = (
             PlaylistSnapshotService.cleanup_old_snapshots(
-                user.id, "p1", max_count=10
+                workspace.id, "p1", max_count=10
             )
         )
         assert deleted == 0
 
     def test_cleanup_preserves_newest(self, app_ctx):
         """Newest snapshots should survive cleanup."""
-        user = app_ctx
+        workspace = app_ctx
         snaps = []
         for i in range(5):
             s = PlaylistSnapshotService.create_snapshot(
-                user.id,
+                workspace.id,
                 "p1",
                 f"S{i}",
                 [f"spotify:track:{i}"],
@@ -610,12 +594,12 @@ class TestPlaylistSnapshotServiceCleanup:
             snaps.append(s)
 
         PlaylistSnapshotService.cleanup_old_snapshots(
-            user.id, "p1", max_count=2
+            workspace.id, "p1", max_count=2
         )
 
         remaining = (
             PlaylistSnapshotService.get_snapshots(
-                user.id, "p1", limit=100
+                workspace.id, "p1", limit=100
             )
         )
         remaining_ids = {s.id for s in remaining}
@@ -628,28 +612,28 @@ class TestPlaylistSnapshotServiceAutoEnabled:
     """Tests for is_auto_snapshot_enabled."""
 
     def test_defaults_to_true(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         assert (
             PlaylistSnapshotService
-            .is_auto_snapshot_enabled(user.id)
+            .is_auto_snapshot_enabled(workspace.id)
             is True
         )
 
     def test_respects_user_settings_disabled(
         self, app_ctx
     ):
-        """When UserSettings has auto_snapshot_enabled=False."""
-        user = app_ctx
-        from shuffify.models.db import UserSettings
+        """When WorkspaceSettings has auto_snapshot_enabled=False."""
+        workspace = app_ctx
+        from shuffify.models.db import WorkspaceSettings
 
-        settings = UserSettings.query.filter_by(
-            user_id=user.id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace.id
         ).first()
         if settings:
             settings.auto_snapshot_enabled = False
         else:
-            settings = UserSettings(
-                user_id=user.id,
+            settings = WorkspaceSettings(
+                workspace_id=workspace.id,
                 auto_snapshot_enabled=False,
             )
             db.session.add(settings)
@@ -657,25 +641,25 @@ class TestPlaylistSnapshotServiceAutoEnabled:
 
         assert (
             PlaylistSnapshotService
-            .is_auto_snapshot_enabled(user.id)
+            .is_auto_snapshot_enabled(workspace.id)
             is False
         )
 
     def test_respects_user_settings_enabled(
         self, app_ctx
     ):
-        """When UserSettings has auto_snapshot_enabled=True."""
-        user = app_ctx
-        from shuffify.models.db import UserSettings
+        """When WorkspaceSettings has auto_snapshot_enabled=True."""
+        workspace = app_ctx
+        from shuffify.models.db import WorkspaceSettings
 
-        settings = UserSettings.query.filter_by(
-            user_id=user.id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace.id
         ).first()
         if settings:
             settings.auto_snapshot_enabled = True
         else:
-            settings = UserSettings(
-                user_id=user.id,
+            settings = WorkspaceSettings(
+                workspace_id=workspace.id,
                 auto_snapshot_enabled=True,
             )
             db.session.add(settings)
@@ -683,7 +667,7 @@ class TestPlaylistSnapshotServiceAutoEnabled:
 
         assert (
             PlaylistSnapshotService
-            .is_auto_snapshot_enabled(user.id)
+            .is_auto_snapshot_enabled(workspace.id)
             is True
         )
 
@@ -692,12 +676,12 @@ class TestPlaylistSnapshotServiceMaxSnapshots:
     """Tests for _get_max_snapshots."""
 
     def test_returns_user_setting_value(self, app_ctx):
-        """Should return the value from UserSettings."""
-        user = app_ctx
-        from shuffify.models.db import UserSettings
+        """Should return the value from WorkspaceSettings."""
+        workspace = app_ctx
+        from shuffify.models.db import WorkspaceSettings
 
-        settings = UserSettings.query.filter_by(
-            user_id=user.id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace.id
         ).first()
         if settings:
             expected = settings.max_snapshots_per_playlist
@@ -706,23 +690,23 @@ class TestPlaylistSnapshotServiceMaxSnapshots:
 
         result = (
             PlaylistSnapshotService._get_max_snapshots(
-                user.id
+                workspace.id
             )
         )
         assert result == expected
 
     def test_respects_user_settings(self, app_ctx):
-        user = app_ctx
-        from shuffify.models.db import UserSettings
+        workspace = app_ctx
+        from shuffify.models.db import WorkspaceSettings
 
-        settings = UserSettings.query.filter_by(
-            user_id=user.id
+        settings = WorkspaceSettings.query.filter_by(
+            workspace_id=workspace.id
         ).first()
         if settings:
             settings.max_snapshots_per_playlist = 25
         else:
-            settings = UserSettings(
-                user_id=user.id,
+            settings = WorkspaceSettings(
+                workspace_id=workspace.id,
                 max_snapshots_per_playlist=25,
             )
             db.session.add(settings)
@@ -730,31 +714,31 @@ class TestPlaylistSnapshotServiceMaxSnapshots:
 
         result = (
             PlaylistSnapshotService._get_max_snapshots(
-                user.id
+                workspace.id
             )
         )
         assert result == 25
 
     def test_falls_back_without_a_settings_row(self, app_ctx):
-        user = app_ctx
-        from shuffify.models.db import UserSettings
+        workspace = app_ctx
+        from shuffify.models.db import WorkspaceSettings
 
-        UserSettings.query.filter_by(user_id=user.id).delete()
+        WorkspaceSettings.query.filter_by(workspace_id=workspace.id).delete()
         db.session.commit()
 
-        assert PlaylistSnapshotService._get_max_snapshots(user.id) == FALLBACK_SNAPSHOTS_LIMIT
+        assert PlaylistSnapshotService._get_max_snapshots(workspace.id) == FALLBACK_SNAPSHOTS_LIMIT
 
     def test_a_failed_settings_read_falls_back_and_is_logged(self, app_ctx, monkeypatch, shuffify_logs):
-        user = app_ctx
+        workspace = app_ctx
 
         def fail(*args, **kwargs):
             raise RuntimeError("settings unavailable")
 
         monkeypatch.setattr(db.session, "query", fail)
 
-        assert PlaylistSnapshotService._get_max_snapshots(user.id) == FALLBACK_SNAPSHOTS_LIMIT
+        assert PlaylistSnapshotService._get_max_snapshots(workspace.id) == FALLBACK_SNAPSHOTS_LIMIT
         assert (
-            f"Could not read the snapshot limit for user {user.id}; "
+            f"Could not read the snapshot limit for workspace {workspace.id}; "
             f"falling back to {FALLBACK_SNAPSHOTS_LIMIT} (RuntimeError)"
         ) in shuffify_logs.text
         assert "settings unavailable" not in shuffify_logs.text
@@ -764,9 +748,9 @@ class TestPlaylistSnapshotToDict:
     """Tests for PlaylistSnapshot.to_dict()."""
 
     def test_to_dict_contains_all_fields(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],
@@ -776,7 +760,7 @@ class TestPlaylistSnapshotToDict:
 
         d = snap.to_dict()
         assert d["id"] == snap.id
-        assert d["user_id"] == user.id
+        assert "workspace_id" not in d
         assert d["playlist_id"] == "p1"
         assert d["playlist_name"] == "Test"
         assert d["track_uris"] == ["spotify:track:a"]
@@ -786,9 +770,9 @@ class TestPlaylistSnapshotToDict:
         assert d["created_at"] is not None
 
     def test_repr(self, app_ctx):
-        user = app_ctx
+        workspace = app_ctx
         snap = PlaylistSnapshotService.create_snapshot(
-            user_id=user.id,
+            workspace_id=workspace.id,
             playlist_id="p1",
             playlist_name="Test",
             track_uris=["spotify:track:a"],

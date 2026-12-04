@@ -42,7 +42,7 @@ export type ApiResponse<T extends SuccessEnvelope> = T | ApiError;
 
 export const authNoticeCodes = [
   'access_denied', 'oauth_failed', 'missing_code', 'invalid_state',
-  'authentication_failed', 'consent_required', 'login_failed',
+  'authentication_failed', 'consent_required', 'invitation_required', 'login_failed',
 ] as const;
 export type AuthNoticeCode = (typeof authNoticeCodes)[number];
 /** A fixed-map notice is consumed from the session once. No OAuth query text is returned. */
@@ -52,14 +52,49 @@ export interface AuthNotice {
   message: string;
 }
 export interface SessionUser { id: string; display_name: string | null; image_url: string | null }
+export interface SessionWorkspace { id: DatabaseId; name: string }
+// The workspace's Spotify app: none until one is saved, then its connection's status.
+export const spotifyAppStatuses = ['none', 'unchecked', 'ok', 'broken'] as const;
+export type SpotifyAppStatus = (typeof spotifyAppStatuses)[number];
+// Why a broken connection broke: Spotify refused its app, its access, or its account.
+export const brokenReasons = ['app_rejected', 'access_revoked', 'user_not_allowed'] as const;
+export type BrokenReason = (typeof brokenReasons)[number];
+// How a Spotify connect ended short of connecting. The session keeps it until
+// the next connect starts, a connect succeeds, an app is saved, or the person
+// signs in or out.
+export const connectNoticeCodes = [
+  'access_denied', 'invalid_state', 'missing_code', 'oauth_failed', 'spotify_error',
+  'spotify_app_rejected', 'spotify_user_not_allowed', 'wrong_spotify_account',
+  'spotify_account_in_use_elsewhere', 'app_in_use_elsewhere', 'authentication_failed',
+] as const;
+export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
+export interface WorkspaceSetup {
+  spotify_app: SpotifyAppStatus;
+  // Whether the workspace's Spotify connection can act: an account connected,
+  // its refresh token stored, and not broken.
+  spotify_connected: boolean;
+  // This session has an app awaiting a successful connect.
+  spotify_app_pending: boolean;
+  // The site's public origin plus /spotify/callback; null when none is configured.
+  redirect_url: string | null;
+  connect_notice: ConnectNoticeCode | null;
+  // Why the connection broke while spotify_app is broken; null otherwise.
+  broken_reason: BrokenReason | null;
+  // How many of the workspace's schedules are enabled: all of them paused while its app can't act.
+  enabled_schedule_count: Count;
+}
 export interface SignedOutSession extends SuccessEnvelope {
   signed_in: false;
   user: null;
+  workspace: null;
+  setup: null;
   notice: AuthNotice | null;
 }
 export interface SignedInSession extends SuccessEnvelope {
   signed_in: true;
   user: SessionUser;
+  workspace: SessionWorkspace;
+  setup: WorkspaceSetup;
   /** Present only when signed in; never persisted in fixtures or logs from real sessions. */
   csrf_token: string;
   notice: AuthNotice | null;
@@ -106,7 +141,6 @@ export interface AlgorithmOption { value: string; label: string }
 export type Theme = 'light' | 'dark' | 'system';
 export interface UserSettings {
   id: DatabaseId;
-  user_id: DatabaseId;
   default_algorithm: string | null;
   /** Stored preferences retain parameters from custom or unavailable algorithms. */
   default_algorithm_params: JsonRecord;
@@ -217,7 +251,6 @@ export interface ActivityExecution extends JobExecution {
 }
 export interface Activity {
   id: DatabaseId;
-  user_id: DatabaseId;
   activity_type: string;
   description: string;
   playlist_id: string | null;
@@ -278,7 +311,6 @@ export interface RoutineDefinition {
 }
 export interface Schedule extends RoutineDefinition {
   id: DatabaseId;
-  user_id: DatabaseId;
   is_enabled: boolean;
   last_run_at: Timestamp | null;
   last_status: string | null;
@@ -326,7 +358,7 @@ export interface WeeklyTiming extends TimingBase {
 export interface AdvancedTiming extends TimingBase { kind: 'advanced'; expression: string }
 export type RoutineTiming = IntervalTiming | DailyTiming | WeeklyTiming | AdvancedTiming;
 export interface RoutineRegistration {
-  status: 'unavailable' | 'paused' | 'registered' | 'needs_attention';
+  status: 'unavailable' | 'paused' | 'workspace_paused' | 'registered' | 'needs_attention';
   next_run_at: Timestamp | null;
   effective_timezone: string | null;
 }
@@ -337,8 +369,8 @@ export interface RoutineRow {
   schedule_revision: string;
   timing: RoutineTiming;
   registration: RoutineRegistration;
-  state: 'active' | 'paused' | 'needs_attention';
-  state_label: 'Active' | 'Paused' | 'Saved—registration needs attention';
+  state: 'active' | 'paused' | 'workspace_paused' | 'needs_attention';
+  state_label: 'Active' | 'Paused' | 'Workspace paused' | 'Saved—registration needs attention';
 }
 export interface RoutinesContext extends SuccessEnvelope { routines: RoutineRow[]; playlists: PlaylistRef[] }
 /** Navigation intent crosses the API boundary as a code, never as a URL. */
@@ -367,7 +399,6 @@ export interface WorkshopTrack {
 }
 export interface UpstreamSource {
   id: DatabaseId;
-  user_id: DatabaseId;
   target_playlist_id: string;
   source_playlist_id: string | null;
   source_url: string | null;

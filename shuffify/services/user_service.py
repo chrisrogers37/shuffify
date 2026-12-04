@@ -1,16 +1,29 @@
 """
-User service for managing user records in the database.
+User service for the people who sign in and the workspaces they own.
 
-Handles user creation, retrieval, and the upsert-on-login pattern.
+A person signs in with Google. Their first sign-in creates them and a first
+workspace. A successful Spotify connect claims the app and binds the account.
 """
 
 import logging
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from datetime import datetime
+from typing import Any, Callable, Dict, Optional
 
-from shuffify.models.db import User, db
-from shuffify.services.base import safe_commit
+from flask import current_app
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConnection, User, Workspace, db
+from shuffify.services import account_closure, invitations
+from shuffify.services.auth_service import token_binding
+from shuffify.services.base import commit_failure, lock_workspace_inventory
+from shuffify.services.credential_refresher import bound_lock_wait, preserve_kept_rotation, serialize_refresh
+from shuffify.services.google_oidc import GoogleIdentity
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import accept_connect
 
 logger = logging.getLogger(__name__)
 
@@ -27,181 +40,404 @@ class UserNotFoundError(UserServiceError):
     pass
 
 
-@dataclass
-class UpsertResult:
-    """Result of a user upsert operation."""
+class GoogleInvitationRequired(UserServiceError):
+    """A first-time Google subject needs an invitation to create an account."""
 
-    user: User
+
+class StaleGoogleReturn(UserServiceError):
+    """The browser's sign-in started before an account lifecycle change."""
+
+
+class SpotifyConnectionChanged(UserServiceError):
+    """A connect the workspace's connection has moved on from: its app was
+    replaced, or another connect finished first, since this one started.
+    Nothing was changed."""
+
+
+class WrongSpotifyAccount(UserServiceError):
+    """A Spotify account the workspace can't connect: its connection holds
+    another one. Nothing was changed."""
+
+
+class SpotifyAccountInUse(UserServiceError):
+    """A Spotify account the workspace can't connect: another workspace's
+    connection holds it. Nothing was changed."""
+
+
+class SpotifyAppInUse(UserServiceError):
+    """A Spotify app the workspace can't claim: another workspace's connection
+    has it. Nothing was changed."""
+
+
+@dataclass
+class SignInResult:
+    """A saved sign-in: the workspace signed in to, and whether this sign-in created it."""
+
+    workspace: Workspace
     is_new: bool
-    # When the user logged in before this login; None on their first.
+    # When the person signed in before this sign-in; None on their first.
     previous_login_at: Optional[datetime] = None
+    account_epoch: Optional[str] = None
+    paused: bool = False
+
+
+def _encrypted(refresh_token: Optional[str]) -> Optional[str]:
+    """The refresh token as it is stored, or None when there is none or encryption is not set up."""
+    from shuffify.services.token_service import TokenService
+
+    if not refresh_token or not TokenService.is_initialized():
+        return None
+    return TokenService.encrypt_token(refresh_token)
+
+
+def _refuse_app_held_elsewhere(workspace: Workspace, client_id: str) -> None:
+    """Raise ``SpotifyAppInUse`` when another workspace's connection has this app."""
+    held = (
+        db.session.query(SpotifyConnection.id)
+        .filter(SpotifyConnection.client_id == client_id, SpotifyConnection.workspace_id != workspace.id)
+        .first()
+    )
+    if held is not None:
+        raise SpotifyAppInUse("Another workspace's Spotify connection has the app")
+
+
+def _refuse_account_held_elsewhere(workspace: Workspace, spotify_id: str) -> None:
+    """Raise ``SpotifyAccountInUse`` when another workspace's connection holds this account."""
+    held = (
+        db.session.query(SpotifyConnection.id)
+        .filter(SpotifyConnection.spotify_id == spotify_id, SpotifyConnection.workspace_id != workspace.id)
+        .first()
+    )
+    if held is not None:
+        raise SpotifyAccountInUse("Another workspace's Spotify connection holds the account")
+
+
+def verified_app_id(connection: Optional[SpotifyConnection]) -> Optional[str]:
+    """Old unchecked IDs and failed replacements without a grant cannot start OAuth."""
+    if (
+        connection is not None
+        and connection.status in (ConnectionStatus.OK, ConnectionStatus.BROKEN)
+        and connection.spotify_id
+        and connection.encrypted_refresh_token
+    ):
+        return connection.client_id
+    return None
+
+
+def connection_version(connection: Optional[SpotifyConnection]) -> tuple[Optional[str], Optional[int]]:
+    """The durable app and generation a connect must still find when it finishes."""
+    if connection is None:
+        return None, None
+    return verified_app_id(connection), connection.credential_generation
+
+
+def _first_workspace(person: User) -> Optional[Workspace]:
+    return Workspace.query.filter_by(user_id=person.id).order_by(Workspace.id).first()
+
+
+def _google_sign_in_state(subject, oauth_return, started_at):
+    bound_lock_wait(db.session)
+    by_subject = select(User).where(User.google_sub == subject).with_for_update().execution_options(
+        populate_existing=True,
+    )
+    person = db.session.scalar(by_subject)
+    if person is None:
+        # An existing account needs only its own row lock. Creation takes the
+        # same global lock as purge, then rechecks for a concurrent signup.
+        account_closure.lock_sign_in(db.session)
+        person = db.session.scalar(by_subject)
+    now = account_closure.utcnow()
+    lifecycle = account_closure.lifecycle_for(db.session, person.id) if person else None
+    if oauth_return and not account_closure.google_return_is_current(
+        db.session, started_at, lifecycle=lifecycle, creating=person is None,
+    ):
+        db.session.rollback()
+        raise StaleGoogleReturn()
+    return person, lifecycle, now
+
+
+def _commit_or_none(operation: str) -> bool:
+    """Commit; False, rolled back, when a unique constraint refused it."""
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return False
+    except Exception as error:
+        db.session.rollback()
+        logger.error("Failed to %s: %s", operation, type(error).__name__)
+        raise commit_failure(UserServiceError, operation) from error
+    return True
+
+
+def _commit_connection(connection: SpotifyConnection, recheck: Callable[[], None]) -> dict:
+    """Commit. When a unique constraint refuses it, roll back and run
+    ``recheck``, which raises the refusal another workspace's row explains;
+    else raise the database's error. The refusal is raised outside the
+    handler, so it carries no database error. Any other database error is
+    rolled back and raised.
+    """
+    try:
+        # Flush to obtain a new row's ID. Capture the binding while we still
+        # hold its lock, before a later connect can advance its generation.
+        db.session.flush()
+        binding = token_binding(connection)
+        db.session.commit()
+        return binding
+    except IntegrityError as error:
+        db.session.rollback()
+        refused = error
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise
+    recheck()
+    raise refused
 
 
 class UserService:
-    """Service for managing User records."""
+    """Service for the people who sign in and the workspaces they own."""
 
     @staticmethod
-    def upsert_from_spotify(
-        user_data: Dict[str, Any],
-    ) -> UpsertResult:
+    def sign_in_with_google(
+        identity: GoogleIdentity, *, invitation_token: Optional[str] = None, oauth_return=False, started_at=None,
+    ) -> SignInResult:
         """
-        Create or update a User from Spotify profile data.
+        Save a Google sign-in: the person, found by their Google subject, and their first workspace.
 
-        Called on every successful OAuth login. If the user already
-        exists (matched by spotify_id), update their profile fields,
-        increment login_count, and set last_login_at. If the user
-        does not exist, create a new record with login_count=1.
+        In production, first sign-in requires an allowlisted owner subject or
+        a valid verified-email invitation. Invited signup redeems the link,
+        creates the person and saves a first workspace in one transaction.
+        Default workspace settings are created afterwards (best effort).
+        Every later sign-in counts the login and writes the name, picture and
+        email address (with whether Google verified it) only when the token
+        carries them, never clearing a stored one. Identity keys on the
+        subject alone, never on the email address.
 
-        Args:
-            user_data: The Spotify user profile dictionary.
-                Expected keys:
-                - 'id' (str): Spotify user ID (REQUIRED)
-                - 'display_name' (str): Display name
-                - 'images' (list): Image dicts with 'url' key
-                - 'country' (str): ISO 3166-1 alpha-2 code
-                - 'product' (str): Spotify subscription level
-                - 'uri' (str): Spotify URI for the user
+        Two first sign-ins of one person at once: the second loses on the
+        unique subject and signs in the person the first created.
 
         Returns:
-            UpsertResult with the User instance and whether
-            it was a new user.
+            SignInResult with the person's first workspace and whether it is new.
 
         Raises:
-            UserServiceError: If the upsert fails.
+            UserServiceError: If the sign-in can't be saved.
         """
-        spotify_id = user_data.get("id")
-        if not spotify_id:
-            raise UserServiceError(
-                "Spotify user data missing 'id' field"
-            )
+        person, lifecycle, now = _google_sign_in_state(identity.sub, oauth_return, started_at)
+        if person is None:
+            config = current_app.config
+            owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
+            invitations_enabled = config["WAITLIST_INVITATIONS_ENABLED"]
+            gated = config["CONFIG_NAME"] == "production" or invitations_enabled
+            if gated and not owner:
+                if not invitations_enabled or not invitation_token:
+                    db.session.rollback()
+                    raise GoogleInvitationRequired()
+                result = UserService._create(identity, now, invitation_token=invitation_token)
+            else:
+                result = UserService._create(identity, now)
+            if result is not None:
+                return result
+            # A concurrent signup won. The failed insert rolled back our
+            # locks, so recheck the account and lifecycle under fresh locks.
+            person, lifecycle, now = _google_sign_in_state(identity.sub, oauth_return, started_at)
+            if person is None:
+                db.session.rollback()
+                raise UserServiceError("Failed to save the sign-in")
 
-        # Extract profile image URL (first image if available)
-        images = user_data.get("images", [])
-        profile_image_url = (
-            images[0].get("url") if images else None
+        epoch = account_closure.epoch_of(lifecycle)
+        if not person.is_active:
+            workspace = _first_workspace(person)
+            if workspace is None or lifecycle is None or (lifecycle.purge_at and now >= lifecycle.purge_at):
+                db.session.rollback()
+                raise StaleGoogleReturn()
+            db.session.commit()
+            return SignInResult(workspace, is_new=False, account_epoch=epoch, paused=True)
+        previous_login_at = person.last_login_at
+        UserService._update(person, identity, now)
+        workspace = _first_workspace(person) or Workspace(user=person)
+        db.session.add(workspace)
+        if not _commit_or_none("save sign-in"):
+            raise commit_failure(UserServiceError, "save sign-in")
+        logger.info("Updated existing user %s: login #%d", person.id, person.login_count)
+        return SignInResult(
+            workspace=workspace, is_new=False, previous_login_at=previous_login_at, account_epoch=epoch,
         )
 
-        now = datetime.now(timezone.utc)
+    @staticmethod
+    def _create(
+        identity: GoogleIdentity, now: datetime, *, invitation_token: Optional[str] = None
+    ) -> Optional[SignInResult]:
+        """Create the person and their first workspace in one transaction.
 
-        user = User.query.filter_by(
-            spotify_id=spotify_id
-        ).first()
-
-        previous_login_at = user.last_login_at if user else None
-        if user:
-            # Always update fields Spotify still returns
-            user.display_name = user_data.get(
-                "display_name"
-            )
-            user.profile_image_url = profile_image_url
-            user.spotify_uri = user_data.get("uri")
-
-            # Preserve existing DB values when API fields
-            # are absent (GET /v1/me may omit country
-            # and product)
-            if "country" in user_data:
-                user.country = user_data["country"]
-            if "product" in user_data:
-                user.spotify_product = user_data[
-                    "product"
-                ]
-            user.last_login_at = now
-            user.login_count = (
-                user.login_count or 0
-            ) + 1
-            user.updated_at = now
-            is_new = False
-            logger.info(
-                "Updated existing user %s — login #%d",
-                user.id,
-                user.login_count,
-            )
-        else:
-            # Create new user
-            user = User(
-                spotify_id=spotify_id,
-                display_name=user_data.get(
-                    "display_name"
-                ),
-                profile_image_url=profile_image_url,
-                country=user_data.get("country"),
-                spotify_product=user_data.get("product"),
-                spotify_uri=user_data.get("uri"),
-                last_login_at=now,
-                login_count=1,
-            )
-            db.session.add(user)
-            is_new = True
-
-        safe_commit("upsert user", UserServiceError)
-
-        if is_new:
-            # A new user's id is assigned by the commit.
-            logger.info("Created new user %s", user.id)
-            # Auto-create default settings for new users
+        Returns None when another sign-in of the same person created them first.
+        """
+        person = User(
+            google_sub=identity.sub,
+            display_name=identity.name,
+            profile_image_url=identity.picture,
+            email=identity.email,
+            email_verified=identity.email_verified,
+            last_login_at=now,
+            login_count=1,
+        )
+        workspace = Workspace(user=person)
+        epoch = None
+        if db.session.get(AccountErasureFence, 1) is not None:
+            # An erased SQLite identity may have the same numeric IDs on
+            # re-admission. Give post-erasure accounts a distinct session epoch.
+            epoch = account_closure.new_epoch()
+            db.session.add(AccountClosure(user=person, changed_at=now, session_epoch=epoch))
+        db.session.add(workspace)
+        if invitation_token:
+            # Keep the workspace pending until the entry lock is held, so
+            # concurrent first sign-ins use a consistent lock order.
             try:
-                from shuffify.services.user_settings_service import (
-                    UserSettingsService,
-                )
-
-                UserSettingsService.get_or_create(
-                    user.id
-                )
-            except Exception as settings_err:
-                # Settings creation failure should NOT
-                # block login
-                logger.warning(
-                    "Failed to create default settings "
-                    "for user %s: %s",
-                    user.id,
-                    settings_err,
-                )
-
-        return UpsertResult(
-            user=user, is_new=is_new, previous_login_at=previous_login_at
-        )
-
-    @staticmethod
-    def get_by_spotify_id(
-        spotify_id: str,
-    ) -> Optional[User]:
-        """
-        Look up a user by their Spotify ID.
-
-        Args:
-            spotify_id: The Spotify user ID.
-
-        Returns:
-            User instance if found, None otherwise.
-        """
-        if not spotify_id:
+                with db.session.no_autoflush:
+                    invitations.redeem(invitation_token, identity, person)
+            except invitations.InvitationRefused:
+                db.session.rollback()
+                raise GoogleInvitationRequired() from None
+            except IntegrityError:
+                db.session.rollback()
+                return None
+            except SQLAlchemyError:
+                db.session.rollback()
+                raise commit_failure(UserServiceError, "save sign-in") from None
+        if not _commit_or_none("save sign-in"):
             return None
-        return User.query.filter_by(
-            spotify_id=spotify_id
-        ).first()
+        logger.info("Success: save sign-in")
+        logger.info("Created new user %s", person.id)
+
+        # Default settings: a failure here does not block the sign-in.
+        try:
+            from shuffify.services.user_settings_service import (
+                UserSettingsService,
+            )
+
+            UserSettingsService.get_or_create(workspace.id)
+        except Exception as settings_err:
+            db.session.rollback()
+            logger.warning(
+                "Failed to create default settings "
+                "for workspace %s: %s",
+                workspace.id,
+                settings_err,
+            )
+        return SignInResult(workspace=workspace, is_new=True, account_epoch=epoch)
 
     @staticmethod
-    def store_refresh_token(
-        user: "User", refresh_token: str
-    ) -> None:
+    def _update(person: User, identity: GoogleIdentity, now: datetime) -> None:
+        if identity.name is not None:
+            person.display_name = identity.name
+        if identity.picture is not None:
+            person.profile_image_url = identity.picture
+        if identity.email is not None:
+            person.email = identity.email
+            person.email_verified = identity.email_verified
+        person.last_login_at = now
+        person.login_count = (person.login_count or 0) + 1
+        person.updated_at = now
+
+    @staticmethod
+    def connect_spotify(
+        workspace: Workspace,
+        profile: Dict[str, Any],
+        refresh_token: Optional[str],
+        *,
+        client_id: str,
+        expected_version: tuple[Optional[str], Optional[int]],
+        attempt_is_current: Optional[Callable[[], bool]] = None,
+        control_generation: int | None = None,
+    ) -> dict:
+        """Claim an app and account after PKCE and /me succeed, in one transaction.
+
+        Reserve refresh rotation before the workspace when keeping its token.
+        Check the previously observed connection under the row lock. Database
+        uniqueness arbitrates concurrent claims by different workspaces.
+        Return the session token binding produced by this write.
         """
-        Encrypt and store a refresh token for a user.
+        if not client_id:
+            raise UserServiceError("The verified grant must name a Spotify app")
+        spotify_id = profile.get("id")
+        if not isinstance(spotify_id, str) or not spotify_id:
+            raise UserServiceError("Spotify user data missing 'id' field")
+        stored_token = _encrypted(refresh_token)
+        workspace_id = workspace.id
 
-        Args:
-            user: The User model instance.
-            refresh_token: The plaintext refresh token.
-        """
-        from shuffify.services.token_service import (
-            TokenService,
-        )
+        def check_claims():
+            _refuse_app_held_elsewhere(workspace, client_id)
+            _refuse_account_held_elsewhere(workspace, spotify_id)
 
-        if not TokenService.is_initialized():
-            return
+        def recheck_conflicts():
+            current = SpotifyConnection.query.filter_by(workspace_id=workspace_id).first()
+            if connection_version(current) != expected_version:
+                raise SpotifyConnectionChanged("Another connect finished first")
+            check_claims()
 
-        user.encrypted_refresh_token = (
-            TokenService.encrypt_token(refresh_token)
-        )
-        safe_commit(
-            f"store refresh token for user {user.id}",
-            UserServiceError,
-        )
+        retaining_token = stored_token is None and expected_version[0] == client_id
+        connection_id = None
+        locks = ExitStack()
+        try:
+            if retaining_token:
+                connection_id = db.session.scalar(
+                    select(SpotifyConnection.id).where(SpotifyConnection.workspace_id == workspace_id)
+                )
+                if connection_id is None:
+                    raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
+                locks.enter_context(serialize_refresh(db.engine, connection_id))
+            bound_lock_wait(db.session)
+            if (
+                retaining_token or control_generation is not None or attempt_is_current is not None
+                or expected_version == (None, None)
+            ):
+                lock_workspace_inventory(workspace_id)
+            active = db.session.scalar(select(User.is_active).join(Workspace).where(Workspace.id == workspace_id))
+            if not active:
+                raise SpotifyConnectionChanged("The account is closed")
+            connection = db.session.scalar(
+                select(SpotifyConnection)
+                .where(SpotifyConnection.workspace_id == workspace_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+            if connection_version(connection) != expected_version or (
+                retaining_token and (connection is None or connection.id != connection_id)
+            ):
+                raise SpotifyConnectionChanged("The Spotify connection changed since the connect started")
+            if attempt_is_current is not None and not attempt_is_current():
+                raise SpotifyConnectionChanged("The Spotify authorization attempt was superseded or expired")
+            if connection is not None and connection.spotify_id and connection.spotify_id != spotify_id:
+                raise WrongSpotifyAccount("The workspace's Spotify connection holds another account")
+            control = accept_connect(
+                db.session, workspace_id, control_generation or 0, has_refresh_token=stored_token is not None,
+            )
+            check_claims()
+            if stored_token is None and verified_app_id(connection) != client_id:
+                raise UserServiceError("There is no refresh token for this app")
+            if connection is None:
+                connection = SpotifyConnection(workspace_id=workspace_id, credential_generation=0)
+                db.session.add(connection)
+
+            if connection.spotify_id is None:
+                connection.cache_scope = account_closure.new_epoch()
+            connection.spotify_id = spotify_id
+            connection.spotify_display_name = profile.get("display_name")
+            connection.spotify_uri = profile.get("uri")
+            # GET /v1/me may omit country and product: keep what is stored then.
+            if "country" in profile:
+                connection.country = profile["country"]
+            if "product" in profile:
+                connection.spotify_product = profile["product"]
+            if stored_token is not None:
+                connection.encrypted_refresh_token = stored_token
+            with preserve_kept_rotation(connection) if retaining_token else nullcontext():
+                connection.control_generation = control.generation
+                connection.client_id = client_id
+                SpotifyConnectionHealth.mark_ok(connection)
+                connection.credential_generation += 1
+                return _commit_connection(connection, recheck_conflicts)
+        except Exception:
+            db.session.rollback()
+            raise
+        finally:
+            locks.close()

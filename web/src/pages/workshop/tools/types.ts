@@ -1,7 +1,6 @@
 import type { WorkshopTrack } from "../../../api/contracts.ts";
 export interface TrackLock {
   id: number;
-  user_id: number;
   spotify_playlist_id: string;
   track_uri: string;
   position: number;
@@ -11,7 +10,6 @@ export interface TrackLock {
 }
 export interface Snapshot {
   id: number;
-  user_id: number;
   playlist_id: string;
   playlist_name: string;
   track_uris: string[];
@@ -50,6 +48,7 @@ export interface SearchPage {
   query: string;
   offset: number;
   limit: number;
+  more: boolean;
 }
 export interface PreviewResult {
   uris: string[];

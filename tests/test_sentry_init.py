@@ -318,7 +318,7 @@ class TestStripPiiFreeText:
 
         message = cleaned["logentry"]["message"]
         assert "AQDfakeauthcode" not in message
-        assert "state=xyz" in message
+        assert "state=xyz" not in message
 
     # The labelled and Bearer tests below use secrets that do NOT match the
     # BQ/AQ shape rule, so each isolates one locator; the shape rule alone
@@ -440,7 +440,7 @@ class TestStripPiiFreeText:
         cleaned = json.dumps(_strip_pii(event, hint=None))
 
         assert self.ACCESS_TOKEN not in cleaned
-        assert "state=xyz" in cleaned
+        assert "state=xyz" not in cleaned
 
     def test_diagnostic_identifiers_survive(self):
         """Redaction must not gut the payload Sentry exists to show."""
@@ -495,16 +495,16 @@ class TestKnownSecretScrubbing:
         event = {"logentry": {"message": "failed using private-worker-control-token"}}
         assert "private-worker-control-token" not in _strip_pii(event, hint=None)["logentry"]["message"]
 
-    def test_client_secret_is_redacted_from_free_text(self):
+    def test_the_token_encryption_key_is_redacted_from_free_text(self):
         class Cfg(_FakeConfig):
-            SPOTIFY_CLIENT_SECRET = "s3cr3t-client-value"
+            TOKEN_ENCRYPTION_KEY = "s3cr3t-encryption-key-value"
 
         _register_sentry_secret_values(Cfg)
 
-        event = {"logentry": {"message": "auth failed using s3cr3t-client-value as the secret"}}
+        event = {"logentry": {"message": "auth failed using s3cr3t-encryption-key-value as the secret"}}
         cleaned = _strip_pii(event, hint=None)
 
-        assert "s3cr3t-client-value" not in cleaned["logentry"]["message"]
+        assert "s3cr3t-encryption-key-value" not in cleaned["logentry"]["message"]
         assert "auth failed using" in cleaned["logentry"]["message"]
 
     def test_secret_key_is_redacted_from_exception_text(self):
@@ -522,7 +522,7 @@ class TestKnownSecretScrubbing:
         """A blank or trivially short secret must not redact everything."""
 
         class Cfg(_FakeConfig):
-            SPOTIFY_CLIENT_SECRET = ""
+            GOOGLE_CLIENT_SECRET = ""
             SECRET_KEY = "dev"
 
         _register_sentry_secret_values(Cfg)
@@ -535,7 +535,7 @@ class TestKnownSecretScrubbing:
     def test_init_registers_config_secrets(self):
         class Cfg(_FakeConfig):
             SENTRY_DSN = "https://x@y/1"
-            SPOTIFY_CLIENT_SECRET = "registered-via-init-secret"
+            TOKEN_ENCRYPTION_KEY = "registered-via-init-secret"
 
         with patch("sentry_sdk.init"):
             _init_sentry(Cfg)
@@ -543,12 +543,32 @@ class TestKnownSecretScrubbing:
         event = {"logentry": {"message": "leak registered-via-init-secret here"}}
         assert "registered-via-init-secret" not in _strip_pii(event, hint=None)["logentry"]["message"]
 
+    def test_the_google_client_secret_is_redacted_from_a_message_a_breadcrumb_and_a_request_body(self):
+        class Cfg(_FakeConfig):
+            SENTRY_DSN = "https://x@y/1"
+            GOOGLE_CLIENT_SECRET = "google-client-secret-marker-9a1158"
+
+        with patch("sentry_sdk.init"):
+            _init_sentry(Cfg)
+
+        secret = Cfg.GOOGLE_CLIENT_SECRET
+        event = {
+            "exception": {"values": [{"value": f"the token request failed with {secret}"}]},
+            "breadcrumbs": {"values": [{"message": f"posting the code grant with {secret}"}]},
+            "request": {"data": f"grant_type=authorization_code&secret_value={secret}"},
+        }
+        cleaned = json.dumps(_strip_pii(event, hint=None))
+
+        assert secret not in cleaned
+        for diagnostic in ("the token request failed", "posting the code grant", "grant_type=authorization_code"):
+            assert diagnostic in cleaned
+
 
 class TestSecretPolicyDoesNotRot:
     """Guards on the places where redaction coverage can silently stop."""
 
-    # Config attributes whose *name* looks secret-shaped. Adding
-    # SPOTIFY_CLIENT_SECRET_V2 to config.py and forgetting to register it is a
+    # Config attributes whose *name* looks secret-shaped. Adding a new
+    # secret setting to config.py and forgetting to register it is a
     # leak every other layer reports as green.
     SECRET_SHAPED = re.compile(r"SECRET|TOKEN|KEY|PASSWORD|DSN|URL|URI|CRED", re.I)
 
@@ -556,7 +576,7 @@ class TestSecretPolicyDoesNotRot:
     NOT_SECRETS = {
         "CACHE_KEY_PREFIX",  # a namespace string, e.g. "shuffify:cache:"
         "SESSION_KEY_PREFIX",  # ditto
-        "SPOTIFY_REDIRECT_URI",  # public; registered in the Spotify dashboard
+        "GOOGLE_REDIRECT_URI",  # public; registered with the Google OAuth client
         "SENTRY_DSN",  # write-only ingest key, public by Sentry's own design
     }
 

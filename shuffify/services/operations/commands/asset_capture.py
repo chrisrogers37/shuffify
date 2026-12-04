@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from shuffify.models.db import PlaylistPair, RaidPlaylistLink, User
+from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Workspace
 from shuffify.services.playlist_setup_service import ALREADY, DESCRIPTIONS
 
 from .asset_schemas import AssetCommand
@@ -18,21 +18,22 @@ class AssetCaptureRejected(ValueError):
         super().__init__(message)
 
 
-def _association(storage, user_id, target_id, purpose, *, lock=False):
+def _association(storage, workspace_id, target_id, purpose, *, lock=False):
     model, target, asset = (
         (PlaylistPair, PlaylistPair.production_playlist_id, "archive_playlist_id")
         if purpose == "archive"
         else (RaidPlaylistLink, RaidPlaylistLink.target_playlist_id, "raid_playlist_id")
     )
-    query = select(model.__table__).where(model.user_id == user_id, target == target_id).order_by(model.id)
+    query = select(model.__table__).where(model.workspace_id == workspace_id, target == target_id).order_by(model.id)
     if lock:
         query = query.with_for_update()
     row = storage.execute(query).mappings().one_or_none()
     return ({"id": row["id"], "playlist_id": row[asset]} if row else None), row
 
 
-def _owner(storage, user_id):
-    if type(user_id) is not int or user_id < 1 or storage.scalar(select(User.id).where(User.id == user_id)) is None:
+def _owner(storage, workspace_id):
+    if (type(workspace_id) is not int or workspace_id < 1
+            or storage.scalar(select(Workspace.id).where(Workspace.id == workspace_id)) is None):
         raise AssetCaptureRejected("user_not_found", "The authenticated user is unavailable.", 404)
 
 
@@ -42,7 +43,7 @@ def _changed():
 
 def capture_asset(
     storage,
-    user_id,
+    workspace_id,
     playlist_id,
     *,
     kind,
@@ -57,11 +58,11 @@ def capture_asset(
 ):
     """Freeze the requested asset and the exact owned existing-link identity without autoflush."""
     with storage.no_autoflush:
-        _owner(storage, user_id)
+        _owner(storage, workspace_id)
         purpose = purpose or ("collection" if kind == "raid_link_create" else "archive")
         if purpose not in {"archive", "collection"}:
             raise AssetCaptureRejected("invalid_request", "Choose an archive or collection.", 400)
-        binding, row = _association(storage, user_id, playlist_id, purpose)
+        binding, row = _association(storage, workspace_id, playlist_id, purpose)
         if binding is not None and kind != "raid_link_create":
             raise AssetCaptureRejected(
                 "already_paired" if purpose == "archive" else "already_linked",
@@ -104,11 +105,11 @@ def capture_asset(
             raise AssetCaptureRejected("invalid_request", "Review the playlist creation settings.", 400) from None
 
 
-def recapture_asset(storage, user_id, command, *, lock=False):
+def recapture_asset(storage, workspace_id, command, *, lock=False):
     """Refuse association identity drift before provider work or the fenced local receipt."""
     with storage.no_autoflush:
-        _owner(storage, user_id)
-        current, _row = _association(storage, user_id, command.playlist_id, command.purpose, lock=lock)
+        _owner(storage, workspace_id)
+        current, _row = _association(storage, workspace_id, command.playlist_id, command.purpose, lock=lock)
         expected = command.existing_binding.model_dump(mode="json") if command.existing_binding else None
         if current != expected:
             raise _changed()

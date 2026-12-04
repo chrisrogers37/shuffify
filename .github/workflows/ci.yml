@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Every job's token reads the repository and nothing more. A job that needs
+# more gets a permissions block of its own.
+permissions:
+  contents: read
+
 env:
   # How many parallel legs run the backend test suite. The backend-shard matrix
   # lists 1..TEST_SPLITS, and each leg refuses to run if the two disagree.
@@ -59,6 +64,45 @@ jobs:
           npm --prefix .railway run typecheck
           npm --prefix .railway test
 
+  # The settings page's browser suite, in a job of its own: against the
+  # production build with mocked responses and against the fixture build.
+  # Its screens are kept.
+  settings-screens:
+    name: Settings screens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, v7.0.1
+
+      - name: Set up Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7, v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci --prefix web
+
+      - name: Install headless Chromium
+        working-directory: web
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Settings page browser suite
+        working-directory: web
+        run: |
+          npm run test:settings-browser
+          npm run test:settings-fixtures
+
+      - name: Settings page screens
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, v7.0.2
+        with:
+          name: settings-screens
+          path: |
+            web/test-results/settings-build/
+            web/test-results/settings-fixtures/
+          if-no-files-found: ignore
+
   # Everything about the backend that does not depend on how the test suite is
   # divided runs once, here, beside the test shards: the Python locks, lint, the
   # migration chain and the storage integration tests.
@@ -77,9 +121,6 @@ jobs:
       # Config is read at import time, so provide test credentials up front.
       # Fixtures override these; production values are never used in CI.
       APP_CONFIG: testing
-      SPOTIFY_CLIENT_ID: test_client_id
-      SPOTIFY_CLIENT_SECRET: test_client_secret
-      SPOTIFY_REDIRECT_URI: http://localhost:8000/callback
       SECRET_KEY: ci-test-secret-key
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, v7.0.1
@@ -167,9 +208,6 @@ jobs:
       # Config is read at import time, so provide test credentials up front.
       # Fixtures override these; production values are never used in CI.
       APP_CONFIG: testing
-      SPOTIFY_CLIENT_ID: test_client_id
-      SPOTIFY_CLIENT_SECRET: test_client_secret
-      SPOTIFY_REDIRECT_URI: http://localhost:8000/callback
       SECRET_KEY: ci-test-secret-key
       # One collection order in every process that has to agree on it.
       PYTHONHASHSEED: "0"
@@ -389,8 +427,8 @@ jobs:
     # schema gate, Redis sessions and the scheduler live, and the network
     # guard on. Lint and tests are the backend job's, so --quick skips them.
     # The behaviour tests (tests/e2e) then drive that app against the fake
-    # Spotify, a browser pass included, whose screenshots are kept as an
-    # artifact.
+    # Spotify and the fake Google, a browser pass included, whose screenshots
+    # are kept as an artifact.
     services:
       postgres:
         image: postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
@@ -457,4 +495,5 @@ jobs:
           cat .harness/migrate.log || true
           cat .harness/app.log || true
           cat .harness/fake-spotify.log || true
+          cat .harness/fake-google.log || true
           cat .harness/netguard-violations.log || true

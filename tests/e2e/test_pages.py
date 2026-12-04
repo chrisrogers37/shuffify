@@ -1,8 +1,10 @@
 """Every page, in a real browser, at phone and desktop widths.
 
 Headless Chromium (Playwright) visits each page logged out, then as alice,
-logged in the way a person does: the landing page's consent box and button,
-then the fake's consent page. Library, Routines and Activity are
+signed in the way a person does: the landing page's consent box and button,
+the fake Google's account chooser, then, when her workspace has no Spotify
+connection yet, Settings, the Spotify app setup form and the fake Spotify's
+consent page. Library, Routines and Activity are
 visited both before and after a shuffle and a schedule are made. Every visit
 must:
 
@@ -20,7 +22,7 @@ keeps as an artifact.
 The browser reaches nothing off this machine. Its resolver refuses every
 hostname and every IP address but 127.0.0.1; it has no proxy, and pages
 have no WebRTC. Within 127.0.0.1, every request is routed through a handler
-that lets only the app and the fake through and reports anything else; a
+that lets only the app and the fakes through and reports anything else; a
 page's WebSockets are reported without being opened, and any that open
 anyway (a worker's) are reported too; service workers are blocked. Scripts,
 styles and fonts come from the production React build on the app origin.
@@ -32,7 +34,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
-from tests.e2e.conftest import APP, FAKE, greets, pid
+from tests.e2e.conftest import APP, FAKE, FAKE_GOOGLE, App, greets, person_app, pid
 from tests.routine_flow import create_routine
 
 SCREENSHOTS = Path(__file__).resolve().parents[2] / ".harness" / "screenshots"
@@ -104,7 +106,7 @@ class Visit:
 
     def _only_the_harness(self, route) -> None:
         url = route.request.url
-        if url.startswith((f"{APP}/", f"{FAKE}/")):
+        if url.startswith((f"{APP}/", f"{FAKE}/", f"{FAKE_GOOGLE}/")):
             route.continue_()
         else:
             self._problem(f"tried to reach {url}")
@@ -127,16 +129,47 @@ class Visit:
                 and (response.url, response.status) not in self.allowed):
             self._problem(f"{response.status} for {response.url}")
 
-    def log_in(self, user: str = "alice") -> None:
+    def log_in(self, user: str = "alice", *, review_setup: bool = False) -> None:
         self.page.goto(f"{APP}/")
         self.page.check("#legal-consent")
         self.page.click("#login-button")
-        self.page.wait_for_url(f"{FAKE}/authorize*")
+        self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
         self.page.click(f"a.user[data-user={user}]")
-        self.page.wait_for_url(f"{APP}/library")
+        library_url = f"{APP}/library"
+        settings_url = f"{APP}/settings"
+        self.page.wait_for_url(lambda url: url in {library_url, settings_url})
+        if review_setup:
+            assert self.page.url == settings_url, "the Spotify setup check needs an unconnected workspace"
+        # A workspace another session already connected opens the Library at once.
+        if self.page.url == settings_url:
+            self.page.get_by_role("link", name="Set up Spotify", exact=True).click()
+            self.save_app(user, review_setup)
+            self.page.wait_for_url(f"{FAKE}/authorize*")
+            self.page.click(f"a.user[data-user={user}]")
+            self.page.wait_for_url(library_url)
         self.page.get_by_role("heading", name="Your playlists", exact=True).wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
+
+    def save_app(self, user: str, review_setup: bool) -> None:
+        """Register the person's app with the fake and save it in this browser's session, as setup step 3
+        does, so Connect goes through it."""
+        session = self.page.request.get(f"{APP}/api/session").json()
+        client_id = person_app(user)
+        registered = self.page.request.post(
+            f"{FAKE}/_fake/apps", data={"client_id": client_id, "redirect_uris": [session["setup"]["redirect_url"]]}
+        )
+        assert registered.status == 201, registered.text()
+        self.page.wait_for_url(f"{APP}/setup/3")
+        field = self.page.get_by_label("Dashboard app URL")
+        if review_setup:
+            field.fill("sample-only")
+            self.page.get_by_role("button", name="Continue to Spotify").click()
+            self.page.get_by_role("alert").wait_for()
+            assert field.input_value() == ""
+            self.check({"spotify-setup": "/setup/3"})
+        field.fill(f"https://developer.spotify.com/dashboard/{client_id}")
+        self.page.get_by_role("button", name="Continue to Spotify").click()
 
     def check(self, pages: dict) -> None:
         for name, path in pages.items():
@@ -178,8 +211,9 @@ def test_logged_out_pages(visit):
     assert visit.problems == []
 
 
-def test_logged_in_pages(visit, alice):
-    visit.log_in()
+def test_logged_in_pages(visit, fake):
+    visit.log_in(review_setup=True)
+    alice = App("alice", fake.display_name("alice"))
     visit.check(BEFORE)
     # Populate Activity and Routines with a shuffle and a saved routine.
     alice.write(f"/shuffle/{pid('alice-morning-mix')}", data={"algorithm": "BasicShuffle"})

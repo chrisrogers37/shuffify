@@ -163,7 +163,7 @@ def test_private_playlist_route_honors_upstream_denial(private_playlist, monkeyp
     register_error_handlers(app)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: other)
     monkeypatch.setattr("shuffify.is_db_available", lambda: True)
-    monkeypatch.setattr("shuffify.routes.get_db_user", lambda: SimpleNamespace(id=2))
+    monkeypatch.setattr("shuffify.routes.get_db_workspace", lambda: SimpleNamespace(id=2))
 
     response = app.test_client().get(api_path(f"/playlist/{fixture.playlist_id}"))
 

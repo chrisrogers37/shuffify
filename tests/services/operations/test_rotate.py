@@ -18,7 +18,7 @@ class RotateRuntime(OperationRuntime):
 
     def __init__(self, world):
         self.world = world
-        self.user = SimpleNamespace(id=7)
+        self.workspace = SimpleNamespace(id=7)
         self.lease = SimpleNamespace(targets=("target", "archive"))
         self.operation = SimpleNamespace(targets=["target", "archive"])
         self._lease_lost = None
@@ -231,7 +231,7 @@ def test_preparation_freezes_random_once_before_any_plan_or_write(monkeypatch):
     assert outcome["after"]["target"]["track_uris"] == [uri(1), uri(2), uri(4)]
 
 
-@pytest.mark.parametrize("change", [{"user_id": 8}, {"archive_playlist_id": "unleased"},
+@pytest.mark.parametrize("change", [{"workspace_id": 8}, {"archive_playlist_id": "unleased"},
                                    {"archive_playlist_id": "target"}, {"rotation_mode": "unsupported"}])
 def test_invalid_identity_or_configuration_fails_before_any_provider_read(change):
     world = world_with([uri(1)], [uri(2)])

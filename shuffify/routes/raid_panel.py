@@ -105,10 +105,10 @@ logger = logging.getLogger(__name__)
     methods=["GET"],
 )
 @require_auth_and_db
-def raid_status(playlist_id, api=None, user=None):
+def raid_status(playlist_id, api=None, workspace=None):
     """Get raid panel status for a playlist."""
     status = RaidSyncService.get_raid_status(
-        user.spotify_id, playlist_id, user=user
+        workspace.id, playlist_id, workspace=workspace
     )
     return json_success(
         "Raid status loaded", raid_status=status
@@ -126,14 +126,14 @@ def raid_status(playlist_id, api=None, user=None):
 )
 @require_session_and_db
 def raid_link_create(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Accept one owned collection creation/association without provider I/O."""
     req, error = validate_json(CreateRaidLinkRequest)
     if error:
         return error
     data = request.get_json(silent=True) or {}
-    return admit_asset(user, playlist_id, "raid_link_create", {
+    return admit_asset(workspace, playlist_id, "raid_link_create", {
         "create_new": req.create_new,
         "target_playlist_name": data.get("target_playlist_name"),
         "asset_playlist_id": None if req.create_new else req.raid_playlist_id,
@@ -148,7 +148,7 @@ def raid_link_create(
 )
 @require_auth_and_db
 def raid_link_update(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Update a raid playlist link."""
     req, err = validate_json(UpdateRaidLinkRequest)
@@ -165,7 +165,7 @@ def raid_link_update(
             )
 
         link = RaidLinkService.update_link(
-            user.id, playlist_id, **update_fields
+            workspace.id, playlist_id, **update_fields
         )
 
         return json_success(
@@ -202,16 +202,16 @@ def raid_link_update(
 )
 @require_auth_and_db
 def raid_link_delete(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Delete a raid playlist link."""
     try:
         RaidLinkService.delete_link(
-            user.id, playlist_id
+            workspace.id, playlist_id
         )
 
         log_activity(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.RAID_LINK_DELETE,
             description="Removed raid playlist link",
             playlist_id=playlist_id,
@@ -253,7 +253,7 @@ def raid_link_delete(
 )
 @require_auth_and_db
 def raid_source_count_update(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """Update a source's raid_count."""
     req, err = validate_json(
@@ -264,7 +264,7 @@ def raid_source_count_update(
 
     try:
         source = UpstreamSourceService.update_raid_count(
-            user.id,
+            workspace.id,
             playlist_id,
             req.source_id,
             req.raid_count,
@@ -289,7 +289,7 @@ def raid_source_count_update(
     methods=["POST"],
 )
 @require_auth_and_db
-def raid_add_url(playlist_id, api=None, user=None):
+def raid_add_url(playlist_id, api=None, workspace=None):
     """Add an external playlist as a raid source by URL."""
     req, err = validate_json(AddRaidUrlRequest)
     if err:
@@ -307,10 +307,10 @@ def raid_add_url(playlist_id, api=None, user=None):
         )
 
     # 3. Prove target access before reading the source or taking mutation locks.
-    error = playlist_editor_request_error(playlist_id, user)
+    error = playlist_editor_request_error(playlist_id, workspace)
     if error:
         return error
-    _, error = read_editor_playlist(api, playlist_id, user.spotify_id)
+    _, error = read_editor_playlist(api, playlist_id, workspace.spotify_connection.spotify_id)
     if error:
         return error
 
@@ -342,7 +342,7 @@ def raid_add_url(playlist_id, api=None, user=None):
     owner_id = playlist_meta.get("owner_id", "unknown")
     if (
         owner_id != "unknown"
-        and owner_id == user.spotify_id
+        and owner_id == workspace.spotify_connection.spotify_id
     ):
         return json_error(
             "Cannot raid your own playlist. "
@@ -364,7 +364,7 @@ def raid_add_url(playlist_id, api=None, user=None):
             if not locks.enter_context(playlist_configuration_lock(playlist_id, timeout_s=2.0)):
                 raise PlaylistBusyError("Playlist is busy; please retry.")
             result = RaidSyncService.watch_playlist(
-                spotify_id=user.spotify_id,
+                workspace_id=workspace.id,
                 target_playlist_id=playlist_id,
                 target_playlist_name=data.get(
                     "target_playlist_name", playlist_id
@@ -376,20 +376,20 @@ def raid_add_url(playlist_id, api=None, user=None):
                 schedule_value=req.schedule_value,
                 schedule_time=req.schedule_time,
                 source_type="external",
-                user=user,
+                workspace=workspace,
             )
 
             # Update track count on source record
             if track_count is not None:
                 UpstreamSourceService.update_track_count(
-                    user_id=user.id,
+                    workspace_id=workspace.id,
                     target_playlist_id=playlist_id,
                     source_playlist_id=source_playlist_id,
                     track_count=track_count,
                 )
 
         log_activity(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.RAID_WATCH_ADD,
             description=(
                 "Watching external: "
@@ -424,7 +424,7 @@ def raid_add_url(playlist_id, api=None, user=None):
     methods=["POST"],
 )
 @require_auth_and_db
-def raid_unwatch(playlist_id, api=None, user=None):
+def raid_unwatch(playlist_id, api=None, workspace=None):
     """Unwatch a source playlist."""
     req, err = validate_json(UnwatchPlaylistRequest)
     if err:
@@ -432,14 +432,14 @@ def raid_unwatch(playlist_id, api=None, user=None):
 
     try:
         RaidSyncService.unwatch_playlist(
-            spotify_id=user.spotify_id,
+            workspace_id=workspace.id,
             source_id=req.source_id,
             target_playlist_id=playlist_id,
-            user=user,
+            workspace=workspace,
         )
 
         log_activity(
-            user_id=user.id,
+            workspace_id=workspace.id,
             activity_type=ActivityType.RAID_WATCH_REMOVE,
             description="Removed raid source",
             playlist_id=playlist_id,
@@ -538,12 +538,12 @@ def _live_raid_request(kind):
     methods=["POST"],
 )
 @require_session_and_db(on_preflight_error=_live_preflight_error)
-def raid_now(playlist_id, api=None, user=None):
+def raid_now(playlist_id, api=None, workspace=None):
     """Collect discoveries for review, regardless of saved routine type."""
     req, review, error = _live_raid_request("raid")
     if error:
         return error
-    return admit_direct(user, playlist_id, "raid", source_playlist_ids=req.source_playlist_ids,
+    return admit_direct(workspace, playlist_id, "raid", source_playlist_ids=req.source_playlist_ids,
                         reviewed=review, on_rejection=_live_preflight_error)
 
 
@@ -552,12 +552,12 @@ def raid_now(playlist_id, api=None, user=None):
     methods=["POST"],
 )
 @require_session_and_db(on_preflight_error=_live_preflight_error)
-def drip_now(playlist_id, api=None, user=None):
+def drip_now(playlist_id, api=None, workspace=None):
     """Trigger an immediate drip from raid playlist."""
     review, error = _live_review("drip")
     if error:
         return error
-    return admit_direct(user, playlist_id, "drip", reviewed=review, on_rejection=_live_preflight_error)
+    return admit_direct(workspace, playlist_id, "drip", reviewed=review, on_rejection=_live_preflight_error)
 
 
 @api_bp.route(
@@ -565,12 +565,12 @@ def drip_now(playlist_id, api=None, user=None):
     methods=["POST"],
 )
 @require_session_and_db(on_preflight_error=_live_preflight_error)
-def raid_and_drip(playlist_id, api=None, user=None):
+def raid_and_drip(playlist_id, api=None, workspace=None):
     """Accept one composite invocation with separate durable child outcomes."""
     req, review, error = _live_raid_request("raid_and_drip")
     if error:
         return error
-    return admit_direct(user, playlist_id, "raid_and_drip", source_playlist_ids=req.source_playlist_ids,
+    return admit_direct(workspace, playlist_id, "raid_and_drip", source_playlist_ids=req.source_playlist_ids,
                         reviewed=review, on_rejection=_live_preflight_error)
 
 
@@ -585,11 +585,11 @@ def raid_and_drip(playlist_id, api=None, user=None):
 )
 @require_auth_and_db
 def pending_raids_list(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """List pending raid tracks for a playlist."""
     tracks = PendingRaidService.list_pending(
-        user.id, playlist_id
+        workspace.id, playlist_id
     )
     return json_success(
         "Pending raids loaded",
@@ -602,14 +602,14 @@ def pending_raids_list(
     methods=["POST"],
 )
 @require_session_and_db
-def pending_raids_dismiss(playlist_id, user=None):
+def pending_raids_dismiss(playlist_id, workspace=None):
     """Accept the owned pending intersection without Spotify authentication."""
     req, err = validate_json(DismissTracksRequest)
     if err:
         return err
     from shuffify.routes.pending_dismiss_queue import admit_pending_dismiss
 
-    return admit_pending_dismiss(user, playlist_id, track_ids=req.track_ids)
+    return admit_pending_dismiss(workspace, playlist_id, track_ids=req.track_ids)
 
 
 @api_bp.route(
@@ -617,11 +617,11 @@ def pending_raids_dismiss(playlist_id, user=None):
     methods=["POST"],
 )
 @require_session_and_db
-def pending_raids_dismiss_all(playlist_id, user=None):
+def pending_raids_dismiss_all(playlist_id, workspace=None):
     """Accept all currently owned pending IDs, including an explicit empty set."""
     from shuffify.routes.pending_dismiss_queue import admit_pending_dismiss
 
-    return admit_pending_dismiss(user, playlist_id)
+    return admit_pending_dismiss(workspace, playlist_id)
 
 
 def _raid_finalize_preflight_error(message, status_code):
@@ -636,7 +636,7 @@ def _raid_finalize_preflight_error(message, status_code):
     methods=["POST"],
 )
 @require_session_and_db(on_preflight_error=_raid_finalize_preflight_error)
-def pending_raids_finalize(playlist_id, user=None):
+def pending_raids_finalize(playlist_id, workspace=None):
     """Finalize exactly the captured IDs after verified target/source checks."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -648,11 +648,11 @@ def pending_raids_finalize(playlist_id, user=None):
             "Review the source changes again; the captured task is incomplete or invalid.", 400
         )
     if not req.inspect_only:
-        return admit_finalizer(user, playlist_id, "workshop_finalize_raids", req)
+        return admit_finalizer(workspace, playlist_id, "workshop_finalize_raids", req)
     from shuffify.routes import require_auth
 
     api = require_auth()
     if api is None:
         return _raid_finalize_preflight_error("Please log in first.", 401)
-    result = WorkshopFinalizeService(api).finalize_raids(playlist_id, user, **req.model_dump())
+    result = WorkshopFinalizeService(api).finalize_raids(playlist_id, workspace, **req.model_dump())
     return jsonify(result.to_dict()), result.http_status

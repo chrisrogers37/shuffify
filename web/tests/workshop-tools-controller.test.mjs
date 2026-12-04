@@ -20,7 +20,6 @@ const deferred = () => {
 };
 const lock = (n = 1, tier = "standard") => ({
   id: n,
-  user_id: 1,
   spotify_playlist_id: "target",
   track_uri: uri(n),
   position: n - 1,
@@ -30,7 +29,6 @@ const lock = (n = 1, tier = "standard") => ({
 });
 const snapshot = (id = 1, uris = [uri(1), uri(2), uri(1)]) => ({
   id,
-  user_id: 1,
   playlist_id: "target",
   playlist_name: "Evening Collection",
   track_uris: uris,
@@ -226,6 +224,7 @@ test("catalog stale response cannot replace newer input, load-more failure retai
               offset: 0,
               limit: 10,
               tracks: [track(3)],
+              more: false,
             })
           : Promise.reject(Error("more offline"))
       : null,
@@ -242,6 +241,7 @@ test("catalog stale response cannot replace newer input, load-more failure retai
       offset: 0,
       limit: 10,
       tracks: [track(4)],
+      more: false,
     }),
   );
   await old;
@@ -258,6 +258,31 @@ test("catalog stale response cannot replace newer input, load-more failure retai
     h.calls.some((c) => /\/commit|\/replace|\/add-tracks/.test(c.path)),
     false,
   );
+});
+test("load more is offered only while the reply says another page follows; the last page keeps every row", async () => {
+  const offsets = [];
+  const h = await harness((path, init) => {
+    if (path !== "/api/workshop/search") return null;
+    const { offset } = JSON.parse(init.body);
+    offsets.push(offset);
+    return json({
+      success: true,
+      query: "deep",
+      offset,
+      limit: 10,
+      tracks: Array.from({ length: 10 }, (_, i) => track(offset + i + 1)),
+      more: offset === 0,
+    });
+  });
+  await h.t.initialize();
+  h.t.setQuery("deep");
+  await h.t.search();
+  assert.equal(h.t.getSnapshot().catalog.more, true);
+  await h.t.search(true);
+  const catalog = h.t.getSnapshot().catalog;
+  assert.equal(catalog.more, false);
+  assert.equal(catalog.tracks.length, 20);
+  assert.deepEqual(offsets, [0, 10]);
 });
 test("external restricted source keeps null count and never appends; selected exact identity loads only that source", async () => {
   const h = await harness((path, init) =>

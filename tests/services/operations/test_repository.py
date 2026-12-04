@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, event, select, text, update
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from shuffify.models.db import JobExecution, Schedule, User, db
+from shuffify.models.db import JobExecution, Schedule, db
 from shuffify.services.operations.repository import (
     BusyOperation,
     LeaseLost,
@@ -22,6 +22,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.playlist_lock import playlist_lock
+from tests.workspaces import add_owners, new_workspace
 
 
 @pytest.fixture
@@ -32,8 +33,14 @@ def repository(tmp_path):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def seed_sqlite_owners(request):
+    if "repository" in request.fixturenames:
+        add_owners(request.getfixturevalue("repository").engine, [1, 2])
+
+
 def enqueue(repository, *, target="example-target", key="example-key", payload=None):
-    return repository.enqueue(kind="example", user_id=1, targets=[target],
+    return repository.enqueue(kind="example", workspace_id=1, targets=[target],
                               payload=payload or {"version": 1, "value": "example"}, request_key=key)
 
 
@@ -53,7 +60,7 @@ def test_request_key_is_bound_to_kind_payload_and_targets(repository):
     with pytest.raises(RequestKeyConflict):
         enqueue(repository, target="different-target")
     with pytest.raises(RequestKeyConflict):
-        repository.enqueue(kind="different", user_id=1, targets=["example-target"], payload={"version": 1},
+        repository.enqueue(kind="different", workspace_id=1, targets=["example-target"], payload={"version": 1},
                            request_key="example-key")
 
 
@@ -65,9 +72,13 @@ def test_idempotency_distinguishes_json_scalar_types(repository, value):
 
 
 def test_busy_reservations_include_queued_and_shared_targets(repository):
-    first = repository.enqueue(kind="example", user_id=1, targets=["target", "shared"], payload={}, request_key="first")
+    first = repository.enqueue(
+        kind="example", workspace_id=1, targets=["target", "shared"], payload={}, request_key="first",
+    )
     with pytest.raises(BusyOperation) as error:
-        repository.enqueue(kind="example", user_id=1, targets=["other", "shared"], payload={}, request_key="second")
+        repository.enqueue(
+            kind="example", workspace_id=1, targets=["other", "shared"], payload={}, request_key="second",
+        )
     assert error.value.operation_id == first.id
     lease = repository.claim()
     with pytest.raises(BusyOperation):
@@ -101,12 +112,12 @@ def test_a_manual_operation_is_refused_on_a_playlist_with_an_unresolved_needs_at
 
 
 def test_a_shared_target_is_enough_to_be_refused(repository):
-    parent = repository.enqueue(kind="example", user_id=1, targets=["a", "b"], payload={}, request_key="first")
+    parent = repository.enqueue(kind="example", workspace_id=1, targets=["a", "b"], payload={}, request_key="first")
     lease = repository.claim(operation_id=parent.id)
     repository.checkpoint(lease, {"plans": [{"resource": "b", "batches": [{"last_http_status": 200}]}]})
     repository.finish(lease, "needs_attention")
     with pytest.raises(PlaylistNeedsReview) as error:
-        repository.enqueue(kind="example", user_id=2, targets=["b", "c"], payload={}, request_key="second")
+        repository.enqueue(kind="example", workspace_id=2, targets=["b", "c"], payload={}, request_key="second")
     assert error.value.operation_id == parent.id
 
 
@@ -117,7 +128,7 @@ def test_a_different_playlist_is_admitted_beside_a_needs_attention_run(repositor
 
 def test_the_restore_of_the_needs_attention_parent_is_admitted(repository):
     parent = needs_attention(repository)
-    restore = repository.enqueue(kind="operation_restore", user_id=1, targets=["target"],
+    restore = repository.enqueue(kind="operation_restore", workspace_id=1, targets=["target"],
                                  payload=restore_payload(parent.id), request_key="restore")
     assert restore.state == "queued"
 
@@ -125,7 +136,7 @@ def test_the_restore_of_the_needs_attention_parent_is_admitted(repository):
 def test_a_restore_of_another_run_does_not_bypass_the_block(repository):
     parent = needs_attention(repository)
     with pytest.raises(PlaylistNeedsReview) as error:
-        repository.enqueue(kind="operation_restore", user_id=1, targets=["target"],
+        repository.enqueue(kind="operation_restore", workspace_id=1, targets=["target"],
                            payload=restore_payload(parent.id + 100), request_key="restore")
     assert error.value.operation_id == parent.id
 
@@ -133,16 +144,17 @@ def test_a_restore_of_another_run_does_not_bypass_the_block(repository):
 def test_a_second_needs_attention_run_still_blocks_the_restore_of_the_first(repository):
     first = needs_attention(repository, key="first")
     with Session(repository.engine) as session, session.begin():
-        session.add(JobExecution(kind="example", user_id=1, targets=["target"], payload={}, state="needs_attention",
+        session.add(JobExecution(kind="example", workspace_id=1, targets=["target"], payload={},
+                                 state="needs_attention",
                                  status="failed", journal={}))
     with pytest.raises(PlaylistNeedsReview):
-        repository.enqueue(kind="operation_restore", user_id=1, targets=["target"],
+        repository.enqueue(kind="operation_restore", workspace_id=1, targets=["target"],
                            payload=restore_payload(first.id), request_key="restore")
 
 
 def test_an_active_restore_blocks_as_busy_and_a_restored_parent_releases_the_playlist(repository):
     parent = needs_attention(repository)
-    restore = repository.enqueue(kind="operation_restore", user_id=1, targets=["target"],
+    restore = repository.enqueue(kind="operation_restore", workspace_id=1, targets=["target"],
                                  payload=restore_payload(parent.id), request_key="restore")
     with pytest.raises(BusyOperation) as error:
         enqueue(repository, target="target", key="during")
@@ -166,7 +178,7 @@ def test_a_parent_the_operator_marks_failed_releases_the_playlist(repository):
 
 def test_a_failed_restore_child_that_needs_attention_keeps_the_playlist_blocked(repository):
     parent = needs_attention(repository)
-    child = repository.enqueue(kind="operation_restore", user_id=1, targets=["target"],
+    child = repository.enqueue(kind="operation_restore", workspace_id=1, targets=["target"],
                                payload=restore_payload(parent.id), request_key="restore")
     repository.finish(repository.claim(operation_id=child.id), "needs_attention")
     with pytest.raises(PlaylistNeedsReview):
@@ -175,7 +187,7 @@ def test_a_failed_restore_child_that_needs_attention_keeps_the_playlist_blocked(
 
 def test_targets_are_sorted_and_copied_and_json_is_detached(repository):
     payload = {"nested": ["example"]}
-    operation = repository.enqueue(kind="example", user_id=1, targets=["z", "a", "z"], payload=payload)
+    operation = repository.enqueue(kind="example", workspace_id=1, targets=["z", "a", "z"], payload=payload)
     payload["nested"].append("changed")
     operation.payload["nested"].append("also changed")
     assert repository.get(operation.id).targets == ["a", "z"]
@@ -184,8 +196,8 @@ def test_targets_are_sorted_and_copied_and_json_is_detached(repository):
 
 def test_legacy_rows_and_future_deferred_rows_are_not_claimed(repository):
     with Session(repository.engine) as session, session.begin():
-        session.add(JobExecution(status="running"))
-        session.add(JobExecution(state="queued", kind=None, targets=[]))
+        session.add(JobExecution(workspace_id=1, status="running"))
+        session.add(JobExecution(workspace_id=1, state="queued", kind=None, targets=[]))
     operation = enqueue(repository)
     lease = repository.claim()
     assert lease.operation_id == operation.id
@@ -196,13 +208,12 @@ def test_legacy_rows_and_future_deferred_rows_are_not_claimed(repository):
         repository.renew(lease)
 
 
-@pytest.mark.parametrize("owner", [1, None], ids=["user", "ownerless"])
-def test_only_untargeted_claims_spend_a_turn_and_the_turn_survives_restart(repository, owner):
+def test_only_untargeted_claims_spend_a_turn_and_the_turn_survives_restart(repository):
     first, second, third = [
-        repository.enqueue(kind="example", user_id=owner, targets=[name], payload={})
+        repository.enqueue(kind="example", workspace_id=1, targets=[name], payload={})
         for name in ("first", "second", "third")
     ]
-    other = repository.enqueue(kind="example", user_id=2, targets=["other"], payload={})
+    other = repository.enqueue(kind="example", workspace_id=2, targets=["other"], payload={})
     targeted = repository.claim(operation_id=third.id)
     assert targeted.operation_id == third.id
     repository.finish(targeted, "succeeded")
@@ -216,7 +227,7 @@ def test_deferred_owner_waits_for_the_deadline_while_other_ready_work_runs(repos
     delayed = enqueue(repository)
     lease = repository.claim(operation_id=delayed.id)
     deadline = repository.defer(lease, delay_seconds=60).lease_expires_at
-    other = repository.enqueue(kind="example", user_id=2, targets=["other"], payload={})
+    other = repository.enqueue(kind="example", workspace_id=2, targets=["other"], payload={})
     monkeypatch.setattr(repository, "_now", lambda session: deadline - timedelta(microseconds=1))
     assert repository.claim(operation_id=delayed.id) is None
     assert repository.claim().operation_id == other.id
@@ -385,19 +396,21 @@ def try_lock(repository, targets):
 
 @pytest.mark.integration
 def test_postgres_concurrent_idempotency_and_overlapping_admission(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     replayed = race(lambda _: enqueue(repository))
     assert replayed[0].id == replayed[1].id
-    outcomes = race(lambda index: repository.enqueue(kind="example", user_id=1, targets=["shared", str(index)],
+    outcomes = race(lambda index: repository.enqueue(kind="example", workspace_id=1, targets=["shared", str(index)],
                                                      payload={}, request_key=f"different-{index}"))
     assert sum(isinstance(result, BusyOperation) for result in outcomes) == 1
-    conflicts = race(lambda index: repository.enqueue(kind="example", user_id=1, targets=[f"different-{index}"],
+    conflicts = race(lambda index: repository.enqueue(kind="example", workspace_id=1, targets=[f"different-{index}"],
                                                       payload={"value": index}, request_key="same-key"))
     assert sum(isinstance(result, RequestKeyConflict) for result in conflicts) == 1
 
 
 @pytest.mark.integration
 def test_postgres_disjoint_submissions_cannot_both_take_last_user_slot(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     for i in range(4):
         enqueue(repository, target=f"existing-{i}", key=f"existing-{i}")
@@ -416,7 +429,7 @@ def test_postgres_disjoint_submissions_cannot_both_take_last_user_slot(postgres_
             first = pool.submit(enqueue, repository, target="first", key="request-first")
             try:
                 first_pid = staged.result(timeout=5)
-                second = pool.submit(repository.enqueue, kind="example", user_id=1, request_key="request-second",
+                second = pool.submit(repository.enqueue, kind="example", workspace_id=1, request_key="request-second",
                                      intent={}, command_factory=lambda _: (["second"], {}))
                 # Force overlap at commit. An unlocked count would miss the staged row and let both insert.
                 with repository.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
@@ -433,36 +446,37 @@ def test_postgres_disjoint_submissions_cannot_both_take_last_user_slot(postgres_
         event.remove(repository.engine, "commit", hold_first_commit)
 
     with Session(repository.engine) as session:
-        assert len(session.scalars(select(JobExecution.id).where(JobExecution.user_id == 1)).all()) == 5
+        assert len(session.scalars(select(JobExecution.id).where(JobExecution.workspace_id == 1)).all()) == 5
 
 
 @pytest.mark.integration
 def test_postgres_scheduled_fire_replay_is_atomic(postgres_repository):
     repository = postgres_repository
     with Session(repository.engine) as session, session.begin():
-        user = User(spotify_id="scheduled-user")
-        session.add(user)
+        workspace = new_workspace(spotify_id="scheduled-user")
+        session.add(workspace)
         session.flush()
-        schedule = Schedule(user_id=user.id, job_type="shuffle", target_playlist_id="scheduled-target")
+        schedule = Schedule(workspace_id=workspace.id, job_type="shuffle", target_playlist_id="scheduled-target")
         session.add(schedule)
         session.flush()
-        user_id, schedule_id = user.id, schedule.id
+        workspace_id, schedule_id = workspace.id, schedule.id
     scheduled_for = datetime.now(timezone.utc)
 
     def submit(_):
-        return repository.enqueue(kind="scheduled_shuffle", user_id=user_id, targets=["scheduled-target"],
+        return repository.enqueue(kind="scheduled_shuffle", workspace_id=workspace_id, targets=["scheduled-target"],
                                   payload={"schedule_id": schedule_id}, schedule_id=schedule_id,
                                   scheduled_for=scheduled_for)
 
     outcomes = race(submit)
     assert outcomes[0].id == outcomes[1].id
     with pytest.raises(RequestKeyConflict):
-        repository.enqueue(kind="scheduled_shuffle", user_id=user_id, targets=["scheduled-target"],
+        repository.enqueue(kind="scheduled_shuffle", workspace_id=workspace_id, targets=["scheduled-target"],
                            payload={"different": True}, schedule_id=schedule_id, scheduled_for=scheduled_for)
 
 
 @pytest.mark.integration
 def test_postgres_skip_locked_claim_and_fencing(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     first = enqueue(repository)
     second = enqueue(repository, target="other", key="other")
@@ -485,9 +499,10 @@ def test_postgres_skip_locked_claim_and_fencing(postgres_repository):
 
 @pytest.mark.integration
 def test_postgres_claim_rotates_after_a_committed_turn(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     alice = [enqueue(repository, target=f"alice{i}", key=f"alice{i}").id for i in range(5)]
-    bob = repository.enqueue(kind="example", user_id=2, targets=["bob"], payload={})
+    bob = repository.enqueue(kind="example", workspace_id=2, targets=["bob"], payload={})
     order = []
     for _ in range(6):
         lease = repository.claim()
@@ -498,6 +513,7 @@ def test_postgres_claim_rotates_after_a_committed_turn(postgres_repository):
 
 @pytest.mark.integration
 def test_postgres_second_claimer_can_finish_before_the_first_claim_commits(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     repository = postgres_repository
     first = enqueue(repository)
     second = enqueue(repository, target="other", key="other")
@@ -524,6 +540,7 @@ def test_postgres_second_claimer_can_finish_before_the_first_claim_commits(postg
 
 @pytest.mark.integration
 def test_postgres_simultaneous_claims_never_share_one_operation(postgres_repository):
+    add_owners(postgres_repository.engine, [1, 2])
     operation = enqueue(postgres_repository)
     claimed = race(lambda _: postgres_repository.claim())
     assert sum(lease is not None for lease in claimed) == 1

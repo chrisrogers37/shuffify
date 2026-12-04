@@ -8,13 +8,11 @@ import logging
 from flask import jsonify, request, session
 from pydantic import ValidationError
 
-from shuffify.enums import ActivityType
 from shuffify.error_handlers import format_validation_error
 from shuffify.routes import (
     api_bp,
     json_error,
     json_success,
-    log_activity,
     require_auth_and_db,
     require_session_and_db,
     validate_json,
@@ -26,6 +24,7 @@ from shuffify.schemas import (
     WorkshopSearchRequest,
     parse_shuffle_request,
 )
+from shuffify.schemas.requests import search_page_fits
 from shuffify.services import (
     PlaylistAccessError,
     PlaylistError,
@@ -73,7 +72,7 @@ def _workshop_preview_shuffle_body():
     methods=["POST"],
 )
 @require_auth_and_db(parse_body=_workshop_preview_shuffle_body)
-def workshop_preview_shuffle(playlist_id, api=None, user=None, body=None):
+def workshop_preview_shuffle(playlist_id, api=None, workspace=None, body=None):
     """
     Run a shuffle algorithm on client-provided tracks and
     return the new order WITHOUT saving to Spotify.
@@ -114,7 +113,7 @@ def _commit_preflight_error(message, status_code):
 
 @api_bp.route("/workshop/<playlist_id>/commit", methods=["POST"])
 @require_session_and_db(on_preflight_error=_commit_preflight_error)
-def workshop_commit(playlist_id, user=None):
+def workshop_commit(playlist_id, workspace=None):
     """Validate and serialize a target-only Workshop commit."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -139,27 +138,27 @@ def workshop_commit(playlist_id, user=None):
                                      track_uris=commit_request.track_uris)
 
     def build(storage):
-        binding, _mapping = capture_direct_history(user, playlist_id, "workshop_commit", storage=storage)
+        binding, _mapping = capture_direct_history(workspace, playlist_id, "workshop_commit", storage=storage)
         return command, binding
 
-    return enqueue_command(user, "workshop_commit", command.model_dump(mode="json"), build)
+    return enqueue_command(workspace, "workshop_commit", command.model_dump(mode="json"), build)
 
 
 @api_bp.route("/workshop/<playlist_id>/current-state")
 @require_auth_and_db
-def workshop_current_state(playlist_id, api=None, user=None):
+def workshop_current_state(playlist_id, api=None, workspace=None):
     """Read a complete current order without altering the draft or its history."""
-    result = WorkshopCommitService(api).read_current(playlist_id, user)
+    result = WorkshopCommitService(api).read_current(playlist_id, workspace)
     return jsonify(result.to_dict()), result.http_status
 
 
 @api_bp.route("/workshop/<playlist_id>/source-context")
 @require_auth_and_db
-def workshop_source_context(playlist_id, api=None, user=None):
+def workshop_source_context(playlist_id, api=None, workspace=None):
     """Read named source scope before review without changing Spotify or the DB."""
     explicit = "raid" in request.args or "archive" in request.args
     body, status = WorkshopFinalizeService(api).source_context(
-        playlist_id, user,
+        playlist_id, workspace,
         raid=request.args.get("raid") == "1" if explicit else True,
         archive=request.args.get("archive") == "1" if explicit else True,
     )
@@ -168,7 +167,7 @@ def workshop_source_context(playlist_id, api=None, user=None):
 
 @api_bp.route("/workshop/search", methods=["POST"])
 @require_auth_and_db
-def workshop_search(api=None, user=None):
+def workshop_search(api=None, workspace=None):
     """Search Spotify's catalog for tracks."""
     search_request, err = validate_json(
         WorkshopSearchRequest
@@ -210,12 +209,20 @@ def workshop_search(api=None, user=None):
         f"returned {len(tracks)} tracks"
     )
 
+    # A full page can have more results behind it, and the next page must
+    # still end inside the results Spotify's search serves.
+    next_offset = search_request.offset + search_request.limit
+    more = len(raw_tracks) == search_request.limit and search_page_fits(
+        next_offset, search_request.limit
+    )
+
     return jsonify({
         "success": True,
         "tracks": tracks,
         "query": search_request.query,
         "offset": search_request.offset,
         "limit": search_request.limit,
+        "more": more,
     })
 
 
@@ -368,7 +375,7 @@ def _search_playlists_by_query(api, ext_request):
 )
 @require_auth_and_db
 def workshop_load_external_playlist(
-    api=None, user=None
+    api=None, workspace=None
 ):
     """Load tracks from an external playlist."""
     ext_request, err = validate_json(
@@ -379,7 +386,7 @@ def workshop_load_external_playlist(
 
     if ext_request.url:
         return _load_playlist_by_url(
-            api, ext_request, current_user_id=user.spotify_id
+            api, ext_request, current_user_id=workspace.spotify_connection.spotify_id
         )
 
     if ext_request.query:
@@ -408,11 +415,11 @@ def _session_failure(error, failed_message):
 )
 @require_auth_and_db
 def list_workshop_sessions(
-    playlist_id, api=None, user=None
+    playlist_id, api=None, workspace=None
 ):
     """List all saved workshop sessions for a playlist."""
     sessions = WorkshopSessionService.list_sessions(
-        user.spotify_id, playlist_id
+        workspace.id, playlist_id
     )
     return jsonify({
         "success": True,
@@ -442,39 +449,22 @@ def _save_workshop_session_body():
     "/workshop/<playlist_id>/sessions", methods=["POST"]
 )
 @require_auth_and_db(parse_body=_save_workshop_session_body)
-def save_workshop_session(playlist_id, api=None, user=None, body=None):
+def save_workshop_session(playlist_id, api=None, workspace=None, body=None):
     """Save the current workshop state as a named session."""
     session_name, track_uris = body
 
     try:
         ws = WorkshopSessionService.save_session(
-            spotify_id=user.spotify_id,
+            workspace_id=workspace.id,
             playlist_id=playlist_id,
             session_name=session_name,
             track_uris=track_uris,
+            record_activity=True,
         )
         logger.info(
-            f"User {user.id} saved workshop "
+            f"Workspace {workspace.id} saved workshop "
             f"session '{session_name}' for playlist "
             f"{playlist_id}"
-        )
-
-        # Log activity (non-blocking)
-        log_activity(
-            user_id=user.id,
-            activity_type=(
-                ActivityType
-                .WORKSHOP_SESSION_SAVE
-            ),
-            description=(
-                f"Saved workshop session "
-                f"'{session_name}'"
-            ),
-            playlist_id=playlist_id,
-            metadata={
-                "session_name": session_name,
-                "track_count": len(track_uris),
-            },
         )
 
         return json_success(
@@ -494,12 +484,12 @@ def save_workshop_session(playlist_id, api=None, user=None, body=None):
 )
 @require_auth_and_db
 def load_workshop_session(
-    session_id, api=None, user=None
+    session_id, api=None, workspace=None
 ):
     """Load a saved workshop session by ID."""
     try:
         ws = WorkshopSessionService.get_session(
-            session_id, user.spotify_id
+            session_id, workspace.id
         )
         return jsonify({
             "success": True,
@@ -533,14 +523,14 @@ def _update_workshop_session_body():
     methods=["PUT"],
 )
 @require_auth_and_db(parse_body=_update_workshop_session_body)
-def update_workshop_session(session_id, api=None, user=None, body=None):
+def update_workshop_session(session_id, api=None, workspace=None, body=None):
     """Update an existing saved workshop session."""
     session_name, track_uris = body
 
     try:
         ws = WorkshopSessionService.update_session(
             session_id=session_id,
-            spotify_id=user.spotify_id,
+            workspace_id=workspace.id,
             track_uris=(
                 track_uris
                 if track_uris is not None
@@ -564,25 +554,12 @@ def update_workshop_session(session_id, api=None, user=None, body=None):
 )
 @require_auth_and_db
 def delete_workshop_session(
-    session_id, api=None, user=None
+    session_id, api=None, workspace=None
 ):
     """Delete a saved workshop session."""
     try:
         WorkshopSessionService.delete_session(
-            session_id, user.spotify_id
-        )
-
-        # Log activity (non-blocking)
-        log_activity(
-            user_id=user.id,
-            activity_type=(
-                ActivityType
-                .WORKSHOP_SESSION_DELETE
-            ),
-            description=(
-                f"Deleted workshop session "
-                f"{session_id}"
-            ),
+            session_id, workspace.id, record_activity=True,
         )
 
         return json_success("Session deleted.")

@@ -37,8 +37,6 @@ def auth_manager():
     return SpotifyAuthManager(
         SpotifyCredentials(
             client_id="test_id",
-            client_secret="test_secret",
-            redirect_uri="http://localhost/callback",
         )
     )
 

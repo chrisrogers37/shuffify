@@ -199,6 +199,16 @@ class WorkshopCommitRequest(BaseModel):
         return v
 
 
+# Spotify's search reference gives offset the range 0 to 1000. A requested
+# page ends inside that range: offset plus limit is at most this value.
+SEARCH_RESULT_WINDOW = 1000
+
+
+def search_page_fits(offset: int, limit: int) -> bool:
+    """Whether a search page of limit results from offset ends inside the window."""
+    return offset + limit <= SEARCH_RESULT_WINDOW
+
+
 class WorkshopSearchRequest(BaseModel):
     """Schema for searching Spotify's catalog from the workshop."""
 
@@ -216,6 +226,19 @@ class WorkshopSearchRequest(BaseModel):
         if not stripped:
             raise ValueError("Search query cannot be empty or whitespace")
         return stripped
+
+    @field_validator("offset")
+    @classmethod
+    def validate_offset(cls, v: int, info) -> int:
+        """Keep the requested page inside the results Spotify's search serves."""
+        limit = info.data.get("limit")
+        if limit is None:  # the limit itself was refused
+            return v
+        if not search_page_fits(v, limit):
+            raise ValueError(
+                f"offset plus limit must be at most {SEARCH_RESULT_WINDOW:,}"
+            )
+        return v
 
     class Config:
         extra = "ignore"

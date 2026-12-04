@@ -10,11 +10,14 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import redis
+from pydantic import ValidationError
 
-from shuffify.schemas.requests import WorkshopSearchRequest
+from harness.fake_spotify.shapes import SHAPES
+from shuffify.schemas.requests import SEARCH_RESULT_WINDOW, WorkshopSearchRequest
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.cache import SpotifyCache
 from tests.paths import api_path
+from tests.workspaces import connected_workspace_stub
 
 # =============================================================================
 # Schema Validation Tests
@@ -76,6 +79,27 @@ class TestWorkshopSearchRequestSchema:
         """Negative offset should be rejected."""
         with pytest.raises(Exception):
             WorkshopSearchRequest(query="test", offset=-1)
+
+    def test_search_window_is_spotifys_offset_maximum(self):
+        """The window is the offset maximum in Spotify's published schema."""
+        offset = SHAPES["operations"]["GET /search"]["query"]["offset"]
+        assert SEARCH_RESULT_WINDOW == offset["maximum"] == 1000
+
+    @pytest.mark.parametrize("limit,offset", [(10, 990), (5, 995), (1, 999)])
+    def test_page_ending_at_the_window_accepted(self, limit, offset):
+        """A page may end at the last result Spotify's search serves."""
+        req = WorkshopSearchRequest(query="test", limit=limit, offset=offset)
+        assert req.offset + req.limit == SEARCH_RESULT_WINDOW
+
+    @pytest.mark.parametrize(
+        "limit,offset", [(10, 991), (10, 1000), (5, 996), (1, 1000)]
+    )
+    def test_page_past_the_window_rejected(self, limit, offset):
+        """A page that would end past the window is refused."""
+        with pytest.raises(
+            ValidationError, match="offset plus limit must be at most 1,000"
+        ):
+            WorkshopSearchRequest(query="test", limit=limit, offset=offset)
 
 
 # =============================================================================
@@ -166,21 +190,21 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 401
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_requires_json_body(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Search without JSON body should return 400."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -190,21 +214,21 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_validates_empty_query(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
         """Empty query should return validation error."""
         mock_auth.return_value = Mock()
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -214,12 +238,12 @@ class TestWorkshopSearchRoute:
         assert response.status_code == 400
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_returns_tracks(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -247,9 +271,9 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -268,12 +292,12 @@ class TestWorkshopSearchRoute:
         assert data["tracks"][0]["album_image_url"] == "https://example.com/help.jpg"
 
     @patch("shuffify.is_db_available")
-    @patch("shuffify.routes.get_db_user")
+    @patch("shuffify.routes.get_db_workspace")
     @patch("shuffify.routes.require_auth")
     def test_search_returns_empty_for_no_results(
         self,
         mock_auth,
-        mock_get_db_user,
+        mock_get_db_workspace,
         mock_db_available,
         authenticated_client,
     ):
@@ -283,9 +307,9 @@ class TestWorkshopSearchRoute:
 
         mock_auth.return_value = mock_client
         mock_db_available.return_value = True
-        mock_user = MagicMock()
-        mock_user.id = 1
-        mock_get_db_user.return_value = mock_user
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        mock_get_db_workspace.return_value = mock_workspace
 
         response = authenticated_client.post(
             api_path("/workshop/search"),
@@ -297,3 +321,59 @@ class TestWorkshopSearchRoute:
         data = response.get_json()
         assert data["success"] is True
         assert len(data["tracks"]) == 0
+
+    @pytest.fixture
+    def spotify(self):
+        """A signed-in, connected workspace whose Spotify client is a mock."""
+        mock_client = Mock(spec=SpotifyAPI)
+        mock_workspace = connected_workspace_stub()
+        mock_workspace.id = 1
+        with (
+            patch("shuffify.routes.require_auth", return_value=mock_client),
+            patch("shuffify.routes.get_db_workspace", return_value=mock_workspace),
+            patch("shuffify.is_db_available", return_value=True),
+        ):
+            yield mock_client
+
+    def test_search_past_the_window_refused_before_spotify(
+        self, authenticated_client, spotify
+    ):
+        """A page that would end past the window never reaches Spotify."""
+        response = authenticated_client.post(
+            api_path("/workshop/search"),
+            json={"query": "test", "limit": 10, "offset": 991},
+        )
+
+        assert response.status_code == 400
+        assert (
+            "offset plus limit must be at most 1,000" in response.get_json()["message"]
+        )
+        spotify.search_tracks.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "returned,offset,more",
+        [
+            (10, 0, True),  # a full page with room for the next one
+            (9, 0, False),  # a short page is the last one
+            (10, 980, True),  # the next page ends at the window
+            (10, 990, False),  # the next page would end past it
+        ],
+    )
+    def test_search_says_whether_another_page_follows(
+        self, authenticated_client, spotify, returned, offset, more
+    ):
+        """The reply tells the client whether to offer another page."""
+        spotify.search_tracks.return_value = [
+            {"id": f"track{i}", "name": f"Track {i}", "uri": f"spotify:track:track{i}"}
+            for i in range(returned)
+        ]
+
+        response = authenticated_client.post(
+            api_path("/workshop/search"),
+            json={"query": "test", "limit": 10, "offset": offset},
+        )
+
+        assert response.status_code == 200
+        data = response.get_json()
+        assert len(data["tracks"]) == returned
+        assert data["more"] is more

@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from shuffify.enums import ActivityType
-from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, Schedule, UpstreamSource, User
+from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, Schedule, UpstreamSource
 from shuffify.routes import json_reply
 from shuffify.services import playlist_setup_service as setup
 from shuffify.services.playlist_lock import playlist_lock
@@ -29,6 +29,7 @@ from tests.playlist_setup_fixtures import (
     assert_never_scheduled,
 )
 from tests.queued_operations import post_and_run
+from tests.workspaces import workspace_of
 
 pytestmark = pytest.mark.usefixtures("no_scraping")
 
@@ -43,8 +44,8 @@ def api():
 
 
 @pytest.fixture
-def user(auth_client):
-    return User.query.filter_by(spotify_id="user123").one()
+def workspace(auth_client):
+    return workspace_of("user123")
 
 
 def as_user(api):
@@ -109,8 +110,8 @@ def test_a_review_is_never_cached(auth_client, api):
         assert auth_client.post(IMPACT, json=[]).headers["Cache-Control"] == "no-store"
 
 
-def test_the_context_answers_the_service_context(auth_client, api, user, scheduler_spies):
-    add_source(user, "ext1", name="Indie Finds")
+def test_the_context_answers_the_service_context(auth_client, api, workspace, scheduler_spies):
+    add_source(workspace, "ext1", name="Indie Finds")
     with as_user(api):
         response = auth_client.get(CONTEXT)
     body = response.get_json()
@@ -216,8 +217,8 @@ def test_duplicate_subjects_are_an_invalid_request(auth_client, api):
     assert response.status_code == 400 and "both change search:lofi" in response.get_json()["message"]
 
 
-def test_field_errors_answer_invalid_changes(auth_client, api, user):
-    add_source(user, "ext1")
+def test_field_errors_answer_invalid_changes(auth_client, api, workspace):
+    add_source(workspace, "ext1")
     response = post_impact(auth_client, api, [
         {"op": "add_playlist_source", "playlist_id": "ext1"}, {"op": "link_collection", "playlist_id": "foreign"},
     ])
@@ -232,10 +233,10 @@ def test_field_errors_answer_invalid_changes(auth_client, api, user):
     }
 
 
-def test_another_users_source_is_not_found(auth_client, api, user):
-    from shuffify.services.user_service import UserService
+def test_another_users_source_is_not_found(auth_client, api, workspace):
+    from tests.workspaces import saved_workspace
 
-    other = UserService.upsert_from_spotify({"id": "user456", "display_name": "Other", "images": []}).user
+    other = saved_workspace("user456", "Other")
     theirs = add_source(other, "ext1")
     response = post_impact(auth_client, api, [{"op": "remove_source", "source_id": theirs.id}])
     assert response.status_code == 400
@@ -246,9 +247,9 @@ def test_another_users_source_is_not_found(auth_client, api, user):
 # --- Review and Save over HTTP --------------------------------------------------------------
 
 
-def test_review_then_save_applies_the_reviewed_changes_and_nothing_else(auth_client, api, user, scheduler_spies):
-    routine = add_routine(user, "raid", ["ext1"])
-    source = add_source(user, "ext1", name="Indie Finds")
+def test_review_then_save_applies_the_reviewed_changes_and_nothing_else(auth_client, api, workspace, scheduler_spies):
+    routine = add_routine(workspace, "raid", ["ext1"])
+    source = add_source(workspace, "ext1", name="Indie Finds")
     changes = [{"op": "remove_source", "source_id": source.id}, {"op": "add_search_source", "search_query": "lofi"}]
     reviewed, body = reviewed_body(auth_client, api, changes)
     assert reviewed["success"] is True and [r["id"] for r in reviewed["affected_routines"]] == [routine.id]
@@ -268,13 +269,13 @@ def test_review_then_save_applies_the_reviewed_changes_and_nothing_else(auth_cli
     assert_never_scheduled(scheduler_spies)
 
 
-def test_a_stale_save_answers_configuration_changed_with_its_changed_sections(auth_client, api, user):
-    source = add_source(user, "ext1")
+def test_a_stale_save_answers_configuration_changed_with_its_changed_sections(auth_client, api, workspace):
+    source = add_source(workspace, "ext1")
     context = get_context(auth_client, api)
     changes = [{"op": "set_source_count", "source_id": source.id, "raid_count": 2}]
     _, body = reviewed_body(auth_client, api, changes)
-    add_link(user)
-    add_pair(user)
+    add_link(workspace)
+    add_pair(workspace)
     response = put_settings(auth_client, api, {**body, "section_digests": context["section_digests"]})
     reply = response.get_json()
     assert (response.status_code, reply["error_code"]) == (409, "configuration_changed")
@@ -375,14 +376,13 @@ def test_csrf_refuses_writes_and_reviews_before_anything_runs(
         spy.assert_not_called()
 
 
-def test_a_valid_csrf_token_reaches_the_view(csrf_client, csrf_headers, db_app, api, sample_token):
-    from shuffify.services.user_service import UserService
+def test_a_valid_csrf_token_reaches_the_view(csrf_client, csrf_headers, db_app, api):
+    from tests.workspaces import saved_workspace, session_values
 
-    user = UserService.upsert_from_spotify({"id": "user123", "display_name": "Test User", "images": []}).user
+    workspace = saved_workspace("user123", "Test User")
     with csrf_client.session_transaction() as session:
-        session["spotify_token"] = sample_token
-        session["user_data"] = {"id": "user123"}
-    with as_user(api), patch("shuffify.routes.get_db_user", return_value=user):
+        session.update(session_values(workspace))
+    with as_user(api), patch("shuffify.routes.get_db_workspace", return_value=workspace):
         response = post_and_run(csrf_client, api,
             CREATE, json={"purpose": "archive", "name": "Old Mix"}, headers=csrf_headers("valid")
         )
@@ -404,7 +404,7 @@ def creations(api):
 
 @pytest.mark.parametrize("purpose", ["collection", "archive"])
 def test_creation_makes_one_private_playlist_with_the_exact_name_and_never_links(
-    auth_client, api, user, purpose, scheduler_spies
+    auth_client, api, workspace, purpose, scheduler_spies
 ):
     response = create(auth_client, api, purpose)
     assert response.status_code == 200 and response.accepted.status_code == 202
@@ -455,11 +455,13 @@ def test_a_privacy_failure_retains_created_identity_without_claiming_private(aut
 
 
 @pytest.mark.parametrize("purpose, seed, code", [
-    ("collection", lambda user: add_link(user), "already_linked"),
-    ("archive", lambda user: add_pair(user), "already_paired"),
+    ("collection", lambda workspace: add_link(workspace), "already_linked"),
+    ("archive", lambda workspace: add_pair(workspace), "already_paired"),
 ])
-def test_an_existing_link_or_pair_is_reported_before_any_spotify_write(auth_client, api, user, purpose, seed, code):
-    row = seed(user)
+def test_an_existing_link_or_pair_is_reported_before_any_spotify_write(
+    auth_client, api, workspace, purpose, seed, code,
+):
+    row = seed(workspace)
     response = create(auth_client, api, purpose)
     reply = response.get_json()
     assert (response.status_code, reply["error_code"]) == (409, code)
@@ -547,7 +549,7 @@ def test_creation_is_limited_to_ten_a_minute(auth_client, api):
 # --- Owned playlists ------------------------------------------------------------------------
 
 
-def test_owned_playlists_include_hidden_ones_and_refresh_skips_the_cache(auth_client, api, user):
+def test_owned_playlists_include_hidden_ones_and_refresh_skips_the_cache(auth_client, api, workspace):
     from shuffify.models.db import PlaylistPreference
 
     with as_user(api):

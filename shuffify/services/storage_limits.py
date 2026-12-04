@@ -3,10 +3,10 @@
 from sqlalchemy import select
 
 from shuffify.models.db import PlaylistSnapshot, WorkshopSession
-from shuffify.services.base import lock_user_inventory
+from shuffify.services.base import begin_sqlite_write, lock_workspace_inventory
 
-MAX_USER_SNAPSHOTS = 200
-MAX_USER_SESSIONS = 50
+MAX_WORKSPACE_SNAPSHOTS = 200
+MAX_WORKSPACE_SESSIONS = 50
 MAX_STORED_PLAYLISTS = 50
 
 
@@ -14,14 +14,12 @@ class StorageLimitReached(Exception):
     """A save would grow an inventory that is already full."""
 
 
-def lock_storage_inventory(storage, user_id):
+def lock_storage_inventory(storage, workspace_id):
     """Start SQLite's writer transaction or hold the PostgreSQL owner lock through commit."""
     if storage.get_bind().dialect.name == "sqlite":
-        connection = storage.connection()
-        if not connection.connection.driver_connection.in_transaction:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        begin_sqlite_write(storage)
     else:
-        lock_user_inventory(user_id, session=storage)
+        lock_workspace_inventory(workspace_id, session=storage)
 
 
 def _would_exceed(storage, rows, growth, limit):
@@ -29,17 +27,18 @@ def _would_exceed(storage, rows, growth, limit):
     return growth > 0 and (growth > limit or storage.scalar(rows.offset(limit - growth).limit(1)) is not None)
 
 
-def check_storage_growth(storage, model, user_id, playlist_ids, *, row_growth):
+def check_storage_growth(storage, model, workspace_id, playlist_ids, *, row_growth):
     """Check the whole save, including any rows released by same-playlist rotations."""
     limit, label = (
-        (MAX_USER_SNAPSHOTS, "snapshots") if model is PlaylistSnapshot else (MAX_USER_SESSIONS, "saved sessions")
+        (MAX_WORKSPACE_SNAPSHOTS, "snapshots") if model is PlaylistSnapshot
+        else (MAX_WORKSPACE_SESSIONS, "saved sessions")
     )
-    rows = select(model.id).where(model.user_id == user_id)
+    rows = select(model.id).where(model.workspace_id == workspace_id)
     if _would_exceed(storage, rows, row_growth, limit):
         raise StorageLimitReached(f"You can store up to {limit} {label}. Delete an existing one to save another.")
 
-    snapshots = select(PlaylistSnapshot.playlist_id).where(PlaylistSnapshot.user_id == user_id)
-    sessions = select(WorkshopSession.playlist_id).where(WorkshopSession.user_id == user_id)
+    snapshots = select(PlaylistSnapshot.playlist_id).where(PlaylistSnapshot.workspace_id == workspace_id)
+    sessions = select(WorkshopSession.playlist_id).where(WorkshopSession.workspace_id == workspace_id)
     requested = set(playlist_ids)
     represented = snapshots.where(PlaylistSnapshot.playlist_id.in_(requested)).union(
         sessions.where(WorkshopSession.playlist_id.in_(requested))

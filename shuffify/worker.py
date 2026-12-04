@@ -9,15 +9,21 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.enums import ConnectionStatus
+from shuffify.error_reporting import report_failure
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.control import propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
+from shuffify.services.workspace_control import ended_before_write, reserve_operation_dispatch
 from shuffify.spotify.deadline import fresh_spotify_deadline, spotify_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch, guard_spotify_wire
 from shuffify.spotify.observation import observe_mutations
 
 logger = logging.getLogger(__name__)
@@ -83,7 +89,11 @@ class OperationWorker:
                                        lease.operation_id, type(error).__name__)
                         continue
                     lost.set()
-                    logger.exception("Operation %s lost its lease heartbeat", lease.operation_id)
+                    report_failure(logger.warning, error, "Operation %s lost its lease heartbeat (%s)",
+                                   lease.operation_id, type(error).__name__)
+                    if isinstance(error, SQLAlchemyError):
+                        with self.app.app_context():
+                            report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                     return
 
         thread = None
@@ -113,11 +123,30 @@ class OperationWorker:
                 return False, False
             try:
                 row = self.repository.get(lease.operation_id)
-                # One run at a time per user. The refresh token needs no lock here: every refresh
-                # locks the users row in its own short transaction, so a web refresh never waits
-                # for a run.
-                locks = sorted({*lease.targets, f"credential:{row.user_id}"})
-                acquired = stack.enter_context(self.repository.target_locks(locks))
+                if row is None:
+                    raise LeaseLost("The claimed operation no longer exists.")
+                try:
+                    self.repository.check_dispatch(lease, row)
+                except SpotifyDispatchBlocked:
+                    return self._settle_revoked(lease), True
+                stack.enter_context(guard_spotify_dispatch(
+                    lambda: self.repository.check_dispatch(lease, row),
+                    under_lock=lambda storage: self.repository.check_dispatch(lease, row, storage=storage),
+                ))
+                stack.enter_context(guard_spotify_wire(
+                    partial(reserve_operation_dispatch, self.repository.engine, row.workspace_id),
+                ))
+                # One run at a time per Spotify connection. The refresh token needs no lock here:
+                # every refresh locks the connection row in its own short transaction, so a web
+                # refresh never waits for a run.
+                locks = set(lease.targets)
+                connection = self.repository.connection(row.workspace_id)
+                if connection is not None:
+                    locks.add(f"credential:{connection.id}")
+                # A run that hasn't started needs a connection that can act; a recovering one
+                # holds its journal and recovers as before.
+                app_broken = not lease.recovering and (connection is None or connection.status != ConnectionStatus.OK)
+                acquired = stack.enter_context(self.repository.target_locks(sorted(locks)))
                 conflict = self.repository.begin_execution(lease, row) if acquired else "busy"
             except LeaseLost:
                 return False, True
@@ -131,22 +160,29 @@ class OperationWorker:
                     self.repository.defer(lease)
                 return False, True
             with self._heartbeat(lease) as lost, spotify_deadline(self.operation_timeout):
-                return self._execute(lease, lost, needs_review=(conflict == "needs_attention")), True
+                return self._execute(
+                    lease, lost, needs_review=(conflict == "needs_attention"), app_broken=app_broken
+                ), True
 
-    def _execute(self, lease, lost, *, needs_review=False):
+    def _execute(self, lease, lost, *, needs_review=False, app_broken=False):
         runtime = None
         try:
             runtime = OperationRuntime(self.repository, lease, api_factory=self.api_factory, lease_lost=lost)
+            if app_broken:
+                logger.warning(
+                    "Operation %s for workspace %s did not run: its Spotify connection can't act",
+                    lease.operation_id, runtime.operation.workspace_id,
+                )
+                return self._refuse(
+                    lease, runtime, "app_broken", "This didn't run because the workspace's Spotify app needs fixing."
+                )
             if needs_review:
-                self._finish(lease, runtime, "failed", result={
-                    "success": False, "error_code": "playlist_needs_review", "category": "error",
-                    "target_status": "not_written", "confirmed_batches": 0, "total_batches": 0,
-                    "message": "In Workshop, open Tools and select Review playlist hold.",
-                    "retryable": False,
-                })
-                return True
+                return self._refuse(
+                    lease, runtime, "playlist_needs_review", "In Workshop, open Tools and select Review playlist hold."
+                )
             handler = self.handlers.get(runtime.operation.kind)
             if handler is None:
+                report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                 self._finish(lease, runtime, "failed", result={
                     "success": False, "error_code": "unsupported_operation", "category": "error",
                     "message": "This worker cannot run this operation.", "retryable": False,
@@ -214,7 +250,7 @@ class OperationWorker:
                     try:
                         self._save_terminal(runtime, state, result, done=False)
                         self._recover_terminal(lease, runtime, {"state": state, "result": result, "done": False})
-                    except (LeaseLost, OperationDeferred, TerminalPending):
+                    except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
                         raise
                     except Exception as error:
                         with observe_mutations(None):
@@ -226,22 +262,30 @@ class OperationWorker:
                 state, result = "needs_attention", self._attention(result)
             self._finish(lease, runtime, state, result=result)
             return True
+        except SpotifyDispatchBlocked:
+            return self._settle_revoked(lease)
         except TerminalPending:
             logger.warning("Operation %s awaits terminal database publication", lease.operation_id)
             return False
         except OperationDeferred as deferred:
             try:
+                self.repository.check_dispatch(lease, runtime.operation)
                 delay = max(0.001, (deferred.next_attempt_at - datetime.now(timezone.utc)).total_seconds())
                 self.repository.defer(lease, delay_seconds=delay)
                 return False
+            except SpotifyDispatchBlocked:
+                return self._settle_revoked(lease)
             except LeaseLost:
                 return False
         except LeaseLost:
             logger.warning("Operation %s stopped after losing its lease", lease.operation_id)
             return False
         except Exception as error:
-            logger.exception("Operation %s did not complete", lease.operation_id)
+            report_failure(logger.warning, error, "Operation %s did not complete (%s)",
+                           lease.operation_id, type(error).__name__)
             try:
+                if runtime is not None:
+                    self.repository.check_dispatch(lease, runtime.operation)
                 if (runtime is not None and read_retry_delay(error) is not None
                         and not runtime.journal.has_ambiguous_write()):
                     try:
@@ -261,6 +305,8 @@ class OperationWorker:
                 result = getattr(error, "result", None)
                 return self._record_failure(lease, runtime, result=result, verified_abort=verified_abort,
                                             verified_attention=verified_attention)
+            except SpotifyDispatchBlocked:
+                return self._settle_revoked(lease)
             except TerminalPending:
                 logger.warning("Operation %s awaits terminal database publication", lease.operation_id)
                 return False
@@ -277,6 +323,45 @@ class OperationWorker:
         finally:
             if runtime is not None:
                 runtime.close()
+
+    def _settle_revoked(self, lease):
+        """Publish local evidence from a withdrawn generation without re-entering its command."""
+        row = self.repository.get(lease.operation_id)
+        if row is None:
+            return False
+        document = row.journal or {}
+        terminal = document.get("runtime", {}).get("terminal_finalization")
+        if terminal is not None and terminal.get("done"):
+            state, result = terminal["state"], terminal["result"]
+        elif self._has_dispatched(document):
+            state = "needs_attention"
+            result = dict(
+                self._attention(), error_code="spotify_access_ended", target_status="unknown",
+                message="Outcome unknown. Spotify access ended before the final playlist state could be verified.",
+                confirmed_batches=sum(
+                    batch.get("state") == "acknowledged"
+                    for plan in document.get("plans", []) + document.get("compensation", [])
+                    for batch in plan.get("batches", [])
+                ),
+            )
+        else:
+            state, result = "failed", ended_before_write()
+        try:
+            self.repository.finish(lease, state, result=result, error_message=self._error_message(state, result))
+        except LeaseLost:
+            return False
+        if result.get("target_status") == "unknown":
+            report_blocking_incident(BlockingIncident.OPERATION_OUTCOME_UNKNOWN)
+        return True
+
+    def _refuse(self, lease, runtime, code, message):
+        """Finish a run refused before its handler: failed, with nothing written."""
+        self._finish(lease, runtime, "failed", result={
+            "success": False, "error_code": code, "category": "error",
+            "target_status": "not_written", "confirmed_batches": 0, "total_batches": 0,
+            "message": message, "retryable": False,
+        })
+        return True
 
     def _record_failure(self, lease, runtime, *, result=None, verified_abort=False, verified_attention=False):
         if runtime is not None and runtime.verified_step_failure is not None and not verified_abort:
@@ -326,10 +411,11 @@ class OperationWorker:
                 with fresh_spotify_deadline(self.operation_timeout):
                     compensated = runtime.journal.compensate()
                 state = compensated["state"]
-            except (LeaseLost, OperationDeferred):
+            except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
                 raise
-            except Exception:
-                logger.exception("Operation %s compensation needs attention", lease.operation_id)
+            except Exception as error:
+                report_failure(logger.warning, error, "Operation %s compensation needs attention (%s)",
+                               lease.operation_id, type(error).__name__)
                 state = "needs_attention"
             if state == "needs_attention":
                 result = self._attention(result)
@@ -415,8 +501,9 @@ class OperationWorker:
 
                     try:
                         runtime.stage_history(state)
-                    except HistoryError:
-                        logger.exception("Operation %s could not confirm its history", lease.operation_id)
+                    except HistoryError as error:
+                        report_failure(logger.warning, error, "Operation %s could not confirm its history",
+                                       lease.operation_id)
                         state = "needs_attention"
                         result = dict(result, success=False, error_code="history_confirmation_failed", category="error",
                                       message="The playlist was verified, but its saved history needs review.",
@@ -425,6 +512,10 @@ class OperationWorker:
                         # cached success can never erase this downgrade on restart.
                         state, result = self._finalize(runtime, state, result)
             operation = result.get("operation")
+            if (result.get("target_status") == "unknown" or result.get("creation_unknown") is True
+                    or (runtime is not None and state == "needs_attention"
+                        and self._has_dispatched(runtime.get_journal()))):
+                report_blocking_incident(BlockingIncident.OPERATION_OUTCOME_UNKNOWN)
             code = (result.get("error_code") or result.get("skipped_reason")
                     or (operation.get("error_code") if isinstance(operation, dict) else None))
             legacy_status = "skipped" if (state == "failed" and result.get("status") == "skipped"
@@ -433,10 +524,11 @@ class OperationWorker:
                                    error_message=self._error_message(state, result),
                                    tracks_added=self._count(result.get("tracks_added")),
                                    tracks_total=self._count(result.get("tracks_total")))
-        except (LeaseLost, OperationDeferred):
+        except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
             raise
         except Exception as error:
-            logger.exception("Operation %s terminal publication is pending", lease.operation_id)
+            report_failure(logger.warning, error, "Operation %s terminal publication is pending (%s)",
+                           lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
     def _recover_terminal(self, lease, runtime, terminal):
@@ -453,7 +545,7 @@ class OperationWorker:
                 self._save_terminal(runtime, "needs_attention", changed, done=False)
                 self._finish(lease, runtime, "needs_attention", result=changed)
                 return
-            except (LeaseLost, OperationDeferred):
+            except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked):
                 raise
             except Exception as error:
                 with observe_mutations(None):
@@ -497,10 +589,11 @@ class OperationWorker:
                                     recovery={"available": False, "action": None, "reason": None})
                     runtime.checkpoint(document)
             self._finish(lease, runtime, state, result=result)
-        except (LeaseLost, OperationDeferred, TerminalPending):
+        except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
-            logger.exception("Operation %s terminal verification is pending", lease.operation_id)
+            report_failure(logger.warning, error, "Operation %s terminal verification is pending (%s)",
+                           lease.operation_id, type(error).__name__)
             raise TerminalPending() from error
 
     @staticmethod
@@ -554,8 +647,9 @@ class OperationWorker:
                 state = outcome.state
             except (LeaseLost, OperationDeferred):
                 raise
-            except Exception:
-                logger.exception("Operation %s local finalization needs review", runtime.operation.id)
+            except Exception as error:
+                report_failure(logger.warning, error, "Operation %s local finalization needs review (%s)",
+                               runtime.operation.id, type(error).__name__)
                 state, result = "needs_attention", self._finalization_attention(original)
         self._save_terminal(runtime, state, result, done=True)
         return state, result
@@ -618,6 +712,7 @@ class OperationWorker:
 
     def serve(self):
         """Own queue, memory scheduler and private control until graceful drain ends."""
+        from shuffify.services.account_maintenance import account_maintenance
         from shuffify.services.operations.wake import PostgresWakeListener
         from shuffify.services.worker_control import WorkerControlServer
         from shuffify.services.worker_scheduler import WorkerScheduler
@@ -633,7 +728,7 @@ class OperationWorker:
         )
         self._serving = True
         try:
-            with controller, self._control_server, PostgresWakeListener(
+            with controller, self._control_server, account_maintenance(self.app), PostgresWakeListener(
                 self.repository, self.wake, schedule_callback=controller.request_refresh,
                 completion_callback=controller.blockers_finished,
             ):
@@ -661,6 +756,8 @@ class OperationWorker:
                 except SQLAlchemyError as error:
                     # Repository calls and _run_one's app context roll back their sessions as the error leaves them.
                     self._queue_errors += 1
+                    with self.app.app_context():
+                        report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                     now = monotonic()
                     if failing_since is None:
                         failing_since = now
@@ -673,6 +770,10 @@ class OperationWorker:
                     logger.warning("Operation queue unavailable (%s); retrying in %.1f s", type(error).__name__, retry)
                     timeout, retry = retry, min(IDLE_POLL_SECONDS, retry * 2)
                     continue
+                if self._queue_errors:
+                    # A database outage may have prevented the first alert from being persisted.
+                    with self.app.app_context():
+                        report_blocking_incident(BlockingIncident.OPERATION_UNAVAILABLE)
                 self._queue_errors, retry, failing_since = 0, QUEUE_RETRY_SECONDS, None
                 timeout = IDLE_POLL_SECONDS
                 if ready_at:

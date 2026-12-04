@@ -33,6 +33,12 @@
         "user": {
           "type": "null"
         },
+        "workspace": {
+          "type": "null"
+        },
+        "setup": {
+          "type": "null"
+        },
         "notice": {
           "anyOf": [
             {
@@ -46,9 +52,11 @@
       },
       "required": [
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -87,6 +95,7 @@
         "invalid_state",
         "authentication_failed",
         "consent_required",
+        "invitation_required",
         "login_failed"
       ]
     },
@@ -111,6 +120,12 @@
         "user": {
           "$ref": "#/definitions/SessionUser"
         },
+        "workspace": {
+          "$ref": "#/definitions/SessionWorkspace"
+        },
+        "setup": {
+          "$ref": "#/definitions/WorkspaceSetup"
+        },
         "csrf_token": {
           "type": "string",
           "description": "Present only when signed in; never persisted in fixtures or logs from real sessions."
@@ -129,9 +144,11 @@
       "required": [
         "csrf_token",
         "notice",
+        "setup",
         "signed_in",
         "success",
-        "user"
+        "user",
+        "workspace"
       ],
       "additionalProperties": false
     },
@@ -160,6 +177,116 @@
         "image_url"
       ],
       "additionalProperties": false
+    },
+    "SessionWorkspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/DatabaseId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "DatabaseId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "WorkspaceSetup": {
+      "type": "object",
+      "properties": {
+        "spotify_app": {
+          "$ref": "#/definitions/SpotifyAppStatus"
+        },
+        "spotify_connected": {
+          "type": "boolean"
+        },
+        "spotify_app_pending": {
+          "type": "boolean"
+        },
+        "redirect_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "connect_notice": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConnectNoticeCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broken_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrokenReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled_schedule_count": {
+          "$ref": "#/definitions/Count"
+        }
+      },
+      "required": [
+        "spotify_app",
+        "spotify_connected",
+        "spotify_app_pending",
+        "redirect_url",
+        "connect_notice",
+        "broken_reason",
+        "enabled_schedule_count"
+      ],
+      "additionalProperties": false
+    },
+    "SpotifyAppStatus": {
+      "type": "string",
+      "enum": [
+        "none",
+        "unchecked",
+        "ok",
+        "broken"
+      ]
+    },
+    "ConnectNoticeCode": {
+      "type": "string",
+      "enum": [
+        "access_denied",
+        "invalid_state",
+        "missing_code",
+        "oauth_failed",
+        "spotify_error",
+        "spotify_app_rejected",
+        "spotify_user_not_allowed",
+        "wrong_spotify_account",
+        "spotify_account_in_use_elsewhere",
+        "app_in_use_elsewhere",
+        "authentication_failed"
+      ]
+    },
+    "BrokenReason": {
+      "type": "string",
+      "enum": [
+        "app_rejected",
+        "access_revoked",
+        "user_not_allowed"
+      ]
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

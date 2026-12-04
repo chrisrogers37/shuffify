@@ -24,14 +24,17 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from config import DEFAULT_SPOTIFY_REDIRECT_URI
 from harness.fake_spotify import Store, create_app, spotify_id, tokens
 from harness.fake_spotify import app as fake_app
 from harness.fake_spotify.render import EMBEDDED_PAGE, Renderer
 from harness.fake_spotify.shapes import DEV_MODE_REMOVED, SHAPES, response_problems
 
 REDIRECT = "http://127.0.0.1:8000/callback"
-BASIC = "Basic " + base64.b64encode(b"harness-fake-client-id:harness-fake-client-secret").decode()
+CLIENT_ID = "0123456789abcdef0123456789abcdef"
+OTHER_CLIENT_ID = "fedcba9876543210fedcba9876543210"
+# RFC 7636, appendix B: a verifier and its S256 challenge.
+VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCOPES = "playlist-read-private playlist-modify-public playlist-modify-private"
 UNKNOWN_TRACK = "0000000000000000000000"
@@ -41,10 +44,19 @@ def pid(key):
     return spotify_id("playlist", key)
 
 
+def register(fake, client_id=CLIENT_ID, redirect_uris=(REDIRECT,), **extra):
+    """Register a Spotify app with the fake, as a developer does on the dashboard."""
+    resp = fake.post("/_fake/apps", json={"client_id": client_id, "redirect_uris": list(redirect_uris), **extra})
+    assert resp.status_code == 201, resp.get_json()
+    return resp.get_json()
+
+
 @pytest.fixture
 def client():
-    app = create_app(redirect_uris=[REDIRECT])
-    yield app.test_client()
+    app = create_app()
+    fake = app.test_client()
+    register(fake)
+    yield fake
     assert app.config["VIOLATIONS"] == [], "the fake departed from Spotify's documentation"
 
 
@@ -62,24 +74,25 @@ def violations(client):
 
 
 def authorize_url(**extra):
-    params = {"client_id": "harness-fake-client-id", "response_type": "code",
-              "redirect_uri": REDIRECT, "state": "s1", "scope": SCOPES, **extra}
+    params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": REDIRECT, "state": "s1",
+              "scope": SCOPES, "code_challenge_method": "S256", "code_challenge": CHALLENGE, **extra}
     return "/authorize?" + urlencode(params)
 
 
-def code_for(client, user="alice"):
-    location = client.get(authorize_url(fake_user=user)).headers["Location"]
+def code_for(client, user="alice", **extra):
+    location = client.get(authorize_url(fake_user=user, **extra)).headers["Location"]
     return parse_qs(urlsplit(location).query)["code"][0]
 
 
-def exchange(client, code, redirect_uri=REDIRECT, auth=BASIC):
-    return client.post("/api/token", headers={"Authorization": auth},
-                       data={"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri})
+def exchange(client, code, redirect_uri=REDIRECT, verifier=VERIFIER, client_id=CLIENT_ID, headers=None):
+    return client.post("/api/token", headers=headers or {},
+                       data={"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
+                             "client_id": client_id, "code_verifier": verifier})
 
 
-def refresh_with(client, refresh_token):
-    return client.post("/api/token", headers={"Authorization": BASIC},
-                       data={"grant_type": "refresh_token", "refresh_token": refresh_token})
+def refresh_with(client, refresh_token, client_id=CLIENT_ID):
+    return client.post("/api/token",
+                       data={"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": client_id})
 
 
 def tokens_for(client, user="alice"):
@@ -93,7 +106,7 @@ def bearer(token):
 
 
 def token_with(scope, user="alice"):
-    return bearer(tokens.mint("access", 60, user=user, scope=scope))
+    return bearer(tokens.mint("access", 60, user=user, scope=scope, client_id=CLIENT_ID))
 
 
 @pytest.fixture
@@ -137,10 +150,15 @@ def test_no_operation_shuffify_calls_is_deprecated():
     assert [op for op, spec in SHAPES["operations"].items() if spec["deprecated"]] == []
 
 
-def test_fake_credentials_are_the_harness_ones():
-    from config import HARNESS_FAKE_CLIENT_ID, HARNESS_FAKE_CLIENT_SECRET
+def test_the_fake_starts_with_no_app_and_registers_the_harness_one():
+    from config import HARNESS_FAKE_CLIENT_ID
 
-    assert (fake_app.CLIENT_ID, fake_app.CLIENT_SECRET) == (HARNESS_FAKE_CLIENT_ID, HARNESS_FAKE_CLIENT_SECRET)
+    fake = create_app().test_client()
+    assert fake.get("/_fake/apps").get_json() == []
+    register(fake, HARNESS_FAKE_CLIENT_ID)
+    assert fake.get("/_fake/apps").get_json() == [
+        {"client_id": HARNESS_FAKE_CLIENT_ID, "redirect_uris": [REDIRECT], "allowed_users": None, "deleted": False},
+    ]
 
 
 def test_seed_has_more_users_than_the_development_mode_cap():
@@ -262,6 +280,7 @@ class TestSelfCheck:
         resp = client.get("/v1/me", headers=alice, base_url="http://api.spotify.com")
         assert resp.status_code == 400
         served = create_app(origin="http://127.0.0.1:8900").test_client()
+        register(served)
         me = served.get("/v1/me", headers=token_with("")).get_json()
         assert me["href"] == "http://127.0.0.1:8900/v1/users/alice"
         assert me["external_urls"]["spotify"] == "https://open.spotify.com/user/alice"
@@ -298,7 +317,8 @@ class TestAuthorize:
             assert f'data-user="{user.id}"' in page
 
     def test_login_page_links_stay_on_the_fakes_origin(self):
-        served = create_app(redirect_uris=[REDIRECT], origin="http://127.0.0.1:8900").test_client()
+        served = create_app(origin="http://127.0.0.1:8900").test_client()
+        register(served)
         page = served.get(authorize_url(), headers={"Host": "evil.example"}).get_data(as_text=True)
         links = re.findall(r'href="([^"]+)"', page)
         assert links and all(link.startswith("http://127.0.0.1:8900/authorize?") for link in links)
@@ -314,11 +334,36 @@ class TestAuthorize:
         query = parse_qs(urlsplit(client.get(authorize_url(deny="1")).headers["Location"]).query)
         assert query == {"error": ["access_denied"], "state": ["s1"]}
 
-    @pytest.mark.parametrize("override", [{"client_id": "someone-else"}, {"redirect_uri": "http://evil.invalid/cb"}])
-    def test_unknown_client_or_redirect_uri_is_refused(self, client, override):
+    @pytest.mark.parametrize("override, page", [
+        ({"client_id": OTHER_CLIENT_ID}, "INVALID_CLIENT: Invalid client"),
+        ({"redirect_uri": "http://evil.invalid/cb"}, "INVALID_CLIENT: Invalid redirect URI"),
+    ])
+    def test_unknown_client_or_redirect_uri_is_refused(self, client, override, page):
         resp = client.get(authorize_url(**override, fake_user="alice"))
         assert resp.status_code == 400 and "Location" not in resp.headers
+        assert resp.get_data(as_text=True) == page
 
+    def test_a_deleted_app_gets_the_invalid_client_page(self, client):
+        assert client.delete(f"/_fake/apps/{CLIENT_ID}").get_json()["deleted"] is True
+        resp = client.get(authorize_url(fake_user="alice"))
+        assert (resp.status_code, resp.get_data(as_text=True)) == (400, "INVALID_CLIENT: Invalid client")
+
+    @pytest.mark.parametrize("change", [
+        {"code_challenge": None}, {"code_challenge_method": None}, {"code_challenge_method": "plain"},
+        {"code_challenge": "too-short"}, {"code_challenge": CHALLENGE[:-1] + "="},
+    ])
+    def test_authorize_needs_an_s256_challenge(self, client, change):
+        params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": REDIRECT, "state": "s1",
+                  "code_challenge_method": "S256", "code_challenge": CHALLENGE, "fake_user": "alice", **change}
+        resp = client.get("/authorize?" + urlencode({name: value for name, value in params.items() if value}))
+        assert resp.status_code == 400 and "Location" not in resp.headers
+
+    def test_the_code_carries_the_app_and_the_challenge(self, client):
+        claims = tokens.read(code_for(client), "code")
+        assert (claims["client_id"], claims["challenge"], claims["redirect_uri"]) == (CLIENT_ID, CHALLENGE, REDIRECT)
+
+
+class TestRegistry:
     @pytest.mark.parametrize("uri, allowed", [
         # Spotify's rule: HTTPS, or HTTP on a loopback IP literal; never localhost.
         ("http://localhost:8000/callback", False),
@@ -328,17 +373,59 @@ class TestAuthorize:
         ("http://127.0.0.1:8000/callback", True),
         ("http://[::1]:8000/callback", True),
     ])
-    def test_the_redirect_uri_rule_applies_even_when_registered(self, uri, allowed):
-        client = create_app(redirect_uris=[uri]).test_client()
-        resp = client.get(authorize_url(redirect_uri=uri, fake_user="alice"))
-        assert (resp.status_code == 302) is allowed
+    def test_an_app_registers_only_redirect_uris_spotify_accepts(self, uri, allowed):
+        fake = create_app().test_client()
+        resp = fake.post("/_fake/apps", json={"client_id": CLIENT_ID, "redirect_uris": [uri]})
+        assert (resp.status_code == 201) is allowed
+        if allowed:
+            assert fake.get(authorize_url(redirect_uri=uri, fake_user="alice")).status_code == 302
 
-    def test_the_apps_default_redirect_uri_is_one_spotify_accepts(self):
-        """config.py's fallback, for a development setup that sets no
-        SPOTIFY_REDIRECT_URI."""
-        uri = DEFAULT_SPOTIFY_REDIRECT_URI
-        client = create_app(redirect_uris=[uri]).test_client()
-        assert client.get(authorize_url(redirect_uri=uri, fake_user="alice")).status_code == 302
+    @pytest.mark.parametrize("spec, problem", [
+        ({"client_id": "harness-fake-client-id", "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
+        ({"client_id": CLIENT_ID.upper(), "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
+        ({"client_id": CLIENT_ID, "redirect_uris": []}, "non-empty list"),
+        ({"client_id": CLIENT_ID, "redirect_uris": [REDIRECT], "allowed_users": ["nobody"]}, "no such fake users"),
+        ({"client_id": CLIENT_ID, "redirect_uris": [REDIRECT], "client_secret": "x"}, "unknown app fields"),
+    ])
+    def test_a_mistaken_app_is_refused_with_why(self, spec, problem):
+        fake = create_app().test_client()
+        resp = fake.post("/_fake/apps", json=spec)
+        assert resp.status_code == 400 and problem in resp.get_json()["error"]
+        assert fake.get("/_fake/apps").get_json() == []
+
+    def test_deleting_an_unknown_app_is_a_404(self, client):
+        assert client.delete(f"/_fake/apps/{OTHER_CLIENT_ID}").status_code == 404
+
+    def test_registering_a_deleted_app_again_restores_it(self, client):
+        client.delete(f"/_fake/apps/{CLIENT_ID}")
+        register(client)
+        assert client.get(authorize_url(fake_user="alice")).status_code == 302
+
+    def test_the_registry_survives_a_reset(self, client):
+        client.post("/_fake/reset")
+        assert [app["client_id"] for app in client.get("/_fake/apps").get_json()] == [CLIENT_ID]
+
+    def test_a_user_the_app_does_not_let_in_gets_spotifys_not_registered_403(self):
+        fake = create_app().test_client()
+        register(fake, allowed_users=["bob"])
+        refused = fake.get("/v1/me", headers=bearer(tokens_for(fake, "alice")["access_token"]))
+        assert refused.status_code == 403
+        assert refused.get_json() == {
+            "error": {"status": 403, "message": "User not registered in the Developer Dashboard"},
+        }
+        assert fake.get("/v1/me", headers=bearer(tokens_for(fake, "bob")["access_token"])).status_code == 200
+
+    def test_each_web_api_call_is_recorded_with_the_app_its_token_was_issued_to(self, client, alice):
+        register(client, OTHER_CLIENT_ID)
+        bob = bearer(tokens.mint("access", 60, user="bob", scope=SCOPES, client_id=OTHER_CLIENT_ID))
+        client.get("/v1/me", headers=alice)
+        client.get("/v1/me", headers=bob)
+        assert client.get("/_fake/calls").get_json() == [
+            {"operation": "GET /me", "user": "alice", "client_id": CLIENT_ID},
+            {"operation": "GET /me", "user": "bob", "client_id": OTHER_CLIENT_ID},
+        ]
+        client.post("/_fake/reset")
+        assert client.get("/_fake/calls").get_json() == []
 
 
 class TestToken:
@@ -354,17 +441,36 @@ class TestToken:
         assert again.status_code == 400 and again.get_json()["error"] == "invalid_grant"
 
     def test_an_expired_code_is_refused(self, client):
-        code = tokens.mint("code", -1, user="alice", scope="", redirect_uri=REDIRECT)
+        code = tokens.mint("code", -1, user="alice", scope="", redirect_uri=REDIRECT, client_id=CLIENT_ID,
+                           challenge=CHALLENGE)
         assert exchange(client, code).get_json()["error"] == "invalid_grant"
 
     def test_redirect_uri_must_match_the_one_authorized(self, client):
         resp = exchange(client, code_for(client), redirect_uri="http://127.0.0.1:9/cb")
         assert resp.get_json()["error"] == "invalid_grant"
 
-    def test_wrong_client_secret_is_refused(self, client):
-        bad = "Basic " + base64.b64encode(b"harness-fake-client-id:wrong").decode()
-        resp = exchange(client, code_for(client), auth=bad)
+    @pytest.mark.parametrize("verifier", ["", "a-verifier-the-challenge-was-not-made-from-" + "x" * 20])
+    def test_a_missing_or_wrong_verifier_is_refused(self, client, verifier):
+        resp = exchange(client, code_for(client), verifier=verifier)
+        assert resp.status_code == 400
+        assert resp.get_json() == {"error": "invalid_grant", "error_description": "code_verifier was incorrect"}
+
+    def test_a_code_is_refused_to_any_other_app(self, client):
+        register(client, OTHER_CLIENT_ID)
+        resp = exchange(client, code_for(client), client_id=OTHER_CLIENT_ID)
+        assert resp.status_code == 400 and resp.get_json()["error"] == "invalid_grant"
+
+    @pytest.mark.parametrize("grant", ["authorization_code", "refresh_token"])
+    def test_an_authorization_header_is_refused_and_recorded(self, client, grant):
+        basic = {"Authorization": "Basic " + base64.b64encode(f"{CLIENT_ID}:a-secret".encode()).decode()}
+        if grant == "authorization_code":
+            resp = exchange(client, code_for(client), headers=basic)
+        else:
+            resp = client.post("/api/token", headers=basic, data={
+                "grant_type": "refresh_token", "refresh_token": tokens_for(client)["refresh_token"],
+                "client_id": CLIENT_ID})
         assert resp.status_code == 400 and resp.get_json()["error"] == "invalid_client"
+        assert [problem for problem in violations(client) if "Authorization header" in problem]
 
     def test_refresh_returns_a_new_access_token_and_no_refresh_token(self, client):
         refresh = tokens_for(client)["refresh_token"]
@@ -381,19 +487,30 @@ class TestToken:
 
     def test_a_client_id_the_fake_does_not_know_gets_spotifys_invalid_client(self, client):
         refresh = tokens_for(client)["refresh_token"]
-        unknown = "Basic " + base64.b64encode(b"0123456789abcdef0123456789abcdef:harness-fake-client-secret").decode()
-        resp = client.post("/api/token", headers={"Authorization": unknown},
-                           data={"grant_type": "refresh_token", "refresh_token": refresh})
+        resp = refresh_with(client, refresh, client_id=OTHER_CLIENT_ID)
         assert resp.status_code == 400
         assert resp.get_json() == {"error": "invalid_client", "error_description": "Invalid client"}
         assert refresh_with(client, refresh).status_code == 200
 
+    def test_a_refresh_token_is_refused_to_any_other_app(self, client):
+        refresh = tokens_for(client)["refresh_token"]
+        register(client, OTHER_CLIENT_ID)
+        resp = refresh_with(client, refresh, client_id=OTHER_CLIENT_ID)
+        assert resp.status_code == 400
+        assert resp.get_json() == {"error": "invalid_grant", "error_description": "Invalid refresh token"}
+
+    def test_a_deleted_app_gets_spotifys_invalid_client(self, client):
+        refresh = tokens_for(client)["refresh_token"]
+        client.delete(f"/_fake/apps/{CLIENT_ID}")
+        resp = refresh_with(client, refresh)
+        assert resp.status_code == 400
+        assert resp.get_json() == {"error": "invalid_client", "error_description": "Invalid client"}
+
     def test_tokens_survive_a_restart_of_the_fake(self, client):
         refresh = tokens_for(client)["refresh_token"]
-        fresh = create_app(redirect_uris=[REDIRECT]).test_client()
-        resp = fresh.post("/api/token", headers={"Authorization": BASIC},
-                          data={"grant_type": "refresh_token", "refresh_token": refresh})
-        assert resp.status_code == 200
+        fresh = create_app().test_client()
+        register(fresh)
+        assert refresh_with(fresh, refresh).status_code == 200
 
     def test_expired_access_token_gets_401(self, client):
         resp = client.get("/v1/me", headers=bearer(tokens.mint("access", -1, user="alice", scope="")))
@@ -857,6 +974,20 @@ class TestFaults:
         arm(client, operation="POST /api/token", kind="app_rejected")
         refused = exchange(client, code)
         assert refused.status_code == 400 and refused.get_json()["error"] == "invalid_client"
+
+    def test_the_redirect_fault_points_the_token_request_at_a_route_that_records_what_reaches_it(self, client):
+        refresh = tokens_for(client)["refresh_token"]
+        arm(client, operation="POST /api/token", kind="redirect")
+        moved = refresh_with(client, refresh)
+        assert moved.status_code == 307
+        assert moved.headers["Location"] == "http://localhost/_fake/redirect-target"
+        assert client.get("/_fake/redirected").get_json() == []
+        client.post("/_fake/redirect-target", data={"grant_type": "refresh_token", "client_id": CLIENT_ID})
+        assert client.get("/_fake/redirected").get_json() == [
+            {"method": "POST", "fields": ["client_id", "grant_type"]},
+        ]
+        client.post("/_fake/reset")
+        assert client.get("/_fake/redirected").get_json() == []
 
     def test_a_rotated_refresh_token_replaces_the_one_presented(self, client):
         first = tokens_for(client)["refresh_token"]

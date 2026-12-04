@@ -54,7 +54,12 @@ export async function buildVercelOutput({ root, apiUrl }) {
     routes: [
       { src: "^/(.*)$", headers: securityHeaders, continue: true },
       { src: "^/(api(?:/.*)?)$", dest: `${origin}/$1`, headers: noStore },
-      { src: "^/((?:login|callback|logout|health)/?)$", dest: `${origin}/$1`, headers: noStore },
+      {
+        src: "^/((?:login|logout|health|auth/google/callback|spotify/connect|spotify/callback)/?)$",
+        dest: `${origin}/$1`,
+        headers: noStore,
+      },
+      { src: "^/guide/?$", dest: "/guide.html" },
       { src: "^/terms/?$", dest: "/terms.html" },
       { src: "^/privacy/?$", dest: "/privacy.html" },
       { handle: "filesystem" },

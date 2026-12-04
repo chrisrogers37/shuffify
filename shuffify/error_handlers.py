@@ -15,6 +15,7 @@ from flask_limiter.errors import RateLimitExceeded
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
+from shuffify.error_reporting import report_failure
 from shuffify.services import (
     AlreadyAtOriginalError,
     AuthenticationError,
@@ -30,6 +31,8 @@ from shuffify.services import (
     ScheduleNotFoundError,
     ShuffleError,
     ShuffleExecutionError,
+    SpotifyAppBroken,
+    SpotifyNotConnected,
     StateError,
     TokenValidationError,
     UpstreamSourceError,
@@ -42,6 +45,7 @@ from shuffify.services import (
 )
 from shuffify.services.api_response import ERROR_CODES, error_payload
 from shuffify.services.base import public_message
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.live_action_context_service import inspection_rejected
 from shuffify.services.live_operation_service import (
     DIRECT_ENDPOINT_KINDS,
@@ -51,10 +55,13 @@ from shuffify.services.live_operation_service import (
 )
 from shuffify.services.live_review_context import context_rejected
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 from shuffify.spotify.exceptions import (
+    SPOTIFY_FAILURES,
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
+    SpotifyGrantRevoked,
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
@@ -143,6 +150,31 @@ def handle_authentication_error(error: AuthenticationError):
     """Handle authentication failures."""
     logger.warning(f"Authentication error: {error}")
     return json_error_response("Authentication failed. Please log in again.", 401)
+
+
+def handle_spotify_not_connected(error: SpotifyNotConnected):
+    """A signed-in workspace with no Spotify connection that can act.
+
+    Not retryable: the page reads the session again, which says what the
+    workspace still needs.
+    """
+    return json_error_response(
+        "Connect Spotify to continue.", 401, error_code="spotify_not_connected", retryable=False
+    )
+
+
+def handle_spotify_app_broken(error: Exception):
+    """A broken Spotify connection, or a refusal from Spotify that has just broken it.
+
+    The refusal marked the connection broken where the client raised it, so
+    this answers only: not retryable, and the page reads the session again,
+    which names the reason and its fix. Signing in again can't fix it.
+    """
+    if isinstance(error, SPOTIFY_FAILURES):
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    return json_error_response(
+        "Fix your Spotify app to continue.", 401, error_code="spotify_app_broken", retryable=False
+    )
 
 
 def handle_token_validation_error(error: TokenValidationError):
@@ -360,8 +392,9 @@ def handle_spotify_refresh_unavailable(
     It is transient, not "log in again": 503, with Retry-After when the
     refresh gave one, and the session is left as it is.
     """
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     # The refresher has logged the database error's type and the row.
-    logger.warning("Spotify token refresh unavailable on %s", request.path)
+    logger.warning("Spotify token refresh unavailable")
     response, status = json_error_response(
         "Raccoon couldn't reach your Spotify sign-in just now. Please try again in a moment.",
         503,
@@ -375,7 +408,8 @@ def handle_spotify_quota_exceeded(
     error: SpotifyQuotaExceededError,
 ):
     """Handle Spotify's quota 429, which no short wait will clear."""
-    logger.warning(f"Spotify quota exceeded: {error}")
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    logger.warning("Spotify quota exceeded")
     response, status = json_error_response(
         "Raccoon has used up its Spotify request quota for now. Please try again later.",
         429,
@@ -408,13 +442,15 @@ def handle_spotify_api_error(
     error: SpotifyAPIError,
 ):
     """Handle general Spotify API errors."""
-    logger.error(f"Spotify API error: {error}")
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    logger.error("Spotify API error (%s)", type(error).__name__)
     return json_error_response("Spotify API error. Please try again.", 500)
 
 
 def handle_spotify_error(error: SpotifyError):
     """Handle any other Spotify errors."""
-    logger.error(f"Spotify error: {error}")
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    logger.error("Spotify error (%s)", type(error).__name__)
     return json_error_response(
         "A Spotify error occurred. Please try again.",
         500,
@@ -572,13 +608,14 @@ def handle_unexpected_error(error):
 
 def handle_internal_error(error):
     """Handle 500 Internal Server Error."""
-    logger.error(
-        "Internal server error on %s %s: %s [type=%s]",
-        request.method,
-        request.path,
-        error,
+    # Flask hands over an exception that escaped the other handlers wrapped, after
+    # Sentry's Flask hook has reported the original; Sentry drops that repeat.
+    report_failure(
+        logger.error,
+        getattr(error, "original_exception", None) or error,
+        "Internal server error in %s (%s)",
+        request.endpoint,
         type(error).__name__,
-        exc_info=True,
     )
     return json_error_response("An unexpected error occurred.", 500)
 
@@ -611,7 +648,8 @@ def handle_rate_limit_exceeded(error):
     Retry-After gives the seconds until the broken limit resets, and is
     left out when no limit was broken.
     """
-    logger.warning("Rate limit exceeded on %s", request.path)
+    # INFO, not WARNING: Sentry records WARNING and up, and anyone can send one.
+    logger.info("Rate limit exceeded on %s", request.path)
     if isinstance(error, RateLimitExceeded) and error.response is not None:
         response = error.response
     else:
@@ -636,6 +674,16 @@ def register_error_handlers(app):
         (CSRFError, handle_csrf_error),
         (ValidationError, handle_validation_error),
         (AuthenticationError, handle_authentication_error),
+        (SpotifyNotConnected, handle_spotify_not_connected),
+        (SpotifyDispatchBlocked, handle_spotify_not_connected),
+        (SpotifyGrantRevoked, handle_spotify_not_connected),
+        # Each class is the most specific in its own hierarchy, so these win
+        # over the token-expired and the 403 handlers.
+        *(
+            (kind, handle_spotify_app_broken)
+            for kind in (SpotifyAppBroken, *SPOTIFY_FAILURES)
+            if kind is not SpotifyGrantRevoked
+        ),
         (TokenValidationError, handle_token_validation_error),
         (PlaylistNotFoundError, handle_playlist_not_found),
         (NoHistoryError, handle_no_history_error),

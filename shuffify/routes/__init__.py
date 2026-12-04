@@ -10,9 +10,13 @@ on ``auth_bp``, and health on ``site_bp``.
 
 import functools
 import logging
+from typing import Optional
+from urllib.parse import urlsplit
 
 from flask import (
     Blueprint,
+    current_app,
+    g,
     jsonify,
     request,
     session,
@@ -20,6 +24,7 @@ from flask import (
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.enums import ConnectionStatus
 from shuffify.error_handlers import (
     format_validation_error,
     json_error_response,
@@ -28,13 +33,15 @@ from shuffify.routes.spotify_reads import run_with_read_limit
 from shuffify.services import (
     AuthenticationError,
     AuthService,
-    UserService,
+    SpotifyAppBroken,
+    SpotifyNotConnected,
 )
 from shuffify.services.credential_refresher import refresh_unavailable
 from shuffify.services.live_operation_service import preflight_error_code
 from shuffify.services.live_review_context import context_rejected
+from shuffify.services.state_service import PLAYLIST_STATES_KEY
 from shuffify.spotify.credentials import credentials_for
-from shuffify.spotify.exceptions import SpotifyAppUnavailable
+from shuffify.spotify.exceptions import spotify_failure_of
 
 logger = logging.getLogger(__name__)
 api_bp = Blueprint("api", __name__, url_prefix="/api")
@@ -49,65 +56,182 @@ site_bp = Blueprint("site", __name__)
 
 # The keys a session token carries a refresh token under, plaintext or encrypted. The session keeps none.
 _SESSION_REFRESH_KEYS = frozenset({"refresh_token", "encrypted_refresh_token"})
+_PLAYLIST_GRANT_GENERATION = "playlist_grant_generation"
+
+# Who signed in: the person, their Google subject and their workspace. The
+# Google callback writes all three.
+IDENTITY_KEYS = ("user_id", "google_sub", "workspace_id")
 
 
-def is_authenticated() -> bool:
-    """Check if the user has a valid session token.
+def get_db_workspace(*, allow_paused=False):
+    """The session's workspace, read once per request, or None when nobody is signed in.
 
-    The session keeps the access token and its expiry, a cache; the users
-    row is the refresh token's only home. Every signed-in request passes this
-    check, so a live session that still carries a refresh token, plaintext or
-    encrypted, has it dropped here.
+    Its person (``workspace.user``) and Spotify connection
+    (``workspace.spotify_connection``) are loaded with it. The session's person
+    must be the one who signed in: the person must still hold the Google
+    subject the session stored, and the workspace must be theirs. A session
+    that fails either is signed out.
+
+    The session keeps no refresh token: one a session still carries is
+    dropped here, on its next request.
+
+    A database error reading the workspace raises ``SpotifyRefreshUnavailable``,
+    which is transient: the session is not signed out.
     """
+    if "session_workspace" in g:
+        return _available_workspace(g.session_workspace, allow_paused)
     token = session.get("spotify_token")
     if isinstance(token, dict) and not _SESSION_REFRESH_KEYS.isdisjoint(token):
-        token = {key: value for key, value in token.items() if key not in _SESSION_REFRESH_KEYS}
-        session["spotify_token"] = token
-    return AuthService.validate_session_token(token)
+        session["spotify_token"] = {key: value for key, value in token.items() if key not in _SESSION_REFRESH_KEYS}
+    workspace = None
+    user_id, google_sub, workspace_id = (session.get(key) for key in IDENTITY_KEYS)
+    if user_id is not None or google_sub is not None or workspace_id is not None:
+        from shuffify.models.db import db
+        from shuffify.services.account_closure import SESSION_EPOCH_KEY, epoch_of, lifecycle_for
+
+        try:
+            found = _load_workspace(workspace_id) if isinstance(workspace_id, int) else None
+            if found is not None and found.user_id == user_id and google_sub and found.user.google_sub == google_sub:
+                lifecycle = lifecycle_for(db.session, user_id)
+                if session.get(SESSION_EPOCH_KEY) == epoch_of(lifecycle):
+                    workspace = found
+        except SQLAlchemyError as error:
+            # The same transient refusal as a refresh that can't reach the stored token.
+            raise refresh_unavailable(error, None) from error
+        if workspace is None:
+            session.clear()
+        else:
+            _bind_session_playlist_state(workspace.spotify_connection)
+    g.session_workspace = workspace
+    return _available_workspace(workspace, allow_paused)
 
 
-def _signed_in_user_id():
-    """The signed-in person's users row id, or None when they have no row.
+def _bind_session_playlist_state(connection):
+    """Discard browser playlist state and the access token when consent changes."""
+    generation = connection.control_generation if connection and connection.encrypted_refresh_token else None
+    if generation != session.get(_PLAYLIST_GRANT_GENERATION, 0):
+        session.pop(PLAYLIST_STATES_KEY, None)
+        session.pop("external_playlist_history", None)
+        session.pop("spotify_token", None)
+        if generation:
+            session[_PLAYLIST_GRANT_GENERATION] = generation
+        else:
+            session.pop(_PLAYLIST_GRANT_GENERATION, None)
 
-    Looked up as ``get_db_user`` does, so the id is cached in the session.
+
+def _available_workspace(workspace, allow_paused):
+    if workspace is not None and (workspace.user.is_active or allow_paused):
+        return workspace
+    return None
+
+
+def _load_workspace(workspace_id):
+    """The workspace with its person and Spotify connection, or None."""
+    from sqlalchemy.orm import joinedload
+
+    from shuffify.models.db import Workspace, db
+
+    return db.session.get(
+        Workspace, workspace_id, options=[joinedload(Workspace.user), joinedload(Workspace.spotify_connection)]
+    )
+
+
+@auth_bp.teardown_app_request
+def _forget_session_workspace(error):
+    # The workspace is read once per request. An app context a caller pushed
+    # can span several requests, so the cached one ends with its request.
+    g.pop("session_workspace", None)
+
+
+def usable_connection(workspace):
+    """The workspace's Spotify connection when it can act, else None.
+
+    It can act while its status is ok, which only a successful connect sets,
+    with the account and its refresh token stored. A saved app that has not
+    connected yet is unchecked, and holds no refresh token.
     """
-    user = get_db_user()
-    return user.id if user is not None else None
+    connection = workspace.spotify_connection
+    if connection is None or connection.status != ConnectionStatus.OK:
+        return None
+    return connection
+
+
+def connected_workspace():
+    """The session's workspace while its Spotify connection can act.
+
+    None when nobody is signed in. A signed-in person whose workspace has no
+    usable connection gets ``SpotifyNotConnected``: a 401 whose error_code is
+    spotify_not_connected, or spotify_app_broken (``SpotifyAppBroken``) while
+    the connection is broken, so an open page reads the session again.
+    """
+    workspace = get_db_workspace()
+    if workspace is not None and usable_connection(workspace) is None:
+        connection = workspace.spotify_connection
+        if connection is not None and connection.status == ConnectionStatus.BROKEN:
+            raise SpotifyAppBroken()
+        raise SpotifyNotConnected()
+    return workspace
+
+
+def signed_in_and_connected() -> bool:
+    """Whether a person is signed in and their workspace's Spotify connection can act."""
+    workspace = get_db_workspace()
+    return workspace is not None and usable_connection(workspace) is not None
 
 
 def require_auth():
     """
-    Get an authenticated Spotify API client, or None.
+    Get an authenticated Spotify API client for the session's workspace, or None.
 
-    The client refreshes from the refresh token stored in the person's users
-    row. The session's access token is a cache: a session that names its
-    account and holds no access token gets one from the stored refresh token,
-    and without a stored token it is signed out before any client is built.
-    When the stored token can't be reached just now,
-    ``SpotifyRefreshUnavailable`` passes through: it is not "signed out".
+    None when nobody is signed in; ``SpotifyNotConnected`` when the workspace
+    has no usable Spotify connection (``connected_workspace``). The client
+    acts as the connection's account and refreshes from the refresh token
+    stored on it. The session's access token is a cache, used only while it
+    was issued for this connection's current credentials; without one the
+    client gets a new one from the stored refresh token. When the stored token
+    can't be reached just now, ``SpotifyRefreshUnavailable`` passes through:
+    it is not "signed out". A refresh Spotify refuses raises its typed failure
+    (``spotify_failure_of``), which has marked the connection broken and is
+    answered as spotify_app_broken.
 
     Returns:
         SpotifyAPI if authenticated, None otherwise.
     """
-    user_id = _signed_in_user_id
-    if not is_authenticated():
-        try:
-            user = get_db_user()
-        except SQLAlchemyError as error:
-            # Finding the row is the refresh's first step, here as in the refresher.
-            raise refresh_unavailable(error, None) from error
-        if user is None or not user.encrypted_refresh_token:
-            return None
-        user_id = user.id
+    workspace = connected_workspace()
+    if workspace is None:
+        return None
+    connection = workspace.spotify_connection
     try:
         return AuthService.get_authenticated_api(
-            credentials_for(None),
-            session.get("spotify_token"),
-            user_id=user_id,
-            authenticated_user_id=(session.get("user_data") or {}).get("id"),
+            credentials_for(connection), session.get("spotify_token"), connection=connection
         )
-    except (AuthenticationError, SpotifyAppUnavailable):
+    except AuthenticationError as error:
+        failure = spotify_failure_of(error)
+        if failure is not None:
+            raise failure
         return None
+
+
+def public_url(path: str) -> Optional[str]:
+    """``path`` at the site's browser-facing origin: PUBLIC_ORIGIN's scheme, host and port.
+
+    None when no public origin is configured, as in development.
+    """
+    parts = urlsplit((current_app.config.get("PUBLIC_ORIGIN") or "").strip())
+    if not parts.scheme or not parts.hostname:
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    port = f":{parts.port}" if parts.port is not None else ""
+    return f"{parts.scheme}://{host}{port}{path}"
+
+
+def spotify_redirect_url() -> Optional[str]:
+    """The Spotify callback every workspace's app sends the browser back to.
+
+    The URL a person registers with their Spotify app, and the one the
+    authorize URL and the code exchange send. None without a public origin.
+    """
+    return public_url("/spotify/callback")
 
 
 def json_error(message: str, status_code: int = 400) -> tuple:
@@ -163,18 +287,23 @@ def validate_json(schema_class):
 
 def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
     """
-    Decorator that enforces authentication and database availability.
+    Decorator that enforces database availability, a signed-in person and a
+    Spotify connection that can act.
 
     Checks performed in order:
-    1. require_auth() -- returns 401 if not authenticated
-    2. is_db_available() -- returns 503 if DB is down
-    3. get_db_user() -- returns 401 if user not found in DB
+    1. is_db_available() -- returns 503 if DB is down
+    2. connected_workspace() -- returns 401 if nobody is signed in, and
+       raises SpotifyNotConnected (401 spotify_not_connected, or
+       spotify_app_broken while it is broken) if the workspace's Spotify
+       connection can't act
+    3. parse_body(), when given -- returns its error response
+    4. require_auth() -- returns 401 if no client can be built
 
-    An optional ``parse_body`` returns (body, error response). Check it for a
-    signed-in session before constructing the client, which may refresh a
-    Spotify token over the network. Pass the accepted body to the view.
+    An optional ``parse_body`` returns (body, error response). It runs for a
+    signed-in, connected session before the client is constructed, which may
+    refresh a Spotify token over the network. Pass the accepted body to the view.
 
-    Injects ``api`` (SpotifyAPI) and ``user`` (User model)
+    Injects ``api`` (SpotifyAPI) and ``workspace`` (Workspace model)
     as keyword arguments to the wrapped function.
 
     ``on_preflight_error(message, status_code)`` optionally formats these
@@ -184,8 +313,8 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
         @api_bp.route("/endpoint")
         @require_auth_and_db
-        def my_route(api=None, user=None):
-            # api and user are guaranteed non-None here
+        def my_route(api=None, workspace=None):
+            # api and workspace are guaranteed non-None here
             ...
     """
     if f is None:
@@ -196,9 +325,15 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
     @functools.wraps(f)
     def decorated_function(*args, **kwargs):
+        from shuffify import is_db_available
+
+        if not is_db_available():
+            return preflight_error("Database is unavailable.", 503)
+        workspace = connected_workspace()
+        if workspace is None:
+            return preflight_error("Please log in first.", 401)
+
         if parse_body is not None:
-            if not AuthService.validate_session_token(session.get("spotify_token")):
-                return preflight_error("Please log in first.", 401)
             body, error = parse_body()
             if error is not None:
                 return error
@@ -208,41 +343,47 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
         if not api:
             return preflight_error("Please log in first.", 401)
 
-        from shuffify import is_db_available
-        if not is_db_available():
-            return preflight_error(
-                "Database is unavailable.", 503
-            )
-
-        user = get_db_user()
-        if not user:
-            return preflight_error("User not found.", 401)
-
         kwargs["api"] = api
-        kwargs["user"] = user
-        return run_with_read_limit(f, preflight_error, *args, **kwargs)
+        kwargs["workspace"] = workspace
+
+        # The authenticated client guards its own transport. The view may
+        # also read public Spotify embed pages through a separate client.
+        from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
+        from shuffify.spotify.dispatch_guard import guard_spotify_dispatch, guard_spotify_wire
+
+        connection = workspace.spotify_connection
+        grant = (connection.id, connection.credential_generation, getattr(connection, "control_generation", 0))
+        check = functools.partial(require_current_grant, *grant)
+        reserve = functools.partial(reserve_grant_dispatch, workspace.id, *grant)
+        with guard_spotify_dispatch(
+            check, under_lock=lambda storage: require_current_grant(*grant, storage=storage),
+        ), guard_spotify_wire(reserve):
+            return run_with_read_limit(f, preflight_error, *args, **kwargs)
 
     return decorated_function
 
 
 def require_session_and_db(view=None, *, on_preflight_error=None):
-    """Authorize queue requests from the session and database without Spotify I/O."""
+    """Authorize queue requests from the session and database without Spotify I/O.
+
+    The person must be signed in and their workspace's Spotify connection able
+    to act (``connected_workspace``); no access token is needed, since the
+    worker refreshes from the stored refresh token.
+    """
     if view is None:
         return functools.partial(require_session_and_db, on_preflight_error=on_preflight_error)
     preflight_error = on_preflight_error or json_error
 
     @functools.wraps(view)
     def authorized(*args, **kwargs):
-        if not is_authenticated():
-            return preflight_error("Please log in first.", 401)
         from shuffify import is_db_available
 
         if not is_db_available():
             return preflight_error("Database is unavailable.", 503)
-        user = get_db_user()
-        if user is None:
-            return preflight_error("User not found.", 401)
-        return run_with_read_limit(view, preflight_error, *args, user=user, **kwargs)
+        workspace = connected_workspace()
+        if workspace is None:
+            return preflight_error("Please log in first.", 401)
+        return run_with_read_limit(view, preflight_error, *args, workspace=workspace, **kwargs)
 
     return authorized
 
@@ -276,40 +417,8 @@ def no_store(view):
     return view
 
 
-def get_db_user():
-    """
-    Get the database User record for the current session user.
-
-    Uses a cached database PK (``_db_user_id``) when available to
-    avoid a ``spotify_id`` string lookup on every request.
-
-    Returns:
-        User model instance or None if not found.
-    """
-    from shuffify.models.db import User
-
-    user_data = session.get("user_data")
-    if not user_data or "id" not in user_data:
-        return None
-
-    # Fast path: use cached integer PK from session
-    db_user_id = session.get("_db_user_id")
-    if db_user_id:
-        user = User.query.get(db_user_id)
-        if user:
-            return user
-        # Cached ID stale — fall through to spotify_id lookup
-
-    # Slow path: lookup by spotify_id string
-    user = UserService.get_by_spotify_id(user_data["id"])
-    if user:
-        session["_db_user_id"] = user.id
-        session.modified = True
-    return user
-
-
 def log_activity(
-    user_id: int,
+    workspace_id: int,
     activity_type,
     description: str,
     **kwargs,
@@ -321,7 +430,7 @@ def log_activity(
     silences exceptions so activity logging never disrupts route handlers.
 
     Args:
-        user_id: The internal database user ID.
+        workspace_id: The internal database workspace ID.
         activity_type: An ActivityType enum value.
         description: Human-readable description of the action.
         **kwargs: Additional keyword args passed to ActivityLogService.log()
@@ -332,7 +441,7 @@ def log_activity(
             ActivityLogService,
         )
         ActivityLogService.log(
-            user_id=user_id,
+            workspace_id=workspace_id,
             activity_type=activity_type,
             description=description,
             **kwargs,
@@ -341,7 +450,7 @@ def log_activity(
         logger.warning("Activity logging failed: %s", e)
 
 
-def load_schedule_context(db_user):
+def load_schedule_context(workspace):
     """
     Load upstream sources and playlist pairs for schedule forms.
 
@@ -357,8 +466,8 @@ def load_schedule_context(db_user):
     try:
         sources = (
             UpstreamSourceService
-            .list_all_sources_for_user(
-                db_user.spotify_id
+            .list_all_sources_for_workspace(
+                workspace.id
             )
         )
         for src in sources:
@@ -376,8 +485,8 @@ def load_schedule_context(db_user):
 
     pairs_by_playlist = {}
     try:
-        pairs = PlaylistPairService.get_pairs_for_user(
-            db_user.id
+        pairs = PlaylistPairService.get_pairs_for_workspace(
+            workspace.id
         )
         pairs_by_playlist = {
             p.production_playlist_id: p.to_dict()
@@ -398,6 +507,7 @@ def load_schedule_context(db_user):
 # =============================================================================
 
 from shuffify.routes import (  # noqa: E402, F401
+    account,
     contexts,
     core,
     operations,
@@ -411,6 +521,8 @@ from shuffify.routes import (  # noqa: E402, F401
     settings,
     shuffle,
     snapshots,
+    spotify_app,
     track_locks,
+    waitlist,
     workshop,
 )

@@ -8,9 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shuffify.enums import PendingRaidStatus
-from shuffify.models.db import PendingRaidTrack, ScrapedPlaylistCache, UpstreamSource, User, db
+from shuffify.models.db import PendingRaidTrack, ScrapedPlaylistCache, UpstreamSource, db
 from shuffify.services.pending_raid_service import PendingRaidSelectionError
 from tests.services.operations.test_crash_recovery import uri
+from tests.workspaces import new_workspace
 
 
 def helpers():
@@ -19,14 +20,14 @@ def helpers():
 
 @pytest.fixture
 def owner(db_app):
-    user = User(spotify_id='collector')
-    db.session.add(user)
+    workspace = new_workspace(spotify_id='collector')
+    db.session.add(workspace)
     db.session.commit()
-    return user.id
+    return workspace.id
 
 
-def pending(user_id, value, status=PendingRaidStatus.PENDING):
-    return PendingRaidTrack(user_id=user_id, target_playlist_id='target', track_uri=value,
+def pending(workspace_id, value, status=PendingRaidStatus.PENDING):
+    return PendingRaidTrack(workspace_id=workspace_id, target_playlist_id='target', track_uri=value,
                             track_name='Track', status=status)
 
 
@@ -92,7 +93,7 @@ def test_promote_rejects_changed_uri_or_dismissed_capture_before_any_updates(own
 
 def test_source_tracking_and_scraper_cache_only_persist_with_final_receipt_commit(owner):
     store = helpers()
-    source = UpstreamSource(user_id=owner, target_playlist_id='target', source_type='own',
+    source = UpstreamSource(workspace_id=owner, target_playlist_id='target', source_type='own',
                             source_playlist_id='upstream', raid_count=5)
     db.session.add(source)
     db.session.commit()

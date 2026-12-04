@@ -10,7 +10,6 @@
   "activities": [
     {
       "id": 1,
-      "user_id": 1,
       "activity_type": "schedule_run",
       "description": "Manual raid_and_drip: Alice mix",
       "playlist_id": "alice-mix",
@@ -26,7 +25,6 @@
     },
     {
       "id": 2,
-      "user_id": 1,
       "activity_type": "shuffle",
       "description": "Reordered Bob mix",
       "playlist_id": "bob-mix",
@@ -37,7 +35,6 @@
     },
     {
       "id": 3,
-      "user_id": 1,
       "activity_type": "manual",
       "description": "No origin was recorded for this event.",
       "playlist_id": "alice-mix",
@@ -50,7 +47,6 @@
     },
     {
       "id": 4,
-      "user_id": 1,
       "activity_type": "snapshot_create",
       "description": "Saved a playlist snapshot.",
       "playlist_id": "alice-mix",

@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, User, db
+from shuffify.enums import BrokenReason, ConnectionStatus
+from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.state_service import StateService
-from shuffify.services.user_service import UserService
+from tests.workspaces import saved_workspace, workspace_of
 
 
 def uri(index):
@@ -18,15 +19,15 @@ def uri(index):
 
 @pytest.fixture
 def local_sources(auth_client):
-    user = User.query.filter_by(spotify_id="user123").one()
-    snapshot = PlaylistSnapshot(user_id=user.id, playlist_id="target", playlist_name="Example", track_count=1)
+    workspace = workspace_of("user123")
+    snapshot = PlaylistSnapshot(workspace_id=workspace.id, playlist_id="target", playlist_name="Example", track_count=1)
     snapshot.track_uris = [uri(1)]
     db.session.add(snapshot)
     db.session.commit()
     with auth_client.session_transaction() as session:
         StateService.initialize_playlist_state(session, "target", [uri(1)])
         StateService.record_new_state(session, "target", [uri(2)])
-    return user.id, snapshot.id
+    return workspace.id, snapshot.id
 
 
 @pytest.fixture
@@ -54,7 +55,7 @@ def writer_case(kind, snapshot_id, playlist_id="target"):
 
 @pytest.mark.parametrize("kind", ["shuffle", "undo", "visibility", "snapshot_restore", "workshop_commit"])
 def test_writers_accept_one_row_with_zero_spotify_calls(auth_client, local_sources, forbid_spotify, kind):
-    user_id, snapshot_id = local_sources
+    workspace_id, snapshot_id = local_sources
     path, options = writer_case(kind, snapshot_id)
     response = auth_client.post(path, headers={"Idempotency-Key": "example-request"}, **options)
     assert response.status_code == 202
@@ -66,7 +67,7 @@ def test_writers_accept_one_row_with_zero_spotify_calls(auth_client, local_sourc
     rows = JobExecution.query.all()
     assert len(rows) == 1
     row = rows[0]
-    assert (row.kind, row.user_id, row.targets) == (kind, user_id, ["target"])
+    assert (row.kind, row.workspace_id, row.targets) == (kind, workspace_id, ["target"])
     assert row.payload["version"] == 1
     assert row.payload["command"]["playlist_id"] == "target"
     assert not any(secret in json.dumps(row.payload) for secret in ("spotify_token", "access_token", "user_data"))
@@ -94,9 +95,9 @@ def test_a_playlist_id_outside_the_strict_pattern_is_refused_before_queue(auth_c
                                                    ("needs_attention", "playlist_needs_review")])
 def test_a_refusal_never_names_another_users_operation(auth_client, local_sources, forbid_spotify, state,
                                                        error_code):
-    other = UserService.upsert_from_spotify({"id": "other", "display_name": "Other", "images": []}).user
+    other = saved_workspace("other", "Other")
     repository = OperationRepository()
-    blocking = repository.enqueue(kind="shuffle", user_id=other.id, targets=["target"], payload={})
+    blocking = repository.enqueue(kind="shuffle", workspace_id=other.id, targets=["target"], payload={})
     lease = repository.claim(operation_id=blocking.id)
     repository.checkpoint(lease, {"plans": [{"resource": "target", "batches": [{"last_http_status": 200}]}]})
     if state == "needs_attention":
@@ -122,6 +123,17 @@ def test_snapshot_replay_uses_accepted_order_after_source_is_deleted(auth_client
     assert replayed.status_code == 202
     assert replayed.json["operation_id"] == accepted.json["operation_id"]
     assert repository.get(replayed.json["operation_id"]).payload["command"]["snapshot"]["track_uris"] == [uri(1)]
+
+
+def test_a_connection_that_broke_is_refused_as_broken_before_queue(auth_client, local_sources, forbid_spotify):
+    # Admitted, the command could only fail later in the worker; refused, the page reads the session and shows the fix.
+    connection = workspace_of("user123").spotify_connection
+    connection.status, connection.broken_reason = ConnectionStatus.BROKEN, BrokenReason.ACCESS_REVOKED
+    db.session.commit()
+    path, options = writer_case("shuffle", None)
+    response = auth_client.post(path, **options)
+    assert (response.status_code, response.json.get("error_code")) == (401, "spotify_app_broken")
+    assert JobExecution.query.count() == 0
 
 
 def test_undo_without_history_is_rejected_before_queue(auth_client, forbid_spotify):

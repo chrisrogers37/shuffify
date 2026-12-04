@@ -7,21 +7,22 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, Schedule, User
+from shuffify.models.db import JobExecution, Schedule
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.worker_scheduler import WorkerScheduler
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_repository import race
 from tests.services.operations.test_scheduled_admission import NOW
+from tests.workspaces import new_workspace
 
 
 def make_schedule(repository):
     with Session(repository.engine, expire_on_commit=False) as storage, storage.begin():
-        user = User(spotify_id="scheduled-pg-owner")
-        storage.add(user)
+        workspace = new_workspace(spotify_id="scheduled-pg-owner")
+        storage.add(workspace)
         storage.flush()
         schedule = Schedule(
-            user_id=user.id,
+            workspace_id=workspace.id,
             job_type="shuffle",
             target_playlist_id="target",
             algorithm_name="BasicShuffle",

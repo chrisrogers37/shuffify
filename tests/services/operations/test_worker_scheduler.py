@@ -335,9 +335,12 @@ def test_snapshot_never_reports_a_paused_scheduler_or_tampered_trigger_as_regist
         assert runtime.registration_snapshot([schedule.id])["scheduler_running"] is False
 
 
-def test_failed_boot_refresh_retries_without_running_jobs_then_becomes_ready(schedule, db_app, monkeypatch):
+def test_failed_boot_refresh_retries_without_running_jobs_then_becomes_ready(schedule, db_app, monkeypatch, caplog):
+    from shuffify.services.blocking_incidents import BlockingIncident
+
     session = module().Session
-    calls = []
+    calls, incidents = [], []
+    monkeypatch.setattr(module(), "report_blocking_incident", incidents.append)
 
     def intermittent(*args, **kwargs):
         calls.append(True)
@@ -351,13 +354,15 @@ def test_failed_boot_refresh_retries_without_running_jobs_then_becomes_ready(sch
         assert len(calls) == 2
         assert runtime.metrics["refresh_failures"] == 1
         assert runtime.registration_snapshot([schedule.id])["scheduler_running"]
+    assert incidents == [BlockingIncident.OPERATION_UNAVAILABLE] * 2
+    assert "private-dsn" not in caplog.text
 
 
 def test_one_invalid_timezone_does_not_block_other_enabled_or_disabled_rows(schedule, db_app):
     from shuffify.models.db import Schedule
 
     invalid = Schedule(
-        user_id=schedule.user_id,
+        workspace_id=schedule.workspace_id,
         job_type="shuffle",
         target_playlist_id="invalid",
         algorithm_name="BasicShuffle",
@@ -367,7 +372,7 @@ def test_one_invalid_timezone_does_not_block_other_enabled_or_disabled_rows(sche
         created_at=NOW,
     )
     paused = Schedule(
-        user_id=schedule.user_id,
+        workspace_id=schedule.workspace_id,
         job_type="shuffle",
         target_playlist_id="paused",
         algorithm_name="BasicShuffle",
@@ -457,7 +462,12 @@ def test_worker_uses_configured_admission_pool(schedule, db_app, pool_size):
         assert runtime._scheduler._executors["default"]._pool._max_workers == pool_size
 
 
-def test_admission_failure_event_is_counted_without_logging_private_error(schedule, db_app, caplog):
+def test_admission_failure_event_is_counted_without_logging_private_error(schedule, db_app, caplog, monkeypatch):
+    from shuffify.services.blocking_incidents import BlockingIncident
+
+    incidents = []
+    monkeypatch.setattr(module(), "report_blocking_incident", incidents.append)
+
     def rejected(*args, **kwargs):
         raise RuntimeError("private-provider-secret")
 
@@ -469,4 +479,5 @@ def test_admission_failure_event_is_counted_without_logging_private_error(schedu
         while runtime.metrics.get("admission_errors") != 1 and time.monotonic() < deadline:
             time.sleep(0.005)
         assert runtime.metrics["admission_errors"] == 1
+    assert incidents == [BlockingIncident.OPERATION_UNAVAILABLE]
     assert "private-provider-secret" not in caplog.text

@@ -16,6 +16,7 @@ const source =
   process.env.SHUFFIFY_SOURCE_ROOT || config.sourceRoot || resolve(root, "..");
 const pages = [
   ["/", "Raccoon: Evolve your collection.", "Evolve your"],
+  ["/guide", "Playlist Guide - Raccoon", "Raccoon playlist guide"],
   ["/terms", "Terms of Service - Raccoon", "Terms of Service"],
   ["/privacy", "Privacy Policy - Raccoon", "Privacy Policy"],
 ];
@@ -50,6 +51,12 @@ for (const [path, title, heading] of pages)
         html,
         "Extensionless and trailing-slash aliases contain the same document.",
       );
+    }
+    if (path === "/guide") {
+      assert.match(html, /Example playlist routine/);
+      assert.match(html, /redirect URI/);
+      assert.match(html, /href="\/#access"/);
+    } else if (path !== "/") {
       assert.ok(
         html.includes(
           (
@@ -88,6 +95,7 @@ for (const [path, title, heading] of pages)
         /<input(?=[^>]*name="legal_consent")(?=[^>]*required)[^>]*>/,
       );
       assert.doesNotMatch(html, /name="(?:return_to|csrf_token)"/);
+      assert.doesNotMatch(html, /name="email"/);
       assert.match(html, /id="shuffle-demo-controls"[^>]+hidden/);
     }
   });

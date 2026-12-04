@@ -7,12 +7,13 @@ from threading import Event
 import pytest
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import Schedule, User
+from shuffify.models.db import Schedule
 from shuffify.services.worker_scheduler import WorkerScheduler
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_scheduled_admission import NOW
 from tests.services.operations.test_scheduler_recovery import executions, wait_for_fire
 from tests.services.operations.test_scheduler_recovery import scheduler_clock as scheduler_clock
+from tests.workspaces import new_workspace
 
 
 @pytest.mark.integration
@@ -21,11 +22,11 @@ def test_postgres_leader_replacement_recovers_due_once_and_future_restarts_dedup
 ):
     repository = postgres_repository
     with Session(repository.engine, expire_on_commit=False) as storage, storage.begin():
-        owner = User(spotify_id="recovering-schedule-owner")
+        owner = new_workspace(spotify_id="recovering-schedule-owner")
         storage.add(owner)
         storage.flush()
         schedule = Schedule(
-            user_id=owner.id, job_type="shuffle", target_playlist_id="target", algorithm_name="BasicShuffle",
+            workspace_id=owner.id, job_type="shuffle", target_playlist_id="target", algorithm_name="BasicShuffle",
             schedule_type="interval", schedule_value="daily", timezone="UTC", created_at=NOW - timedelta(days=2),
         )
         storage.add(schedule)

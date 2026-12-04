@@ -1,15 +1,17 @@
 """Spotify credentials for background work, and the errors the durable operations raise.
 
-``JobExecutorService._get_spotify_api`` builds the Spotify client the worker uses for a user's stored
-refresh token. ``JobExecutionError`` and ``PlaylistVerificationError`` are what the operation executors
-and live actions raise.
+``JobExecutorService._get_spotify_api`` builds the Spotify client the worker uses for a workspace's
+stored refresh token. ``JobExecutionError`` and ``PlaylistVerificationError`` are what the operation
+executors and live actions raise.
 """
 
 from collections import Counter
 from typing import List
 
-from shuffify.models.db import User
+from shuffify.models.db import Workspace
 from shuffify.services.credential_refresher import CredentialRefresher, expired_token
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import grant_dispatch_hooks
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import credentials_for
@@ -67,15 +69,17 @@ class JobExecutorService:
     """Builds the Spotify client that background work uses."""
 
     @staticmethod
-    def _get_spotify_api(user: User) -> SpotifyAPI:
+    def _get_spotify_api(workspace: Workspace) -> SpotifyAPI:
         """
-        Create a SpotifyAPI client that refreshes from the user's stored
+        Create a SpotifyAPI client that refreshes from the workspace's stored
         refresh token.
 
         The client starts with an expired access token, so it refreshes
         before its first call. Every refresh, the first included, goes through
-        ``CredentialRefresher``, which reads the token stored in the users row
-        and stores a rotated one.
+        ``CredentialRefresher``, which reads the token stored on the
+        workspace's Spotify connection and stores a rotated one. A refusal
+        from Spotify marks the connection broken where the client raises it
+        (``SpotifyConnectionHealth.failure_hook``).
 
         Raises:
             JobExecutionError: If there is no stored token, or the refresh
@@ -83,25 +87,37 @@ class JobExecutorService:
             SpotifyRefreshUnavailable: If the stored token can't be reached
                 just now. It is transient, so the run is deferred.
         """
-        if not user.encrypted_refresh_token:
+        connection = workspace.spotify_connection
+        if connection is None or not connection.encrypted_refresh_token:
             raise JobExecutionError(
-                f"User {user.id} has no stored "
+                f"Workspace {workspace.id} has no stored "
                 f"refresh token. User must log in to enable "
                 f"scheduled operations."
             )
 
         try:
-            refresher = CredentialRefresher(SpotifyAuthManager(credentials_for(user)), user.id)
+            hook = SpotifyConnectionHealth.failure_hook(connection)
+            credentials = credentials_for(connection)
+            refresher = CredentialRefresher(
+                SpotifyAuthManager(credentials), connection.id,
+                client_id=credentials.client_id, credential_generation=connection.credential_generation,
+                on_typed_failure=hook, control_generation=connection.control_generation,
+            )
 
             # Inject the Redis cache (None when Redis is unavailable) so
             # background jobs share the cached playlist/user data.
-            from shuffify import get_spotify_cache
+            from shuffify import get_spotify_grant_cache
 
             return SpotifyAPI(
                 expired_token(),
                 refresher,
                 auto_refresh=True,
-                cache=get_spotify_cache(),
+                cache=get_spotify_grant_cache(connection.cache_scope),
+                on_typed_failure=hook,
+                **grant_dispatch_hooks(
+                    workspace.id, connection.id, connection.credential_generation,
+                    connection.control_generation,
+                ),
             )
 
         except SpotifyTokenError as e:

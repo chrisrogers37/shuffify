@@ -9,9 +9,10 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, PendingRaidTrack, RaidPlaylistLink, User, db
+from shuffify.models.db import ActivityLog, PendingRaidTrack, RaidPlaylistLink, db
 from shuffify.services.auth_service import AuthService
 from shuffify.spotify.api import SpotifyAPI
+from tests.workspaces import new_workspace
 
 A, B, C, D = ["spotify:track:" + value * 22 for value in "abcd"]
 NOW = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
@@ -30,9 +31,9 @@ def saved(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'dismiss.sqlite'}")
     db.metadata.create_all(engine)
     with Session(engine) as storage:
-        storage.add_all([User(id=1, spotify_id="owner"), User(id=2, spotify_id="other")])
+        storage.add_all([new_workspace(id=1, spotify_id="owner"), new_workspace(id=2, spotify_id="other")])
         storage.flush()
-        storage.add(RaidPlaylistLink(id=10, user_id=1, target_playlist_id="target", raid_playlist_id="collection"))
+        storage.add(RaidPlaylistLink(id=10, workspace_id=1, target_playlist_id="target", raid_playlist_id="collection"))
         for row_id, owner, target, uri, status in [
             (31, 1, "target", A, "pending"),
             (32, 1, "target", B, "pending"),
@@ -43,7 +44,8 @@ def saved(tmp_path):
         ]:
             storage.add(
                 PendingRaidTrack(
-                    id=row_id, user_id=owner, target_playlist_id=target, track_uri=uri, track_name=uri, status=status
+                    id=row_id, workspace_id=owner, target_playlist_id=target,
+                    track_uri=uri, track_name=uri, status=status
                 )
             )
         storage.commit()
@@ -71,7 +73,7 @@ def test_selected_capture_preserves_existing_owned_pending_intersection_and_cano
     ]
     assert command.source_binding.model_dump() == {"id": 10, "playlist_id": "collection"}
     assert command.reserved_targets == ["collection", "target"]
-    assert not {"user_id", "api", "method", "path"}.intersection(command.model_fields)
+    assert not {"workspace_id", "api", "method", "path"}.intersection(command.model_fields)
 
 
 def test_dismiss_all_freezes_only_current_owned_pending_and_does_not_expand_at_apply(saved):
@@ -81,7 +83,7 @@ def test_dismiss_all_freezes_only_current_owned_pending_and_does_not_expand_at_a
     saved.storage.add(
         PendingRaidTrack(
             id=40,
-            user_id=1,
+            workspace_id=1,
             target_playlist_id="target",
             track_uri="spotify:track:" + "e" * 22,
             track_name="new",
@@ -123,7 +125,7 @@ def test_capture_and_recapture_have_only_reads_no_autoflush_commit_or_provider_a
     monkeypatch.setattr(saved.storage, "flush", forbidden)
     monkeypatch.setattr(saved.storage, "commit", forbidden)
     existing.status = "promoted"
-    saved.storage.add(User(spotify_id="unflushed"))
+    saved.storage.add(new_workspace(spotify_id="unflushed"))
     statements = []
     event.listen(saved.engine, "before_cursor_execute", lambda conn, cur, sql, *args: statements.append(sql))
     command = capture(saved)
@@ -177,7 +179,7 @@ def test_row_identity_or_promoted_drift_rejects_all_changes_before_dismissing_an
     elif drift == "uri":
         row.track_uri = "spotify:track:" + "e" * 22
     elif drift == "owner":
-        row.user_id = 2
+        row.workspace_id = 2
     elif drift == "target":
         row.target_playlist_id = "other"
     else:
@@ -204,7 +206,7 @@ def test_owned_association_identity_drift_never_follows_replacement_or_dismisses
         saved.storage.get(RaidPlaylistLink, 10).raid_playlist_id = "replacement"
     elif drift in ("new", "replaced"):
         saved.storage.add(
-            RaidPlaylistLink(id=20, user_id=1, target_playlist_id="target", raid_playlist_id="collection")
+            RaidPlaylistLink(id=20, workspace_id=1, target_playlist_id="target", raid_playlist_id="collection")
         )
     saved.storage.commit()
     with pytest.raises(capture_module().DismissRejected) as rejected:
@@ -226,10 +228,10 @@ def test_read_only_recapture_allows_own_receipt_transitions_only_when_explicit(s
     assert command.model_dump() == frozen
 
 
-@pytest.mark.parametrize("user_id", [True, 1.0, "1", 0, 999])
-def test_invalid_or_missing_owner_never_captures_or_changes_rows(saved, user_id):
+@pytest.mark.parametrize("workspace_id", [True, 1.0, "1", 0, 999])
+def test_invalid_or_missing_owner_never_captures_or_changes_rows(saved, workspace_id):
     with pytest.raises(capture_module().DismissRejected):
-        capture_module().capture_dismiss(saved.storage, user_id, "target", track_ids=[31])
+        capture_module().capture_dismiss(saved.storage, workspace_id, "target", track_ids=[31])
     assert rows(saved)[31][0] == "pending"
 
 
@@ -242,7 +244,7 @@ def test_invalid_private_capture_ids_refuse_instead_of_coercing_foreign_authorit
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("user_id", 1),
+        ("workspace_id", 1),
         ("unknown", True),
         ("selection", "everything"),
         ("playlist_id", "https://evil"),

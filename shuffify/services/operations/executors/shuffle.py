@@ -16,7 +16,7 @@ from .resources import protect_verified_resources
 
 @dataclass(frozen=True)
 class ShuffleConfig:
-    user_id: int
+    workspace_id: int
     target_playlist_id: str
     algorithm_name: str
     algorithm_params: dict
@@ -26,17 +26,20 @@ class ShuffleConfig:
 def prepare_shuffle(runtime, config, *, prepare_key):
     """Freeze authorized occurrence metadata and algorithm choices without local or Spotify writes."""
     target = config.target_playlist_id
-    if config.user_id != runtime.user.id or target not in runtime.lease.targets:
+    if config.workspace_id != runtime.workspace.id or target not in runtime.lease.targets:
         raise ValueError("The shuffle configuration differs from its execution lease")
     if config.algorithm_name not in ShuffleRegistry.get_available_algorithms():
         raise JobExecutionError("A known algorithm is required for shuffle")
     runtime.check_pending_control()
-    identity = {"user_id": config.user_id, "target_playlist_id": target, "algorithm_name": config.algorithm_name,
+    identity = {"workspace_id": config.workspace_id, "target_playlist_id": target,
+                "algorithm_name": config.algorithm_name,
                 "algorithm_params": deepcopy(config.algorithm_params),
                 "locked_positions": sorted([position, uri] for position, uri in config.locked_positions.items())}
 
     def prepare():
-        observed = WorkshopCommitService(runtime.api).read_complete(target, runtime.user.spotify_id)
+        observed = WorkshopCommitService(runtime.api).read_complete(
+            target, runtime.workspace.spotify_connection.spotify_id
+        )
         baseline = runtime.read_resource(target)
         if list(observed.track_uris) != baseline["track_uris"] or observed.snapshot_id != baseline["snapshot_id"]:
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")

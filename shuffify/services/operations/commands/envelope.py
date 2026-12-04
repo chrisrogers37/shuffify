@@ -20,6 +20,6 @@ def validate_command(runtime, schema):
         if scheduled != (runtime.operation.scheduled_for is not None):
             raise ValueError('Command origin differs from its execution row')
     snapshot = getattr(command, 'snapshot', None)
-    if snapshot is not None and snapshot.user_id != runtime.user.id:
-        raise ValueError('Snapshot belongs to another user')
+    if snapshot is not None and snapshot.workspace_id != runtime.workspace.id:
+        raise ValueError('Snapshot belongs to another workspace')
     return command

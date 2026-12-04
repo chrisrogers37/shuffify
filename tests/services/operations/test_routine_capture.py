@@ -9,10 +9,11 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, User, db
+from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, Workspace, db
 from shuffify.services.live_review_scope import direct_parts, direct_scope, routine_parts, schedule_scope
 from shuffify.spotify.api import SpotifyAPI
 from tests.services.operations.test_crash_recovery import uri
+from tests.workspaces import new_workspace
 
 
 @pytest.fixture
@@ -20,28 +21,28 @@ def saved(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'capture.sqlite'}")
     db.metadata.create_all(engine)
     with Session(engine) as storage:
-        storage.add_all([User(id=1, spotify_id="owner"), User(id=2, spotify_id="other")])
+        storage.add_all([new_workspace(id=1, spotify_id="owner"), new_workspace(id=2, spotify_id="other")])
         storage.flush()
-        schedule = Schedule(user_id=1, job_type="raid_and_drip", target_playlist_id="target",
+        schedule = Schedule(workspace_id=1, job_type="raid_and_drip", target_playlist_id="target",
                             target_playlist_name="Target", algorithm_name="BasicShuffle", algorithm_params={},
                             source_playlist_ids=["extra"], is_enabled=False)
-        link = RaidPlaylistLink(user_id=1, target_playlist_id="target", target_playlist_name="Target",
+        link = RaidPlaylistLink(workspace_id=1, target_playlist_id="target", target_playlist_name="Target",
                                 raid_playlist_id="collection", raid_playlist_name="Collection",
                                 drip_count=3, drip_enabled=False)
-        pair = PlaylistPair(user_id=1, production_playlist_id="target", production_playlist_name="Target",
+        pair = PlaylistPair(workspace_id=1, production_playlist_id="target", production_playlist_name="Target",
                             archive_playlist_id="archive", archive_playlist_name="Archive")
-        sources = [UpstreamSource(user_id=1, target_playlist_id="target", source_type="external",
+        sources = [UpstreamSource(workspace_id=1, target_playlist_id="target", source_type="external",
                                   source_playlist_id="catalog", source_name="Catalog", raid_count=5,
                                   source_url="https://open.spotify.com/playlist/catalog"),
-                   UpstreamSource(user_id=1, target_playlist_id="target", source_type="search_query",
+                   UpstreamSource(workspace_id=1, target_playlist_id="target", source_type="search_query",
                                   search_query="instrumental", source_name="Discovery", raid_count=2)]
         now = datetime(2026, 10, 15, tzinfo=timezone.utc)
-        locks = [TrackLock(user_id=1, spotify_playlist_id="target", track_uri=uri(1), position=0),
-                 TrackLock(user_id=1, spotify_playlist_id="target", track_uri=uri(2), position=4,
+        locks = [TrackLock(workspace_id=1, spotify_playlist_id="target", track_uri=uri(1), position=0),
+                 TrackLock(workspace_id=1, spotify_playlist_id="target", track_uri=uri(2), position=4,
                            expires_at=now + timedelta(seconds=1)),
-                 TrackLock(user_id=1, spotify_playlist_id="target", track_uri=uri(3), position=5,
+                 TrackLock(workspace_id=1, spotify_playlist_id="target", track_uri=uri(3), position=5,
                            expires_at=now),
-                 TrackLock(user_id=1, spotify_playlist_id="target", track_uri=uri(4), position=6,
+                 TrackLock(workspace_id=1, spotify_playlist_id="target", track_uri=uri(4), position=6,
                            expires_at=now - timedelta(days=1))]
         storage.add_all([schedule, link, pair, *sources, *locks])
         storage.commit()
@@ -83,15 +84,15 @@ def test_capture_uses_only_explicit_session_selects_without_spotify_or_autoflush
     event.listen(saved.engine, "before_cursor_execute", lambda connection, cursor, statement, *args:
                  statements.append(statement))
     saved.schedule.id  # Resolve expired fixture attributes before dirtying the caller's session.
-    owner = saved.storage.get(User, 1)
-    owner.display_name = "Unflushed local change"
+    owner = saved.storage.get(Workspace, 1)
+    owner.name = "Unflushed local change"
     statements.clear()
     with patch.object(SpotifyAPI, "__init__", autospec=True, side_effect=AssertionError("Spotify constructor")) as api:
         command = capture(saved)
     assert command.definition.target_playlist_name == "Target"
     api.assert_not_called()
     assert statements and all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
-    assert owner.display_name == "Unflushed local change"
+    assert owner.name == "Unflushed local change"
     assert owner in saved.storage.dirty
 
 
@@ -113,7 +114,7 @@ def test_disabled_manual_schedule_keeps_raw_settings_and_does_not_capture_ui_or_
     assert document["triggered_by"] == "manual"
     assert document["definition"]["algorithm_params"] == ["invalid", {"nested": [True, None, 3]}]
     assert document["definition"]["source_playlist_ids"] == {"invalid": [False, 3.5]}
-    for key in ("is_enabled", "schedule_value", "last_run_at", "user_id", "spotify_id", "encrypted_refresh_token"):
+    for key in ("is_enabled", "schedule_value", "last_run_at", "workspace_id", "spotify_id", "encrypted_refresh_token"):
         assert key not in document and key not in document["definition"]
 
 
@@ -123,11 +124,11 @@ def test_foreign_associations_and_other_target_rows_never_enter_configuration(sa
     for source in saved.sources:
         saved.storage.delete(source)
     saved.storage.add_all([
-        RaidPlaylistLink(user_id=2, target_playlist_id="target", raid_playlist_id="foreign-collection"),
-        PlaylistPair(user_id=2, production_playlist_id="target", archive_playlist_id="foreign-archive"),
-        UpstreamSource(user_id=2, target_playlist_id="target", source_playlist_id="foreign-source"),
-        UpstreamSource(user_id=1, target_playlist_id="other-target", source_playlist_id="wrong-target-source"),
-        TrackLock(user_id=2, spotify_playlist_id="target", track_uri=uri(9), position=9),
+        RaidPlaylistLink(workspace_id=2, target_playlist_id="target", raid_playlist_id="foreign-collection"),
+        PlaylistPair(workspace_id=2, production_playlist_id="target", archive_playlist_id="foreign-archive"),
+        UpstreamSource(workspace_id=2, target_playlist_id="target", source_playlist_id="foreign-source"),
+        UpstreamSource(workspace_id=1, target_playlist_id="other-target", source_playlist_id="wrong-target-source"),
+        TrackLock(workspace_id=2, spotify_playlist_id="target", track_uri=uri(9), position=9),
     ])
     saved.storage.commit()
 
@@ -315,7 +316,7 @@ def test_unreviewed_composite_without_link_can_collect_before_its_drip_failure(s
     assert command.steps == ("raid", "drip")
 
 
-@pytest.mark.parametrize("field,value", [("user_id", 2), ("method", "DELETE"), ("path", "/me/playlists"),
+@pytest.mark.parametrize("field,value", [("workspace_id", 2), ("method", "DELETE"), ("path", "/me/playlists"),
                                         ("access_token", "not-a-token"), ("reserved_targets", ["foreign"])])
 def test_private_command_rejects_unrecognized_client_intent_fields(saved, field, value):
     command = capture(saved)
@@ -336,7 +337,7 @@ def test_closed_nested_models_strict_ids_bind_main_target_and_review_kind(saved)
     with pytest.raises(ValidationError):
         type(command).model_validate(payload)
     payload = command.model_dump()
-    payload["config"]["link"]["user_id"] = 2
+    payload["config"]["link"]["workspace_id"] = 2
     with pytest.raises(ValidationError):
         type(command).model_validate(payload)
     with pytest.raises(ValidationError):

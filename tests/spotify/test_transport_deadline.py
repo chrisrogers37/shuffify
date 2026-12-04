@@ -12,6 +12,8 @@ from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import SpotifyDeadlineError, spotify_deadline
 from shuffify.spotify.http_client import SpotifyHTTPClient
 
+REDIRECT = "http://127.0.0.1:8000/spotify/callback"
+
 
 @pytest.fixture
 def trickle_server(monkeypatch):
@@ -69,8 +71,7 @@ def test_trickling_response_stops_within_whole_deadline_and_closes_socket(trickl
     url = base_url + '/' + part
     client = SpotifyHTTPClient('fixture-token')
     manager = SpotifyAuthManager(SpotifyCredentials(
-        client_id='fixture-client', client_secret='fixture-secret',
-        redirect_uri='https://example.invalid/callback',
+        client_id='fixture-client',
     ))
     manager._TOKEN_URL = url
     started = time.monotonic()
@@ -80,7 +81,7 @@ def test_trickling_response_stops_within_whole_deadline_and_closes_socket(trickl
                 if provider == 'api':
                     client._request_url('GET', url)
                 elif provider == 'oauth':
-                    manager.exchange_code('fixture-code')
+                    manager.exchange_code('fixture-code', code_verifier='fixture-verifier', redirect_uri=REDIRECT)
                 else:
                     PublicScraperPathway()._do_scrape(url, 'alice', 'Fixture')
         assert time.monotonic() - started < 0.5

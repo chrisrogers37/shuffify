@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Dict, Tuple
 
 from shuffify.enums import IntervalValue, ScheduleType
+from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.worker_control import MAX_IDS, WorkerControlClient
 
@@ -32,12 +33,25 @@ def get_schedule_registrations(schedules):
     snapshot = WorkerControlClient().registrations([row.id for row in schedules]) if len(schedules) <= MAX_IDS else None
     available = bool(snapshot and snapshot.get('leader') is True and snapshot.get('scheduler_running') is True
                      and isinstance(snapshot.get('generation'), str) and snapshot['generation'])
+    controls = {
+        control.workspace_id: control for control in WorkspaceControl.query.filter(
+            WorkspaceControl.workspace_id.in_({row.workspace_id for row in schedules}),
+        )
+    }
     result = {}
     for row in schedules:
+        control = controls.get(row.workspace_id)
         zone = getattr(row, 'timezone', None)
         status, next_run = 'unavailable', None
         if available:
             zone = zone or snapshot.get('effective_timezone')
+        if control is not None and control.state == 'paused':
+            status = 'workspace_paused' if row.is_enabled else 'paused'
+        elif not row.target_playlist_id:
+            status = 'needs_attention' if row.is_enabled else 'paused'
+        elif control is not None and control.state != 'active':
+            status = 'needs_attention' if row.is_enabled else 'paused'
+        elif available:
             job = snapshot['registrations'].get(str(row.id))
             if not row.is_enabled:
                 status = 'paused' if job is None else 'needs_attention'
@@ -47,7 +61,12 @@ def get_schedule_registrations(schedules):
                     candidate = job.get('next_run_at')
                     try:
                         instant = datetime.fromisoformat(candidate)
-                        if instant.utcoffset() is not None and job.get('effective_timezone') == zone:
+                        active_since = control.changed_at if control is not None else None
+                        if (
+                            instant.utcoffset() is not None
+                            and job.get('effective_timezone') == zone
+                            and (active_since is None or instant >= active_since)
+                        ):
                             next_run, status = candidate, 'registered'
                     except (ValueError, TypeError):
                         pass

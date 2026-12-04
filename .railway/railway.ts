@@ -36,7 +36,7 @@ function configuredGitSource() {
 
 // Service variables the app reads that this file does not set. Config plans and applies leave variables matching these
 // patterns alone; any other service variable this file does not declare is planned for deletion. `*` matches any run
-// of characters, and the CLI refuses a pattern that matches a declared key.
+// of characters, and the CLI refuses a pattern that matches a declared key, in any email mode.
 const ignoredVariables = [
   "GIT_SHA",
   "SCHEDULER_THREAD_POOL_SIZE",
@@ -48,21 +48,26 @@ const ignoredVariables = [
 
 export default defineRailway((rawContext) => {
   const source = configuredGitSource();
+  const emailMode = authoringEnvironment().SHUFFIFY_RAILWAY_EMAIL_MODE ?? "disabled";
+  if (emailMode !== "disabled" && emailMode !== "smtp" && emailMode !== "smtp-auth") {
+    throw new Error("SHUFFIFY_RAILWAY_EMAIL_MODE must be disabled, smtp, or smtp-auth.");
+  }
+  const emailEnabled = emailMode !== "disabled";
   // Native CLI evaluation supplies {}; preserve complete SDK-injected contexts.
   const ctx = rawContext.shared ? rawContext : createRailwayContext(rawContext);
   const cache = redis("redis");
   const shared = {
     APP_CONFIG: "production",
     DATABASE_URL: ctx.shared.DATABASE_URL,
+    PUBLIC_ORIGIN: ctx.shared.PUBLIC_ORIGIN,
     REDIS_URL: cache.env.REDIS_URL,
     SECRET_KEY: ctx.shared.SECRET_KEY,
     TOKEN_ENCRYPTION_KEY: ctx.shared.TOKEN_ENCRYPTION_KEY,
-    SPOTIFY_CLIENT_ID: ctx.shared.SPOTIFY_CLIENT_ID,
-    SPOTIFY_CLIENT_SECRET: ctx.shared.SPOTIFY_CLIENT_SECRET,
-    SPOTIFY_REDIRECT_URI: ctx.shared.SPOTIFY_REDIRECT_URI,
     WORKER_CONTROL_TOKEN: ctx.shared.WORKER_CONTROL_TOKEN,
     SCHEDULER_ENABLED: "true",
     SCHEDULER_TIMEZONE: "UTC",
+    WAITLIST_INVITATIONS_ENABLED: emailEnabled ? ctx.shared.WAITLIST_INVITATIONS_ENABLED : "false",
+    BLOCKING_INCIDENT_ALERTS_ENABLED: emailEnabled ? ctx.shared.BLOCKING_INCIDENT_ALERTS_ENABLED : "false",
   };
   const worker = service("worker", {
     source,
@@ -78,6 +83,17 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
+      EMAIL_TRANSPORT_BACKEND: emailEnabled ? "smtp" : "disabled",
+      ...(emailEnabled ? {
+        EMAIL_FROM: ctx.shared.EMAIL_FROM,
+        EMAIL_SMTP_HOST: ctx.shared.EMAIL_SMTP_HOST,
+        EMAIL_SMTP_PORT: ctx.shared.EMAIL_SMTP_PORT,
+        BLOCKING_INCIDENT_OPERATOR_EMAIL: ctx.shared.BLOCKING_INCIDENT_OPERATOR_EMAIL,
+      } : {}),
+      ...(emailMode === "smtp-auth" ? {
+        EMAIL_SMTP_USERNAME: ctx.shared.EMAIL_SMTP_USERNAME,
+        EMAIL_SMTP_PASSWORD: ctx.shared.EMAIL_SMTP_PASSWORD,
+      } : {}),
       SHUFFIFY_PROCESS_ROLE: "worker",
       PORT: "5001",
       WORKER_CONTROL_HOST: "0.0.0.0",
@@ -99,7 +115,8 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      PUBLIC_ORIGIN: ctx.shared.PUBLIC_ORIGIN,
+      WAITLIST_ENABLED: emailEnabled ? ctx.shared.WAITLIST_ENABLED : "false",
+      ...(emailEnabled ? { WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL } : {}),
       GOOGLE_CLIENT_ID: ctx.shared.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
       GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,
