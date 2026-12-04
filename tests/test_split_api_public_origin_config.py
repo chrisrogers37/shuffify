@@ -71,7 +71,7 @@ def test_production_split_services_require_token_encryption_key(monkeypatch, rol
     monkeypatch.delenv("TOKEN_ENCRYPTION_KEY", raising=False)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", role)
     if role == "api":
-        monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+        monkeypatch.setenv("PUBLIC_ORIGIN", "https://raccoon.fm")
 
     with pytest.raises(ValueError, match="TOKEN_ENCRYPTION_KEY"):
         validate_required_env_vars("production")
