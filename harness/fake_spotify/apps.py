@@ -45,8 +45,11 @@ class App:
 
 def allowed_redirect_uri(uri: str) -> bool:
     """Spotify's rule: HTTPS, or HTTP on a loopback IP literal. ``localhost``
-    is refused either way."""
-    parts = urlsplit(uri)
+    is refused either way, and so is a URI ``urlsplit`` cannot parse."""
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return False
     host = parts.hostname or ""
     if host == "localhost":
         return False
