@@ -3,6 +3,8 @@
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyReadTransientError
 
 
@@ -71,6 +73,11 @@ def raised_by_dispatch_guard(error):
     if isinstance(error, (SpotifyDispatchBlockedBeforeSend, SpotifyDispatchBusy)):
         return True
     return getattr(error, _RAISED_BY_GUARD, False)
+
+
+def is_dispatch_database_error(error):
+    """Identify database failures raised by the guard before Spotify dispatch."""
+    return isinstance(error, SQLAlchemyError) and raised_by_dispatch_guard(error)
 
 
 _guard = ContextVar("spotify_dispatch_guard", default=None)

@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from shuffify.models.db import User, db
 from shuffify.routes import require_auth_and_db
@@ -53,3 +54,20 @@ def test_only_a_request_that_asks_turns_a_busy_reservation_into_its_cancel():
             with authorize_spotify_wire():
                 pass
     assert cancel.value.busy is busy
+
+
+def test_dispatch_database_failure_is_not_reported_as_a_spotify_api_error(auth_client):
+    def profile(api=None, workspace=None):
+        return api.get_current_user()
+
+    failure = OperationalError(None, None, RuntimeError("database unavailable"))
+    auth_client.application.add_url_rule("/api/guarded-profile", view_func=require_auth_and_db(profile))
+
+    with patch("shuffify.services.workspace_control.require_current_grant", side_effect=failure), patch(
+        "shuffify.error_handlers.report_blocking_incident"
+    ) as incident:
+        response = auth_client.get("/api/guarded-profile")
+
+    assert response.status_code == 500
+    assert response.get_json()["message"] == "An unexpected error occurred."
+    incident.assert_not_called()

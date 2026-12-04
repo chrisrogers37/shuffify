@@ -10,7 +10,12 @@ import pytest
 import requests
 from sqlalchemy.exc import OperationalError
 
-from shuffify.spotify.dispatch_guard import authorize_spotify_wire, raised_by_dispatch_guard
+from shuffify.spotify.dispatch_guard import (
+    authorize_spotify_wire,
+    check_spotify_dispatch,
+    guard_spotify_dispatch,
+    raised_by_dispatch_guard,
+)
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyForbiddenError,
@@ -268,6 +273,24 @@ class TestErrorHandling:
 
         with pytest.raises(SpotifyTokenExpiredError):
             client.get("/me")
+
+    @patch("shuffify.spotify.http_client.requests.Session")
+    def test_401_refresh_preserves_database_failure_from_dispatch_guard(self, mock_session_cls):
+        mock_session_cls.return_value.headers = {}
+        mock_session_cls.return_value.request.return_value = _mock_response(401)
+        failure = OperationalError(None, None, RuntimeError("database unavailable"))
+
+        def check():
+            raise failure
+
+        def refresh():
+            with guard_spotify_dispatch(check):
+                check_spotify_dispatch()
+
+        client = SpotifyHTTPClient("token", on_token_refresh=refresh)
+        with pytest.raises(OperationalError) as raised:
+            client.get("/me")
+        assert raised.value is failure
 
     @patch("shuffify.spotify.http_client.requests.Session")
     def test_401_only_refreshes_once(self, mock_session_cls):
