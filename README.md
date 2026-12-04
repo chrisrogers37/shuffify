@@ -3,7 +3,7 @@
 Keep your Spotify playlists fresh. Raccoon automatically reorders tracks and
 collects songs from playlists you trust, on a schedule you choose.
 
-**Try Raccoon:** [**shuffify.app**](https://shuffify.app)
+**Try Raccoon:** [**raccoon.fm**](https://raccoon.fm)
 
 ## Project Overview
 
@@ -35,7 +35,7 @@ and add** routine. You choose how many tracks to add per run.
 
 ## Getting Started
 
-1. [Open Raccoon](https://shuffify.app) and connect your Spotify account.
+1. [Open Raccoon](https://raccoon.fm) and connect your Spotify account.
 2. Choose a playlist you own. Pick a shuffle algorithm, add source playlists, or set up both.
 3. Create a routine, choose its timing and review the settings before enabling it. Use the Playlist Workshop when you want to make changes by hand.
 
@@ -90,7 +90,7 @@ rendered by `web/`; there are no server-rendered application templates. Run
 
 When an HTTPS frontend proxies the API through a different backend hostname,
 set `PUBLIC_ORIGIN` on the API to the browser-facing HTTPS origin. Production
-uses `https://shuffify.app`. Include a port only when it is nonstandard; do
+uses `https://raccoon.fm`. Include a port only when it is nonstandard; do
 not include credentials, a path, query or fragment. Invalid values prevent app
 startup. This pins unsafe requests to the configured origin after proxy
 reconstruction while keeping Flask-WTF token and strict referrer checks enabled.
