@@ -27,6 +27,17 @@ class SpotifyDispatchBusy(SpotifyReadTransientError):
         self.retry_after = retry_after
 
 
+class SpotifyDispatchBusyCancel(BaseException):
+    """A busy workspace ending a web request: it passes ``except Exception`` fallbacks to the request's one answer.
+
+    ``busy`` is the SpotifyDispatchBusy that answers the request.
+    """
+
+    def __init__(self, busy):
+        super().__init__(str(busy))
+        self.busy = busy
+
+
 @contextmanager
 def before_spotify_send():
     """Classify a denial only around work that cannot send the request."""
@@ -109,6 +120,19 @@ def spotify_wire_is_guarded():
     return _wire_guard.get() is not None
 
 
+_busy_cancels_request = ContextVar("spotify_busy_cancels_request", default=False)
+
+
+@contextmanager
+def cancel_request_when_busy():
+    """In this context a busy reservation raises ``SpotifyDispatchBusyCancel``, which ends the request."""
+    token = _busy_cancels_request.set(True)
+    try:
+        yield
+    finally:
+        _busy_cancels_request.reset(token)
+
+
 @contextmanager
 def authorize_spotify_wire():
     reserve = _wire_guard.get()
@@ -116,7 +140,12 @@ def authorize_spotify_wire():
         yield
     else:
         with ExitStack() as stack:
-            # Only taking the reservation is the guard's: an error as it ends comes after the write.
-            with _mark_guard_errors(), before_spotify_send():
-                stack.enter_context(reserve())
+            try:
+                # Only taking the reservation is the guard's: an error as it ends comes after the write.
+                with _mark_guard_errors(), before_spotify_send():
+                    stack.enter_context(reserve())
+            except SpotifyDispatchBusy as busy:
+                if _busy_cancels_request.get():
+                    raise SpotifyDispatchBusyCancel(busy)
+                raise
             yield

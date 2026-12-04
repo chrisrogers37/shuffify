@@ -7,6 +7,7 @@ import pytest
 from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule
 from shuffify.services import playlist_setup_service as setup_service
 from shuffify.services.scheduler_service import ScheduleBusyError, SchedulerService
+from tests.busy_workspace import assert_busy_answer, busy_workspace, over_the_wire
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import SetupSpotify
 from tests.workspaces import workspace_of
@@ -96,6 +97,13 @@ def test_target_errors_match_setup(auth_client, api, target, status, code):
         response = auth_client.get(api_path(f"/playlist/{target}/routines/context"))
     assert response.status_code == status
     assert response.get_json()["error_code"] == code
+
+
+def test_a_busy_workspace_checking_the_target_gets_the_shared_busy_answer(auth_client, api, monkeypatch):
+    monkeypatch.setattr(api, "get_playlist_summary", over_the_wire(api.get_playlist_summary))
+    with patch("shuffify.routes.require_auth", return_value=api), busy_workspace():
+        response = auth_client.get(api_path(f"{BASE}/context"))
+    assert_busy_answer(response)
 
 
 @pytest.mark.parametrize("method,path,body,service_method", [

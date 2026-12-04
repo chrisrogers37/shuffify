@@ -44,7 +44,7 @@ from shuffify.services import (
 )
 from shuffify.services.api_response import ERROR_CODES, error_payload
 from shuffify.services.base import public_message
-from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+from shuffify.services.blocking_incidents import BlockingIncident, not_a_server_failure, report_blocking_incident
 from shuffify.services.live_action_context_service import inspection_rejected
 from shuffify.services.live_operation_service import (
     DIRECT_ENDPOINT_KINDS,
@@ -409,14 +409,16 @@ def handle_spotify_dispatch_busy(
     """Handle a Spotify request that waited past its bound for the workspace row and was never sent.
 
     It is transient: 503 with Retry-After, and nothing is reported as down.
+    Its own code, ``workspace_busy``, tells the browser nothing was sent.
     The reservation that gave up has logged it.
     """
     response, status = json_error_response(
         "Your workspace is busy right now. Please try again in a moment.",
         503,
+        error_code="workspace_busy",
     )
     response.headers["Retry-After"] = str(math.ceil(error.retry_after))
-    return response, status
+    return not_a_server_failure(response), status
 
 
 def handle_spotify_quota_exceeded(

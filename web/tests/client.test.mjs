@@ -652,6 +652,11 @@ for (const [name, error, unknown] of [
     new ApiRequestError(503, apiError("service_unavailable")),
     true,
   ],
+  [
+    "a busy workspace's 503 sent nothing",
+    new ApiRequestError(503, apiError("workspace_busy"), 10_000),
+    false,
+  ],
   ["a missing CSRF token is a refusal", new MissingCsrfTokenError(), false],
   ["a plain Error is unknown", new Error("The save was not confirmed."), true],
 ]) {
