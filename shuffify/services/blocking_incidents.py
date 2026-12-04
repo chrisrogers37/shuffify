@@ -20,6 +20,10 @@ _WINDOW_SECONDS = 900
 ALERT_RETENTION = timedelta(days=30)
 _PRUNE_LIMIT = 100
 _REQUEST_INCIDENT = "shuffify.blocking_incident"
+# The longest a report waits on PostgreSQL, for its code's lock or for any one
+# statement, before it gives up as enqueue_failed. A request's teardown and the
+# worker's loop both wait on a report.
+_DATABASE_WAIT = "2s"
 
 
 class BlockingIncident(str, Enum):
@@ -67,6 +71,11 @@ def _enqueue(incident):
     postgres = db.engine.dialect.name == "postgresql"
     with Session(db.engine) as storage, storage.begin():
         if postgres:
+            # Local to this transaction, so a pooled connection keeps neither setting.
+            storage.execute(
+                text("SELECT set_config('lock_timeout', :wait, true), set_config('statement_timeout', :wait, true)"),
+                {"wait": _DATABASE_WAIT},
+            )
             storage.execute(
                 text("SELECT pg_advisory_xact_lock(12305, hashtext(:code))"),
                 {"code": incident.value},

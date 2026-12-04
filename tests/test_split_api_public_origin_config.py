@@ -151,3 +151,48 @@ def test_production_refuses_the_google_override_for_every_role(monkeypatch):
         monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", role)
         with pytest.raises(ValueError, match="GOOGLE_BASE_URL"):
             validate_required_env_vars("production")
+
+
+def set_incident_alerts(monkeypatch):
+    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "true")
+    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "smtp")
+    monkeypatch.setenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "operator@example.test")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("EMAIL_TRANSPORT_BACKEND", None),
+    ("EMAIL_TRANSPORT_BACKEND", "disabled"),
+    ("BLOCKING_INCIDENT_OPERATOR_EMAIL", None),
+    ("BLOCKING_INCIDENT_OPERATOR_EMAIL", "not-an-address"),
+])
+def test_the_production_worker_refuses_incident_alerts_it_cannot_send(monkeypatch, name, value):
+    set_production_credentials(monkeypatch)
+    set_incident_alerts(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        validate_required_env_vars("production")
+
+
+def test_the_production_worker_starts_with_incident_alerts_it_can_send(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_incident_alerts(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+
+    validate_required_env_vars("production")
+
+
+def test_the_production_api_queues_incident_alerts_without_a_mail_transport(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
+    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "true")
+    monkeypatch.delenv("EMAIL_TRANSPORT_BACKEND", raising=False)
+    monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
+
+    validate_required_env_vars("production")
