@@ -25,7 +25,7 @@ def security_headers(root):
         items = json.loads(re.sub(r",\s*]", "]", value[1]))
         return json.dumps(value[2].join(items))
 
-    literal = re.sub(r'(\[\s*(?:"(?:\\.|[^"\\])*"\s*,?\s*)+])\.join\("([^"]*)"\)', join_literals, match[1])
+    literal = re.sub(r'(\[\s*(?:"(?:\\.|[^"\\])*"\s*(?:,\s*)?)+])\.join\("([^"]*)"\)', join_literals, match[1])
     return json.loads(re.sub(r",\s*}", "}", literal))
 
 
@@ -108,8 +108,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
             data = response.read()
             self.send_response(response.status)
             for key, value in response.getheaders():
-                if key.lower() not in HOP_HEADERS:
-                    self.send_header(key, value)
+                # A header line ends at a line break, so a name or value holding one is not passed on.
+                name, text = key.replace("\r", "").replace("\n", ""), value.replace("\r", "").replace("\n", "")
+                if key.lower() in HOP_HEADERS or (name, text) != (key, value):
+                    continue
+                self.send_header(name, text)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":

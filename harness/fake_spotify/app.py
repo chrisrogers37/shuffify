@@ -637,10 +637,9 @@ def _register_control(app: Flask) -> None:
 
     @app.post("/_fake/apps")
     def register_app():
-        try:
-            registered = spotify_apps.parse(request.get_json(silent=True), _store().users)
-        except ValueError as e:
-            return jsonify(error=str(e)), 400
+        registered = spotify_apps.parse(request.get_json(silent=True), _store().users)
+        if isinstance(registered, str):
+            return jsonify(error=registered), 400
         return jsonify(_apps().register(registered).state()), 201
 
     @app.delete("/_fake/apps/<client_id>")

@@ -85,7 +85,9 @@ test("static responses use the strict application security policy", async () => 
       assert.ok(headers["Content-Security-Policy"].includes(directive));
     }
     assert.ok(!headers["Content-Security-Policy"].includes("unsafe-inline"));
-    assert.ok(!headers["Content-Security-Policy"].includes("cdn.jsdelivr.net"));
+    const sources = headers["Content-Security-Policy"].split(";").flatMap((directive) => directive.trim().split(/\s+/).slice(1));
+    assert.ok(sources.length > 0);
+    assert.ok(!sources.some((source) => /^(?:[a-z]+:\/\/)?(?:[^/]*\.)?cdn\.jsdelivr\.net(?:[:/]|$)/.test(source)));
   });
 });
 

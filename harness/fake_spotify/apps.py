@@ -17,7 +17,7 @@ import ipaddress
 import re
 import threading
 from dataclasses import dataclass, replace
-from typing import Dict, FrozenSet, List, Optional
+from typing import Dict, FrozenSet, List, Optional, Union
 from urllib.parse import urlsplit
 
 CLIENT_ID = re.compile(r"[0-9a-f]{32}")
@@ -58,29 +58,29 @@ def allowed_redirect_uri(uri: str) -> bool:
         return False
 
 
-def parse(spec, known_users) -> App:
-    """An App from a registration's JSON, or ValueError saying what is wrong with it."""
+def parse(spec, known_users) -> Union[App, str]:
+    """An App from a registration's JSON, or the text saying what is wrong with it."""
     if not isinstance(spec, dict):
-        raise ValueError("an app is a JSON object")
+        return "an app is a JSON object"
     unknown = set(spec) - {"client_id", "redirect_uris", "allowed_users"}
     if unknown:
-        raise ValueError(f"unknown app fields: {', '.join(sorted(unknown))}")
+        return f"unknown app fields: {', '.join(sorted(unknown))}"
     client_id = spec.get("client_id")
     if not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
-        raise ValueError("client_id must be 32 lowercase hexadecimal characters")
+        return "client_id must be 32 lowercase hexadecimal characters"
     uris = spec.get("redirect_uris")
     if not isinstance(uris, list) or not uris or not all(isinstance(uri, str) for uri in uris):
-        raise ValueError("redirect_uris must be a non-empty list of strings")
+        return "redirect_uris must be a non-empty list of strings"
     refused = [uri for uri in uris if not allowed_redirect_uri(uri)]
     if refused:
-        raise ValueError(f"Spotify refuses these redirect URIs: {', '.join(refused)}")
+        return f"Spotify refuses these redirect URIs: {', '.join(refused)}"
     users = spec.get("allowed_users")
     if users is not None:
         if not isinstance(users, list) or not all(isinstance(user, str) for user in users):
-            raise ValueError("allowed_users must be a list of user ids")
+            return "allowed_users must be a list of user ids"
         strangers = sorted(set(users) - set(known_users))
         if strangers:
-            raise ValueError(f"no such fake users: {', '.join(strangers)}")
+            return f"no such fake users: {', '.join(strangers)}"
         users = frozenset(users)
     return App(client_id=client_id, redirect_uris=frozenset(uris), allowed_users=users)
 
