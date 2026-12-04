@@ -46,6 +46,16 @@ function nativeEvaluation(inputs) {
   ], { encoding: "utf8", env: authoringEnvironment(inputs) });
 }
 
+// The CLI's variables.ignore matching: an optional "service/" prefix limits a pattern to one service, and the rest
+// matches the whole key, case-sensitively, with `*` standing for any run of characters.
+function ignores(pattern, serviceName, key) {
+  const slash = pattern.indexOf("/");
+  if (slash >= 0 && pattern.slice(0, slash) !== serviceName) return false;
+  const glob = pattern.slice(slash + 1);
+  const source = glob.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/g, "\\$&")).join(".*");
+  return new RegExp(`^${source}$`).test(key);
+}
+
 const plan = await evaluate();
 const resources = new Map(
   plan.resources.map((resource) => [resource.name, resource]),
@@ -114,12 +124,52 @@ test("the project declares only the cache and the two services, so no plan recre
   assert.deepEqual(plan.resources.map((resource) => resource.name).sort(), ["api", "redis", "worker"]);
 });
 
+test("config plans leave alone the optional variables the app reads and the file does not set", () => {
+  const { managed, ignore } = plan.variables ?? {};
+  assert.notEqual(managed, false);
+  assert.ok(Array.isArray(ignore), "the project declares variables.ignore");
+  for (const service of [api, worker]) {
+    for (const name of [
+      "GIT_SHA",
+      "SCHEDULER_THREAD_POOL_SIZE",
+      "SENTRY_DSN",
+      "SENTRY_ENVIRONMENT",
+      "SENTRY_PROFILES_SAMPLE_RATE",
+      "SENTRY_TRACES_SAMPLE_RATE",
+      "SESSION_COOKIE_NAME",
+      "SOURCE_RESOLVER_TIMEOUT",
+      "WORKER_CONTROL_TIMEOUT",
+    ]) {
+      assert.equal(service.variables[name], undefined);
+      assert.ok(ignore.some((pattern) => ignores(pattern, service.name, name)), `${service.name}.${name}`);
+    }
+  }
+});
+
+test("no ignore pattern matches a variable the file declares, which the CLI refuses", () => {
+  const declared = plan.resources.flatMap((resource) =>
+    Object.keys(resource.variables ?? {}).map((key) => [resource.name, key]));
+  assert.ok(declared.length > 0);
+  for (const pattern of plan.variables?.ignore ?? []) {
+    for (const [serviceName, key] of declared) {
+      assert.equal(ignores(pattern, serviceName, key), false, `"${pattern}" matches ${serviceName}.${key}`);
+    }
+  }
+});
+
 test("split API requires the owner-supplied browser origin", () => {
   assert.deepEqual(api.variables.PUBLIC_ORIGIN, {
     type: "sharedReference",
     name: "PUBLIC_ORIGIN",
   });
   assert.equal(worker.variables.PUBLIC_ORIGIN, undefined);
+});
+
+test("only the API, which signs people in, gets the Google sign-in settings", () => {
+  for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"]) {
+    assert.deepEqual(api.variables[name], { type: "sharedReference", name });
+    assert.equal(worker.variables[name], undefined);
+  }
 });
 
 
@@ -200,10 +250,12 @@ test("an injected shared-reference context is preserved", async () => {
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  shared.PUBLIC_ORIGIN = { type: "sharedReference", name: "provided_PUBLIC_ORIGIN" };
+  const apiOnly = ["PUBLIC_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"];
+  for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {
     for (const name of names) assert.equal(service.variables[name], shared[name]);
   }
-  assert.equal(injected.resources.find(resource => resource.name === "api").variables.PUBLIC_ORIGIN, shared.PUBLIC_ORIGIN);
+  const injectedApi = injected.resources.find(resource => resource.name === "api");
+  for (const name of apiOnly) assert.equal(injectedApi.variables[name], shared[name]);
 });
