@@ -7,7 +7,7 @@ export function WaitlistForm() {
   const sending = useRef(false);
   const [state, setState] = useState<"idle" | "sending" | "joined" | "unavailable" | "error">("idle");
 
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -44,13 +44,17 @@ export function WaitlistForm() {
     }
   }
 
-  if (!enabled) return null;
+  if (!enabled) {
+    return enabled === false
+      ? <p className="sh-invitation-return">The waitlist is currently closed.</p>
+      : null;
+  }
 
   return (
     <section className="sh-waitlist" aria-labelledby="waitlist-title" id="waitlist">
-      <h2 id="waitlist-title">Waiting for an invitation?</h2>
+      <h2 id="waitlist-title">Request an invitation</h2>
       <p className="sh-landing-data-note">
-        Use the email address you’ll sign in with on Google. Read how we use it in the{" "}
+        Join with the email address you use for Google. If you’re invited, we’ll send the link there. Read our{" "}
         <a href="/privacy#data-we-collect" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.
       </p>
       {state === "unavailable" ? (

@@ -82,7 +82,13 @@ export function LandingPage() {
             playlists refresh on your schedule.
           </p>
           <ConnectForm />
-          <WaitlistForm />
+          <div id="request-access" tabIndex={-1}>
+            <section className="sh-invitation-return" aria-labelledby="access-result-title">
+              <h2 id="access-result-title">This Google account needs an invitation</h2>
+              <p>If you already have an invitation, open the link in your email and use the Google account it was sent to.</p>
+            </section>
+            <WaitlistForm />
+          </div>
           <p className="sh-landing-data-note">
             Sign in securely with Google. Raccoon stores settings and
             playlist information to power snapshots, scheduling, and undo.
