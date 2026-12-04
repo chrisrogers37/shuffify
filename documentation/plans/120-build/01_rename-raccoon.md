@@ -1,10 +1,10 @@
 ---
 title: "[plan] Rename what users see to Raccoon (web, legal, backend strings)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-25
+updated: 2026-12-04
 tags: [enhancement, rename]
 repos: chrisrogers37/shuffify
 ---
