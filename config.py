@@ -64,6 +64,23 @@ def validate_required_env_vars(config_name=None):
             raise ValueError(
                 "TOKEN_ENCRYPTION_KEY is required for the production API and worker"
             )
+        # The worker sends the incident alerts both processes queue. Without a
+        # mail transport or a valid operator address it sends none, and each
+        # code's first unsent alert keeps that code from alerting again until
+        # it expires (30 days). The API only queues them, so it needs neither.
+        if process_role == "worker" and os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true":
+            from shuffify.services.email_delivery import EmailTransportError, smtp_settings
+            from shuffify.services.waitlist import normalize_email
+
+            try:
+                smtp_settings(os.environ)
+            except EmailTransportError as error:
+                raise ValueError(str(error)) from error
+            if not normalize_email(os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")):
+                raise ValueError(
+                    "BLOCKING_INCIDENT_OPERATOR_EMAIL must be a valid address on the production "
+                    "worker while BLOCKING_INCIDENT_ALERTS_ENABLED is true"
+                )
         # The split Railway API sits behind Vercel, whose browser-facing HTTPS
         # origin differs from the API host. Requiring it only for the API keeps
         # private workers unchanged.

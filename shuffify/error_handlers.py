@@ -61,12 +61,15 @@ from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
+    SpotifyForbiddenError,
     SpotifyGrantRevoked,
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadRejectedError,
     SpotifyRefreshUnavailable,
     SpotifyTokenExpiredError,
+    SpotifyWriteRejectedError,
 )
 
 logger = logging.getLogger(__name__)
@@ -438,10 +441,32 @@ def handle_spotify_auth_error(
     )
 
 
+# Spotify refused this one request: a 403, or another 4xx with no handler of its
+# own (SpotifyUserNotAllowed, a 403, has one). The failure is the request's, not
+# Spotify's, so it raises no blocking incident, and its 4xx answer keeps it out
+# of the server_failure report that every 5xx answer makes. A 403 is logged at
+# INFO. A rejected read or write is logged at WARNING, which Sentry records,
+# since it can be a request this app built wrong.
+_SPOTIFY_REFUSALS = (
+    (SpotifyForbiddenError, 403, logging.INFO),
+    (SpotifyReadRejectedError, 400, logging.WARNING),
+    (SpotifyWriteRejectedError, 400, logging.WARNING),
+)
+
+
 def handle_spotify_api_error(
     error: SpotifyAPIError,
 ):
-    """Handle general Spotify API errors."""
+    """Handle general Spotify API errors.
+
+    A refusal is answered with its 4xx. Any other failure (a 5xx, a transport
+    fault, a typed failure behind the error, anything unexpected) is reported
+    as Spotify being unavailable and answered 500.
+    """
+    for kind, status, level in _SPOTIFY_REFUSALS:
+        if isinstance(error, kind):
+            logger.log(level, "Spotify refused the request (%s)", type(error).__name__)
+            return json_error_response("Spotify refused this request.", status)
     report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     logger.error("Spotify API error (%s)", type(error).__name__)
     return json_error_response("Spotify API error. Please try again.", 500)

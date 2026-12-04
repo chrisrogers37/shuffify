@@ -22,27 +22,38 @@ class EmailTransportError(Exception):
     """Email transport configuration is unusable."""
 
 
+def smtp_settings(config):
+    """Validate SMTP configuration without opening a connection."""
+    if config.get("EMAIL_TRANSPORT_BACKEND") != "smtp":
+        raise EmailTransportError("EMAIL_TRANSPORT_BACKEND must be smtp")
+    sender = normalize_email(config.get("EMAIL_FROM"))
+    if not sender:
+        raise EmailTransportError("EMAIL_FROM must be a valid address")
+    host = (config.get("EMAIL_SMTP_HOST") or "").strip()
+    if not host:
+        raise EmailTransportError("EMAIL_SMTP_HOST must be set")
+    try:
+        port = int(config.get("EMAIL_SMTP_PORT", "465"))
+    except (TypeError, ValueError):
+        port = 0
+    if not 1 <= port <= 65535:
+        raise EmailTransportError("EMAIL_SMTP_PORT must be a valid port")
+    username = config.get("EMAIL_SMTP_USERNAME", "")
+    password = config.get("EMAIL_SMTP_PASSWORD", "")
+    if bool(username) != bool(password):
+        raise EmailTransportError("EMAIL_SMTP_USERNAME and EMAIL_SMTP_PASSWORD must be supplied together")
+    return sender, host, port, username, password
+
+
 def get_email_transport():
     """Return a callable or None. SMTP uses TLS from connection setup."""
     config = current_app.config
     injected = config.get("EMAIL_TRANSPORT")
     if callable(injected):
         return injected
-    backend = config["EMAIL_TRANSPORT_BACKEND"]
-    if backend == "disabled":
+    if config["EMAIL_TRANSPORT_BACKEND"] == "disabled":
         return None
-    if backend != "smtp":
-        raise EmailTransportError("Unknown email transport backend")
-    sender = normalize_email(config["EMAIL_FROM"])
-    host = config["EMAIL_SMTP_HOST"]
-    username = config["EMAIL_SMTP_USERNAME"]
-    password = config["EMAIL_SMTP_PASSWORD"]
-    try:
-        port = int(config["EMAIL_SMTP_PORT"])
-    except (TypeError, ValueError):
-        port = 0
-    if not sender or not host or not 1 <= port <= 65535 or bool(username) != bool(password):
-        raise EmailTransportError("Invalid SMTP configuration")
+    sender, host, port, username, password = smtp_settings(config)
 
     def deliver(message: EmailMessage):
         mail = SMTPMessage()
