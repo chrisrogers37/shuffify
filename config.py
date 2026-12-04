@@ -69,13 +69,13 @@ def validate_required_env_vars(config_name=None):
         # code's first unsent alert keeps that code from alerting again until
         # it expires (30 days). The API only queues them, so it needs neither.
         if process_role == "worker" and os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true":
+            from shuffify.services.email_delivery import EmailTransportError, smtp_settings
             from shuffify.services.waitlist import normalize_email
 
-            if os.getenv("EMAIL_TRANSPORT_BACKEND", "disabled") == "disabled":
-                raise ValueError(
-                    "EMAIL_TRANSPORT_BACKEND must name a mail transport on the production "
-                    "worker while BLOCKING_INCIDENT_ALERTS_ENABLED is true"
-                )
+            try:
+                smtp_settings(os.environ)
+            except EmailTransportError as error:
+                raise ValueError(str(error)) from error
             if not normalize_email(os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")):
                 raise ValueError(
                     "BLOCKING_INCIDENT_OPERATOR_EMAIL must be a valid address on the production "
