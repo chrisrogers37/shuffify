@@ -192,7 +192,15 @@ export function createToolsClient(api: ApiClient, target: string) {
       });
       if (v.query !== query || v.offset !== offset || v.limit !== 10)
         return fail("The search page does not match this query.");
-      return { tracks: tracks(v.tracks), query, offset, limit: 10 };
+      if (typeof v.more !== "boolean")
+        return fail("The search page is incomplete.");
+      return {
+        tracks: tracks(v.tracks),
+        query,
+        offset,
+        limit: 10,
+        more: v.more,
+      };
     },
     external: async (intent: ExternalIntent): Promise<ExternalResult> => {
       const v = await completed("/api/workshop/load-external-playlist", {

@@ -48,6 +48,7 @@ export interface SearchPage {
   query: string;
   offset: number;
   limit: number;
+  more: boolean;
 }
 export interface PreviewResult {
   uris: string[];
