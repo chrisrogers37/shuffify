@@ -360,12 +360,7 @@ class CredentialRefresher:
             raise
 
     def _row(self) -> int:
-        connection_id = self._connection_id
-        if callable(connection_id):
-            try:
-                connection_id = connection_id()
-            except SQLAlchemyError as error:
-                raise refresh_unavailable(error, None) from error
+        connection_id = self._connection_id() if callable(self._connection_id) else self._connection_id
         if connection_id is None:
             raise SpotifyTokenError("There is no stored refresh token to refresh with")
         return connection_id
@@ -382,11 +377,12 @@ class CredentialRefresher:
             guard_spotify_wire,
         )
 
-        check_spotify_dispatch()
         authorize = require_retained_grant_for_probe if self._probe_retained_grant else require_current_grant
-        connection_id = self._row()
-        rotated = None
+        connection_id = rotated = None
         try:
+            # The dispatch check and the row lookup read the database too.
+            check_spotify_dispatch()
+            connection_id = self._row()
             with serialize_refresh(db.engine, connection_id) as storage:
                 postgres = storage.get_bind().dialect.name == "postgresql"
                 workspace_id = _workspace_for_refresh(storage, connection_id)

@@ -4,8 +4,14 @@ from shuffify.spotify.observation import current_observer
 
 
 def read_retry_delay(error, *, include_deadline=True):
-    """Recognize safe read exhaustion without treating authorization or quota as transient."""
+    """Recognize safe read exhaustion without treating authorization or quota as transient.
+
+    A database error the dispatch guard raised is transient too: no write it stopped was sent.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
     from shuffify.spotify.deadline import SpotifyDeadlineError
+    from shuffify.spotify.dispatch_guard import raised_by_dispatch_guard
     from shuffify.spotify.exceptions import (
         SpotifyPartialBatchError,
         SpotifyQuotaExceededError,
@@ -22,7 +28,8 @@ def read_retry_delay(error, *, include_deadline=True):
         if isinstance(current, SpotifyRateLimitError):
             delay = max(1, 60 if current.retry_after is None else current.retry_after)
         elif (isinstance(current, SpotifyReadTransientError)
-              or include_deadline and isinstance(current, SpotifyDeadlineError)):
+              or include_deadline and isinstance(current, SpotifyDeadlineError)
+              or isinstance(current, SQLAlchemyError) and raised_by_dispatch_guard(current)):
             delay = 5 if delay is None else delay
         current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
     return delay

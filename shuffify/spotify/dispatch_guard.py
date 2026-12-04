@@ -36,6 +36,32 @@ def before_spotify_send():
         raise SpotifyDispatchBlockedBeforeSend() from error
 
 
+# Set on an error the guard raises. The error keeps its type, so a database error stays one.
+_RAISED_BY_GUARD = "_raised_by_spotify_dispatch_guard"
+
+
+@contextmanager
+def _mark_guard_errors():
+    try:
+        yield
+    except Exception as error:
+        setattr(error, _RAISED_BY_GUARD, True)
+        raise
+
+
+def raised_by_dispatch_guard(error):
+    """Whether the dispatch guard raised ``error``, rather than Spotify or the network.
+
+    The guard runs before a write is sent, so a write it stopped was never sent.
+    A denial there is ``SpotifyDispatchBlockedBeforeSend`` and a busy workspace
+    ``SpotifyDispatchBusy``; any other error the guard raised, a database error
+    included, keeps its type and is recognized here.
+    """
+    if isinstance(error, (SpotifyDispatchBlockedBeforeSend, SpotifyDispatchBusy)):
+        return True
+    return getattr(error, _RAISED_BY_GUARD, False)
+
+
 _guard = ContextVar("spotify_dispatch_guard", default=None)
 _locked_guard = ContextVar("spotify_locked_dispatch_guard", default=None)
 
@@ -51,10 +77,14 @@ def guard_spotify_dispatch(check, *, under_lock=None):
         _guard.reset(token)
 
 
-def check_spotify_dispatch():
-    check = _guard.get()
-    if check is not None:
-        check()
+def check_spotify_dispatch(client_check=None):
+    """Run the checks before a Spotify request: the context's, then ``client_check``, a client's own."""
+    with _mark_guard_errors():
+        check = _guard.get()
+        if check is not None:
+            check()
+        if client_check is not None:
+            client_check()
 
 
 def check_spotify_under_lock(storage):
@@ -86,6 +116,7 @@ def authorize_spotify_wire():
         yield
     else:
         with ExitStack() as stack:
-            with before_spotify_send():
+            # Only taking the reservation is the guard's: an error as it ends comes after the write.
+            with _mark_guard_errors(), before_spotify_send():
                 stack.enter_context(reserve())
             yield
