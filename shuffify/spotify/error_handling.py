@@ -13,7 +13,7 @@ import logging
 from functools import wraps
 from typing import Callable
 
-from .dispatch_guard import SpotifyDispatchBlocked
+from .dispatch_guard import SpotifyDispatchBlocked, is_dispatch_database_error
 from .exceptions import (
     SpotifyAPIError,
     SpotifyNotFoundError,
@@ -46,6 +46,8 @@ def api_error_handler(func: Callable) -> Callable:
         ):
             raise
         except Exception as e:
+            if is_dispatch_database_error(e):
+                raise
             logger.error(
                 "Unexpected error in %s (%s)",
                 func.__name__, type(e).__name__,

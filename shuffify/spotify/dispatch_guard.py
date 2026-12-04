@@ -3,6 +3,8 @@
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyReadTransientError
 
 
@@ -27,6 +29,17 @@ class SpotifyDispatchBusy(SpotifyReadTransientError):
         self.retry_after = retry_after
 
 
+class SpotifyDispatchBusyCancel(BaseException):
+    """A busy workspace ending a web request: it passes ``except Exception`` fallbacks to the request's one answer.
+
+    ``busy`` is the SpotifyDispatchBusy that answers the request.
+    """
+
+    def __init__(self, busy):
+        super().__init__(str(busy))
+        self.busy = busy
+
+
 @contextmanager
 def before_spotify_send():
     """Classify a denial only around work that cannot send the request."""
@@ -34,6 +47,37 @@ def before_spotify_send():
         yield
     except SpotifyDispatchBlocked as error:
         raise SpotifyDispatchBlockedBeforeSend() from error
+
+
+# Set on an error the guard raises. The error keeps its type, so a database error stays one.
+_RAISED_BY_GUARD = "_raised_by_spotify_dispatch_guard"
+
+
+@contextmanager
+def _mark_guard_errors():
+    try:
+        yield
+    except Exception as error:
+        setattr(error, _RAISED_BY_GUARD, True)
+        raise
+
+
+def raised_by_dispatch_guard(error):
+    """Whether the dispatch guard raised ``error``, rather than Spotify or the network.
+
+    The guard runs before a write is sent, so a write it stopped was never sent.
+    A denial there is ``SpotifyDispatchBlockedBeforeSend`` and a busy workspace
+    ``SpotifyDispatchBusy``; any other error the guard raised, a database error
+    included, keeps its type and is recognized here.
+    """
+    if isinstance(error, (SpotifyDispatchBlockedBeforeSend, SpotifyDispatchBusy)):
+        return True
+    return getattr(error, _RAISED_BY_GUARD, False)
+
+
+def is_dispatch_database_error(error):
+    """Identify database failures raised by the guard before Spotify dispatch."""
+    return isinstance(error, SQLAlchemyError) and raised_by_dispatch_guard(error)
 
 
 _guard = ContextVar("spotify_dispatch_guard", default=None)
@@ -51,10 +95,14 @@ def guard_spotify_dispatch(check, *, under_lock=None):
         _guard.reset(token)
 
 
-def check_spotify_dispatch():
-    check = _guard.get()
-    if check is not None:
-        check()
+def check_spotify_dispatch(client_check=None):
+    """Run the checks before a Spotify request: the context's, then ``client_check``, a client's own."""
+    with _mark_guard_errors():
+        check = _guard.get()
+        if check is not None:
+            check()
+        if client_check is not None:
+            client_check()
 
 
 def check_spotify_under_lock(storage):
@@ -79,6 +127,19 @@ def spotify_wire_is_guarded():
     return _wire_guard.get() is not None
 
 
+_busy_cancels_request = ContextVar("spotify_busy_cancels_request", default=False)
+
+
+@contextmanager
+def cancel_request_when_busy():
+    """In this context a busy reservation raises ``SpotifyDispatchBusyCancel``, which ends the request."""
+    token = _busy_cancels_request.set(True)
+    try:
+        yield
+    finally:
+        _busy_cancels_request.reset(token)
+
+
 @contextmanager
 def authorize_spotify_wire():
     reserve = _wire_guard.get()
@@ -86,6 +147,12 @@ def authorize_spotify_wire():
         yield
     else:
         with ExitStack() as stack:
-            with before_spotify_send():
-                stack.enter_context(reserve())
+            try:
+                # Only taking the reservation is the guard's: an error as it ends comes after the write.
+                with _mark_guard_errors(), before_spotify_send():
+                    stack.enter_context(reserve())
+            except SpotifyDispatchBusy as busy:
+                if _busy_cancels_request.get():
+                    raise SpotifyDispatchBusyCancel(busy)
+                raise
             yield

@@ -244,16 +244,20 @@ class TestSpotifyRateLimitHandlers:
         assert "quota" in message and "moment" not in message
 
 
-def test_a_request_the_busy_workspace_kept_from_spotify_answers_503_with_retry_after():
+# A fraction of a second rounds up, never down to an earlier retry.
+@pytest.mark.parametrize(("retry_after", "header"), [(10, "10"), (9.2, "10")])
+def test_a_request_the_busy_workspace_kept_from_spotify_answers_503_with_retry_after(
+    retry_after, header
+):
     app = Flask(__name__)
     app.config["TESTING"] = True
     register_error_handlers(app)
 
     @app.route("/raise/dispatch-busy")
     def raise_dispatch_busy():
-        raise SpotifyDispatchBusy(retry_after=10)
+        raise SpotifyDispatchBusy(retry_after=retry_after)
 
     response = app.test_client().get("/raise/dispatch-busy")
     assert response.status_code == 503
-    assert response.headers["Retry-After"] == "10"
+    assert response.headers["Retry-After"] == header
     assert "try again in a moment" in response.get_json()["message"]

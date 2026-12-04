@@ -717,6 +717,55 @@ def test_worker_defers_a_write_whose_workspace_stays_locked_before_the_wire(setu
     assert world.uris == ["spotify:track:desired"] and world.attempts == 1
 
 
+def test_worker_defers_a_write_whose_reservation_meets_a_database_error(setup_worker, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import OperationalError
+
+    from shuffify.services.workspace_control import reserve_operation_dispatch
+    from shuffify.spotify.dispatch_guard import authorize_spotify_wire
+    from tests.services.operations.test_read_deferral_budget import make_due
+
+    repository, build, accept, _expire = setup_worker
+    world = SpotifyWorld(["spotify:track:baseline"])
+    accepted = accept()
+    failures = [OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("server closed the connection"))]
+    send = world.send
+
+    def send_through_the_wire(method, url, **kwargs):
+        with authorize_spotify_wire():
+            return send(method, url, **kwargs)
+
+    @contextmanager
+    def reserve(engine, workspace_id):
+        if failures:
+            raise failures.pop()
+        with reserve_operation_dispatch(engine, workspace_id):
+            yield
+
+    monkeypatch.setattr(world, "send", send_through_the_wire)
+    monkeypatch.setattr("shuffify.worker.reserve_operation_dispatch", reserve)
+
+    def handler(runtime):
+        return {"success": runtime.api.update_playlist_tracks(PLAYLIST, ["spotify:track:desired"])}
+
+    assert build(world, handler).run_once(accepted.id) is False
+    row = repository.get(accepted.id)
+    assert row.state == "running" and row.lease_owner is None and row.completed_at is None
+    assert row.lease_expires_at > datetime.now(timezone.utc)
+    batch = row.journal["plans"][0]["batches"][0]
+    assert batch["state"] == "prepared" and batch["attempts"] == 0
+    assert "dispatched_at" not in batch and "transport_error" not in batch
+    assert row.journal["read_retry"]["attempts"] == 1  # the wait comes out of the read budget
+    assert world.attempts == 0
+
+    make_due(SimpleNamespace(repository=repository), accepted.id)
+    assert build(world, handler).run_once(accepted.id) is True
+    assert repository.get(accepted.id).state == "succeeded"
+    assert world.uris == ["spotify:track:desired"] and world.attempts == 1
+
+
 def test_worker_waits_out_a_busy_workspace_at_a_read_without_spending_its_read_budget(setup_worker, monkeypatch):
     from shuffify.services.operations.journal import READ_DEFERRAL_LIMIT
     from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
