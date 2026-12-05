@@ -224,9 +224,6 @@ test("consent remains keyboard operated and submits only the native login contra
   await page.keyboard.press("Space");
   await expect(consent).toBeChecked();
   await expect(connect).toBeEnabled();
-  await expect(page.locator("#cta-subtext")).toHaveText(
-    "Free · Ready to Start",
-  );
   await connect.focus();
   await page.keyboard.press("Enter");
   await expect(
@@ -600,7 +597,7 @@ test("an uninvited visitor can opt into the open waitlist after returning from G
   await expect(result).toBeInViewport();
   await expect(page.getByRole("textbox", { name: "Email address" })).toBeEmpty();
   expect(payloads).toEqual([]);
-  const waitlist = page.getByRole("region", { name: "Request an invitation" });
+  const waitlist = page.getByRole("region", { name: "Join the waitlist" });
   await expect(waitlist.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy#data-we-collect");
   await waitlist.screenshot({ path: testInfo.outputPath("waitlist.png") });
   await page.getByRole("textbox", { name: "Email address" }).fill("listener@example.invalid");

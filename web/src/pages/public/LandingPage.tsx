@@ -24,6 +24,7 @@ function ConnectForm() {
       className="sh-landing-connect"
       data-navigation
     >
+      <h2>Sign in to your account</h2>
       <ConsentCheckbox
         id="legal-consent"
         className="sh-landing-consent"
@@ -42,12 +43,8 @@ function ConnectForm() {
           <path d="M4 12h16m-6-6 6 6-6 6" />
         </svg>
       </Button>
-      <p className="sh-landing-caption" id="cta-subtext">
-        {consent ? "Free · Ready to Start" : "Free · Approve & Continue"}
-      </p>
-      <p className="sh-landing-caption" id="cta-needs">
-        Sign in with Google to manage your account. Playlist tools require Spotify Premium and a Spotify app you own.
-        For your first sign-in, open the invitation link in your email.
+      <p className="sh-landing-caption">
+        First time here? Open the invitation link in your email to sign in.
       </p>
     </form>
   );
@@ -81,7 +78,6 @@ export function LandingPage() {
             Find new songs, keep favorites in rotation, and choose how your
             playlists refresh on your schedule.
           </p>
-          <ConnectForm />
           <div id="request-access" tabIndex={-1}>
             <section className="sh-invitation-return" aria-labelledby="access-result-title">
               <h2 id="access-result-title">This Google account needs an invitation</h2>
@@ -89,10 +85,7 @@ export function LandingPage() {
             </section>
             <WaitlistForm />
           </div>
-          <p className="sh-landing-data-note">
-            Sign in securely with Google. Raccoon stores settings and
-            playlist information to power snapshots, scheduling, and undo.
-          </p>
+          <ConnectForm />
         </div>
         <ShuffleDemo />
       </section>

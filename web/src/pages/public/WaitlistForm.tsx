@@ -52,9 +52,9 @@ export function WaitlistForm() {
 
   return (
     <section className="sh-waitlist" aria-labelledby="waitlist-title" id="waitlist">
-      <h2 id="waitlist-title">Request an invitation</h2>
+      <h2 id="waitlist-title">Join the waitlist</h2>
       <p className="sh-landing-data-note">
-        Join with the email address you use for Google. If you’re invited, we’ll send the link there. Read our{" "}
+        Raccoon is invite-only. Playlist tools require Spotify Premium and a Spotify app you own. Use your Google email so we can send your invitation there. Read our{" "}
         <a href="/privacy#data-we-collect" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.
       </p>
       {state === "unavailable" ? (

@@ -90,8 +90,8 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
 ):
     assert _cli(app, "admit", str(invitations_enabled)).exit_code == 0
     token = _deliver(app)
-    assert _google_signup(app, monkeypatch, token, email_verified=False).location == "/"
-    assert _google_signup(app, monkeypatch, token, email="wrong@example.test").location == "/"
+    assert _google_signup(app, monkeypatch, token, email_verified=False).location == "/#request-access"
+    assert _google_signup(app, monkeypatch, token, email="wrong@example.test").location == "/#request-access"
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
     assert _google_signup(app, monkeypatch, token).location == "/"
