@@ -62,17 +62,18 @@ export function WaitlistForm({
   const focusInput = useRef(false);
   const [state, setState] = useState<FormStatus>("idle");
   const [email, setEmail] = useState("");
+  const [editingRememberedSignup, setEditingRememberedSignup] = useState(false);
   const [signedUpAs, setSignedUpAs] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<string | undefined>();
   const hasRegistered = useSyncExternalStore(subscribe, registered, () => false);
-  const seenBefore = state === "idle" && hasRegistered && signedUpAs === null;
+  const seenBefore = state === "idle" && hasRegistered && signedUpAs === null && !editingRememberedSignup;
 
   useEffect(() => {
     if (!focusInput.current || !input.current) return;
     focusInput.current = false;
     input.current.focus();
     input.current.select();
-  }, [state]);
+  }, [state, editingRememberedSignup]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -115,6 +116,12 @@ export function WaitlistForm({
         <div role="status">
           <p><strong>{seenBefore ? "You’re already on the list!" : "You’re on the list!"}</strong></p>
           <p>We invite people in small batches. If invited, you’ll hear from us at that address.</p>
+          {seenBefore && availability === "open" && (
+            <button className="sh-public-text-link" type="button" onClick={() => {
+              focusInput.current = true;
+              setEditingRememberedSignup(true);
+            }}>Use another email address</button>
+          )}
           {state === "joined" && signedUpAs && <p>
             Signed up as <strong className="sh-waitlist-address">{signedUpAs}</strong>.{" "}
             <button className="sh-public-text-link" type="button" onClick={() => {

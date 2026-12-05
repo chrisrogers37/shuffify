@@ -652,6 +652,15 @@ test("hero and closing signup share confirmation, allow correction, and remember
   await expect(hero.getByRole("status")).toContainText("already on the list");
   await expect(footer.getByRole("status")).toContainText("already on the list");
   await expect(page.getByText("Listener@gmail.com")).toHaveCount(0);
+  await hero.getByRole("button", { name: "Use another email address" }).click();
+  const otherEmail = hero.getByRole("textbox", { name: "Email address" });
+  await expect(otherEmail).toBeFocused();
+  await expect(otherEmail).toBeEmpty();
+  await otherEmail.fill("another@example.invalid");
+  await hero.getByRole("button", { name: "Join the waitlist" }).click();
+  await expect(hero.getByRole("status")).toContainText("Signed up as another@example.invalid");
+  expect(payloads.at(-1)).toEqual({ email: "another@example.invalid" });
+  await expect(footer.getByRole("status")).toContainText("already on the list");
 });
 
 test("invite asks for consent before claiming and hands off to Google sign-in", async ({ page }) => {
