@@ -9,10 +9,13 @@ const notices = {
 
 export function SignInPage() {
   const { search } = useLocation();
+  const [returnToWaitlist, setReturnToWaitlist] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // The pre-rendered document is shared across all query strings.
   useEffect(() => {
-    const code = new URLSearchParams(search).get("error");
+    const params = new URLSearchParams(search);
+    setReturnToWaitlist(params.get("next") === "waitlist");
+    const code = params.get("error");
     setNotice(code === "not_admitted" || code === "claim_refused" ? notices[code] : null);
   }, [search]);
 
@@ -22,14 +25,14 @@ export function SignInPage() {
         <Link to="/">← Back to Raccoon</Link>
         <h1 id="signin-title">Sign in to Raccoon</h1>
         {notice && <p role="alert">{notice}</p>}
-        <ConnectForm />
+        <ConnectForm returnToWaitlist={returnToWaitlist} />
         <p>New here? Raccoon is invite-only for now. <Link to="/#waitlist">Join the waitlist</Link></p>
       </section>
     </div>
   );
 }
 
-function ConnectForm() {
+function ConnectForm({ returnToWaitlist }: { returnToWaitlist: boolean }) {
   const [consent, setConsent] = useState(false),
     [enhanced, setEnhanced] = useState(false);
   const checkbox = useRef<HTMLInputElement>(null);
@@ -47,6 +50,7 @@ function ConnectForm() {
       className="sh-landing-connect"
       data-navigation
     >
+      {returnToWaitlist && <input type="hidden" name="next" value="waitlist" />}
       <ConsentCheckbox
         id="legal-consent"
         className="sh-landing-consent"
