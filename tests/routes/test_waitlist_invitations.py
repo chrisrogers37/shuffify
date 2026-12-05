@@ -167,7 +167,7 @@ def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, invi
     state = parse_qs(urlsplit(login.location).query)["state"][0]
     with monkeypatch.context() as fixtures:
         fixtures.setitem(app.config, "GOOGLE_SIGNUP_SUBJECTS", {"google-sub-1"})
-        fixtures.setattr(google_oidc, "exchange_code", lambda **_: unsigned_id_token(state))
+        fixtures.setattr(google_oidc, "exchange_code", lambda **_: unsigned_id_token(state, email="owner@example.test"))
         owner.get("/auth/google/callback", query_string={"code": "synthetic", "state": state})
 
     cookie_name = app.config["SESSION_COOKIE_NAME"]

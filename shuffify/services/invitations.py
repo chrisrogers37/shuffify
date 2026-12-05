@@ -340,6 +340,6 @@ def _invitation_email(invitation_id, origin):
     return EmailMessage(
         recipient=entry.email,
         subject="You’re in! Set up your Raccoon workspace",
-        body=f"Your spot is ready. Open this link and sign in with the Google account for this email address:\n\n{url}\n",
+        body=f"Your spot is ready. Sign in with the Google account for this email address:\n\n{url}\n",
         delivery_id=f"raccoon-invite-{invitation_id}",
     )

@@ -265,7 +265,8 @@ class UserService:
 
     @staticmethod
     def _create(
-        identity: GoogleIdentity, now: datetime, *, require_invitation: bool = False, invitation_token: Optional[str] = None
+        identity: GoogleIdentity, now: datetime, *,
+        require_invitation: bool = False, invitation_token: Optional[str] = None,
     ) -> Optional[SignInResult]:
         """Create the person and their first workspace in one transaction.
 
