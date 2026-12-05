@@ -102,7 +102,9 @@ def claim_waitlist_invitation():
 
 def _require_operator():
     workspace = get_db_workspace()
-    if workspace is None or workspace.user.google_sub not in current_app.config["WAITLIST_OPERATOR_SUBJECTS"]:
+    if workspace is None:
+        abort(401)
+    if workspace.user.google_sub not in current_app.config["WAITLIST_OPERATOR_SUBJECTS"]:
         abort(403)
 
 

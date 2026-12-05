@@ -12,7 +12,7 @@ def test_operator_can_review_and_queue_once(app, client):
     app.config.update(WAITLIST_ENABLED=True, WAITLIST_INVITATIONS_ENABLED=True)
     uri = "/api/ops/waitlist"
     assert client.post("/api/waitlist", json={"email": "listener@example.test"}).status_code == 202
-    assert client.get(uri).status_code == 403
+    assert client.get(uri).status_code == 401
     with app.app_context():
         workspace = saved_workspace()
         subject, identity = workspace.user.google_sub, session_values(workspace)
