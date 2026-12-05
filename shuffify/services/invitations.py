@@ -153,11 +153,10 @@ def redeem(token, identity, person):
     email = normalize_email(identity.email) if identity.email_verified is True else None
     if email is None:
         raise InvitationRefused("Invitation required")
-    domain = email.rsplit("@", 1)[1]
     if token is None:
         # Google controls Gmail and attests managed mailboxes with the hd claim.
         # A third-party consumer address still needs proof from the mailbox.
-        if domain != "gmail.com" and domain != (identity.hosted_domain or "").lower():
+        if not (email.endswith("@gmail.com") or (identity.hosted_domain or "").strip()):
             raise InvitationRefused("Invitation required")
     invitation_id = _read_token(token)
     if token is not None and invitation_id is None:

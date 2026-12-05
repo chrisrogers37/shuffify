@@ -117,7 +117,8 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
     ("person@gmail.com", {}, True),
     (EMAIL, {"hd": "example.com"}, True),
     (EMAIL, {}, False),
-    (EMAIL, {"hd": "different.example"}, False),
+    (EMAIL, {"hd": "primary-workspace.example"}, True),
+    (EMAIL, {"hd": "   "}, False),
     (EMAIL, {"hd": "example.com", "email_verified": False}, False),
 ])
 def test_direct_google_admission(app, invitations_enabled, monkeypatch, email, claims, accepted):
