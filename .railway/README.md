@@ -27,8 +27,12 @@ The project's `variables.ignore` names the optional service variables the app re
 ## Optional waitlist and incident email
 
 The default `SHUFFIFY_RAILWAY_EMAIL_MODE=disabled` deploys with waitlist
-intake, invitation signup, and durable incident alerts off. It has no
-SMTP or recipient references. This is an optional, nonsecret input in the
+invitation signup and durable incident alerts off. Public intake defaults to closed.
+To collect requests without email, set the API’s `WAITLIST_ENABLED` to a
+reference to the shared `WAITLIST_ENABLED=true`. Plans preserve the API setting
+in disabled mail mode. Operators can review stored requests with `flask waitlist review`.
+
+The default configuration has no SMTP or recipient references. The mail mode is an optional, nonsecret input in the
 same authoring shell as the Git source inputs. Use the same value for
 planning and applying.
 
@@ -47,9 +51,9 @@ the target environment before evaluating the enabled deployment plan.
 Use port `465` unless the relay specifies another implicit TLS port.
 The enabled graph sets the worker's `EMAIL_TRANSPORT_BACKEND=smtp`.
 Keep actual credential values in Railway shared secrets. Start with the
-three shared feature flags set to `false`. The
+delivery flags set to `false`. The
 [operator delivery gate](../documentation/plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
-defines when to enable alerts, standalone intake and private invitations.
+describes how to verify operator email, alerts and private invitations.
 Verify each deployment's resolved settings without logging their values.
 
 ## Database and deployment

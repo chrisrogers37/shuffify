@@ -115,8 +115,10 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      WAITLIST_ENABLED: emailEnabled ? ctx.shared.WAITLIST_ENABLED : "false",
-      ...(emailEnabled ? { WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL } : {}),
+      ...(emailEnabled ? {
+        WAITLIST_ENABLED: ctx.shared.WAITLIST_ENABLED,
+        WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL,
+      } : {}),
       GOOGLE_CLIENT_ID: ctx.shared.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
       GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,
@@ -127,6 +129,6 @@ export default defineRailway((rawContext) => {
     },
   });
   // The SDK's ProjectDefinition does not declare the CLI's `variables` policy, so it reaches project() through a variable.
-  const definition = { resources: [cache, worker, api], variables: { ignore: ignoredVariables } };
+  const definition = { resources: [cache, worker, api], variables: { ignore: emailEnabled ? ignoredVariables : [...ignoredVariables, "api/WAITLIST_ENABLED"] } };
   return project("shuffify", definition);
 });
