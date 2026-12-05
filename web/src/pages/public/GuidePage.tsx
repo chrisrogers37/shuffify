@@ -16,7 +16,7 @@ export function GuidePage() {
               <li>In Raccoon Settings, select Set up Spotify. Copy the redirect URI that Raccoon shows into your app’s Dashboard settings. If Spotify asks for an allowed user, add the Spotify account you’ll connect.</li>
               <li>Paste the Dashboard app page address into Raccoon and continue to Spotify to authorize access. Keep your client secret in Spotify.</li>
             </ol>
-            <p><Link to="/#access">Sign in to an existing account</Link></p>
+            <p><Link to="/signin">Sign in to an existing account</Link></p>
           </section>
           <section>
             <h2>Example playlist routine</h2>

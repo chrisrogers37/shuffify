@@ -75,7 +75,7 @@ export function Navigation() {
     </nav>
   );
 }
-export function Footer() {
+export function Footer({ isPublic = false }: { isPublic?: boolean } = {}) {
   return (
     <footer className="sh-footer">
       <div className="sh-container sh-footer-inner">
@@ -84,6 +84,7 @@ export function Footer() {
           <p>© {copyrightYear} Raccoon. All rights reserved.</p>
         </div>
         <nav className="sh-nav-links" aria-label="Legal navigation">
+          {isPublic && <NavLink to="/signin" end>Sign in</NavLink>}
           <NavLink to="/terms" end>
             Terms of Service
           </NavLink>
@@ -169,6 +170,8 @@ export function PublicShell({ children }: { children: ReactNode }) {
         <div className="sh-container sh-nav-inner">
           <Brand />
           <nav className="sh-nav-links" aria-label="Public navigation">
+            <NavLink to="/signin" end>Sign in</NavLink>
+            <Link to="/#waitlist" className="sh-button sh-public-waitlist-link" aria-label="Join the waitlist"><span>Join <span className="sh-public-waitlist-the">the </span>waitlist</span></Link>
             <NavLink to="/guide" end>Guide</NavLink>
             <NavLink to="/terms" end>
               Terms
@@ -182,7 +185,7 @@ export function PublicShell({ children }: { children: ReactNode }) {
       <main id="main-content" tabIndex={-1}>
         {children}
       </main>
-      <Footer />
+      <Footer isPublic />
       <RouteFocus />
     </div>
   );

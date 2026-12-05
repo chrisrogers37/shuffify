@@ -213,7 +213,7 @@ test("consent remains keyboard operated and submits only the native login contra
       body: "<!doctype html><html><body><h1>Auth handoff</h1></body></html>",
     });
   });
-  await stable(page);
+  await stable(page, "/signin");
   const consent = page.getByRole("checkbox"),
     connect = page.getByRole("button", {
       name: "Continue with Google",
@@ -237,7 +237,7 @@ test("consent remains keyboard operated and submits only the native login contra
 test("consent checkbox is centred on the first text line and label text is not covered by a link", async ({
   page,
 }) => {
-  await stable(page);
+  await stable(page, "/signin");
   const consent = page.getByRole("checkbox");
   const offset = await consent.evaluate((input) => {
     const box = input.getBoundingClientRect();
@@ -266,7 +266,7 @@ test("consent legal links keep the form open in the original page", async ({
   page,
   context,
 }) => {
-  await stable(page);
+  await stable(page, "/signin");
   const popupPromise = context.waitForEvent("page");
   await page
     .locator(".sh-landing-consent")
@@ -275,7 +275,7 @@ test("consent legal links keep the form open in the original page", async ({
   const popup = await popupPromise;
   await popup.waitForLoadState();
   await expect(popup.locator("main h1")).toHaveText("Terms of Service");
-  expect(page.url()).toMatch(/\/$/);
+  expect(page.url()).toMatch(/\/signin$/);
   await expect(page.getByRole("checkbox")).not.toBeChecked();
   await popup.close();
 });
@@ -338,7 +338,7 @@ test("native jump links target the named section and restore the hero", async ({
   await page.getByRole("link", { name: "Find new songs", exact: true }).click();
   await expect(page).toHaveURL("/#raid");
   await expect(page.locator("#raid")).toBeFocused();
-  await page.getByRole("link", { name: "Connect", exact: true }).click();
+  await page.getByRole("link", { name: "Back to top", exact: false }).click();
   await expect(page).toHaveURL("/#hero-title");
   await expect(page.locator("#hero-title")).toBeFocused();
 });
@@ -407,6 +407,10 @@ test("all public pages retain useful content, native links and consent with Java
       "start",
       "753",
     );
+    await expect(page.locator("#waitlist").getByRole("textbox")).toHaveCount(0);
+    await page.getByRole("navigation", { name: "Public navigation" })
+      .getByRole("link", { name: "Sign in", exact: true }).click();
+    await expect(page.locator("main h1")).toHaveText("Sign in to Raccoon");
     const consent = page.getByRole("checkbox"),
       connect = page.getByRole("button", {
         name: "Continue with Google",
@@ -414,7 +418,7 @@ test("all public pages retain useful content, native links and consent with Java
       });
     await expect(connect).toBeEnabled();
     await connect.click();
-    expect(page.url()).toBe("http://127.0.0.1:4174/");
+    expect(page.url()).toBe("http://127.0.0.1:4174/signin");
     expect(
       await consent.evaluate(
         (node) => (node as HTMLInputElement).validity.valueMissing,
@@ -436,6 +440,9 @@ test("all public pages retain useful content, native links and consent with Java
     await page
       .getByRole("link", { name: "Raccoon. Home", exact: true })
       .click();
+    await page.getByRole("navigation", { name: "Public navigation" })
+      .getByRole("link", { name: "Sign in", exact: true }).click();
+    await expect(page.locator("main h1")).toHaveText("Sign in to Raccoon");
     let loginUrl = "";
     await page.route("**/login?*", (route) => {
       loginUrl = route.request().url();
@@ -577,7 +584,7 @@ test("returning to the landing announces a new identical demo outcome once", asy
     .toBe(2);
 });
 
-test("an uninvited visitor can opt into the open waitlist after returning from Google", async ({ page }, testInfo) => {
+test("an uninvited visitor can opt into the waitlist from a dedicated sign-in notice", async ({ page }, testInfo) => {
   const payloads: unknown[] = [];
   await page.route("**/api/waitlist", async (route) => {
     if (route.request().method() === "GET") {
@@ -591,19 +598,60 @@ test("an uninvited visitor can opt into the open waitlist after returning from G
   await page.route("**/api/session", (route) => route.fulfill({
     json: { ...signedOut, notice: { category: "error", code: "invitation_required", message: "Invitation required." } },
   }));
-  await stable(page, "/#request-access");
+  await stable(page, "/signin?error=not_admitted");
   await expect(page.locator(".sh-toast")).toHaveCount(0);
-  const result = page.getByRole("heading", { name: "This Google account needs an invitation" });
-  await expect(result).toBeInViewport();
-  await expect(page.getByRole("textbox", { name: "Email address" })).toBeEmpty();
-  expect(payloads).toEqual([]);
+  await expect(page.getByRole("alert")).toContainText("This Google account needs an invitation");
+  await page.screenshot({ path: testInfo.outputPath("signin-notice.png") });
+  await page.getByRole("main").getByRole("link", { name: "Join the waitlist" }).click();
+  await expect(page).toHaveURL("/#waitlist");
   const waitlist = page.getByRole("region", { name: "Join the waitlist" });
+  await expect(waitlist).toBeFocused();
   await expect(waitlist.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy#data-we-collect");
+  await expect(waitlist.getByRole("textbox", { name: "Email address" })).toBeEmpty();
+  expect(payloads).toEqual([]);
   await waitlist.screenshot({ path: testInfo.outputPath("waitlist.png") });
-  await page.getByRole("textbox", { name: "Email address" }).fill("listener@example.invalid");
-  await page.getByRole("button", { name: "Join the waitlist" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "If invited" })).toBeVisible();
+  await waitlist.getByRole("textbox", { name: "Email address" }).fill("listener@example.invalid");
+  await waitlist.getByRole("button", { name: "Join the waitlist" }).click();
+  await expect(waitlist.getByRole("status")).toContainText("If invited");
   expect(payloads).toEqual([{ email: "listener@example.invalid" }]);
+});
+
+test("hero and closing signup share confirmation, allow correction, and remember only signup status", async ({ page }, testInfo) => {
+  const payloads: unknown[] = [];
+  await page.route("**/api/waitlist", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { open: true } });
+    payloads.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  await stable(page);
+  const hero = page.locator("#waitlist");
+  const footer = page.locator("#waitlist-footer");
+  const form = footer.getByRole("textbox", { name: "Email address" });
+  const join = footer.getByRole("button", { name: "Join the waitlist" });
+  await expect(hero.getByRole("textbox")).toBeInViewport();
+  await expect(page.getByRole("navigation", { name: "Public navigation" }).getByRole("link", { name: "Sign in" })).toBeInViewport();
+  await targets(page);
+  await page.screenshot({ path: testInfo.outputPath("signup.png") });
+  await form.fill("Listener@gmial.com");
+  await join.click();
+  await expect(footer.getByRole("status")).toContainText("Did you mean");
+  expect(payloads).toEqual([]);
+  await join.click();
+  await expect(footer.getByRole("status")).toContainText("Signed up as Listener@gmial.com");
+  await expect(hero.getByRole("status")).toContainText("already on the list");
+  await footer.getByRole("button", { name: "Wrong address?" }).click();
+  await expect(form).toBeFocused();
+  await join.click();
+  await footer.getByRole("button", { name: "Listener@gmail.com" }).click();
+  await expect(form).toHaveValue("Listener@gmail.com");
+  await join.click();
+  await expect(footer.getByRole("status")).toContainText("Signed up as Listener@gmail.com");
+  expect(payloads).toEqual([{ email: "Listener@gmial.com" }, { email: "Listener@gmail.com" }]);
+  expect(await page.evaluate(() => Object.entries(localStorage))).toEqual([["raccoon-waitlist-registered", "true"]]);
+  await page.reload();
+  await expect(hero.getByRole("status")).toContainText("already on the list");
+  await expect(footer.getByRole("status")).toContainText("already on the list");
+  await expect(page.getByText("Listener@gmail.com")).toHaveCount(0);
 });
 
 test("invite asks for consent before claiming and hands off to Google sign-in", async ({ page }) => {
@@ -644,7 +692,7 @@ test("the guide renders the setup and playlist example", async ({ page }, testIn
   await stable(page, "/guide");
   await expect(page.getByRole("heading", { name: "Get started with Spotify" })).toBeVisible();
   await expect(page.getByText(/For your first sign-in, open the invitation link in your email/)).toBeVisible();
-  await expect(page.getByRole("link", { name: "Sign in to an existing account" })).toHaveAttribute("href", "/#access");
+  await expect(page.getByRole("link", { name: "Sign in to an existing account" })).toHaveAttribute("href", "/signin");
   await expect(page.getByRole("heading", { name: "Example playlist routine" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("playlist-guide.png") });
 });
@@ -654,8 +702,19 @@ test("the invitation result survives a reload with intake closed", async ({ page
   await stable(page, "/#request-access");
   await page.reload();
   await expect(page.getByRole("heading", { name: "This Google account needs an invitation" })).toBeInViewport();
-  await expect(page.getByText("The waitlist is currently closed.")).toBeVisible();
+  await expect(page.locator("#waitlist").getByText("The waitlist is currently closed.")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Email address" })).toHaveCount(0);
   await stable(page);
   await expect(page.getByText("This Google account needs an invitation")).toBeHidden();
+});
+
+test("an unusable invitation shows a recovery notice after reload", async ({ page }) => {
+  await page.route("**/api/session", (route) => route.fulfill({
+    json: { ...signedOut, notice: { category: "error", code: "invitation_required", message: "Invitation required." } },
+  }));
+  await stable(page, "/signin?error=claim_refused");
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("We couldn’t use that invitation.");
+  await expect(page.locator(".sh-toast")).toHaveCount(0);
+  await expect(page.getByRole("main").getByRole("link", { name: "Join the waitlist" })).toHaveAttribute("href", "/#waitlist");
 });

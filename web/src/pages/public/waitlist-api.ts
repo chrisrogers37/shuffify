@@ -8,14 +8,14 @@ export async function readWaitlistEnabled(signal: AbortSignal): Promise<boolean>
     signal,
     headers: { Accept: "application/json" },
   });
-  if (!response.ok) return false;
+  if (!response.ok) throw new Error("Could not check waitlist availability");
   const result: unknown = await response.json();
   return record(result) && result.open === true;
 }
 
 export async function submitWaitlistRequest(
   payload: { email: string } | { token: string },
-): Promise<"accepted" | "unavailable" | "refused"> {
+): Promise<"accepted" | "unavailable" | "refused" | "busy"> {
   const claim = "token" in payload;
   const response = await fetch(claim ? "/api/waitlist/claim" : "/api/waitlist", {
     method: "POST",
@@ -24,6 +24,7 @@ export async function submitWaitlistRequest(
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(payload),
   });
+  if (!claim && response.status === 429) return "busy";
   if (response.status === 404) return "unavailable";
   if (response.status !== (claim ? 200 : 202)) return "refused";
   const result: unknown = await response.json();

@@ -13,6 +13,7 @@ async function fixture(run) {
     await writeFile(join(root, "dist", "index.html"), "<main>Application</main>");
     await writeFile(join(root, "dist", "terms.html"), "<main>Terms</main>");
     await writeFile(join(root, "dist", "privacy.html"), "<main>Privacy</main>");
+    await writeFile(join(root, "dist", "signin.html"), "<main>Sign in</main>");
     await writeFile(join(root, "dist", "assets", "app-example.js"), "export {};");
     await writeFile(join(root, ".env"), "EXAMPLE_SECRET=fake-value");
     await run(root);
@@ -43,6 +44,8 @@ test("API and root authentication paths route to the build-time origin before th
     assert.equal(destination(config, "/callback"), "/index.html");
     assert.equal(destination(config, "/spotify/other"), "/index.html");
     assert.equal(destination(config, "/terms"), "/terms.html");
+    assert.equal(destination(config, "/signin"), "/signin.html");
+    assert.equal(destination(config, "/signin/"), "/signin.html");
     assert.equal(destination(config, "/privacy/"), "/privacy.html");
     const dynamic = config.routes.filter((route) => route.dest?.startsWith("https://"));
     for (const route of dynamic) {

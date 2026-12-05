@@ -46,7 +46,7 @@ async function validateRelease(directory, relative = "") {
 export async function buildVercelOutput({ root, apiUrl }) {
   const origin = apiOrigin(apiUrl);
   const source = join(root, "dist");
-  await Promise.all(["index.html", "terms.html", "privacy.html"].map((name) => readFile(join(source, name))));
+  await Promise.all(["index.html", "terms.html", "privacy.html", "signin.html"].map((name) => readFile(join(source, name))));
   await validateRelease(source);
   const output = join(root, ".vercel", "output");
   const config = {
@@ -59,6 +59,7 @@ export async function buildVercelOutput({ root, apiUrl }) {
         dest: `${origin}/$1`,
         headers: noStore,
       },
+      { src: "^/signin/?$", dest: "/signin.html" },
       { src: "^/guide/?$", dest: "/guide.html" },
       { src: "^/terms/?$", dest: "/terms.html" },
       { src: "^/privacy/?$", dest: "/privacy.html" },

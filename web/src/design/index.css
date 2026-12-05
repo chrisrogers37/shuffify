@@ -208,21 +208,92 @@
   #request-access:target {
     scroll-margin-top: var(--sh-space-6);
   }
+  @media (max-width: 480px) {
+    .sh-public-nav .sh-nav-inner {
+      align-items: flex-start;
+      gap: var(--sh-space-1);
+    }
+    .sh-public-nav .sh-nav-links {
+      column-gap: var(--sh-space-2);
+    }
+    .sh-public-nav .sh-public-waitlist-the {
+      display: none;
+    }
+  }
+  .sh-public-nav .sh-public-waitlist-link {
+    justify-content: center;
+    color: var(--sh-accent-ink);
+    font-size: inherit;
+    white-space: nowrap;
+  }
   .sh-waitlist {
+    display: grid;
+    gap: var(--sh-space-2);
     margin-block-start: var(--sh-space-5);
-    padding-block-start: var(--sh-space-5);
-    border-block-start: 1px solid var(--sh-border);
+  }
+  .sh-waitlist h2 {
+    font-size: var(--sh-type-body);
+    font-weight: var(--sh-weight-bold);
   }
   .sh-landing .sh-waitlist form {
     display: grid;
     gap: var(--sh-space-3);
-  }
-  .sh-waitlist .sh-landing-data-note a {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    margin-block-start: var(--sh-space-1);
   }
   .sh-waitlist button {
     justify-self: start;
+  }
+  .sh-waitlist-address,
+  .sh-public-text-link {
+    overflow-wrap: anywhere;
+  }
+  .sh-landing-closing {
+    display: grid;
+    justify-items: center;
+    gap: var(--sh-space-3);
+    border-block-start: 1px solid var(--sh-border);
+  }
+  .sh-landing-closing .sh-waitlist {
+    width: min(100%, var(--sh-layout-error-panel));
+    margin-block-start: 0;
+  }
+  .sh-landing-signin {
+    font-size: var(--sh-type-caption);
+  }
+  .sh-landing-signin a,
+  .sh-waitlist .sh-landing-data-note a,
+  .sh-signin > a,
+  .sh-signin > p a,
+  .sh-public-text-link {
+    display: inline-flex;
+    min-height: var(--sh-space-11);
+    min-width: var(--sh-space-11);
+    align-items: center;
+    color: var(--sh-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .sh-signin {
+    display: grid;
+    gap: var(--sh-space-4);
+    max-width: var(--sh-layout-error-panel);
+    margin-inline: auto;
+    padding-block: var(--sh-space-12);
+  }
+  .sh-signin h1 {
+    font: var(--sh-weight-bold) var(--sh-type-brand-wide)/var(--sh-leading-normal) var(--sh-font-display);
+  }
+  .sh-landing .sh-signin .sh-landing-connect {
+    margin: 0;
+  }
+  @media (min-width: 600px) {
+    .sh-landing .sh-waitlist form {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: end;
+    }
+    .sh-waitlist form > p {
+      grid-column: 1 / -1;
+    }
   }
   .sh-guide-copy ol {
     list-style: decimal;
