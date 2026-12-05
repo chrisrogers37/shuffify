@@ -339,6 +339,11 @@ def _invitation_email(invitation_id, origin):
     return EmailMessage(
         recipient=entry.email,
         subject="You’re in! Set up your Raccoon workspace",
-        body=f"Your spot is ready. Sign in with the Google account for this email address:\n\n{url}\n",
+        body=(
+            f"Your spot on Raccoon is ready. Open this one-time link and sign in with Google as {entry.email}."
+            f"\n\n{url}\n\n"
+            f"If this address is a Gmail or Google Workspace mailbox, you can also sign in directly at {origin}/signin."
+            "\n\nIf you weren’t expecting this invitation, you can ignore it. Your workspace starts at sign-in.\n"
+        ),
         delivery_id=f"raccoon-invite-{invitation_id}",
     )

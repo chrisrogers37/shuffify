@@ -1,3 +1,4 @@
+import hashlib
 import smtplib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -5,6 +6,7 @@ from threading import Barrier
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from itsdangerous import URLSafeSerializer
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import (
@@ -84,6 +86,29 @@ def test_operator_admission_has_no_side_effects_until_opt_in_dispatch(app, invit
         assert response.headers["Cache-Control"] == "no-store"
     with app.app_context():
         assert {row.status for row in db.session.scalars(db.select(InvitationEmailOutbox))} == {"sent"}
+
+
+def test_invitation_email_explains_both_signup_paths(app, invitations_enabled):
+    with app.app_context():
+        invitation_id = invitations.issue(invitations_enabled)
+        message = invitations._invitation_email(invitation_id, "https://raccoon.example")
+        assert message.recipient == EMAIL
+        assert f"one-time link and sign in with Google as {EMAIL}" in message.body
+        assert "Gmail or Google Workspace" in message.body
+        assert "https://raccoon.example/signin" in message.body
+        assert "you can ignore it" in message.body
+
+
+def test_preexisting_v1_email_link_redeems_at_google_return(app, invitations_enabled, monkeypatch):
+    with app.app_context():
+        invitation_id = invitations.issue(invitations_enabled)
+        old_signer = URLSafeSerializer(
+            app.secret_key, salt="shuffify-waitlist-invitation-v1", signer_kwargs={"digest_method": hashlib.sha256}
+        )
+        token = old_signer.dumps(invitation_id)
+    assert _google_signup(app, monkeypatch, token).location == "/"
+    with app.app_context():
+        assert db.session.get(WaitlistInvitation, invitation_id).consumed_at is not None
 
 
 def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
