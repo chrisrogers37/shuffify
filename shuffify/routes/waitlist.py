@@ -1,4 +1,4 @@
-"""Public JSON waitlist endpoints."""
+"""Public waitlist and operator admission endpoints."""
 
 import re
 from secrets import compare_digest
@@ -6,7 +6,7 @@ from secrets import compare_digest
 from flask import abort, current_app, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
-from shuffify.models.db import db
+from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import invitations, waitlist, waitlist_telegram
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
@@ -111,28 +111,83 @@ def _require_operator():
 @api_bp.get("/ops/waitlist")
 @no_store
 def operator_waitlist():
-    from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation
-
     _require_operator()
     before = request.args.get("before", type=int)
-    query = db.select(WaitlistEntry).order_by(WaitlistEntry.id.desc())
+    query = (
+        db.select(
+            WaitlistEntry,
+            WaitlistInvitation,
+            InvitationEmailOutbox.status,
+            waitlist.signed_up(WaitlistEntry.email),
+        )
+        .outerjoin(
+            WaitlistInvitation,
+            (WaitlistInvitation.entry_id == WaitlistEntry.id) & WaitlistInvitation.revoked_at.is_(None),
+        )
+        .outerjoin(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id == WaitlistInvitation.id)
+        .order_by(WaitlistEntry.id.desc())
+    )
     if before is not None:
         query = query.where(WaitlistEntry.id < before)
-    entries = list(db.session.scalars(query.limit(51)))
-    page = entries[:50]
-    attempts = db.session.execute(
-        db.select(WaitlistInvitation, InvitationEmailOutbox.status)
-        .join(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id == WaitlistInvitation.id)
-        .where(WaitlistInvitation.entry_id.in_([entry.id for entry in page]))
-        .order_by(WaitlistInvitation.expires_at.desc())
+    try:
+        rows = db.session.execute(query.limit(51)).all()
+    except SQLAlchemyError:
+        _unavailable("Operator waitlist read failed")
+
+    entries = []
+    for entry, invitation, delivery, signed_up in rows[:50]:
+        if signed_up or (invitation is not None and invitation.consumed_at is not None):
+            state = "signed_up"
+        elif invitation is None:
+            state = "waiting"
+        else:
+            state = "emailed" if delivery == "sent" else "admitted"
+        entries.append(
+            {
+                "id": entry.id,
+                "email": entry.email,
+                "joined_at": entry.joined_at.isoformat() if entry.joined_at is not None else None,
+                "state": state,
+                "delivery": delivery,
+                "expired": (
+                    invitation is not None and invitation.expires_at <= invitations.now_utc() and state != "signed_up"
+                ),
+            }
+        )
+    return jsonify(
+        success=True,
+        enabled=current_app.config["WAITLIST_INVITATIONS_ENABLED"] and bool(current_app.config["PUBLIC_ORIGIN"]),
+        next_before=entries[-1]["id"] if len(rows) > 50 else None,
+        entries=entries,
     )
-    latest = {}
-    for invite, delivery in attempts:
-        latest.setdefault(invite.entry_id, (invitations.invitation_state(invite, invitations.now_utc()), delivery))
-    return jsonify(success=True, enabled=current_app.config["WAITLIST_INVITATIONS_ENABLED"],
-                   next_before=page[-1].id if len(entries) > 50 else None,
-                   entries=[{"id": e.id, "email": e.email, "state": latest.get(e.id, ("waiting", None))[0],
-                             "delivery": latest.get(e.id, ("waiting", None))[1]} for e in page])
+
+
+def _operator_issue(issue, *, resend=False):
+    if not current_app.config["PUBLIC_ORIGIN"]:
+        return json_error("The public site URL is required to send invitation links.", 409)
+    try:
+        invitation_id = issue()
+    except invitations.AlreadySignedUp:
+        return jsonify(success=True, outcome="signed_up")
+    except invitations.InvitationRefused as exc:
+        return json_error(str(exc), 409)
+    except SQLAlchemyError:
+        _unavailable("Operator invitation write failed")
+    if invitation_id is None:
+        outcome = "admitted_before"
+    else:
+        outcome = "resent" if resend else "admitted"
+    return jsonify(success=True, outcome=outcome)
+
+
+@api_bp.post("/ops/waitlist/admit")
+@no_store
+def operator_admit_address():
+    _require_operator()
+    email = waitlist.normalize_email(public_json().get("email"))
+    if email is None:
+        return json_error("Enter a valid email address.", 400)
+    return _operator_issue(lambda: invitations.issue_address(email))
 
 
 @api_bp.post("/ops/waitlist/<int:entry_id>/<action>")
@@ -141,11 +196,8 @@ def operator_invitation(entry_id, action):
     _require_operator()
     if action not in ("admit", "resend"):
         abort(404)
-    try:
-        invitations.issue(entry_id, resend=action == "resend")
-    except invitations.InvitationRefused as exc:
-        return json_error(str(exc), 409)
-    return jsonify(success=True)
+    resend = action == "resend"
+    return _operator_issue(lambda: invitations.issue(entry_id, resend=resend, idempotent=True), resend=resend)
 
 
 @api_bp.post("/ops/telegram/waitlist")
@@ -167,8 +219,13 @@ def telegram_waitlist_callback():
     sender = callback.get("from")
     message = callback.get("message")
     chat = message.get("chat") if isinstance(message, dict) else None
-    if (not isinstance(sender, dict) or str(sender.get("id")) != owner or not isinstance(chat, dict)
-            or chat.get("type") != "private" or str(chat.get("id")) != owner):
+    if (
+        not isinstance(sender, dict)
+        or str(sender.get("id")) != owner
+        or not isinstance(chat, dict)
+        or chat.get("type") != "private"
+        or str(chat.get("id")) != owner
+    ):
         abort(403)
     data = callback.get("data")
     match = re.fullmatch(r"raccoon-admit:([1-9][0-9]{0,9})", data) if isinstance(data, str) else None

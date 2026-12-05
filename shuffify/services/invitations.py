@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, WaitlistOperatorEmailOutbox, db
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
-from shuffify.services.waitlist import normalize_email
+from shuffify.services.waitlist import entry_insert, normalize_email, signed_up
 
 INVITATION_LIFETIME = timedelta(days=7)
 ADMIT_BATCH_LIMIT = 10
@@ -25,6 +25,10 @@ _INVITATION_ID = re.compile(r"[a-f0-9]{32}")
 
 class InvitationRefused(Exception):
     """An invitation action could not proceed."""
+
+
+class AlreadySignedUp(InvitationRefused):
+    """The addressed account exists or its invitation has been consumed."""
 
 
 def now_utc():
@@ -84,9 +88,30 @@ def _cancel_pending(invitation_id, now):
     )
 
 
-def issue(entry_id, *, resend=False):
+def issue(entry_id, *, resend=False, idempotent=False):
     """Commit one invitation and its pending message together."""
-    return _issue_batch((entry_id,), resend=resend)[0]
+    return _issue_batch((entry_id,), resend=resend, idempotent=idempotent)[0]
+
+
+def issue_address(email):
+    """Resolve or add an address and issue its first invitation in one transaction."""
+    _require_enabled()
+    try:
+        db.session.execute(
+            entry_insert(email, now_utc()).on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
+        )
+        entry_id = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == email))
+        invitation_id = _issue_one(entry_id, resend=False, idempotent=True)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return invitation_id
+
+
+def _require_enabled():
+    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+        raise InvitationRefused("Waitlist invitations are disabled")
 
 
 def admit_batch(entry_ids):
@@ -94,16 +119,17 @@ def admit_batch(entry_ids):
     return _issue_batch(entry_ids, resend=False)
 
 
-def _issue_batch(entry_ids, *, resend):
-    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-        raise InvitationRefused("Waitlist invitations are disabled")
+def _issue_batch(entry_ids, *, resend, idempotent=False):
+    _require_enabled()
     if not 1 <= len(entry_ids) <= ADMIT_BATCH_LIMIT:
         raise InvitationRefused(f"Provide between 1 and {ADMIT_BATCH_LIMIT} waitlist entry IDs")
     if len(set(entry_ids)) != len(entry_ids):
         raise InvitationRefused("Waitlist entry IDs must be distinct")
     try:
         # Acquire overlapping batches in a consistent order.
-        invitation_ids = [_issue_one(entry_id, resend=resend) for entry_id in sorted(entry_ids)]
+        invitation_ids = [
+            _issue_one(entry_id, resend=resend, idempotent=idempotent) for entry_id in sorted(entry_ids)
+        ]
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -111,7 +137,7 @@ def _issue_batch(entry_ids, *, resend):
     return invitation_ids
 
 
-def _issue_one(entry_id, *, resend):
+def _issue_one(entry_id, *, resend, idempotent):
     if not _lock_entry(entry_id):
         raise InvitationRefused(f"Waitlist entry {entry_id} does not exist")
     now = now_utc()
@@ -120,8 +146,11 @@ def _issue_one(entry_id, *, resend):
         .where(WaitlistInvitation.entry_id == entry_id, WaitlistInvitation.revoked_at.is_(None))
         .limit(1)
     )
-    if current is not None and current.consumed_at is not None:
-        raise InvitationRefused("Waitlist entry is already redeemed")
+    email = db.session.scalar(db.select(WaitlistEntry.email).where(WaitlistEntry.id == entry_id))
+    if (current is not None and current.consumed_at is not None) or db.session.scalar(db.select(signed_up(email))):
+        raise AlreadySignedUp("An account already uses this address or its invitation was redeemed")
+    if idempotent and not resend and current is not None:
+        return None
     if resend != (current is not None):
         raise InvitationRefused("Use resend for an existing invitation and admit for a new one")
     if current is not None:

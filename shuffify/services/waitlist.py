@@ -8,7 +8,7 @@ from flask import current_app
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from shuffify.models.db import WaitlistEntry, WaitlistOperatorEmailOutbox, db
+from shuffify.models.db import User, WaitlistEntry, WaitlistOperatorEmailOutbox, db
 
 _LOCAL = re.compile(r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*")
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -31,21 +31,47 @@ def normalize_email(value):
     return None
 
 
-def join(email):
+def entry_insert(email, now, *, joined_at=None):
     insert = postgres_insert if db.engine.dialect.name == "postgresql" else sqlite_insert
+    return insert(WaitlistEntry).values(email=email, created_at=now, joined_at=joined_at)
+
+
+def signed_up(email):
+    """A verified Gmail profile identifies a Google-owned mailbox."""
+    normalized = db.func.lower(db.func.trim(User.email))
+    return (
+        db.select(User.id)
+        .where(
+            User.is_active.is_(True),
+            User.email_verified.is_(True),
+            normalized.like("%@gmail.com"),
+            normalized == email,
+        )
+        .exists()
+    )
+
+
+def join(email):
     now = datetime.now(timezone.utc)
     configured = current_app.config["WAITLIST_OPERATOR_EMAIL"]
     recipient = normalize_email(configured)
     if configured and not recipient:
         current_app.logger.warning("Waitlist operator email configuration is invalid")
-    statement = insert(WaitlistEntry).values(email=email, created_at=now)
-    statement = statement.on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
+    statement = entry_insert(email, now, joined_at=now).on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
     entry_id = db.session.scalar(statement.returning(WaitlistEntry.id))
     if recipient and entry_id is not None:
         db.session.add(
             WaitlistOperatorEmailOutbox(
                 id=secrets.token_hex(16), entry_id=entry_id, recipient=recipient, status="pending", updated_at=now
             )
+        )
+    if entry_id is None:
+        # A recipient can still join publicly after an operator has admitted them.
+        # Record the request on the same row without sending a new operator notice.
+        db.session.execute(
+            db.update(WaitlistEntry)
+            .where(WaitlistEntry.email == email, WaitlistEntry.joined_at.is_(None))
+            .values(joined_at=now)
         )
     db.session.commit()
     return entry_id

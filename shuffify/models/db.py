@@ -1629,6 +1629,7 @@ class WaitlistEntry(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(254), nullable=False, unique=True)
     created_at = db.Column(UTCDateTime, nullable=False)
+    joined_at = db.Column(UTCDateTime, nullable=True, server_default=db.func.now())
 
 
 class WaitlistInvitation(db.Model):
