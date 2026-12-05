@@ -136,7 +136,7 @@ function Requests() {
       if (outcome && Object.hasOwn(outcomes, outcome)) {
         setNotice(outcomes[outcome]);
         if (fromForm && outcome !== "signed_up") setEmail("");
-      } else if (outcome === undefined && !detailed && success === true) {
+      } else if (outcome === undefined && !fromForm && success === true) {
         // Both API versions promise a queue write on a successful legacy reply.
         setNotice("The invitation email is queued.");
       } else {

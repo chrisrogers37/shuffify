@@ -1002,3 +1002,19 @@ test("operator can use existing waitlist actions while the previous API is servi
   await expect(page.getByText("The invitation email is queued.")).toBeVisible();
   await expect(previous.getByRole("button", { name: "Send again" })).toBeVisible();
 });
+
+test("operator confirms a previous API write after reading the current waitlist API", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
+    success: true, version: 2, enabled: true, next_before: null,
+    entries: [{
+      id: 18, email: "listener@example.test", joined_at: "2026-12-05T00:00:00Z",
+      state: "waiting", delivery: null, expired: false,
+    }],
+  } }));
+  await page.route("**/api/ops/waitlist/18/admit?version=2", route => route.fulfill({ json: { success: true } }));
+  await page.goto("/ops/waitlist");
+  const row = page.getByRole("listitem").filter({ hasText: "listener@example.test" });
+  await row.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("The invitation email is queued.")).toBeVisible();
+});
