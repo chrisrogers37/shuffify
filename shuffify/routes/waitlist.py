@@ -245,10 +245,20 @@ def telegram_waitlist_callback():
     callback_id = callback.get("id")
     if not match or not isinstance(callback_id, str) or not callback_id:
         return jsonify(ok=True)
+    message_id = message.get("message_id")
+    if type(message_id) is not int or message_id <= 0:
+        return jsonify(ok=True)
+    status = None
     try:
-        invitations.issue(int(match.group(1)))
-        result = "Invitation queued."
+        invitation = invitations.issue(int(match.group(1)), idempotent=True)
+        result = "Invitation queued." if invitation is not None else "Already admitted."
+        status = "Admitted"
+    except invitations.AlreadySignedUp:
+        result = "Already signed up."
+        status = "Signed up"
     except invitations.InvitationRefused as exc:
         result = str(exc)
     waitlist_telegram.answer(config, callback_id, result)
+    if status:
+        waitlist_telegram.show_admission(config, message_id, status)
     return jsonify(ok=True)

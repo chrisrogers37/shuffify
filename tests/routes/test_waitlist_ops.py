@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -51,9 +51,10 @@ def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
         WAITLIST_TELEGRAM_WEBHOOK_SECRET="secret",
     )
     app.config.update(config)
-    notify, answer = Mock(), Mock()
+    notify, telegram = Mock(), Mock()
     monkeypatch.setattr(waitlist_telegram, "notify", notify)
-    monkeypatch.setattr(waitlist_telegram, "answer", answer)
+    monkeypatch.setattr(waitlist_telegram, "_call", telegram)
+    app.config["PUBLIC_ORIGIN"] = "https://example.test"
     for _ in range(2):
         assert client.post("/api/waitlist", json={"email": "listener@example.test"}).status_code == 202
     notify.assert_called_once()
@@ -61,7 +62,7 @@ def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
     callback = {
         "id": "cb",
         "from": {"id": 42},
-        "message": {"chat": {"type": "group", "id": 42}},
+        "message": {"message_id": 12, "chat": {"type": "group", "id": 42}},
         "data": f"raccoon-admit:{entry}",
     }
     headers = {"X-Telegram-Bot-Api-Secret-Token": "secret"}
@@ -73,8 +74,30 @@ def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
     callback["from"]["id"] = 43
     assert client.post(uri, headers=headers, json=body).status_code == 403
     callback["from"]["id"] = 42
-    for _ in range(2):
+    telegram.assert_not_called()
+    app.config["WAITLIST_INVITATIONS_ENABLED"] = False
+    assert client.post(uri, headers=headers, json=body).status_code == 200
+    telegram.assert_called_once_with("test", "answerCallbackQuery", {
+        "callback_query_id": "cb", "text": "Waitlist invitations are disabled",
+    })
+    app.config["WAITLIST_INVITATIONS_ENABLED"] = True
+    for toast in ("Invitation queued.", "Already admitted.", "Already signed up."):
+        telegram.reset_mock()
+        if toast == "Already signed up.":
+            with app.app_context():
+                db.session.scalar(db.select(WaitlistInvitation)).consumed_at = invitations.now_utc()
+                db.session.commit()
         assert client.post(uri, headers=headers, json=body).status_code == 200
+        status = "Signed up" if toast == "Already signed up." else "Admitted"
+        assert telegram.call_args_list == [
+            call("test", "answerCallbackQuery", {"callback_query_id": "cb", "text": toast}),
+            call("test", "editMessageReplyMarkup", {
+                "chat_id": "42", "message_id": 12,
+                "reply_markup": {"inline_keyboard": [[{
+                    "text": f"✓ {status} · View waitlist", "url": "https://example.test/ops/waitlist",
+                }]]},
+            }),
+        ]
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(InvitationEmailOutbox)) == 1
 

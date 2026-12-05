@@ -36,6 +36,10 @@ def _call(token, method, payload):
     logger.warning("Telegram waitlist notification was not confirmed")
 
 
+def _review_button(config, label):
+    return {"text": label, "url": config["PUBLIC_ORIGIN"].rstrip("/") + "/ops/waitlist"}
+
+
 def notify(config, entry_id, email):
     chat = config.get("WAITLIST_TELEGRAM_OPERATOR_ID", "")
     token = config.get("WAITLIST_TELEGRAM_BOT_TOKEN", "")
@@ -44,7 +48,7 @@ def notify(config, entry_id, email):
     if not _slots.acquire(blocking=False):
         logger.warning("Telegram waitlist notification queue is full")
         return
-    buttons = [{"text": "Review requests", "url": config["PUBLIC_ORIGIN"].rstrip("/") + "/ops/waitlist"}]
+    buttons = [_review_button(config, "Review requests")]
     if config["WAITLIST_INVITATIONS_ENABLED"]:
         buttons.append({"text": "Admit", "callback_data": f"raccoon-admit:{entry_id}"})
     joined = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -67,3 +71,11 @@ def notify(config, entry_id, email):
 def answer(config, callback_id, result):
     _call(config["WAITLIST_TELEGRAM_BOT_TOKEN"], "answerCallbackQuery",
           {"callback_query_id": callback_id, "text": result})
+
+
+def show_admission(config, message_id, status):
+    _call(config["WAITLIST_TELEGRAM_BOT_TOKEN"], "editMessageReplyMarkup", {
+        "chat_id": config["WAITLIST_TELEGRAM_OPERATOR_ID"],
+        "message_id": message_id,
+        "reply_markup": {"inline_keyboard": [[_review_button(config, f"✓ {status} · View waitlist")]]},
+    })
