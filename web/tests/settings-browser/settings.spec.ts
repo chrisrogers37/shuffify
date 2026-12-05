@@ -787,6 +787,8 @@ test("a returning Google-only closed account reaches Settings without a Spotify 
     },
   }));
   await page.goto("/");
+  await page.locator("#access").getByRole("link", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/signin$/);
   await page.getByRole("checkbox", { name: /I agree/ }).check();
   await page.getByRole("button", { name: /Continue with Google/ }).click();
   await page.getByRole("link", { name: "Allow synthetic Google account" }).click();

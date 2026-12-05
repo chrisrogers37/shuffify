@@ -281,7 +281,10 @@
     padding-block: var(--sh-space-12);
   }
   .sh-signin h1 {
-    font: var(--sh-weight-bold) var(--sh-type-brand-wide)/var(--sh-leading-normal) var(--sh-font-display);
+    font-family: var(--sh-font-display);
+    font-size: var(--sh-type-brand-wide);
+    font-weight: var(--sh-weight-bold);
+    line-height: var(--sh-leading-normal);
   }
   .sh-landing .sh-signin .sh-landing-connect {
     margin: 0;

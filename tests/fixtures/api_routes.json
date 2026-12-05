@@ -98,6 +98,13 @@
     "endpoint": "api.operator_invitation"
   },
   {
+    "path": "/api/ops/waitlist/admit",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.operator_admit_address"
+  },
+  {
     "path": "/api/playlist-preferences/<playlist_id>/toggle-hidden",
     "methods": [
       "POST"
