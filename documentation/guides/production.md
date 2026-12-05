@@ -9,6 +9,7 @@ is gone.
 | Piece | Where | Details |
 | --- | --- | --- |
 | Domain | Namecheap DNS, zone `raccoon.fm` | The apex `A` record (TTL 300) points at Vercel. The zone's MX and SPF `TXT` records are Namecheap's email forwarding; it has no `www` record. |
+| Invitation email | Resend, verified sending domain `mail.raccoon.fm` | The Railway worker sends from `Raccoon <invites@mail.raccoon.fm>` using a domain-scoped sending key. Namecheap hosts the records for this subdomain. |
 | Previous domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel, which redirects the domain, and `shuffify.vercel.app` with it, to `raccoon.fm`. The zone has no MX, TXT or `www` records. |
 | Frontend | Vercel project `shuffify` (team `chrisrogers37`), domain `raccoon.fm` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`. |
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
@@ -57,6 +58,8 @@ Google's Testing audience permits authorization with the basic
 1. The owner can obtain their Google subject through Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes, exchange the code, then send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Copy only the `sub` field privately. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
 2. Put that exact, case-sensitive subject in the API's `GOOGLE_SIGNUP_SUBJECTS` shared-variable reference and deploy the staged change before the owner's first sign-in. Returning owners sign in by subject even if their entry is removed.
 3. Follow the [#123 release gates and operator commands](../plans/120-build/123_pilot-and-release.md) for the standalone waitlist, private pilot and public batches. Leave new owners out of the subject allowlist so they redeem an invitation bound to their verified Google email. Each supplies an independently owned Spotify app.
+
+Visitors join the public waitlist at [raccoon.fm/#waitlist](https://raccoon.fm/#waitlist). An authorized owner can review requests, invite an address directly, or resend an existing invitation on the [waitlist review page](https://raccoon.fm/ops/waitlist). An approved Gmail or Google Workspace user can also sign in directly while their invitation is active. Other recipients open the link in their invitation email. Each new account sets up its own Spotify connection.
 
 The API closes new enrollment when the subject allowlist is blank and
 invitation signup is disabled. Waitlist intake has its own switch.
