@@ -92,6 +92,7 @@ class GoogleIdentity:
     email_verified: bool
     name: Optional[str] = field(repr=False)
     picture: Optional[str] = field(repr=False)
+    hosted_domain: Optional[str] = field(default=None, repr=False)
 
 
 def nonce_for(state: str) -> str:
@@ -246,6 +247,7 @@ def verify_id_token(
         sub=sub,
         email=email,
         email_verified=email is not None and (verified is True or verified == "true"),
+        hosted_domain=payload["hd"] if isinstance(payload.get("hd"), str) else None,
         name=name if isinstance(name, str) and name.strip() else None,
         picture=picture if isinstance(picture, str) and picture.strip() else None,
     )

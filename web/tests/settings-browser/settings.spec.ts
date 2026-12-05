@@ -787,6 +787,8 @@ test("a returning Google-only closed account reaches Settings without a Spotify 
     },
   }));
   await page.goto("/");
+  await page.locator("#access").getByRole("link", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/signin$/);
   await page.getByRole("checkbox", { name: /I agree/ }).check();
   await page.getByRole("button", { name: /Continue with Google/ }).click();
   await page.getByRole("link", { name: "Allow synthetic Google account" }).click();
@@ -921,24 +923,100 @@ test("a Google-only owner can check a local unknown outcome without Spotify acti
   expect(productRequests).toEqual([]);
 });
 
-test("operator reviews requests and queues an invitation with explicit approval", async ({ page }) => {
+test("operator reviews requests and queues waitlist and off-list invitations", async ({ page }) => {
   await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
-  let writes = 0;
-  await page.route("**/api/ops/waitlist", route => route.fulfill({ json: {
+  let admitted = false;
+  let invited = false;
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
+    success: true, version: 2, enabled: true, next_before: null,
+    entries: [
+      ...(invited ? [{
+        id: 18, email: "another@example.test", joined_at: null, state: "admitted", delivery: "pending", expired: false,
+      }] : []),
+      {
+        id: 17, email: "listener@example.test", joined_at: "2026-12-05T00:00:00Z",
+        state: admitted ? "admitted" : "waiting", delivery: admitted ? "pending" : null, expired: false,
+      },
+    ],
+  } }));
+  for (const path of ["17/admit", "admit"]) {
+    await page.route(`**/api/ops/waitlist/${path}?version=2`, route => {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
+      if (path === "admit") {
+        expect(route.request().postDataJSON()).toEqual({ email: "another@example.test" });
+        invited = true;
+      } else {
+        admitted = true;
+      }
+      return route.fulfill({ json: { success: true, outcome: "admitted" } });
+    });
+  }
+  await page.goto("/ops");
+  await expect(page).toHaveURL(/\/ops\/waitlist$/);
+  const listener = page.getByRole("listitem").filter({ hasText: "listener@example.test" });
+  await expect(listener).toBeVisible();
+  expect(admitted).toBe(false);
+  await listener.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("Admitted. The invitation email is queued.")).toBeVisible();
+  await expect(listener.getByRole("button", { name: "Send again" })).toBeVisible();
+  const form = page.getByRole("form", { name: "Admit an address" });
+  await form.getByLabel("Email address").fill("another@example.test");
+  await form.getByRole("button", { name: "Admit", exact: true }).click();
+  const offList = page.getByRole("listitem").filter({ hasText: "another@example.test" });
+  await expect(offList).toContainText("Off-list admission");
+  await expect(offList.getByRole("button", { name: "Send again" })).toBeVisible();
+  expect(invited).toBe(true);
+});
+
+test("operator sees an unreadable waitlist as a read failure", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: { success: true, entries: [] } }));
+  await page.goto("/ops/waitlist");
+  await expect(page.getByRole("alert")).toContainText("The waitlist could not be loaded.");
+  await expect(page.getByText("No requests or invitations")).toHaveCount(0);
+});
+
+
+test("operator can use existing waitlist actions while the previous API is serving", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  let admitted = false;
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
     success: true, enabled: true, next_before: null,
-    entries: [{ id: 17, email: "listener@example.test", state: writes ? "active" : "waiting", delivery: writes ? "pending" : null }],
+    entries: [
+      { id: 17, email: "previous@example.test", state: admitted ? "active" : "waiting", delivery: admitted ? "pending" : null },
+      { id: 16, email: "joined@example.test", state: "redeemed", delivery: "sent" },
+    ],
   } }));
   await page.route("**/api/ops/waitlist/17/admit", route => {
-    expect(route.request().method()).toBe("POST");
     expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
-    writes++;
+    admitted = true;
     return route.fulfill({ json: { success: true } });
   });
   await page.goto("/ops/waitlist");
-  await expect(page.getByText("listener@example.test")).toBeVisible();
-  expect(writes).toBe(0);
-  await page.getByRole("button", { name: "Admit", exact: true }).click();
-  await expect(page.getByText("Invitation queued for delivery.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Resend invitation" })).toBeVisible();
-  expect(writes).toBe(1);
+  await expect(page.getByText("Admission by address is unavailable during the update.")).toBeVisible();
+  await expect(page.getByRole("form", { name: "Admit an address" })).toHaveCount(0);
+  const previous = page.getByRole("listitem").filter({ hasText: "previous@example.test" });
+  const joined = page.getByRole("listitem").filter({ hasText: "joined@example.test" });
+  await expect(joined).toContainText("Signed up");
+  await expect(joined.getByRole("button")).toHaveCount(0);
+  await previous.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("The invitation email is queued.")).toBeVisible();
+  await expect(previous.getByRole("button", { name: "Send again" })).toBeVisible();
+});
+
+test("operator confirms a previous API write after reading the current waitlist API", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
+    success: true, version: 2, enabled: true, next_before: null,
+    entries: [{
+      id: 18, email: "listener@example.test", joined_at: "2026-12-05T00:00:00Z",
+      state: "waiting", delivery: null, expired: false,
+    }],
+  } }));
+  await page.route("**/api/ops/waitlist/18/admit?version=2", route => route.fulfill({ json: { success: true } }));
+  await page.goto("/ops/waitlist");
+  const row = page.getByRole("listitem").filter({ hasText: "listener@example.test" });
+  await row.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("The invitation email is queued.")).toBeVisible();
 });

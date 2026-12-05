@@ -16,6 +16,7 @@ const source =
   process.env.SHUFFIFY_SOURCE_ROOT || config.sourceRoot || resolve(root, "..");
 const pages = [
   ["/", "Raccoon: Evolve your collection.", "Evolve your"],
+  ["/signin", "Sign in - Raccoon", "Sign in to Raccoon"],
   ["/guide", "Playlist Guide - Raccoon", "Raccoon playlist guide"],
   ["/terms", "Terms of Service - Raccoon", "Terms of Service"],
   ["/privacy", "Privacy Policy - Raccoon", "Privacy Policy"],
@@ -55,7 +56,13 @@ for (const [path, title, heading] of pages)
     if (path === "/guide") {
       assert.match(html, /Example playlist routine/);
       assert.match(html, /redirect URI/);
-      assert.match(html, /href="\/#access"/);
+      assert.match(html, /href="\/signin"/);
+    } else if (path === "/signin") {
+      assert.match(html, /<meta name="robots" content="noindex">/);
+      assert.match(html, /<form[^>]+action="\/login"[^>]+method="get"/);
+      assert.match(html, /<input(?=[^>]*name="legal_consent")(?=[^>]*required)[^>]*>/);
+      assert.match(html, /href="\/#waitlist"/);
+      assert.doesNotMatch(html, /name="(?:return_to|csrf_token|email)"/);
     } else if (path !== "/") {
       assert.ok(
         html.includes(
@@ -89,13 +96,11 @@ for (const [path, title, heading] of pages)
         "Why I built this.",
       ])
         assert.ok(html.includes(text));
-      assert.match(html, /<form[^>]+action="\/login"[^>]+method="get"/);
-      assert.match(
-        html,
-        /<input(?=[^>]*name="legal_consent")(?=[^>]*required)[^>]*>/,
-      );
-      assert.doesNotMatch(html, /name="(?:return_to|csrf_token)"/);
-      assert.doesNotMatch(html, /name="email"/);
+      assert.match(html, /id="waitlist"/);
+      assert.match(html, /id="waitlist-footer"/);
+      assert.match(html, /<noscript><p>Enable JavaScript to join the waitlist.<\/p><\/noscript>/);
+      assert.match(html, /href="\/signin"/);
+      assert.doesNotMatch(html, /action="\/login"|name="legal_consent"|name="email"/);
       assert.match(html, /id="shuffle-demo-controls"[^>]+hidden/);
     }
   });

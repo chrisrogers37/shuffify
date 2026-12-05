@@ -1,7 +1,9 @@
 """Best-effort private operator notifications. The waitlist database owns each request."""
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from threading import BoundedSemaphore
 
 import requests
@@ -13,13 +15,24 @@ _slots = BoundedSemaphore(20)
 
 def _call(token, method, payload):
     # Telegram puts the bot credential in the URL. Never log provider exceptions or bodies.
-    try:
-        response = requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload,
-                                 allow_redirects=False, timeout=(3, 5))
-        if response.status_code == 200 and response.json().get("ok") is True:
-            return
-    except (requests.RequestException, ValueError, AttributeError):
-        pass
+    attempts = 3 if method == "sendMessage" else 1
+    for attempt in range(attempts):
+        try:
+            response = requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload,
+                                     allow_redirects=False, timeout=(3, 5))
+            body = response.json()
+            if response.status_code == 200 and body.get("ok") is True:
+                return
+            if response.status_code != 429 or attempt + 1 == attempts:
+                break
+            # Retry only Telegram's explicit rate-limit refusal. A timeout can follow
+            # a successful send, so repeating that request could send a second ping.
+            delay = body.get("parameters", {}).get("retry_after")
+            if type(delay) is not int or not 0 < delay <= 30:
+                break
+            time.sleep(delay)
+        except (requests.RequestException, ValueError, AttributeError):
+            break
     logger.warning("Telegram waitlist notification was not confirmed")
 
 
@@ -34,7 +47,8 @@ def notify(config, entry_id, email):
     buttons = [{"text": "Review requests", "url": config["PUBLIC_ORIGIN"].rstrip("/") + "/ops/waitlist"}]
     if config["WAITLIST_INVITATIONS_ENABLED"]:
         buttons.append({"text": "Admit", "callback_data": f"raccoon-admit:{entry_id}"})
-    payload = {"chat_id": chat, "text": f"New Raccoon waitlist request\n{email}", "protect_content": True,
+    joined = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    payload = {"chat_id": chat, "text": f"New Raccoon waitlist request\n{email}\n{joined}", "protect_content": True,
                "reply_markup": {"inline_keyboard": [buttons]}}
 
     def send():

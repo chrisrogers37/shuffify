@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, WaitlistOperatorEmailOutbox, db
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
-from shuffify.services.waitlist import normalize_email
+from shuffify.services.waitlist import entry_insert, normalize_email, signed_up
 
 INVITATION_LIFETIME = timedelta(days=7)
 ADMIT_BATCH_LIMIT = 10
@@ -25,6 +25,10 @@ _INVITATION_ID = re.compile(r"[a-f0-9]{32}")
 
 class InvitationRefused(Exception):
     """An invitation action could not proceed."""
+
+
+class AlreadySignedUp(InvitationRefused):
+    """The addressed account exists or its invitation has been consumed."""
 
 
 def now_utc():
@@ -84,9 +88,32 @@ def _cancel_pending(invitation_id, now):
     )
 
 
-def issue(entry_id, *, resend=False):
+def issue(entry_id, *, resend=False, idempotent=False):
     """Commit one invitation and its pending message together."""
-    return _issue_batch((entry_id,), resend=resend)[0]
+    return _issue_batch((entry_id,), resend=resend, idempotent=idempotent)[0]
+
+
+def issue_address(email):
+    """Resolve or add an address and issue its first invitation in one transaction."""
+    _require_enabled()
+    try:
+        db.session.execute(
+            entry_insert(email, now_utc(), created_by_operator=True).on_conflict_do_nothing(
+                index_elements=[WaitlistEntry.email]
+            )
+        )
+        entry_id = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == email))
+        invitation_id = _issue_one(entry_id, resend=False, idempotent=True)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return invitation_id
+
+
+def _require_enabled():
+    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+        raise InvitationRefused("Waitlist invitations are disabled")
 
 
 def admit_batch(entry_ids):
@@ -94,16 +121,17 @@ def admit_batch(entry_ids):
     return _issue_batch(entry_ids, resend=False)
 
 
-def _issue_batch(entry_ids, *, resend):
-    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-        raise InvitationRefused("Waitlist invitations are disabled")
+def _issue_batch(entry_ids, *, resend, idempotent=False):
+    _require_enabled()
     if not 1 <= len(entry_ids) <= ADMIT_BATCH_LIMIT:
         raise InvitationRefused(f"Provide between 1 and {ADMIT_BATCH_LIMIT} waitlist entry IDs")
     if len(set(entry_ids)) != len(entry_ids):
         raise InvitationRefused("Waitlist entry IDs must be distinct")
     try:
         # Acquire overlapping batches in a consistent order.
-        invitation_ids = [_issue_one(entry_id, resend=resend) for entry_id in sorted(entry_ids)]
+        invitation_ids = [
+            _issue_one(entry_id, resend=resend, idempotent=idempotent) for entry_id in sorted(entry_ids)
+        ]
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -111,7 +139,7 @@ def _issue_batch(entry_ids, *, resend):
     return invitation_ids
 
 
-def _issue_one(entry_id, *, resend):
+def _issue_one(entry_id, *, resend, idempotent):
     if not _lock_entry(entry_id):
         raise InvitationRefused(f"Waitlist entry {entry_id} does not exist")
     now = now_utc()
@@ -120,8 +148,11 @@ def _issue_one(entry_id, *, resend):
         .where(WaitlistInvitation.entry_id == entry_id, WaitlistInvitation.revoked_at.is_(None))
         .limit(1)
     )
-    if current is not None and current.consumed_at is not None:
-        raise InvitationRefused("Waitlist entry is already redeemed")
+    email = db.session.scalar(db.select(WaitlistEntry.email).where(WaitlistEntry.id == entry_id))
+    if (current is not None and current.consumed_at is not None) or db.session.scalar(db.select(signed_up(email))):
+        raise AlreadySignedUp("An account already uses this address or its invitation was redeemed")
+    if idempotent and not resend and current is not None:
+        return None
     if resend != (current is not None):
         raise InvitationRefused("Use resend for an existing invitation and admit for a new one")
     if current is not None:
@@ -150,24 +181,33 @@ def _issue_one(entry_id, *, resend):
 
 def redeem(token, identity, person):
     """Attach a claim to a new person in the caller's signup transaction."""
-    invitation_id = _read_token(token)
     email = normalize_email(identity.email) if identity.email_verified is True else None
-    if invitation_id is None or email is None:
+    if email is None:
         raise InvitationRefused("Invitation required")
-    # Acquire the entry lock before reading invitation state, with the same
-    # lock order as issue and delivery. The scalar subquery is part of the write.
-    entry_id = db.select(WaitlistInvitation.entry_id).where(WaitlistInvitation.id == invitation_id).scalar_subquery()
+    if token is None:
+        # Google controls Gmail and attests managed mailboxes with the hd claim.
+        # A third-party consumer address still needs proof from the mailbox.
+        if not (email.endswith("@gmail.com") or (identity.hosted_domain or "").strip()):
+            raise InvitationRefused("Invitation required")
+    invitation_id = _read_token(token)
+    if token is not None and invitation_id is None:
+        raise InvitationRefused("Invitation required")
+    entry_id = db.select(WaitlistEntry.id).where(WaitlistEntry.email == email).scalar_subquery()
     if not _lock_entry(entry_id):
         raise InvitationRefused("Invitation required")
+    query = db.select(WaitlistInvitation).where(
+        WaitlistInvitation.entry_id == entry_id, WaitlistInvitation.revoked_at.is_(None)
+    )
+    if token is not None:
+        query = query.where(WaitlistInvitation.id == invitation_id)
+    invitation = db.session.scalar(query.execution_options(populate_existing=True))
     now = now_utc()
-    invitation = db.session.get(WaitlistInvitation, invitation_id, populate_existing=True)
-    entry = db.session.get(WaitlistEntry, invitation.entry_id)
-    if not _live(invitation, now) or entry.email != email:
+    if not _live(invitation, now):
         raise InvitationRefused("Invitation required")
     db.session.flush()
     invitation.consumed_at = now
     invitation.consumed_user_id = person.id
-    _cancel_pending(invitation_id, now)
+    _cancel_pending(invitation.id, now)
 
 
 def erase_waitlist_data(storage, user_id, verified_email):
@@ -329,7 +369,12 @@ def _invitation_email(invitation_id, origin):
     url = f"{origin}/invite#token={_signer().dumps(invitation_id)}"
     return EmailMessage(
         recipient=entry.email,
-        subject="Your Raccoon workspace invitation",
-        body=f"Set up your first workspace using this link and the Google account matching this email:\n\n{url}\n",
+        subject="You’re in! Set up your Raccoon workspace",
+        body=(
+            f"Your spot on Raccoon is ready. Open this one-time link and sign in with Google as {entry.email}."
+            f"\n\n{url}\n\n"
+            f"If this address is a Gmail or Google Workspace mailbox, you can also sign in directly at {origin}/signin."
+            "\n\nIf you weren’t expecting this invitation, you can ignore it. Your workspace starts at sign-in.\n"
+        ),
         delivery_id=f"raccoon-invite-{invitation_id}",
     )

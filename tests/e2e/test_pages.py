@@ -1,7 +1,7 @@
 """Every page, in a real browser, at phone and desktop widths.
 
 Headless Chromium (Playwright) visits each page logged out, then as alice,
-signed in the way a person does: the landing page's consent box and button,
+signed in through the landing page’s Sign in link, the consent box and button,
 the fake Google's account chooser, then, when her workspace has no Spotify
 connection yet, Settings, the Spotify app setup form and the fake Spotify's
 consent page. Library, Routines and Activity are
@@ -55,7 +55,7 @@ CHROMIUM_ARGS = [
 # Chromium runs with its sandbox, except on GitHub's runners.
 CHROMIUM_SANDBOX = not os.environ.get("GITHUB_ACTIONS")
 MISSING = "/no-such-page"  # The React router renders the missing-route state.
-LOGGED_OUT = {"landing": "/", "terms": "/terms", "privacy": "/privacy", "not-found": MISSING}
+LOGGED_OUT = {"landing": "/", "sign-in": "/signin", "terms": "/terms", "privacy": "/privacy", "not-found": MISSING}
 # Before anything is made, apart from the log-in entries in the activity.
 BEFORE = {"library-before": "/library", "routines-before": "/routines", "activity-before": "/activity"}
 LOGGED_IN = {
@@ -131,6 +131,8 @@ class Visit:
 
     def log_in(self, user: str = "alice", *, review_setup: bool = False) -> None:
         self.page.goto(f"{APP}/")
+        self.page.locator("#access").get_by_role("link", name="Sign in", exact=True).click()
+        self.page.wait_for_url(f"{APP}/signin")
         self.page.check("#legal-consent")
         self.page.click("#login-button")
         self.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")

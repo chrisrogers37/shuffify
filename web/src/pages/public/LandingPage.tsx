@@ -1,57 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useEffect } from "react";
+import { Link, useNavigate } from "react-router";
 import { isConnected, useSession } from "../../auth/SessionProvider";
-import { Button, ConsentCheckbox } from "../../components/ui/controls";
-import { WaitlistForm } from "./WaitlistForm";
+import { useWaitlistStatus, WaitlistForm } from "./WaitlistForm";
 import { ShuffleDemo } from "./ShuffleDemo";
 import { Example, Flow, MiniPlaylist, PlaylistRow, Showcase } from "./showcase";
-function ConnectForm() {
-  const [consent, setConsent] = useState(false),
-    [enhanced, setEnhanced] = useState(false);
-  const checkbox = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    setEnhanced(true);
-    const update = () => setConsent(checkbox.current?.checked ?? false);
-    update();
-    window.addEventListener("pageshow", update);
-    return () => window.removeEventListener("pageshow", update);
-  }, []);
-  return (
-    <form
-      id="access"
-      action="/login"
-      method="get"
-      className="sh-landing-connect"
-      data-navigation
-    >
-      <h2>Sign in to your account</h2>
-      <ConsentCheckbox
-        id="legal-consent"
-        className="sh-landing-consent"
-        inputRef={checkbox}
-        checked={consent}
-        onChange={setConsent}
-      />
-      <Button
-        type="submit"
-        id="login-button"
-        className="sh-landing-connect-button"
-        disabled={enhanced && !consent}
-      >
-        Continue with Google{" "}
-        <svg className="sh-landing-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 12h16m-6-6 6 6-6 6" />
-        </svg>
-      </Button>
-      <p className="sh-landing-caption">
-        First time here? Open the invitation link in your email to sign in.
-      </p>
-    </form>
-  );
-}
 export function LandingPage() {
   const session = useSession(),
     navigate = useNavigate();
+  const waitlist = useWaitlistStatus();
   useEffect(() => {
     if (session.status === "ready" && session.session.signed_in) {
       const destination = isConnected(session) ? "/library" : "/settings";
@@ -83,9 +39,9 @@ export function LandingPage() {
               <h2 id="access-result-title">This Google account needs an invitation</h2>
               <p>If you already have an invitation, open the link in your email and use the Google account it was sent to.</p>
             </section>
-            <WaitlistForm />
+            <WaitlistForm availability={waitlist} />
+            <p id="access" className="sh-landing-signin">Already using Raccoon? <Link to="/signin">Sign in</Link></p>
           </div>
-          <ConnectForm />
         </div>
         <ShuffleDemo />
       </section>
@@ -113,7 +69,7 @@ export function LandingPage() {
           className="sh-button-secondary sh-landing-jump-link"
           href="#hero-title"
         >
-          Connect <span aria-hidden="true">↑</span>
+          Back to top <span aria-hidden="true">↑</span>
         </a>
       </nav>
       <Showcase
@@ -302,6 +258,10 @@ export function LandingPage() {
           </p>
         </div>
       </section>
+      <div className="sh-container sh-landing-section sh-landing-closing">
+        <WaitlistForm availability={waitlist} variant="footer" />
+        <p className="sh-landing-signin">Already using Raccoon? <Link to="/signin">Sign in</Link></p>
+      </div>
     </div>
   );
 }

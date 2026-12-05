@@ -4,6 +4,7 @@ import { LegalPage } from "../pages/public/LegalPage";
 import { SpotifyAppSetup } from "../pages/public/SpotifyAppSetup";
 import { GuidePage } from "../pages/public/GuidePage";
 import { InvitePage } from "../pages/public/InvitePage";
+import { SignInPage } from "../pages/public/SignInPage";
 export function publicRoutes() {
   return [
     ...["/setup/3", "/setup/4", "/setup/problem"].map((path) => ({
@@ -18,6 +19,7 @@ export function publicRoutes() {
       ),
     },
     { path: "/invite", element: <PublicShell><InvitePage /></PublicShell> },
+    { path: "/signin", element: <PublicShell><SignInPage /></PublicShell> },
     { path: "/guide", element: <PublicShell><GuidePage /></PublicShell> },
     {
       path: "/terms",

@@ -4,6 +4,11 @@ export const publicPages = {
     description:
       "Find new songs, keep favorites in rotation, and choose how your playlists refresh on your schedule.",
   },
+  "/signin": {
+    title: "Sign in - Raccoon",
+    description: "Sign in to Raccoon with Google.",
+    noindex: true,
+  },
   "/guide": {
     title: "Playlist Guide - Raccoon",
     description: "Set up Raccoon for Spotify and learn how to collect new songs and schedule playlist updates.",

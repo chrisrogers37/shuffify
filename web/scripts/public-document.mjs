@@ -7,7 +7,7 @@ const escape = (value) =>
     .replaceAll("'", "&#39;");
 export function publicDocument(
   template,
-  { title, description, body, path = "/" },
+  { title, description, body, noindex, path = "/" },
 ) {
   if (
     /<script(?![^>]*\bsrc=)[^>]*>|<style\b|\s(?:style|on\w+)\s*=/i.test(
@@ -25,7 +25,7 @@ export function publicDocument(
   return template
     .replace(
       /<title>[^<]*<\/title>/,
-      `<title>${escape(title)}</title>\n    <meta name="description" content="${escape(description)}">`,
+      `<title>${escape(title)}</title>\n    <meta name="description" content="${escape(description)}">${noindex ? '\n    <meta name="robots" content="noindex">' : ""}`,
     )
     .replace(
       marker,

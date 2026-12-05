@@ -245,11 +245,23 @@ class TestGoogleCallback:
         with db_app.test_client() as client, patch.object(UserService, "_create", wraps=UserService._create) as create:
             response = google_callback(client)
             context = client.get(api_path("/session")).get_json()
-        assert response.location == "/#request-access"
+        assert response.location == "/signin?error=not_admitted"
         create.assert_not_called()
         assert context["signed_in"] is False
         assert context["notice"]["code"] == "invitation_required"
         assert (User.query.count(), Workspace.query.count(), ActivityLog.query.count()) == (0, 0, 0)
+
+    @pytest.mark.parametrize("destination,operator,expected", [
+        ("waitlist", True, "/ops/waitlist"), ("waitlist", False, "/"), ("https://example.test", True, "/"),
+    ])
+    def test_waitlist_operator_returns_to_the_requested_page(self, db_app, destination, operator, expected):
+        db_app.config.update(GOOGLE_SIGNUP_SUBJECTS={"google-sub-1"},
+                             WAITLIST_OPERATOR_SUBJECTS={"google-sub-1"} if operator else set())
+        with db_app.test_client() as client:
+            client.get("/login", query_string={"legal_consent": "1", "next": destination})
+            result = google_callback(client, state=session_of(client)["google_state"])
+            assert result.location == expected
+            assert "google_waitlist_return" not in session_of(client)
 
     def test_an_invited_subject_can_enroll_then_return_after_invitation_removal(self, db_app):
         db_app.config.update(CONFIG_NAME="production", GOOGLE_SIGNUP_SUBJECTS=frozenset({"google-sub-1"}))

@@ -23,7 +23,7 @@ export function SessionProvider({
   services: Services;
   children: ReactNode;
 }) {
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
   const snapshot = useSyncExternalStore(
     services.session.subscribe,
     services.session.getSnapshot,
@@ -36,11 +36,15 @@ export function SessionProvider({
   useEffect(() => {
     if (snapshot.status === "ready" && snapshot.session.notice) {
       const incoming = snapshot.session.notice;
-      const shownInline = incoming.code === "invitation_required" && pathname === "/" && hash === "#request-access";
+      const signInError = pathname === "/signin" ? new URLSearchParams(search).get("error") : null;
+      const shownInline =
+        (incoming.code === "invitation_required" && (
+          signInError === "not_admitted" || signInError === "claim_refused" || (pathname === "/" && hash === "#request-access")
+        ));
       setNotice(shownInline ? null : incoming);
       services.session.consumeNotice();
     }
-  }, [snapshot, services, pathname, hash]);
+  }, [snapshot, services, pathname, hash, search]);
   return (
     <Context value={services}>
       {children}

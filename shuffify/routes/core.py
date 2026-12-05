@@ -279,6 +279,10 @@ def login():
 
     state = f"{account_closure.utcnow().isoformat()}|{secrets.token_urlsafe(32)}"
     session["google_state"] = state
+    if request.args.get("next") == "waitlist":
+        session["google_waitlist_return"] = state
+    else:
+        session.pop("google_waitlist_return", None)
     invitation_token = request.cookies.get(INVITATION_COOKIE)
     if invitation_token and current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
         session["google_invitation"] = {"state": state, "token": invitation_token}
@@ -320,6 +324,7 @@ def google_callback():
     Google subject and their first workspace written to it. Login history and
     activity are best effort, and name the person by internal id only.
     """
+    waitlist_return = session.pop("google_waitlist_return", None)
     stored_state = session.pop("google_state", None)
     invitation = session.pop("google_invitation", None)
     session.modified = True
@@ -370,7 +375,7 @@ def google_callback():
         return redirect("/")
     except GoogleInvitationRequired:
         _auth_notice("invitation_required", GOOGLE_SIGN_IN)
-        return redirect("/#request-access")
+        return redirect("/signin?error=claim_refused" if token else "/signin?error=not_admitted")
     except (UserServiceError, SQLAlchemyError) as error:
         db.session.rollback()
         logger.error("Failed to save the sign-in: %s", type(error).__name__)
@@ -422,6 +427,8 @@ def google_callback():
         db.session.rollback()
         logger.warning("Failed to prepare login activity (%s)", type(error).__name__)
     logger.info("User %s authenticated successfully", user_id)
+    if waitlist_return == stored_state and identity.sub in config["WAITLIST_OPERATOR_SUBJECTS"]:
+        return redirect("/ops/waitlist")
     return redirect("/")
 
 

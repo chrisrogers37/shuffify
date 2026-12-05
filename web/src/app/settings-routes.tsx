@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Navigate } from "react-router";
 import type { SessionContext } from "../api/contracts";
 import {
   AuthGuard,
@@ -104,5 +105,9 @@ function WorkspaceSettings({
 }
 
 export function settingsRoutes() {
-  return [{ path: "/settings", element: <SettingsRoute /> }, { path: "/ops/waitlist", element: <WaitlistPage /> }];
+  return [
+    { path: "/settings", element: <SettingsRoute /> },
+    { path: "/ops", element: <Navigate to="/ops/waitlist" replace /> },
+    { path: "/ops/waitlist", element: <WaitlistPage /> },
+  ];
 }
