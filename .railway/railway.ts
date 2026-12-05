@@ -44,13 +44,15 @@ const ignoredVariables = [
   "SESSION_COOKIE_NAME",
   "SOURCE_RESOLVER_TIMEOUT",
   "WORKER_CONTROL_TIMEOUT",
+  "api/WAITLIST_OPERATOR_SUBJECTS",
+  "api/WAITLIST_TELEGRAM_*",
 ];
 
 export default defineRailway((rawContext) => {
   const source = configuredGitSource();
   const emailMode = authoringEnvironment().SHUFFIFY_RAILWAY_EMAIL_MODE ?? "disabled";
-  if (emailMode !== "disabled" && emailMode !== "smtp" && emailMode !== "smtp-auth") {
-    throw new Error("SHUFFIFY_RAILWAY_EMAIL_MODE must be disabled, smtp, or smtp-auth.");
+  if (emailMode !== "disabled" && emailMode !== "smtp" && emailMode !== "smtp-auth" && emailMode !== "resend") {
+    throw new Error("SHUFFIFY_RAILWAY_EMAIL_MODE must be disabled, resend, smtp, or smtp-auth.");
   }
   const emailEnabled = emailMode !== "disabled";
   // Native CLI evaluation supplies {}; preserve complete SDK-injected contexts.
@@ -83,12 +85,15 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      EMAIL_TRANSPORT_BACKEND: emailEnabled ? "smtp" : "disabled",
+      EMAIL_TRANSPORT_BACKEND: emailMode === "smtp-auth" ? "smtp" : emailMode,
       ...(emailEnabled ? {
         EMAIL_FROM: ctx.shared.EMAIL_FROM,
+        BLOCKING_INCIDENT_OPERATOR_EMAIL: ctx.shared.BLOCKING_INCIDENT_OPERATOR_EMAIL,
+      } : {}),
+      ...(emailMode === "resend" ? { RESEND_API_KEY: ctx.shared.RESEND_API_KEY } : {}),
+      ...(emailMode === "smtp" || emailMode === "smtp-auth" ? {
         EMAIL_SMTP_HOST: ctx.shared.EMAIL_SMTP_HOST,
         EMAIL_SMTP_PORT: ctx.shared.EMAIL_SMTP_PORT,
-        BLOCKING_INCIDENT_OPERATOR_EMAIL: ctx.shared.BLOCKING_INCIDENT_OPERATOR_EMAIL,
       } : {}),
       ...(emailMode === "smtp-auth" ? {
         EMAIL_SMTP_USERNAME: ctx.shared.EMAIL_SMTP_USERNAME,

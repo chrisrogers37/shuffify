@@ -36,7 +36,9 @@ The default configuration has no SMTP or recipient references. The mail mode is 
 same authoring shell as the Git source inputs. Use the same value for
 planning and applying.
 
-For a release rehearsal, set it to `smtp` for a relay without
+For Resend, set the mode to `resend` and configure a worker-only sending key scoped to the verified Raccoon sending domain. Use the bare sender address in `EMAIL_FROM`.
+
+For SMTP, set the mode to `smtp` for a relay without
 authentication or `smtp-auth` for SMTP credentials. Both modes use TLS
 from connection setup. Create the following Railway shared variables in
 the target environment before evaluating the enabled deployment plan.
@@ -45,16 +47,20 @@ the target environment before evaluating the enabled deployment plan.
 | --- | --- |
 | `WAITLIST_INVITATIONS_ENABLED`, `BLOCKING_INCIDENT_ALERTS_ENABLED` | API and worker |
 | `WAITLIST_ENABLED`, `WAITLIST_OPERATOR_EMAIL` | API |
-| `EMAIL_FROM`, `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, `BLOCKING_INCIDENT_OPERATOR_EMAIL` | Worker |
+| `EMAIL_FROM`, `BLOCKING_INCIDENT_OPERATOR_EMAIL` | Worker |
+| `RESEND_API_KEY` | Worker in Resend mode |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Worker in SMTP modes |
 | `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | Worker in `smtp-auth` mode |
 
 Use port `465` unless the relay specifies another implicit TLS port.
-The enabled graph sets the worker's `EMAIL_TRANSPORT_BACKEND=smtp`.
+The worker uses the selected mail transport.
 Keep actual credential values in Railway shared secrets. Start with the
 delivery flags set to `false`. The
 [operator delivery gate](../documentation/plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
 describes how to verify operator email, alerts and private invitations.
-Verify each deployment's resolved settings without logging their values.
+Operators sign into Raccoon and open `/ops/waitlist` to review requests, admit a person or resend an invitation. Set `WAITLIST_OPERATOR_SUBJECTS` on the API to the Google subjects of authorized operators.
+
+Private Telegram approvals use a dedicated Raccoon bot. Configure `WAITLIST_TELEGRAM_BOT_TOKEN`, `WAITLIST_TELEGRAM_OPERATOR_ID` (the operator’s numeric private chat/user ID) and `WAITLIST_TELEGRAM_WEBHOOK_SECRET` on the API. After the operator starts the bot, register its HTTPS webhook at `https://raccoon.fm/api/ops/telegram/waitlist` with the same secret and the `callback_query` update type. Existing waitlist entries can always be reviewed in the operator page. Approvals use the same invitation transaction as the CLI. Verify each deployment’s resolved settings without logging secret values.
 
 ## Database and deployment
 

@@ -5,6 +5,7 @@ import ssl
 from dataclasses import dataclass, field
 from email.message import EmailMessage as SMTPMessage
 
+import requests
 from flask import current_app
 
 from shuffify.services.waitlist import normalize_email
@@ -22,6 +23,29 @@ class EmailTransportError(Exception):
     """Email transport configuration is unusable."""
 
 
+def _resend_transport(config):
+    sender = normalize_email(config["EMAIL_FROM"])
+    key = config.get("RESEND_API_KEY")
+    if not key or not sender:
+        raise EmailTransportError("Resend requires a sending key and sender address")
+
+    def deliver(message: EmailMessage):
+        response = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {key}", "Idempotency-Key": message.delivery_id},
+            json={"from": f"Raccoon <{sender}>", "to": [message.recipient], "subject": message.subject,
+                  "text": message.body},
+            timeout=10, allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise EmailTransportError(f"Resend returned HTTP {response.status_code}")
+        receipt = response.json()
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("id"), str) or not receipt["id"]:
+            raise EmailTransportError("Resend returned no delivery receipt")
+
+    return deliver
+
+
 def get_email_transport():
     """Return a callable or None. SMTP uses TLS from connection setup."""
     config = current_app.config
@@ -31,6 +55,8 @@ def get_email_transport():
     backend = config["EMAIL_TRANSPORT_BACKEND"]
     if backend == "disabled":
         return None
+    if backend == "resend":
+        return _resend_transport(config)
     if backend != "smtp":
         raise EmailTransportError("Unknown email transport backend")
     sender = normalize_email(config["EMAIL_FROM"])
