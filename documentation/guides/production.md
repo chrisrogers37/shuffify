@@ -1,8 +1,7 @@
 # Production
 
-Production has run this repository since 2026-10-17. It is the only
-environment: there is no staging environment, and the previous platform
-is gone.
+Production is this repository's only environment: there is no staging
+environment.
 
 ## What runs where
 
@@ -14,7 +13,7 @@ is gone.
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |
 | Worker | Same environment, service `worker` | Private. One replica owns queued Spotify writes and the scheduler. |
 | Redis | Same environment, service `redis` | Sessions, short-lived Spotify authorization state, rate-limit counters and Spotify caching. |
-| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. Schema head `e1f2a3b4c5d6`. |
+| Database | Neon project `shuffify-db`, branch `production`, database `neondb` | The API, its pre-deploy migration and the worker use the branch's pooled endpoint; the worker's `LISTEN` connection and scheduler lock use its direct host, without `-pooler`. |
 
 Railway builds the API and worker from `main` of `chrisrogers37/shuffify`. Both services receive `REDIS_URL` from the Redis service. The API, its pre-deploy migration and the worker each verify that Redis answers a ping and accepts a rate-limit counter write at startup. Failure blocks startup until writable Redis is available.
 
@@ -22,8 +21,8 @@ The `production` environment's required shared variables for
 `.railway/railway.ts` are:
 
 - `DATABASE_URL` (the Neon URL above)
-- `PUBLIC_ORIGIN` (the browser-facing HTTPS origin, `https://raccoon.fm`
-  at cutover). Both the API and worker reference it.
+- `PUBLIC_ORIGIN` (the browser-facing HTTPS origin, `https://raccoon.fm`).
+  Both the API and worker reference it.
 - `SECRET_KEY` and `TOKEN_ENCRYPTION_KEY`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`
   (`PUBLIC_ORIGIN` plus `/auth/google/callback`), the Google sign-in client,
@@ -48,10 +47,11 @@ requires that origin for unsafe browser requests.
 
 ## Owner enrollment and waitlist operations
 
-Keep Google's OAuth audience in Testing for the #120 cutover. The API
-admits the original owner by their exact `GOOGLE_SIGNUP_SUBJECTS` entry.
-Google's Testing audience permits authorization with the basic
-`openid email profile` scopes, so the API gate is required.
+Keep Google's OAuth audience in Testing through owner acceptance and the
+private pilot. The API admits the original owner by their exact
+`GOOGLE_SIGNUP_SUBJECTS` entry. Google's Testing audience permits
+authorization with the basic `openid email profile` scopes, so the API gate
+is required.
 [Google audience settings](https://support.google.com/cloud/answer/15549945)
 
 1. The owner can obtain their Google subject through Google's OAuth Playground with its default Google client. Choose **Online** access, authorize the `openid profile` scopes, exchange the code, then send a GET to `https://openidconnect.googleapis.com/v1/userinfo` in step 3. Copy only the `sub` field privately. [Google OAuth Playground](https://developers.google.com/oauthplayground/) · [Google's OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
@@ -89,7 +89,7 @@ Interactive checks embedded in setup saves, routine activation or state changes 
 
 ## Backups
 
-- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17`, with no compute. It was taken from `production` on 2026-10-17, after the previous application stopped and before the cutover changed any data. It holds:
+- **Pre-cutover snapshot:** Neon branch `backup-final-before-v2-cutover-2026-10-17`, with no compute: a copy of `production` from before the v2 cutover changed any data. It holds:
   - the pre-cutover schema (`f7a8b9c0d1e2`)
   - the original users and routines, with routines enabled
   - refresh tokens that the current encryption key cannot read
@@ -119,46 +119,29 @@ work. Then switch the API and worker back and resume admission.
 - **API and worker:** in Railway, redeploy each service's previous successful deployment, or revert the change on `main`.
   - The API refuses to start unless the schema is exactly at its own Alembic head.
   - A rollback across a migration therefore also needs the matching schema change.
-  - Releases before #62 use head `c9d0e1f2a3b4`. From #62 they use `d0e1f2a3b4c5`, which drops v1's
-    `apscheduler_jobs` table. From #143 on they use `e1f2a3b4c5d6`, which clears the session ids stored in login
-    history.
-  - To roll back to a release before #143, first step the schema back. From a checkout of a later release, with the
-    repository's virtualenv active, run it with the API's variables:
-    `railway run --service api --environment production -- env FLASK_APP=run.py SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db downgrade d0e1f2a3b4c5`.
-    For a release before #62, downgrade to `c9d0e1f2a3b4` instead. Each of these downgrades changes only the recorded
-    revision.
+  - The schema cannot be stepped back past `12300000000a`: its downgrade raises. A release from before that
+    migration does not start on this database.
 
 ### Recent data changes
 
 Stop the worker first, so no operation runs across the restore: in Railway, open the worker's active deployment and choose Remove. Then restore `production` to an earlier moment, keeping the current state as another branch:
 
 ```sh
-npx neonctl branches restore production '^self@2026-10-20T12:00:00Z' \
+npx neonctl branches restore production '^self@<time to restore to>' \
   --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
 ```
 
 Connections drop briefly and the API reconnects. Then redeploy the API, then the worker. If the restore point
-predates a migration, the API's pre-deploy step upgrades the schema again. The worker has no pre-deploy step
-and refuses to start on an older schema.
+predates a migration, the API's pre-deploy step upgrades the schema again, unless it predates workspaces
+([Back to before workspaces](#back-to-before-workspaces)). The worker has no pre-deploy step and refuses to
+start on an older schema.
 
-### Back to the pre-cutover snapshot
+### Back to before workspaces
 
-This discards everything since 2026-10-17.
-
-1. Stop the worker as described above.
-2. Restore `production` from the backup branch:
-   ```sh
-   npx neonctl branches restore production backup-final-before-v2-cutover-2026-10-17 \
-     --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
-   ```
-3. Clear the unreadable tokens and pause routines, as the cutover did. Use the branch's direct connection string:
-   ```sh
-   psql "$(npx neonctl connection-string production --project-id <project id of shuffify-db> --database-name neondb)" \
-     -c "BEGIN; UPDATE users SET encrypted_refresh_token = NULL; UPDATE schedules SET is_enabled = false; COMMIT;"
-   ```
-4. Redeploy the API. Its pre-deploy step upgrades the schema from `f7a8b9c0d1e2` to `e1f2a3b4c5d6`.
-5. Redeploy the worker.
-6. Users sign in again with Spotify and re-enable their routines.
+A database from before workspaces does not run with this release, and this database cannot be stepped back
+to one: the upgrade into workspaces refuses a database that holds a person or any product row, and the schema
+cannot be stepped back past `12300000000a`. Recovering that state means restoring a backup taken before
+workspaces, run with a release from before them.
 
 ### Previous platform
 

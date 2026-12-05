@@ -1,10 +1,10 @@
 ---
 title: "[plan] Broken app: detect, pause, guide, resume (worker, scheduler, web)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-26
+updated: 2026-12-04
 tags: [enhancement, workspaces]
 repos: chrisrogers37/shuffify
 ---
@@ -308,7 +308,7 @@ together.
       `schedules` table has no pause column, and that `is_enabled` is
       unchanged by `mark_broken` and `mark_ok`. (A grep for `paused_reason`
       would pass today, so it proves nothing.)
-- [ ] CI is green on `feat/workspaces`.
+- [x] CI is green on `feat/workspaces`.
 
 ## What NOT To Do
 - Don't flip `is_enabled` to pause; that's the person's own switch.

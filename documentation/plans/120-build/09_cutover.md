@@ -1,10 +1,10 @@
 ---
 title: "[plan] Cutover: wipe, merge, owner acceptance (ops)"
 type: plan
-status: draft
+status: active
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-25
+updated: 2026-12-04
 tags: [enhancement, ops]
 repos: chrisrogers37/shuffify
 ---
@@ -15,7 +15,7 @@ Part of [the #120 build plan](00_overview.md) (main). Size: S, but ordered and
 irreversible from the database wipe (step 9).
 
 The owner is the only user, so the cutover is one sitting. `feat/workspaces`
-merges into main and production's database is wiped and rebuilt. Then the
+is merged into main, and production's database is wiped and rebuilt. Then the
 owner signs up with Google, attaches the existing Raccoon Spotify registration
 under its current name and client ID, gives fresh Spotify consent through
 PKCE, and rebuilds their routines. Time the guide from opening Spotify setup to the owner's
@@ -385,17 +385,7 @@ away, so this part isn't one sitting.
        have no other end date.
     2. Update `documentation/guides/production.md`, the README and
        `.railway/README.md` with the new variables and this runbook's outcome
-       (phase 06 step 7 already documented the pre-deploy variable). Correct
-       their database host lines too: `production.md:16` and
-       `.railway/README.md:5` say the api, the pre-deploy and the worker use
-       the direct endpoint, and production uses the pooled host (as
-       re-checked at step 6).
-       **Update the README's sign-in wording** too: the "Spotify sign-in"
-       feature bullet (README.md:34) and Getting Started step 1
-       (README.md:38) still describe signing in with Spotify. They become:
-       sign in with Google, choose or create a Spotify app you own, and
-       connect it. The API's `GOOGLE_SIGNUP_SUBJECTS` controls enrollment
-       until #123.
+       (phase 06 step 7 already documented the pre-deploy variable).
 
 **Fix forward**
 

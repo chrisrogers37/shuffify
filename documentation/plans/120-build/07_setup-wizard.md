@@ -1,10 +1,10 @@
 ---
 title: "[plan] Guided setup in the web app (web/src)"
 type: plan
-status: draft
+status: active
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-26
+updated: 2026-12-04
 tags: [enhancement, web]
 repos: chrisrogers37/shuffify
 ---
