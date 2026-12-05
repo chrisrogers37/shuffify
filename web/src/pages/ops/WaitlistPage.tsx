@@ -27,30 +27,57 @@ const outcomes = {
 type Entry = {
   id: number;
   email: string;
-  joined_at: string | null;
+  joined_at?: string | null;
   state: keyof typeof stateLabels;
   delivery: keyof typeof deliveryLabels | null;
   expired: boolean;
 };
 type WaitlistPageData = {
+  version: 1 | 2;
   enabled: boolean;
   next_before: number | null;
   entries: Entry[];
 };
 type ReadStatus = "loading" | "ready" | "failed" | "refused";
 
-function isWaitlistPage(data: unknown): data is WaitlistPageData {
-  if (typeof data !== "object" || data === null) return false;
+const previousStates = {
+  waiting: "waiting",
+  active: "admitted",
+  expired: "admitted",
+  revoked: "admitted",
+  redeemed: "signed_up",
+} as const;
+
+function parseWaitlistPage(data: unknown): WaitlistPageData | null {
+  if (typeof data !== "object" || data === null) return null;
   const page = data as Partial<WaitlistPageData>;
-  return typeof page.enabled === "boolean"
-    && (page.next_before === null || Number.isSafeInteger(page.next_before))
-    && Array.isArray(page.entries)
-    && page.entries.every(row => row && Number.isSafeInteger(row.id)
-      && typeof row.email === "string"
-      && (row.joined_at === null || (typeof row.joined_at === "string" && Number.isFinite(Date.parse(row.joined_at))))
-      && Object.hasOwn(stateLabels, row.state)
-      && (row.delivery === null || Object.hasOwn(deliveryLabels, row.delivery))
-      && typeof row.expired === "boolean");
+  if (typeof page.enabled !== "boolean"
+    || (page.next_before !== null && !Number.isSafeInteger(page.next_before))
+    || !Array.isArray(page.entries)
+    || (page.version !== undefined && page.version !== 2)) return null;
+
+  const entries: Entry[] = [];
+  for (const row of page.entries) {
+    if (!row || !Number.isSafeInteger(row.id) || typeof row.email !== "string"
+      || (row.delivery !== null && !Object.hasOwn(deliveryLabels, row.delivery))) return null;
+    if (page.version === 2) {
+      if ((row.joined_at !== null && (typeof row.joined_at !== "string" || !Number.isFinite(Date.parse(row.joined_at))))
+        || !Object.hasOwn(stateLabels, row.state)
+        || typeof row.expired !== "boolean") return null;
+      entries.push(row);
+    } else {
+      const state = row.state as keyof typeof previousStates;
+      if (!Object.hasOwn(previousStates, state)) return null;
+      entries.push({
+        id: row.id,
+        email: row.email,
+        state: state === "active" && row.delivery === "sent" ? "emailed" : previousStates[state],
+        expired: state === "expired",
+        delivery: row.delivery,
+      });
+    }
+  }
+  return { version: page.version ?? 1, enabled: page.enabled, next_before: page.next_before ?? null, entries };
 }
 
 const joinedDate = new Intl.DateTimeFormat(undefined, {
@@ -60,7 +87,7 @@ const joinedDate = new Intl.DateTimeFormat(undefined, {
 function Requests() {
   const { api } = useServices();
   const [before, setBefore] = useState<number | null>(null);
-  const [version, reload] = useState(0);
+  const [revision, reload] = useState(0);
   const [page, setPage] = useState<WaitlistPageData | null>(null);
   const [readStatus, setReadStatus] = useState<ReadStatus>("loading");
   const [notice, setNotice] = useState("");
@@ -70,11 +97,12 @@ function Requests() {
 
   useEffect(() => {
     const controller = new AbortController();
-    api.request<unknown>("/api/ops/waitlist" + (before ? "?before=" + before : ""), { signal: controller.signal })
+    api.request<unknown>("/api/ops/waitlist?version=2" + (before ? "&before=" + before : ""), { signal: controller.signal })
       .then(result => {
-        if (result.status !== "completed" || !isWaitlistPage(result.data)) throw new Error("Invalid waitlist response");
+        const parsed = result.status === "completed" && parseWaitlistPage(result.data);
+        if (!parsed) throw new Error("Invalid waitlist response");
         if (!controller.signal.aborted) {
-          setPage(result.data);
+          setPage(parsed);
           setReadStatus("ready");
         }
       }).catch(error => {
@@ -85,7 +113,7 @@ function Requests() {
           : "failed");
       });
     return () => controller.abort();
-  }, [api, before, version]);
+  }, [api, before, revision]);
 
   function refresh(cursor = before) {
     setReadStatus("loading");
@@ -94,17 +122,26 @@ function Requests() {
   }
 
   async function issue(path: string, body: object, fromForm = false) {
-    if (inFlight.current || readStatus !== "ready" || !page?.enabled) return;
+    if (inFlight.current || readStatus !== "ready" || !page?.enabled || (fromForm && page.version !== 2)) return;
     inFlight.current = true;
     setBusy(true);
     setNotice("");
     try {
-      const result = await api.request<{ outcome: keyof typeof outcomes }>(path, { method: "POST", json: body });
-      if (result.status !== "completed" || !Object.hasOwn(outcomes, result.data.outcome)) {
+      const detailed = page.version === 2;
+      const result = await api.request<{ success?: boolean; outcome?: keyof typeof outcomes }>(
+        detailed ? path + "?version=2" : path, { method: "POST", json: body },
+      );
+      if (result.status !== "completed") throw new Error("Invalid invitation response");
+      const { outcome, success } = result.data;
+      if (outcome && Object.hasOwn(outcomes, outcome)) {
+        setNotice(outcomes[outcome]);
+        if (fromForm && outcome !== "signed_up") setEmail("");
+      } else if (outcome === undefined && !detailed && success === true) {
+        // Both API versions promise a queue write on a successful legacy reply.
+        setNotice("The invitation email is queued.");
+      } else {
         throw new Error("Invalid invitation response");
       }
-      setNotice(outcomes[result.data.outcome]);
-      if (fromForm && result.data.outcome !== "signed_up") setEmail("");
     } catch (error) {
       setNotice(isOutcomeUnknown(error)
         ? "The invitation request could not be confirmed. Review the refreshed list before trying again."
@@ -132,7 +169,7 @@ function Requests() {
       <Button variant="secondary" className="justify-self-start" onClick={() => refresh()} disabled={busy || readStatus === "loading"}>Refresh</Button>
     )}
     {page && <>
-      <form onSubmit={admit} aria-labelledby="admit-address" className="sh-foundation-card sh-foundation-stack">
+      {page.version === 2 ? <form onSubmit={admit} aria-labelledby="admit-address" className="sh-foundation-card sh-foundation-stack">
         <h2 id="admit-address" className="font-semibold">Admit an address</h2>
         <Field id="admission-email" label="Email address"
           help="Queue an email with a one-time link to sign up with a Google account.">
@@ -141,7 +178,7 @@ function Requests() {
             onChange={event => setEmail(event.target.value)} required disabled={!canIssue} />}
         </Field>
         <Button type="submit" disabled={!canIssue} className="justify-self-start">Admit</Button>
-      </form>
+      </form> : <p>Admission by address is unavailable during the update. Refresh to check again.</p>}
       {!page.enabled && <p>Invitation delivery is paused.</p>}
       <h2 className="font-semibold">Requests and invitations</h2>
       {page.entries.length === 0 && <p>No requests or invitations on this page.</p>}
@@ -150,8 +187,9 @@ function Requests() {
           <div className="min-w-0 [overflow-wrap:anywhere]">
             <strong>{entry.email}</strong>
             <p className="sh-field-help">
-              {stateLabels[entry.state]} ·{" "}
-              {entry.joined_at ? `Joined ${joinedDate.format(new Date(entry.joined_at))} UTC` : "Off-list admission"}
+              {stateLabels[entry.state]}
+              {entry.joined_at === null && " · Off-list admission"}
+              {entry.joined_at && ` · Joined ${joinedDate.format(new Date(entry.joined_at))} UTC`}
               {entry.delivery && ` · ${deliveryLabels[entry.delivery]}`}
               {entry.expired && " · Link expired"}
             </p>
@@ -178,6 +216,6 @@ export function WaitlistPage() {
     <header className="sh-foundation-heading"><h1>Waitlist</h1></header>
     {snapshot.status === "ready" && snapshot.session.signed_in
       ? <Requests key={snapshot.session.user.id} />
-      : <p>Sign in with your operator account to review requests. <a href="/signin">Sign in</a></p>}
+      : <p>Sign in with your operator account to review requests. <a href="/signin?next=waitlist">Sign in</a></p>}
   </section></AppShell>;
 }

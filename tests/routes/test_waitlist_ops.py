@@ -37,8 +37,8 @@ def test_operator_can_review_and_queue_once(app, client):
     page = client.get(uri)
     assert page.headers["Cache-Control"] == "no-store"
     assert page.json["entries"][0]["state"] == "waiting"
-    assert client.post(action).json["outcome"] == "admitted"
-    assert client.post(action).json["outcome"] == "admitted_before"
+    assert client.post(action + "?version=2").json["outcome"] == "admitted"
+    assert client.post(action + "?version=2").json["outcome"] == "admitted_before"
     assert client.get(uri).json["entries"][0]["delivery"] == "pending"
 
 
@@ -129,7 +129,7 @@ def test_off_list_admission_lifecycle(app, client):
     body = {"email": " Listener@Example.test "}
     assert client.post(ADD, json=body).json["outcome"] == "admitted"
     assert client.post(ADD, json=body).json["outcome"] == "admitted_before"
-    (row,) = client.get(OPS).json["entries"]
+    (row,) = client.get(OPS + "?version=2").json["entries"]
     assert (row["email"], row["joined_at"], row["state"], row["delivery"]) == (
         "listener@example.test",
         None,
@@ -143,19 +143,19 @@ def test_off_list_admission_lifecycle(app, client):
         original.status = "sent"
         db.session.commit()
         assert db.session.scalar(db.select(db.func.count()).select_from(WaitlistOperatorEmailOutbox)) == 0
-    assert client.get(OPS).json["entries"][0]["state"] == "emailed"
-    assert client.post(resend).json["outcome"] == "resent"
+    assert client.get(OPS + "?version=2").json["entries"][0]["state"] == "emailed"
+    assert client.post(resend + "?version=2").json["outcome"] == "resent"
     with app.app_context():
         orig = db.session.get(WaitlistInvitation, original_id)
         current = db.session.scalar(db.select(WaitlistInvitation).where(WaitlistInvitation.revoked_at.is_(None)))
         assert orig.revoked_at is not None and current.id != orig.id
         current.consumed_at = invitations.now_utc()
         db.session.commit()
-    assert client.post(resend).json["outcome"] == "signed_up"
+    assert client.post(resend + "?version=2").json["outcome"] == "signed_up"
     assert client.post(ADD, json=body).json["outcome"] == "signed_up"
-    assert client.get(OPS).json["entries"][0]["state"] == "signed_up"
+    assert client.get(OPS + "?version=2").json["entries"][0]["state"] == "signed_up"
     assert client.post("/api/waitlist", json=body).status_code == 202
-    (promoted,) = client.get(OPS).json["entries"]
+    (promoted,) = client.get(OPS + "?version=2").json["entries"]
     assert promoted["id"] == row["id"] and promoted["joined_at"] is not None
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(InvitationEmailOutbox)) == 2
@@ -168,17 +168,17 @@ def test_address_admission_respects_existing_account_and_public_entry(app, clien
         db.session.add(User(google_sub="existing", email="Listener@Gmail.COM", email_verified=True))
         db.session.commit()
     assert client.post(ADD, json=body).json["outcome"] == "signed_up"
-    assert client.get(OPS).json["entries"] == []
+    assert client.get(OPS + "?version=2").json["entries"] == []
     assert client.post("/api/waitlist", json=body).status_code == 202
-    (row,) = client.get(OPS).json["entries"]
+    (row,) = client.get(OPS + "?version=2").json["entries"]
     assert row["state"] == "signed_up" and row["joined_at"] is not None
-    assert client.post(f"{OPS}/{row['id']}/admit").json["outcome"] == "signed_up"
+    assert client.post(f"{OPS}/{row['id']}/admit?version=2").json["outcome"] == "signed_up"
     with app.app_context():
         account = db.session.scalar(db.select(User).where(User.google_sub == "existing"))
         account.email_verified = False
         db.session.commit()
     assert client.post(ADD, json=body).json["outcome"] == "admitted"
-    (admitted,) = client.get(OPS).json["entries"]
+    (admitted,) = client.get(OPS + "?version=2").json["entries"]
     assert (admitted["id"], admitted["joined_at"]) == (row["id"], row["joined_at"])
 
 
@@ -189,7 +189,7 @@ def test_verified_google_profile_with_external_email_can_receive_an_invitation(a
         db.session.add(User(google_sub="existing", email="Listener@Example.test", email_verified=True))
         db.session.commit()
     assert client.post(ADD, json=body).json["outcome"] == "admitted"
-    (row,) = client.get(OPS).json["entries"]
+    (row,) = client.get(OPS + "?version=2").json["entries"]
     assert row["state"] == "admitted" and row["joined_at"] is None
 
 
@@ -207,7 +207,7 @@ def test_address_admission_requires_operator_and_browser_csrf(app, client):
     headers = {"X-CSRF-Token": token}
     assert client.post(ADD, json=body, headers={**headers, "Origin": "https://elsewhere.test"}).status_code == 403
     assert client.post(ADD, json={"email": True}, headers=headers).status_code == 400
-    assert client.get(OPS).json["entries"] == []
+    assert client.get(OPS + "?version=2").json["entries"] == []
     assert client.post(ADD, json=body, headers=headers).json["outcome"] == "admitted"
 
 
@@ -222,9 +222,31 @@ def test_operator_read_failure_is_not_an_empty_list(app, client, monkeypatch):
         return select(statement, *args, **kwargs)
 
     monkeypatch.setattr(db.session, "execute", fail_list)
-    response = client.get(OPS)
+    response = client.get(OPS + "?version=2")
     assert response.status_code == 503
     assert "entries" not in response.json
+
+
+def test_open_previous_operator_tab_reports_success_only_for_queued_email(app, client):
+    _set_up_operator(app, client)
+    body = {"email": "listener@example.test"}
+    client.post("/api/waitlist", json=body)
+    page = client.get(OPS).json
+    (row,) = page["entries"]
+    assert "version" not in page and row["state"] == "waiting"
+    action = f"{OPS}/{row['id']}/admit"
+    assert client.post(action).json == {"success": True}
+    assert client.get(OPS).json["entries"][0]["state"] == "active"
+    assert client.post(action).status_code == 409
+    with app.app_context():
+        invitation = db.session.scalar(db.select(WaitlistInvitation))
+        invitation.consumed_at = invitations.now_utc()
+        db.session.commit()
+    assert client.get(OPS).json["entries"][0]["state"] == "redeemed"
+    assert client.post(f"{OPS}/{row['id']}/resend").status_code == 409
+    assert client.post(action).status_code == 409
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count()).select_from(InvitationEmailOutbox)) == 1
 
 
 @pytest.mark.integration
@@ -241,7 +263,7 @@ def test_postgres_off_list_admission_is_idempotent_under_concurrency(postgres_ap
     with ThreadPoolExecutor(max_workers=2) as workers:
         results = list(workers.map(lambda _: admit(), range(2)))
     assert sum(result is not None for result in results) == 1
-    (row,) = client.get(OPS).json["entries"]
+    (row,) = client.get(OPS + "?version=2").json["entries"]
     assert row["state"] == "admitted" and row["joined_at"] is None
     with postgres_app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(WaitlistEntry)) == 1

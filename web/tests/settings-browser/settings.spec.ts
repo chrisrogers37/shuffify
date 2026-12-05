@@ -925,8 +925,8 @@ test("operator reviews requests and queues waitlist and off-list invitations", a
   await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
   let admitted = false;
   let invited = false;
-  await page.route("**/api/ops/waitlist", route => route.fulfill({ json: {
-    success: true, enabled: true, next_before: null,
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
+    success: true, version: 2, enabled: true, next_before: null,
     entries: [
       ...(invited ? [{
         id: 18, email: "another@example.test", joined_at: null, state: "admitted", delivery: "pending", expired: false,
@@ -938,7 +938,7 @@ test("operator reviews requests and queues waitlist and off-list invitations", a
     ],
   } }));
   for (const path of ["17/admit", "admit"]) {
-    await page.route(`**/api/ops/waitlist/${path}`, route => {
+    await page.route(`**/api/ops/waitlist/${path}?version=2`, route => {
       expect(route.request().method()).toBe("POST");
       expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
       if (path === "admit") {
@@ -969,8 +969,36 @@ test("operator reviews requests and queues waitlist and off-list invitations", a
 
 test("operator sees an unreadable waitlist as a read failure", async ({ page }) => {
   await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
-  await page.route("**/api/ops/waitlist", route => route.fulfill({ json: { success: true, entries: [] } }));
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: { success: true, entries: [] } }));
   await page.goto("/ops/waitlist");
   await expect(page.getByRole("alert")).toContainText("The waitlist could not be loaded.");
   await expect(page.getByText("No requests or invitations")).toHaveCount(0);
+});
+
+
+test("operator can use existing waitlist actions while the previous API is serving", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  let admitted = false;
+  await page.route("**/api/ops/waitlist?version=2", route => route.fulfill({ json: {
+    success: true, enabled: true, next_before: null,
+    entries: [
+      { id: 17, email: "previous@example.test", state: admitted ? "active" : "waiting", delivery: admitted ? "pending" : null },
+      { id: 16, email: "joined@example.test", state: "redeemed", delivery: "sent" },
+    ],
+  } }));
+  await page.route("**/api/ops/waitlist/17/admit", route => {
+    expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
+    admitted = true;
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/ops/waitlist");
+  await expect(page.getByText("Admission by address is unavailable during the update.")).toBeVisible();
+  await expect(page.getByRole("form", { name: "Admit an address" })).toHaveCount(0);
+  const previous = page.getByRole("listitem").filter({ hasText: "previous@example.test" });
+  const joined = page.getByRole("listitem").filter({ hasText: "joined@example.test" });
+  await expect(joined).toContainText("Signed up");
+  await expect(joined.getByRole("button")).toHaveCount(0);
+  await previous.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("The invitation email is queued.")).toBeVisible();
+  await expect(previous.getByRole("button", { name: "Send again" })).toBeVisible();
 });

@@ -112,6 +112,7 @@ def _require_operator():
 @no_store
 def operator_waitlist():
     _require_operator()
+    detailed = request.args.get("version") == "2"
     before = request.args.get("before", type=int)
     query = (
         db.select(
@@ -135,44 +136,50 @@ def operator_waitlist():
         _unavailable("Operator waitlist read failed")
 
     entries = []
+    now = invitations.now_utc()
     for entry, invitation, delivery, signed_up in rows[:50]:
         if signed_up or (invitation is not None and invitation.consumed_at is not None):
-            state = "signed_up"
+            state = "signed_up" if detailed else "redeemed"
         elif invitation is None:
             state = "waiting"
-        else:
+        elif detailed:
             state = "emailed" if delivery == "sent" else "admitted"
-        entries.append(
-            {
-                "id": entry.id,
-                "email": entry.email,
-                "joined_at": entry.joined_at.isoformat() if entry.joined_at is not None else None,
-                "state": state,
-                "delivery": delivery,
-                "expired": (
-                    invitation is not None and invitation.expires_at <= invitations.now_utc() and state != "signed_up"
-                ),
-            }
-        )
-    return jsonify(
-        success=True,
-        enabled=current_app.config["WAITLIST_INVITATIONS_ENABLED"] and bool(current_app.config["PUBLIC_ORIGIN"]),
-        next_before=entries[-1]["id"] if len(rows) > 50 else None,
-        entries=entries,
-    )
+        else:
+            state = invitations.invitation_state(invitation, now)
+        row = {"id": entry.id, "email": entry.email, "state": state, "delivery": delivery}
+        if detailed:
+            row.update(
+                joined_at=entry.joined_at.isoformat() if entry.joined_at is not None else None,
+                expired=invitation is not None and invitation.expires_at <= now and state != "signed_up",
+            )
+        entries.append(row)
+    response = {
+        "success": True,
+        "enabled": current_app.config["WAITLIST_INVITATIONS_ENABLED"] and bool(current_app.config["PUBLIC_ORIGIN"]),
+        "next_before": entries[-1]["id"] if len(rows) > 50 else None,
+        "entries": entries,
+    }
+    if detailed:
+        response["version"] = 2
+    return jsonify(response)
 
 
-def _operator_issue(issue, *, resend=False):
+def _operator_issue(issue, *, resend=False, detailed=True):
     if not current_app.config["PUBLIC_ORIGIN"]:
         return json_error("The public site URL is required to send invitation links.", 409)
     try:
         invitation_id = issue()
-    except invitations.AlreadySignedUp:
-        return jsonify(success=True, outcome="signed_up")
+    except invitations.AlreadySignedUp as exc:
+        if detailed:
+            return jsonify(success=True, outcome="signed_up")
+        return json_error(str(exc), 409)
     except invitations.InvitationRefused as exc:
         return json_error(str(exc), 409)
     except SQLAlchemyError:
         _unavailable("Operator invitation write failed")
+    if not detailed:
+        # Previous operator tabs treat every HTTP success as a queued message.
+        return jsonify(success=True)
     if invitation_id is None:
         outcome = "admitted_before"
     else:
@@ -197,7 +204,12 @@ def operator_invitation(entry_id, action):
     if action not in ("admit", "resend"):
         abort(404)
     resend = action == "resend"
-    return _operator_issue(lambda: invitations.issue(entry_id, resend=resend, idempotent=True), resend=resend)
+    detailed = request.args.get("version") == "2"
+    return _operator_issue(
+        lambda: invitations.issue(entry_id, resend=resend, idempotent=detailed),
+        resend=resend,
+        detailed=detailed,
+    )
 
 
 @api_bp.post("/ops/telegram/waitlist")
