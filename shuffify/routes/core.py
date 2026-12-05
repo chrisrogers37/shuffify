@@ -370,7 +370,7 @@ def google_callback():
         return redirect("/")
     except GoogleInvitationRequired:
         _auth_notice("invitation_required", GOOGLE_SIGN_IN)
-        return redirect("/#request-access")
+        return redirect("/signin?error=claim_refused" if token else "/signin?error=not_admitted")
     except (UserServiceError, SQLAlchemyError) as error:
         db.session.rollback()
         logger.error("Failed to save the sign-in: %s", type(error).__name__)

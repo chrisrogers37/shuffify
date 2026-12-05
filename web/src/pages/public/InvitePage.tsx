@@ -75,7 +75,7 @@ function InvitationForm({ token }: { token: string | null }) {
           {error && <p role="alert">{error}</p>}
         </form>
       ) : (
-        <p>This page needs the full invitation link from your email. <Link to="/">Return to Raccoon</Link> to check current access options.</p>
+        <p>This page needs the full invitation link from your email. If Google manages the invited mailbox, you can also <Link to="/signin">sign in directly</Link>.</p>
       )}
     </section>
   );

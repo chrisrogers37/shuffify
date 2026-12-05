@@ -150,24 +150,34 @@ def _issue_one(entry_id, *, resend):
 
 def redeem(token, identity, person):
     """Attach a claim to a new person in the caller's signup transaction."""
-    invitation_id = _read_token(token)
     email = normalize_email(identity.email) if identity.email_verified is True else None
-    if invitation_id is None or email is None:
+    if email is None:
         raise InvitationRefused("Invitation required")
-    # Acquire the entry lock before reading invitation state, with the same
-    # lock order as issue and delivery. The scalar subquery is part of the write.
-    entry_id = db.select(WaitlistInvitation.entry_id).where(WaitlistInvitation.id == invitation_id).scalar_subquery()
+    domain = email.rsplit("@", 1)[1]
+    if token is None:
+        # Google controls Gmail and attests managed mailboxes with the hd claim.
+        # A third-party consumer address still needs proof from the mailbox.
+        if domain != "gmail.com" and domain != (identity.hosted_domain or "").lower():
+            raise InvitationRefused("Invitation required")
+    invitation_id = _read_token(token)
+    if token is not None and invitation_id is None:
+        raise InvitationRefused("Invitation required")
+    entry_id = db.select(WaitlistEntry.id).where(WaitlistEntry.email == email).scalar_subquery()
     if not _lock_entry(entry_id):
         raise InvitationRefused("Invitation required")
+    query = db.select(WaitlistInvitation).where(
+        WaitlistInvitation.entry_id == entry_id, WaitlistInvitation.revoked_at.is_(None)
+    )
+    if token is not None:
+        query = query.where(WaitlistInvitation.id == invitation_id)
+    invitation = db.session.scalar(query.execution_options(populate_existing=True))
     now = now_utc()
-    invitation = db.session.get(WaitlistInvitation, invitation_id, populate_existing=True)
-    entry = db.session.get(WaitlistEntry, invitation.entry_id)
-    if not _live(invitation, now) or entry.email != email:
+    if not _live(invitation, now):
         raise InvitationRefused("Invitation required")
     db.session.flush()
     invitation.consumed_at = now
     invitation.consumed_user_id = person.id
-    _cancel_pending(invitation_id, now)
+    _cancel_pending(invitation.id, now)
 
 
 def erase_waitlist_data(storage, user_id, verified_email):
@@ -329,7 +339,7 @@ def _invitation_email(invitation_id, origin):
     url = f"{origin}/invite#token={_signer().dumps(invitation_id)}"
     return EmailMessage(
         recipient=entry.email,
-        subject="Your Raccoon workspace invitation",
-        body=f"Set up your first workspace using this link and the Google account matching this email:\n\n{url}\n",
+        subject="You’re in! Set up your Raccoon workspace",
+        body=f"Your spot is ready. Open this link and sign in with the Google account for this email address:\n\n{url}\n",
         delivery_id=f"raccoon-invite-{invitation_id}",
     )

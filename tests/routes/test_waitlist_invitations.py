@@ -53,7 +53,8 @@ def _deliver(app):
 
 def _google_signup(app, monkeypatch, token, **claims):
     client = app.test_client()
-    assert client.post(CLAIM, json={"token": token}).status_code == 200
+    if token is not None:
+        assert client.post(CLAIM, json={"token": token}).status_code == 200
     response = client.get("/login?legal_consent=1")
     state = parse_qs(urlsplit(response.location).query)["state"][0]
     monkeypatch.setattr(google_oidc, "exchange_code", lambda **_: unsigned_id_token(state, **claims))
@@ -90,8 +91,8 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
 ):
     assert _cli(app, "admit", str(invitations_enabled)).exit_code == 0
     token = _deliver(app)
-    assert _google_signup(app, monkeypatch, token, email_verified=False).location == "/#request-access"
-    assert _google_signup(app, monkeypatch, token, email="wrong@example.test").location == "/#request-access"
+    assert _google_signup(app, monkeypatch, token, email_verified=False).location == "/signin?error=claim_refused"
+    assert _google_signup(app, monkeypatch, token, email="wrong@example.test").location == "/signin?error=claim_refused"
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
     assert _google_signup(app, monkeypatch, token).location == "/"
@@ -110,6 +111,42 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
         assert db.session.scalars(db.select(WaitlistEntry.email)).all() == ["keep@example.test"]
         assert db.session.scalars(db.select(WaitlistInvitation)).all() == []
         assert db.session.scalars(db.select(InvitationEmailOutbox)).all() == []
+
+
+@pytest.mark.parametrize(("email", "claims", "accepted"), [
+    ("person@gmail.com", {}, True),
+    (EMAIL, {"hd": "example.com"}, True),
+    (EMAIL, {}, False),
+    (EMAIL, {"hd": "different.example"}, False),
+    (EMAIL, {"hd": "example.com", "email_verified": False}, False),
+])
+def test_direct_google_admission(app, invitations_enabled, monkeypatch, email, claims, accepted):
+    with app.app_context():
+        waitlist.join(email)
+        entry = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == email))
+        invitations.issue(entry)
+    response = _google_signup(app, monkeypatch, None, email=email, **claims)
+    assert response.location == ("/" if accepted else "/signin?error=not_admitted")
+    with app.app_context():
+        invite = db.session.scalars(db.select(WaitlistInvitation)).one()
+        assert (invite.consumed_at is not None) == accepted
+        assert db.session.scalar(db.select(db.func.count()).select_from(Workspace)) == int(accepted)
+    if accepted:
+        assert _google_signup(app, monkeypatch, None, email=email, sub="another", **claims).location == (
+            "/signin?error=not_admitted"
+        )
+
+
+@pytest.mark.parametrize("state", ["revoked", "expired"])
+def test_direct_google_admission_requires_live_invitation(app, invitations_enabled, monkeypatch, state):
+    with app.app_context():
+        invitation = db.session.get(WaitlistInvitation, invitations.issue(invitations_enabled))
+        if state == "revoked":
+            invitation.revoked_at = invitations.now_utc()
+        else:
+            invitation.expires_at = invitations.now_utc()
+        db.session.commit()
+    assert _google_signup(app, monkeypatch, None, hd="example.com").location == "/signin?error=not_admitted"
 
 
 def test_google_email_must_match_without_unicode_folding(app, invitations_enabled, monkeypatch):
@@ -275,19 +312,19 @@ def test_postgres_parallel_claims_can_create_only_one_workspace(postgres_app):
     token = _deliver(postgres_app)
     simultaneous = Barrier(2)
 
-    def sign_up(subject):
+    def sign_up(subject, link):
         with postgres_app.app_context():
             simultaneous.wait(timeout=10)
             try:
-                identity = GoogleIdentity(subject, EMAIL, True, None, None)
-                UserService.sign_in_with_google(identity, invitation_token=token)
+                identity = GoogleIdentity(subject, EMAIL, True, None, None, "example.com")
+                UserService.sign_in_with_google(identity, invitation_token=link)
             except GoogleInvitationRequired:
                 return False
             return True
 
     with ThreadPoolExecutor(2) as pool:
-        first = pool.submit(sign_up, "synthetic-first")
-        second = pool.submit(sign_up, "synthetic-second")
+        first = pool.submit(sign_up, "synthetic-first", None)
+        second = pool.submit(sign_up, "synthetic-second", token)
         assert sorted([first.result(timeout=15), second.result(timeout=15)]) == [False, True]
     with postgres_app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 1

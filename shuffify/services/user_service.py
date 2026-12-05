@@ -229,10 +229,10 @@ class UserService:
             invitations_enabled = config["WAITLIST_INVITATIONS_ENABLED"]
             gated = config["CONFIG_NAME"] == "production" or invitations_enabled
             if gated and not owner:
-                if not invitations_enabled or not invitation_token:
+                if not invitations_enabled:
                     db.session.rollback()
                     raise GoogleInvitationRequired()
-                result = UserService._create(identity, now, invitation_token=invitation_token)
+                result = UserService._create(identity, now, require_invitation=True, invitation_token=invitation_token)
             else:
                 result = UserService._create(identity, now)
             if result is not None:
@@ -265,7 +265,7 @@ class UserService:
 
     @staticmethod
     def _create(
-        identity: GoogleIdentity, now: datetime, *, invitation_token: Optional[str] = None
+        identity: GoogleIdentity, now: datetime, *, require_invitation: bool = False, invitation_token: Optional[str] = None
     ) -> Optional[SignInResult]:
         """Create the person and their first workspace in one transaction.
 
@@ -288,7 +288,7 @@ class UserService:
             epoch = account_closure.new_epoch()
             db.session.add(AccountClosure(user=person, changed_at=now, session_epoch=epoch))
         db.session.add(workspace)
-        if invitation_token:
+        if require_invitation:
             # Keep the workspace pending until the entry lock is held, so
             # concurrent first sign-ins use a consistent lock order.
             try:
