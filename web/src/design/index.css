@@ -202,6 +202,12 @@
 
 @layer components {
   /* The literal fragments use their existing recipes; these changes enforce shared accessibility contracts. */
+  #request-access:not(:target) .sh-invitation-return {
+    display: none;
+  }
+  #request-access:target {
+    scroll-margin-top: var(--sh-space-6);
+  }
   .sh-waitlist {
     margin-block-start: var(--sh-space-5);
     padding-block-start: var(--sh-space-5);

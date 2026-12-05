@@ -178,7 +178,8 @@ test("the default graph disables pilot features without SMTP or recipient refere
       assert.equal(service.variables[name], undefined);
     }
   }
-  assert.equal(api.variables.WAITLIST_ENABLED.value, "false");
+  assert.equal(api.variables.WAITLIST_ENABLED, undefined);
+  assert.ok(plan.variables.ignore.some(pattern => ignores(pattern, "api", "WAITLIST_ENABLED")));
   assert.equal(worker.variables.EMAIL_TRANSPORT_BACKEND.value, "disabled");
 });
 

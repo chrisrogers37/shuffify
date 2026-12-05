@@ -243,8 +243,9 @@ class TestGoogleCallback:
         else:
             db_app.config["GOOGLE_SIGNUP_SUBJECTS"] = invited
         with db_app.test_client() as client, patch.object(UserService, "_create", wraps=UserService._create) as create:
-            google_callback(client)
+            response = google_callback(client)
             context = client.get(api_path("/session")).get_json()
+        assert response.location == "/#request-access"
         create.assert_not_called()
         assert context["signed_in"] is False
         assert context["notice"]["code"] == "invitation_required"

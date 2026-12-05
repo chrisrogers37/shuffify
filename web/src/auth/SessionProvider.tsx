@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import type { ApiClient } from "../api/client";
 import type { AuthNotice } from "../api/contracts";
 import type { SessionState, SessionStore } from "./session-store";
@@ -23,6 +23,7 @@ export function SessionProvider({
   services: Services;
   children: ReactNode;
 }) {
+  const { pathname, hash } = useLocation();
   const snapshot = useSyncExternalStore(
     services.session.subscribe,
     services.session.getSnapshot,
@@ -34,10 +35,12 @@ export function SessionProvider({
   }, [services]);
   useEffect(() => {
     if (snapshot.status === "ready" && snapshot.session.notice) {
-      setNotice(snapshot.session.notice);
+      const incoming = snapshot.session.notice;
+      const shownInline = incoming.code === "invitation_required" && pathname === "/" && hash === "#request-access";
+      setNotice(shownInline ? null : incoming);
       services.session.consumeNotice();
     }
-  }, [snapshot, services]);
+  }, [snapshot, services, pathname, hash]);
   return (
     <Context value={services}>
       {children}
