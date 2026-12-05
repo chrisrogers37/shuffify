@@ -1629,7 +1629,9 @@ class WaitlistEntry(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(254), nullable=False, unique=True)
     created_at = db.Column(UTCDateTime, nullable=False)
-    joined_at = db.Column(UTCDateTime, nullable=True, server_default=db.func.now())
+    # Older writers only set created_at, which records their public join.
+    created_by_operator = db.Column(db.Boolean, nullable=False, server_default=db.false())
+    joined_at = db.Column(UTCDateTime, nullable=True)
 
 
 class WaitlistInvitation(db.Model):

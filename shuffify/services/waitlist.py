@@ -31,9 +31,9 @@ def normalize_email(value):
     return None
 
 
-def entry_insert(email, now, *, joined_at=None):
+def entry_insert(email, now, *, created_by_operator=False):
     insert = postgres_insert if db.engine.dialect.name == "postgresql" else sqlite_insert
-    return insert(WaitlistEntry).values(email=email, created_at=now, joined_at=joined_at)
+    return insert(WaitlistEntry).values(email=email, created_at=now, created_by_operator=created_by_operator)
 
 
 def signed_up(email):
@@ -57,7 +57,7 @@ def join(email):
     recipient = normalize_email(configured)
     if configured and not recipient:
         current_app.logger.warning("Waitlist operator email configuration is invalid")
-    statement = entry_insert(email, now, joined_at=now).on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
+    statement = entry_insert(email, now).on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
     entry_id = db.session.scalar(statement.returning(WaitlistEntry.id))
     if recipient and entry_id is not None:
         db.session.add(
@@ -70,7 +70,11 @@ def join(email):
         # Record the request on the same row without sending a new operator notice.
         db.session.execute(
             db.update(WaitlistEntry)
-            .where(WaitlistEntry.email == email, WaitlistEntry.joined_at.is_(None))
+            .where(
+                WaitlistEntry.email == email,
+                WaitlistEntry.created_by_operator.is_(True),
+                WaitlistEntry.joined_at.is_(None),
+            )
             .values(joined_at=now)
         )
     db.session.commit()

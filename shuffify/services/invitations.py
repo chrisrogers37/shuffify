@@ -98,7 +98,9 @@ def issue_address(email):
     _require_enabled()
     try:
         db.session.execute(
-            entry_insert(email, now_utc()).on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
+            entry_insert(email, now_utc(), created_by_operator=True).on_conflict_do_nothing(
+                index_elements=[WaitlistEntry.email]
+            )
         )
         entry_id = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == email))
         invitation_id = _issue_one(entry_id, resend=False, idempotent=True)

@@ -148,8 +148,9 @@ def operator_waitlist():
             state = invitations.invitation_state(invitation, now)
         row = {"id": entry.id, "email": entry.email, "state": state, "delivery": delivery}
         if detailed:
+            joined_at = entry.joined_at if entry.created_by_operator else entry.created_at
             row.update(
-                joined_at=entry.joined_at.isoformat() if entry.joined_at is not None else None,
+                joined_at=joined_at.isoformat() if joined_at is not None else None,
                 expired=invitation is not None and invitation.expires_at <= now and state != "signed_up",
             )
         entries.append(row)
