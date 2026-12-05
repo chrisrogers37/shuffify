@@ -920,3 +920,25 @@ test("a Google-only owner can check a local unknown outcome without Spotify acti
   await expect(page.getByRole("link", { name: "Back to Settings" })).toHaveAttribute("href", "/settings");
   expect(productRequests).toEqual([]);
 });
+
+test("operator reviews requests and queues an invitation with explicit approval", async ({ page }) => {
+  await page.route("**/api/session", route => route.fulfill({ json: signedIn }));
+  let writes = 0;
+  await page.route("**/api/ops/waitlist", route => route.fulfill({ json: {
+    success: true, enabled: true, next_before: null,
+    entries: [{ id: 17, email: "listener@example.test", state: writes ? "active" : "waiting", delivery: writes ? "pending" : null }],
+  } }));
+  await page.route("**/api/ops/waitlist/17/admit", route => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-csrftoken"]).toBe(signedIn.csrf_token);
+    writes++;
+    return route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/ops/waitlist");
+  await expect(page.getByText("listener@example.test")).toBeVisible();
+  expect(writes).toBe(0);
+  await page.getByRole("button", { name: "Admit", exact: true }).click();
+  await expect(page.getByText("Invitation queued for delivery.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resend invitation" })).toBeVisible();
+  expect(writes).toBe(1);
+});

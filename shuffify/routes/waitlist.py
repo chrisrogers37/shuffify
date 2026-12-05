@@ -1,11 +1,14 @@
 """Public JSON waitlist endpoints."""
 
+import re
+from secrets import compare_digest
+
 from flask import abort, current_app, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import db
-from shuffify.routes import api_bp, no_store
-from shuffify.services import invitations, waitlist
+from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
+from shuffify.services import invitations, waitlist, waitlist_telegram
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 
 MAX_WAITLIST_BODY = 1024
@@ -70,9 +73,11 @@ def join_waitlist():
         return jsonify(accepted=False), 400
     with current_app.extensions["waitlist_global_limit"]:
         try:
-            waitlist.join(email)
+            entry_id = waitlist.join(email)
         except SQLAlchemyError:
             _unavailable("Waitlist insert failed")
+    if entry_id is not None:
+        waitlist_telegram.notify(current_app.config, entry_id, email)
     return jsonify(accepted=True), 202
 
 
@@ -93,3 +98,87 @@ def claim_waitlist_invitation():
         response.delete_cookie(INVITATION_COOKIE, **invitation_cookie_options())
         response.status_code = 400
     return response
+
+
+def _require_operator():
+    workspace = get_db_workspace()
+    if workspace is None:
+        abort(401)
+    if workspace.user.google_sub not in current_app.config["WAITLIST_OPERATOR_SUBJECTS"]:
+        abort(403)
+
+
+@api_bp.get("/ops/waitlist")
+@no_store
+def operator_waitlist():
+    from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation
+
+    _require_operator()
+    before = request.args.get("before", type=int)
+    query = db.select(WaitlistEntry).order_by(WaitlistEntry.id.desc())
+    if before is not None:
+        query = query.where(WaitlistEntry.id < before)
+    entries = list(db.session.scalars(query.limit(51)))
+    page = entries[:50]
+    attempts = db.session.execute(
+        db.select(WaitlistInvitation, InvitationEmailOutbox.status)
+        .join(InvitationEmailOutbox, InvitationEmailOutbox.invitation_id == WaitlistInvitation.id)
+        .where(WaitlistInvitation.entry_id.in_([entry.id for entry in page]))
+        .order_by(WaitlistInvitation.expires_at.desc())
+    )
+    latest = {}
+    for invite, delivery in attempts:
+        latest.setdefault(invite.entry_id, (invitations.invitation_state(invite, invitations.now_utc()), delivery))
+    return jsonify(success=True, enabled=current_app.config["WAITLIST_INVITATIONS_ENABLED"],
+                   next_before=page[-1].id if len(entries) > 50 else None,
+                   entries=[{"id": e.id, "email": e.email, "state": latest.get(e.id, ("waiting", None))[0],
+                             "delivery": latest.get(e.id, ("waiting", None))[1]} for e in page])
+
+
+@api_bp.post("/ops/waitlist/<int:entry_id>/<action>")
+@no_store
+def operator_invitation(entry_id, action):
+    _require_operator()
+    if action not in ("admit", "resend"):
+        abort(404)
+    try:
+        invitations.issue(entry_id, resend=action == "resend")
+    except invitations.InvitationRefused as exc:
+        return json_error(str(exc), 409)
+    return jsonify(success=True)
+
+
+@api_bp.post("/ops/telegram/waitlist")
+@no_store
+def telegram_waitlist_callback():
+    config = current_app.config
+    secret = config.get("WAITLIST_TELEGRAM_WEBHOOK_SECRET")
+    owner = config.get("WAITLIST_TELEGRAM_OPERATOR_ID")
+    if not secret or not owner or not config.get("WAITLIST_TELEGRAM_BOT_TOKEN"):
+        abort(404)
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not compare_digest(supplied.encode(), secret.encode()):
+        abort(403)
+    request.max_content_length = 16384
+    update = request.get_json()
+    callback = update.get("callback_query") if isinstance(update, dict) else None
+    if not isinstance(callback, dict):
+        return jsonify(ok=True)
+    sender = callback.get("from")
+    message = callback.get("message")
+    chat = message.get("chat") if isinstance(message, dict) else None
+    if (not isinstance(sender, dict) or str(sender.get("id")) != owner or not isinstance(chat, dict)
+            or chat.get("type") != "private" or str(chat.get("id")) != owner):
+        abort(403)
+    data = callback.get("data")
+    match = re.fullmatch(r"raccoon-admit:([1-9][0-9]{0,9})", data) if isinstance(data, str) else None
+    callback_id = callback.get("id")
+    if not match or not isinstance(callback_id, str) or not callback_id:
+        return jsonify(ok=True)
+    try:
+        invitations.issue(int(match.group(1)))
+        result = "Invitation queued."
+    except invitations.InvitationRefused as exc:
+        result = str(exc)
+    waitlist_telegram.answer(config, callback_id, result)
+    return jsonify(ok=True)

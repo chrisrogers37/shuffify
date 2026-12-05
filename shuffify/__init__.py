@@ -650,6 +650,9 @@ _SENTRY_SECRET_CONFIG_ATTRS = (
     "GOOGLE_CLIENT_SECRET",
     "SECRET_KEY",
     "EMAIL_SMTP_PASSWORD",
+    "RESEND_API_KEY",
+    "WAITLIST_TELEGRAM_BOT_TOKEN",
+    "WAITLIST_TELEGRAM_WEBHOOK_SECRET",
     "TOKEN_ENCRYPTION_KEY",
     "WORKER_CONTROL_TOKEN",
 )
@@ -1125,6 +1128,8 @@ def create_app(config_name=None):
     # Public waitlist POSTs take bounded JSON and check the browser origin.
     csrf.exempt(app.view_functions["api.join_waitlist"])
     csrf.exempt(app.view_functions["api.claim_waitlist_invitation"])
+    # Telegram authenticates callbacks with its configured webhook secret and private operator ID.
+    csrf.exempt(app.view_functions["api.telegram_waitlist_callback"])
     _apply_rate_limits(app, _limiter)
 
     # Register global error handlers

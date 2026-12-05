@@ -40,14 +40,12 @@ def join(email):
         current_app.logger.warning("Waitlist operator email configuration is invalid")
     statement = insert(WaitlistEntry).values(email=email, created_at=now)
     statement = statement.on_conflict_do_nothing(index_elements=[WaitlistEntry.email])
-    if recipient:
-        entry_id = db.session.scalar(statement.returning(WaitlistEntry.id))
-        if entry_id is not None:
-            db.session.add(
-                WaitlistOperatorEmailOutbox(
-                    id=secrets.token_hex(16), entry_id=entry_id, recipient=recipient, status="pending", updated_at=now
-                )
+    entry_id = db.session.scalar(statement.returning(WaitlistEntry.id))
+    if recipient and entry_id is not None:
+        db.session.add(
+            WaitlistOperatorEmailOutbox(
+                id=secrets.token_hex(16), entry_id=entry_id, recipient=recipient, status="pending", updated_at=now
             )
-    else:
-        db.session.execute(statement)
+        )
     db.session.commit()
+    return entry_id

@@ -194,9 +194,16 @@ class Config:
 
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
     WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
+    WAITLIST_TELEGRAM_BOT_TOKEN = os.getenv("WAITLIST_TELEGRAM_BOT_TOKEN", "")
+    WAITLIST_TELEGRAM_WEBHOOK_SECRET = os.getenv("WAITLIST_TELEGRAM_WEBHOOK_SECRET", "")
+    WAITLIST_TELEGRAM_OPERATOR_ID = os.getenv("WAITLIST_TELEGRAM_OPERATOR_ID", "")
+    WAITLIST_OPERATOR_SUBJECTS = frozenset(
+        subject.strip() for subject in os.getenv("WAITLIST_OPERATOR_SUBJECTS", "").split(",") if subject.strip()
+    )
     WAITLIST_OPERATOR_EMAIL = os.getenv("WAITLIST_OPERATOR_EMAIL", "")
     EMAIL_TRANSPORT_BACKEND = os.getenv("EMAIL_TRANSPORT_BACKEND", "disabled")
     EMAIL_FROM = os.getenv("EMAIL_FROM", "")
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
     EMAIL_SMTP_HOST = os.getenv("EMAIL_SMTP_HOST", "")
     EMAIL_SMTP_PORT = os.getenv("EMAIL_SMTP_PORT", "465")
     EMAIL_SMTP_USERNAME = os.getenv("EMAIL_SMTP_USERNAME", "")

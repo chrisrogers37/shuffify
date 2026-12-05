@@ -147,7 +147,7 @@ test("config plans leave alone the optional variables the app reads and the file
 });
 
 test("in every email mode, no ignore pattern matches a variable the file declares, which the CLI refuses", async () => {
-  for (const mode of ["disabled", "smtp", "smtp-auth"]) {
+  for (const mode of ["disabled", "smtp", "smtp-auth", "resend"]) {
     const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
     const declared = graph.resources.flatMap((resource) =>
       Object.keys(resource.variables ?? {}).map((key) => [resource.name, key]));
@@ -317,4 +317,13 @@ test("an injected shared-reference context is preserved", async () => {
   }
   const injectedApi = injected.resources.find(resource => resource.name === "api");
   for (const name of apiOnly) assert.equal(injectedApi.variables[name], shared[name]);
+});
+
+test("Resend credentials are referenced only by the mail worker", async () => {
+  const graph = await evaluate({ ...sourceInputs, [emailModeInput]: "resend" });
+  const vars = Object.fromEntries(graph.resources.map(r => [r.name, r.variables]));
+  assert.equal(vars.worker.EMAIL_TRANSPORT_BACKEND.value, "resend");
+  assert.deepEqual(vars.worker.RESEND_API_KEY, { type: "sharedReference", name: "RESEND_API_KEY" });
+  assert.equal(vars.api.RESEND_API_KEY, undefined);
+  assert.equal(vars.worker.EMAIL_SMTP_HOST, undefined);
 });

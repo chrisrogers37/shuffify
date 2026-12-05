@@ -9,6 +9,7 @@ import { AppShell } from "../shell/Shell";
 import { Button } from "../components/ui/controls";
 import { AccountControls } from "../pages/settings/AccountControls";
 import type { AccountStatus } from "../pages/settings/account";
+import { WaitlistPage } from "../pages/ops/WaitlistPage";
 import { SettingsPage } from "../pages/settings/SettingsPage";
 
 function SettingsRoute() {
@@ -103,5 +104,5 @@ function WorkspaceSettings({
 }
 
 export function settingsRoutes() {
-  return [{ path: "/settings", element: <SettingsRoute /> }];
+  return [{ path: "/settings", element: <SettingsRoute /> }, { path: "/ops/waitlist", element: <WaitlistPage /> }];
 }

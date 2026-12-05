@@ -77,6 +77,27 @@
     "endpoint": "api.operation_restore_context"
   },
   {
+    "path": "/api/ops/telegram/waitlist",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.telegram_waitlist_callback"
+  },
+  {
+    "path": "/api/ops/waitlist",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.operator_waitlist"
+  },
+  {
+    "path": "/api/ops/waitlist/<int:entry_id>/<action>",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.operator_invitation"
+  },
+  {
     "path": "/api/playlist-preferences/<playlist_id>/toggle-hidden",
     "methods": [
       "POST"
