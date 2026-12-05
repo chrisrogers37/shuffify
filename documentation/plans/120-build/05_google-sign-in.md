@@ -1,10 +1,10 @@
 ---
 title: "[plan] Google sign-in and the workspace in the session (routes, session, harness)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-25
+updated: 2026-12-04
 tags: [enhancement, auth]
 repos: chrisrogers37/shuffify
 ---
@@ -319,7 +319,7 @@ Spotify stops being a way to sign in; from here on it's only a connection
 - [ ] `git grep -n "accounts.spotify.com" -- web/security-headers.ts` still
       matches (the Spotify connect flow needs it) next to
       `accounts.google.com`.
-- [ ] CI is green on `feat/workspaces`.
+- [x] CI is green on `feat/workspaces`.
 
 ## What NOT To Do
 - Don't key identity on email.

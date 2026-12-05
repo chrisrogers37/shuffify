@@ -1,10 +1,10 @@
 ---
 title: "[plan] Move product data from the Spotify account to the workspace (models, services, routes)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-25
+updated: 2026-12-04
 tags: [enhancement, workspaces]
 repos: chrisrogers37/shuffify
 ---
@@ -262,7 +262,7 @@ b65d2d9; on main at dc4ec8b the foreign-key lines are 195, 283, 358, 446,
       returns nothing.
 - [ ] The migration contains no `DELETE` and no backfill, and its guard test
       passes.
-- [ ] CI is green on `feat/workspaces`.
+- [x] CI is green on `feat/workspaces`.
 
 ## What NOT To Do
 - Don't split this across PRs that leave the code half-renamed (F7), and

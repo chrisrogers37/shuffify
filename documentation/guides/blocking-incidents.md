@@ -75,6 +75,6 @@ cases. The Spotify load probe exercises the 200-unit account read budget,
 next-read refusal, cache behavior and another account's isolation. The
 two-app shared-counter case requires local `redis-server` on PATH.
 
-Release evidence still requires a provider and operator recipient decision,
-a running worker to drain the queue, a real operator receipt, and live cost
-verification.
+Beyond these checks, release evidence needs a chosen provider and operator
+recipient, a running worker to drain the queue, a real operator receipt, and
+live cost verification.

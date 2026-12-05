@@ -31,11 +31,11 @@ and add** routine. You choose how many tracks to add per run.
     - **Artist Spacing Shuffle:** Space tracks by the same artist apart.
     - **Album Sequence Shuffle:** Keep album tracks together but shuffle albums.
     - **Newest First Shuffle:** Reorder by date added, newest first, with adjustable jitter.
-- **Spotify sign-in:** Connect through Spotify's OAuth flow.
+- **Google sign-in and your own Spotify app:** Sign in with Google, then connect Spotify through a Spotify app you own.
 
 ## Getting Started
 
-1. [Open Raccoon](https://raccoon.fm) and connect your Spotify account.
+1. [Open Raccoon](https://raccoon.fm) and sign in with Google (new accounts need an invitation). Then choose or create a Spotify app you own and connect it.
 2. Choose a playlist you own. Pick a shuffle algorithm, add source playlists, or set up both.
 3. Create a routine, choose its timing and review the settings before enabling it. Use the Playlist Workshop when you want to make changes by hand.
 
@@ -122,9 +122,9 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 
 | Service | Required environment variable names |
 | --- | --- |
-| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set Neon URL; production's is the pooled host), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
+| API and worker | `APP_CONFIG`, `DATABASE_URL` (required owner-set Neon URL; production's is the pooled host), `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `REDIS_URL`, `SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `WORKER_CONTROL_TOKEN`, `SCHEDULER_ENABLED`, `SCHEDULER_TIMEZONE` |
 | API pre-deploy migration | Inherits the API environment, including the same `DATABASE_URL` and a writable Redis at `REDIS_URL`. |
-| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `PUBLIC_ORIGIN` (required owner-set browser-facing origin), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in) |
+| API | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (Google sign-in) |
 | Worker | `PORT`, `SHUFFIFY_PROCESS_ROLE`, `WORKER_CONTROL_HOST`, `WORKER_CONTROL_PORT` |
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
 
@@ -136,9 +136,7 @@ Railway does not provision the application database. Production uses the Neon
 project `shuffify-db`, branch `production`, through the shared `DATABASE_URL`,
 the branch's pooled host; the worker reaches the direct host, without
 `-pooler`, for `LISTEN` and its scheduler lock. Every API deployment upgrades
-the database in the pre-deploy step. Staging's database is a separate Neon
-project, not a branch of `shuffify-db` (a backup branch is not staging), and
-staging must never use production. Check the Neon project and endpoint in the
+the database in the pre-deploy step. Check the Neon project and endpoint in the
 owner console before setting `DATABASE_URL`.
 [Production](documentation/guides/production.md) describes what runs where, the
 backups and how to roll back. See [.railway/README.md](.railway/README.md) for

@@ -1,10 +1,10 @@
 ---
 title: "[plan] Attach a Spotify app; connect Spotify through it with PKCE (routes, credentials, harness)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-25
+updated: 2026-12-04
 tags: [enhancement, auth, workspaces]
 repos: chrisrogers37/shuffify
 ---
@@ -449,7 +449,7 @@ domain move. Phase 09 is the only phase that depends on 01b.
       `git grep -n "SHUFFIFY_PREDEPLOY_CREATE_SCHEMA" -- scripts/pre-deploy.sh README.md .railway/README.md`
       lists all three files.
 - [ ] The harness e2e first-run test passes.
-- [ ] CI is green on `feat/workspaces`.
+- [x] CI is green on `feat/workspaces`.
 
 ## What NOT To Do
 - Don't ask for, accept, store or send a client secret, and don't send a

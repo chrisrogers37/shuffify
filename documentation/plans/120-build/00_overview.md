@@ -1,10 +1,10 @@
 ---
 title: "[plan] Workspaces and bring-your-own Spotify app: build plan (#120)"
 type: plan
-status: draft
+status: active
 owner: chrisrogers37
 created: 2026-11-10
-updated: 2026-11-26
+updated: 2026-12-04
 tags: [enhancement, auth, workspaces]
 repos: chrisrogers37/shuffify
 ---
