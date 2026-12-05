@@ -1,7 +1,7 @@
 ---
 title: "[plan] Move the domain to raccoon.fm (DNS, Vercel, Railway, Spotify)"
 type: plan
-status: completed
+status: active
 owner: chrisrogers37
 created: 2026-11-10
 updated: 2026-12-04

@@ -127,7 +127,7 @@ work. Then switch the API and worker back and resume admission.
 Stop the worker first, so no operation runs across the restore: in Railway, open the worker's active deployment and choose Remove. Then restore `production` to an earlier moment, keeping the current state as another branch:
 
 ```sh
-npx neonctl branches restore production '^self@2026-10-20T12:00:00Z' \
+npx neonctl branches restore production '^self@<time to restore to>' \
   --project-id <project id of shuffify-db> --preserve-under-name production-before-restore
 ```
 
