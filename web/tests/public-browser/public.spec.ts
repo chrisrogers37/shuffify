@@ -727,3 +727,10 @@ test("an unusable invitation shows a recovery notice after reload", async ({ pag
   await expect(page.locator(".sh-toast")).toHaveCount(0);
   await expect(page.getByRole("main").getByRole("link", { name: "Join the waitlist" })).toHaveAttribute("href", "/#waitlist");
 });
+
+test("sign-in carries the operator return only when requested", async ({ page }) => {
+  await stable(page, "/signin?next=waitlist");
+  await expect(page.locator('form input[name="next"]')).toHaveValue("waitlist");
+  await stable(page, "/signin?next=https://example.test");
+  await expect(page.locator('form input[name="next"]')).toHaveCount(0);
+});
