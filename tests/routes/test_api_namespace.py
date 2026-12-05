@@ -37,7 +37,9 @@ def test_api_rules_all_answer_with_uncached_envelopes(app):
             response = client.open(path, method=method)
             assert_envelope(response)
             expected = (200, 401)
-            if rule.endpoint in {"api.join_waitlist", "api.claim_waitlist_invitation", "api.telegram_waitlist_callback"} and method == "POST":
+            if method == "POST" and rule.endpoint in {
+                "api.join_waitlist", "api.claim_waitlist_invitation", "api.telegram_waitlist_callback",
+            }:
                 expected = (404,)  # Enrollment and the Telegram integration are disabled by default.
             assert response.status_code in expected, (path, method, response.get_json())
 
