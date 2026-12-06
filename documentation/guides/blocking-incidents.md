@@ -69,10 +69,21 @@ creation time in `blocking_incident_alerts` and the adapter delivery ID
 
 ## Local release checks
 
-Run from the checkout with the project interpreter:
+Run the incident tests from the checkout with the project interpreter. Put
+PostgreSQL's `initdb` and `pg_ctl` on `PATH` so the fixture can start and stop
+a disposable cluster. Alternatively, set `SHUFFIFY_TEST_POSTGRES_URL` to an
+existing disposable database on loopback, such as
+`postgresql+psycopg2://127.0.0.1/shuffify_incident_test`, with a role that
+can create schemas. The skip guard makes a missing fixture fail the check.
 
 ```sh
-python -m pytest -q -rs tests/test_blocking_incidents.py tests/test_error_handlers.py \
+python -m pytest -q -rs --fail-on-skip tests/test_blocking_incidents.py
+```
+
+Run the related release checks separately.
+
+```sh
+python -m pytest -q -rs tests/test_error_handlers.py \
   tests/test_sentry_init.py tests/test_sentry_egress.py \
   tests/services/operations/test_asset_process_recovery.py \
   tests/routes/test_worker_claim_fairness.py tests/routes/test_spotify_read_limit.py
