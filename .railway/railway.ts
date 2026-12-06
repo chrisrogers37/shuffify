@@ -38,6 +38,7 @@ function configuredGitSource() {
 // patterns alone; any other service variable this file does not declare is planned for deletion. `*` matches any run
 // of characters, and the CLI refuses a pattern that matches a declared key, in any email mode.
 const ignoredVariables = [
+  "EDGE_ORIGIN_SECRET_NEXT",
   "GIT_SHA",
   "SCHEDULER_THREAD_POOL_SIZE",
   "SENTRY_*",
@@ -128,6 +129,7 @@ export default defineRailway((rawContext) => {
       GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
       GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,
       GOOGLE_SIGNUP_SUBJECTS: ctx.shared.GOOGLE_SIGNUP_SUBJECTS,
+      EDGE_ORIGIN_SECRET: ctx.shared.EDGE_ORIGIN_SECRET,
       SHUFFIFY_PROCESS_ROLE: "api",
       PORT: "8000",
       WORKER_CONTROL_URL: "http://${{worker.RAILWAY_PRIVATE_DOMAIN}}:5001",

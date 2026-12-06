@@ -1,5 +1,6 @@
 import base64
 import os
+import re
 import secrets
 import sys
 from urllib.parse import urlsplit
@@ -37,6 +38,12 @@ def _resolve_database_url(fallback: str) -> str:
     if url and url.startswith(("postgres://", "postgresql://")):
         url = "postgresql+psycopg2://" + url.split("://", 1)[1]
     return url
+
+
+# A value the site's edge sends the api in a header (EDGE_ORIGIN_SECRET, and
+# EDGE_ORIGIN_SECRET_NEXT while it changes): at least 32 characters of the
+# URL-safe base64 alphabet, which a header carries exactly as it was set.
+_EDGE_ORIGIN_VALUE = re.compile(r"[A-Za-z0-9_-]{32,}")
 
 
 def validate_required_env_vars(config_name=None):
@@ -96,9 +103,18 @@ def validate_required_env_vars(config_name=None):
             )
         if public_origin and urlsplit(public_origin).scheme != "https":
             raise ValueError("PUBLIC_ORIGIN must be an HTTPS origin in production")
-        # Only the API signs people in with Google.
+        # Only the API signs people in with Google, and only it takes the
+        # visitor's address from the site's edge.
         if process_role == "api":
-            required_vars.extend(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"])
+            required_vars.extend(
+                ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "EDGE_ORIGIN_SECRET"]
+            )
+            for name in ("EDGE_ORIGIN_SECRET", "EDGE_ORIGIN_SECRET_NEXT"):
+                value = os.getenv(name)
+                if value and not _EDGE_ORIGIN_VALUE.fullmatch(value):
+                    raise ValueError(
+                        f"{name} must be at least 32 characters, each an ASCII letter, a digit, '-' or '_'"
+                    )
         # The overrides exist for the local fakes. In production either would
         # redirect OAuth -- and what each token endpoint is sent -- away from
         # the provider, so its presence is a boot failure.
@@ -213,6 +229,11 @@ class Config:
 
     # Browser-facing origin when an HTTPS proxy rewrites the backend Host.
     PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "")
+
+    # The value the site's edge sends with a visitor's address
+    # (shuffify.edge_origin). The second is also accepted while the value changes.
+    EDGE_ORIGIN_SECRET = os.getenv("EDGE_ORIGIN_SECRET", "")
+    EDGE_ORIGIN_SECRET_NEXT = os.getenv("EDGE_ORIGIN_SECRET_NEXT", "")
 
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
     WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
@@ -379,6 +400,8 @@ class TestConfig(Config):
     WTF_CSRF_ENABLED = False
     SESSION_COOKIE_SECURE = False
     PUBLIC_ORIGIN = ""
+    EDGE_ORIGIN_SECRET = ""
+    EDGE_ORIGIN_SECRET_NEXT = ""
     GOOGLE_CLIENT_ID = "test-google-client-id"
     GOOGLE_CLIENT_SECRET = "test-google-client-secret"
     GOOGLE_REDIRECT_URI = "http://127.0.0.1:8000/auth/google/callback"
