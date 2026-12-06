@@ -588,6 +588,9 @@ class OperationRepository:
             if control is None:
                 # Another transaction kept the workspace row locked past the claim's wait. Put the row
                 # back for a second and pass its workspace's turn, so other workspaces' work goes first.
+                from .journal import pause_read_retry_for_workspace
+
+                row.journal = pause_read_retry_for_workspace(row.journal, now)
                 row.lease_owner, row.lease_expires_at = None, now + timedelta(seconds=1)
                 if operation_id is not None:
                     return None

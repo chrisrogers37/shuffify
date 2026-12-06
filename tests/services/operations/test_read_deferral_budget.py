@@ -10,6 +10,7 @@ from shuffify.models.db import JobExecution
 from shuffify.services.operations.repository import PlaylistNeedsReview
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.spotify.deadline import SpotifyDeadlineError
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyReadTransientError
 from tests.services.operations.test_composite_runtime import composite as composite
 from tests.services.operations.test_worker_finalization import AFTER, BEFORE, Handler
@@ -35,6 +36,46 @@ def make_due(case, operation_id, *, first_deferred_at=None):
 
 def failing_read(_runtime, _target):
     raise SpotifyReadTransientError('Private provider outage')
+
+
+def test_workspace_wait_preserves_active_and_parked_read_windows_across_restarts(monkeypatch):
+    from shuffify.services.operations import journal as journal_module
+    from shuffify.services.operations.journal import OperationDeferred, ReadRetryExhausted
+    from tests.services.operations.test_crash_recovery import World, uri
+
+    class Clock(datetime):
+        instant = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr(journal_module, "datetime", Clock)
+    world = World([uri(1)])
+    deadline = SpotifyDeadlineError("read budget expired")
+    busy = SpotifyDispatchBusy(retry_after=10)
+    for key in ("first", "second"):
+        with pytest.raises(OperationDeferred):
+            world.journal().defer_read(deadline, key)
+    # Both existing budgets have five active minutes left when the workspace blocks.
+    Clock.instant += timedelta(minutes=10)
+    with pytest.raises(OperationDeferred):
+        world.journal().defer_read(busy, "second")
+    for _ in range(2):
+        Clock.instant += timedelta(minutes=20)
+        recovered = world.journal()
+        recovered.check_pending_control()
+        with pytest.raises(OperationDeferred):
+            recovered.defer_read(busy, "second")
+    for key in ("second", "first"):
+        with pytest.raises(OperationDeferred):
+            world.journal().defer_read(deadline, key)
+        retry = world.saved["read_retry"]
+        assert retry["attempts"] == retry["deadline_expiries"] == 2
+    assert world.saved["read_deferrals"]["count"] == 4
+    Clock.instant += timedelta(minutes=5)
+    with pytest.raises(ReadRetryExhausted):
+        world.journal().check_pending_control()
 
 
 def fail_journal_read(runtime, message):

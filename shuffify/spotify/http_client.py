@@ -325,7 +325,8 @@ class SpotifyHTTPClient:
         attempt = 0
 
         while attempt <= MAX_RETRIES:
-            timeout = remaining_timeout(REQUEST_TIMEOUT)
+            with before_spotify_send():
+                timeout = remaining_timeout(REQUEST_TIMEOUT)
             try:
                 response = self._perform_request(
                     method,

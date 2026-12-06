@@ -1,7 +1,8 @@
 """Worker and web dispatch at real PostgreSQL and loopback Spotify boundaries."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta
 from threading import Barrier
 from time import sleep
 
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from harness.fake_spotify import spotify_id
 from shuffify.models.db import db
 from shuffify.services import credential_refresher, workspace_control
+from shuffify.services.operations import journal as journal_module
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.commands.assets import HANDLERS
 from shuffify.services.operations.repository import OperationRepository
@@ -111,16 +113,25 @@ def test_reservation_failure_records_whether_spotify_received_the_write(postgres
         assert writes() == ["PUT /playlists/{playlist_id}/items"] * 2
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("fault", ["busy metadata", "expired metadata", "disconnected rollback"])
-def test_queued_creation_retries_an_unsent_request(postgres_app, fake_spotify, monkeypatch, fault):
+@pytest.fixture
+def queued_creation(postgres_app):
     owner = add_workspace()
-    repository = OperationRepository(db.engine)
+    # These fault-injection workers disable heartbeats while exercising the full creation workflow.
+    repository = OperationRepository(db.engine, lease_seconds=600)
     target = spotify_id("playlist", "alice-morning-mix")
     command = capture_asset(db.session, owner.workspace, target, kind="setup_playlist_create", name="New archive")
     row = repository.enqueue(kind=command.kind, workspace_id=owner.workspace, targets=command.reserved_targets,
                              payload={"version": 1, "command": command.model_dump(mode="json")})
     worker = OperationWorker(postgres_app, repository=repository, handlers=HANDLERS, heartbeat_interval=0)
+    return owner, repository, row, worker
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", [
+    "busy metadata", "expired before token", "expired before metadata", "expired metadata", "disconnected rollback",
+])
+def test_queued_creation_retries_an_unsent_request(queued_creation, fake_spotify, monkeypatch, fault):
+    owner, repository, row, worker = queued_creation
     read_metadata = OperationRuntime.read_metadata_resource
 
     def busy_metadata(runtime, resource):
@@ -152,7 +163,11 @@ def test_queued_creation_retries_an_unsent_request(postgres_app, fake_spotify, m
                 yield storage, current
 
     def expire_metadata(runtime, resource):
-        _ = runtime.api
+        if fault != "expired before token":
+            _ = runtime.api
+        if fault in {"expired before token", "expired before metadata"}:
+            with spotify_deadline(0):
+                return read_metadata(runtime, resource)
         with monkeypatch.context() as patch:
             patch.setattr(workspace_control, "_locked_dispatch", expire_reservation)
             return read_metadata(runtime, resource)
@@ -171,7 +186,7 @@ def test_queued_creation_retries_an_unsent_request(postgres_app, fake_spotify, m
         assert "read_retry" not in pending.journal
     else:
         assert pending.journal["read_retry"]["attempts"] == 1
-    if fault == "expired metadata":
+    if fault in {"expired before token", "expired before metadata", "expired metadata"}:
         assert pending.journal["read_retry"]["deadline_expiries"] == 1
     if fault == "disconnected rollback":
         batch = pending.journal["plans"][0]["batches"][0]
@@ -184,6 +199,56 @@ def test_queued_creation_retries_an_unsent_request(postgres_app, fake_spotify, m
     assert repository.get(row.id).state == "succeeded"
     creates = [call for call in fake_spotify.config["STORE"].calls if call["operation"] == "POST /me/playlists"]
     assert len(creates) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("blocked", ["claim", "metadata dispatch"])
+def test_contention_outlasting_an_open_retry_window_keeps_the_creation_retryable(
+    queued_creation, fake_spotify, monkeypatch, blocked
+):
+    owner, repository, row, worker = queued_creation
+    read_metadata = OperationRuntime.read_metadata_resource
+
+    def expire_metadata(runtime, resource):
+        _ = runtime.api
+        with spotify_deadline(0):
+            return read_metadata(runtime, resource)
+
+    @contextmanager
+    def held_workspace():
+        with Session(repository.engine) as holder, holder.begin():
+            workspace_control.lock_control(holder, owner.workspace)
+            yield
+
+    def blocked_metadata(runtime, resource):
+        _ = runtime.api
+        with held_workspace():
+            return read_metadata(runtime, resource)
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.now(tz) + timedelta(minutes=20)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(OperationRuntime, "read_metadata_resource", expire_metadata)
+        assert not worker.run_once(row.id)
+    with monkeypatch.context() as patch, (held_workspace() if blocked == "claim" else nullcontext()):
+        patch.setattr(workspace_control, "CLAIM_LOCK_TIMEOUT_SECONDS", 0.2)
+        patch.setattr(workspace_control, "DISPATCH_LOCK_TIMEOUT_SECONDS", 0.2)
+        if blocked == "metadata dispatch":
+            patch.setattr(OperationRuntime, "read_metadata_resource", blocked_metadata)
+        for _ in range(2):
+            make_due(worker, row.id)
+            assert not worker.run_once(row.id)
+            retry = repository.get(row.id).journal["read_retry"]
+            assert retry["deadline_expiries"] == retry["attempts"] == 1
+            assert "workspace_busy_since" in retry
+            monkeypatch.setattr(journal_module, "datetime", Later)
+    assert not fake_spotify.config["STORE"].calls
+    make_due(worker, row.id)
+    assert worker.run_once(row.id) and repository.get(row.id).state == "succeeded"
+    assert len([call for call in fake_spotify.config["STORE"].calls if call["operation"] == "POST /me/playlists"]) == 1
 
 
 @pytest.mark.integration
