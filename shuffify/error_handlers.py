@@ -45,7 +45,7 @@ from shuffify.services import (
 )
 from shuffify.services.api_response import ERROR_CODES, error_payload
 from shuffify.services.base import public_message
-from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+from shuffify.services.blocking_incidents import BlockingIncident, not_a_server_failure, report_blocking_incident
 from shuffify.services.live_action_context_service import inspection_rejected
 from shuffify.services.live_operation_service import (
     DIRECT_ENDPOINT_KINDS,
@@ -55,7 +55,7 @@ from shuffify.services.live_operation_service import (
 )
 from shuffify.services.live_review_context import context_rejected
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeResult
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy
 from shuffify.spotify.exceptions import (
     SPOTIFY_FAILURES,
     SpotifyAPIError,
@@ -407,6 +407,24 @@ def handle_spotify_refresh_unavailable(
     return response, status
 
 
+def handle_spotify_dispatch_busy(
+    error: SpotifyDispatchBusy,
+):
+    """Handle a Spotify request that waited past its bound for the workspace row and was never sent.
+
+    It is transient: 503 with Retry-After, and nothing is reported as down.
+    Its own code, ``workspace_busy``, tells the browser nothing was sent.
+    The reservation that gave up has logged it.
+    """
+    response, status = json_error_response(
+        "Your workspace is busy right now. Please try again in a moment.",
+        503,
+        error_code="workspace_busy",
+    )
+    response.headers["Retry-After"] = str(math.ceil(error.retry_after))
+    return not_a_server_failure(response), status
+
+
 def handle_spotify_quota_exceeded(
     error: SpotifyQuotaExceededError,
 ):
@@ -735,6 +753,7 @@ def register_error_handlers(app):
         (SpotifyQuotaExceededError, handle_spotify_quota_exceeded),
         (SpotifyRateLimitError, handle_spotify_rate_limit),
         (SpotifyRefreshUnavailable, handle_spotify_refresh_unavailable),
+        (SpotifyDispatchBusy, handle_spotify_dispatch_busy),
         (SpotifyNotFoundError, handle_spotify_not_found),
         (SpotifyAuthError, handle_spotify_auth_error),
         (SpotifyAPIError, handle_spotify_api_error),

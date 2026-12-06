@@ -21,10 +21,11 @@ from requests.exceptions import ConnectionError, RequestException, Timeout
 from .deadline import SpotifyDeadlineError, bounded_sleep, check_deadline, remaining_timeout
 from .dispatch_guard import (
     SpotifyDispatchBlocked,
-    SpotifyDispatchBlockedBeforeSend,
     before_spotify_send,
     check_spotify_dispatch,
     guard_spotify_wire,
+    is_dispatch_database_error,
+    raised_by_dispatch_guard,
 )
 from .endpoints import API_BASE_URL
 from .exceptions import (
@@ -281,33 +282,27 @@ class SpotifyHTTPClient:
             nullcontext() if self._reserve_dispatch is None else guard_spotify_wire(self._reserve_dispatch)
         )
 
-        def authorize():
-            check_spotify_dispatch()
-            if self._before_dispatch is not None:
-                self._before_dispatch()
-
         with before_spotify_send():
-            authorize()
+            check_spotify_dispatch(self._before_dispatch)
         observer = current_observer() if method != "GET" else None
         if observer is None:
             with wire_scope:
                 response = self._session.request(method, url, **kwargs)
             if method == "GET":
-                authorize()
+                check_spotify_dispatch(self._before_dispatch)
             return response
         path = urlsplit(url).path.removeprefix(urlsplit(BASE_URL).path.rstrip("/"))
         with before_spotify_send():
             ticket = observer.before_http(method, path, kwargs.get("json"))
         try:
             with before_spotify_send():
-                authorize()
+                check_spotify_dispatch(self._before_dispatch)
             with wire_scope:
                 response = self._session.request(method, url, **kwargs)
-        except SpotifyDispatchBlockedBeforeSend:
-            # The journal can restore this attempt without publishing a transport failure first.
-            raise
         except Exception as error:
-            observer.http_failed(ticket, error)
+            # What the guard raised came before the write: the journal restores the attempt, no transport failure.
+            if not raised_by_dispatch_guard(error):
+                observer.http_failed(ticket, error)
             raise
         observer.after_http(ticket, response)
         return response
@@ -403,6 +398,8 @@ class SpotifyHTTPClient:
                         ):
                             raise
                         except Exception as e:
+                            if is_dispatch_database_error(e):
+                                raise
                             check_deadline()
                             logger.error("Token refresh failed (%s)", type(e).__name__)
                     raise SpotifyTokenExpiredError("Token expired or invalid")

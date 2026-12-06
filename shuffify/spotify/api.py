@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from .auth import SpotifyAuthManager, TokenInfo
 from .deadline import check_deadline
+from .dispatch_guard import raised_by_dispatch_guard
 from .error_handling import api_error_handler
 from .exceptions import (
     SpotifyAPIError,
@@ -45,18 +46,23 @@ TOO_MANY_TRACKS = f"A Spotify playlist holds at most {MAX_PLAYLIST_TRACKS:,} tra
 
 
 def _write_may_have_applied(error: Exception) -> bool:
-    """Only explicit request rejections prove a failed batch did not write.
+    """Only explicit request rejections, and a request never sent, prove a failed batch did not write.
 
     A generic API error does not establish where in the request it failed.
     In particular, a timeout or server error can follow an applied mutation.
     """
-    return not isinstance(error, (
+    return not raised_by_dispatch_guard(error) and not isinstance(error, (
         SpotifyForbiddenError,
         SpotifyNotFoundError,
         SpotifyRateLimitError,
         SpotifyTokenExpiredError,
         SpotifyWriteRejectedError,
     ))
+
+
+def _first_batch_refused(error):
+    """A pre-send refusal or an expired token keeps its specific recovery path."""
+    return raised_by_dispatch_guard(error) or isinstance(error, SpotifyTokenExpiredError)
 
 
 def playlist_item_count(playlist: Dict[str, Any], default: Optional[int] = 0) -> Optional[int]:
@@ -474,8 +480,7 @@ class SpotifyAPI:
             except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
                 if batch_idx > 0 or _write_may_have_applied(e):
                     self._invalidate_playlist_write_cache(playlist_id)
-                # Preserve the ordinary auth flow when no writes succeeded.
-                if batch_idx == 0 and isinstance(e, SpotifyTokenExpiredError):
+                if batch_idx == 0 and _first_batch_refused(e):
                     raise
                 raise SpotifyPartialBatchError(
                     playlist_id=playlist_id,
@@ -598,7 +603,7 @@ class SpotifyAPI:
             except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
                 if batch_idx > 0 or _write_may_have_applied(e):
                     self._invalidate_playlist_write_cache(playlist_id)
-                if batch_idx == 0 and isinstance(e, SpotifyTokenExpiredError):
+                if batch_idx == 0 and _first_batch_refused(e):
                     raise
                 raise SpotifyPartialBatchError(
                     playlist_id=playlist_id,
@@ -658,7 +663,7 @@ class SpotifyAPI:
             except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
                 if batch_idx > 0 or _write_may_have_applied(e):
                     self._invalidate_playlist_write_cache(playlist_id)
-                if batch_idx == 0 and isinstance(e, SpotifyTokenExpiredError):
+                if batch_idx == 0 and _first_batch_refused(e):
                     raise
                 raise SpotifyPartialBatchError(
                     playlist_id=playlist_id,

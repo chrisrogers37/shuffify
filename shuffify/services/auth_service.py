@@ -15,6 +15,7 @@ from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds, spotify_deadline
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.spotify.exceptions import SpotifyRateLimitError, SpotifyRefreshUnavailable, SpotifyTokenError
 
 logger = logging.getLogger(__name__)
@@ -258,7 +259,7 @@ class AuthService:
                     binding["credential_generation"], control_generation,
                 ),
             )
-        except (SpotifyDeadlineError, SpotifyRefreshUnavailable):
+        except (SpotifyDeadlineError, SpotifyDispatchBusy, SpotifyRefreshUnavailable):
             raise
         except SpotifyRateLimitError as error:
             if remaining_seconds() is not None:

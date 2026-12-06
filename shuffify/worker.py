@@ -19,7 +19,7 @@ from shuffify.error_reporting import report_failure
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.operations.control import propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
-from shuffify.services.operations.repository import LeaseLost, OperationRepository
+from shuffify.services.operations.repository import LeaseLost, OperationRepository, ParkedWorkspace
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
 from shuffify.services.workspace_control import ended_before_write, reserve_operation_dispatch
 from shuffify.spotify.deadline import fresh_spotify_deadline, spotify_deadline
@@ -112,15 +112,19 @@ class OperationWorker:
         completed, _claimed = self._run_one(operation_id)
         return completed
 
-    def _run_one(self, operation_id=None):
+    def _run_one(self, operation_id=None, *, parked_workspaces=None):
         """Distinguish deferred work from an empty queue so other targets can drain."""
         if self._stopping.is_set():
             return False, False
         with self.app.app_context(), ExitStack() as stack:
-            lease = self.repository.claim(operation_id=operation_id)
+            lease = self.repository.claim(operation_id=operation_id, exclude_workspaces=parked_workspaces or ())
             self._queue_checked = True
             if lease is None:
                 return False, False
+            if isinstance(lease, ParkedWorkspace):
+                if parked_workspaces is not None:
+                    parked_workspaces.add(lease.workspace_id)
+                return False, True
             try:
                 row = self.repository.get(lease.operation_id)
                 if row is None:
@@ -702,8 +706,9 @@ class OperationWorker:
     def drain(self):
         """Finish currently available commands, then yield to an event or known deadline."""
         count = 0
+        parked_workspaces = set()
         while not self._stopping.is_set():
-            completed, claimed = self._run_one()
+            completed, claimed = self._run_one(parked_workspaces=parked_workspaces)
             if completed:
                 count += 1
             if not claimed:

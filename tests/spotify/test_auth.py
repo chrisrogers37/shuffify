@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from shuffify.spotify.auth import (
     DEFAULT_SCOPES,
@@ -20,6 +21,7 @@ from shuffify.spotify.auth import (
     new_code_verifier,
 )
 from shuffify.spotify.credentials import SpotifyCredentials
+from shuffify.spotify.dispatch_guard import guard_spotify_dispatch, raised_by_dispatch_guard
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyReadTransientError,
@@ -652,3 +654,16 @@ def test_no_token_request_carries_the_credentials_a_netrc_file_holds_for_the_hos
         ("/api/token", None),
         ("/api/revoke", None),
     ]
+
+
+def test_code_exchange_preserves_database_failure_from_dispatch_guard(auth_manager):
+    failure = OperationalError(None, None, RuntimeError("database unavailable"))
+
+    def check():
+        raise failure
+
+    with guard_spotify_dispatch(check), pytest.raises(OperationalError) as raised:
+        auth_manager.exchange_code("test-code", code_verifier=RFC_VERIFIER, redirect_uri=REDIRECT)
+
+    assert raised.value is failure
+    assert raised_by_dispatch_guard(failure)

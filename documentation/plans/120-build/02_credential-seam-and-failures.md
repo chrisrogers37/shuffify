@@ -290,7 +290,8 @@ throwaway script, not committed, with no token pasted anywhere)
         api and worker connect through Neon's pooled host, where a session
         setting stays on the server connection and reaches whichever client
         gets it next;
-     2. locks the row that holds the encrypted refresh token with `FOR NO KEY
+     2. takes the connection's transaction-scoped advisory lock (below);
+     3. locks the row that holds the encrypted refresh token with `FOR NO KEY
         UPDATE`, `.with_for_update(key_share=True)`, as `lock_user_inventory`
         does (`services/base.py:16-22`): the `users` row on main, and the
         `spotify_connections` row once phase 04 moves the columns and drops
@@ -298,16 +299,21 @@ throwaway script, not committed, with no token pasted anywhere)
         references the user wait for the Spotify call, and a refresh issued
         from a request or run whose own open transaction has already inserted
         such a row would wait on that transaction until the timeout;
-     3. reads and decrypts the stored token, and refreshes with it;
-     4. stores the rotated token, encrypted, and commits, which releases the
-        row lock.
-   - **The row lock is the only protection for the token.** It is correct
-     through Neon's pooled host, because the lock lives inside one
-     transaction. The worker's `credential:{user_id}` advisory lock stays for
-     what it was for, keeping one user's runs from overlapping, but the
-     refresher doesn't take it and nothing relies on it to protect the token.
-     A web refresh therefore never waits on a worker run. Rewrite the comment
-     at `worker.py:94` to say so.
+     4. reads and decrypts the stored token, and refreshes with it;
+     5. stores the rotated token, encrypted, and commits, which releases both
+        locks.
+   - **A transaction-scoped advisory lock serializes one connection's
+     refreshes.** `serialize_refresh` takes `pg_advisory_xact_lock` on the
+     connection's id, in a namespace apart from the playlist locks, before the
+     stored token is read, and keeps it until the refresh's transaction
+     commits. It is correct through Neon's pooled host, because the lock lives
+     inside one transaction. The row locks guard each read and write of the
+     stored token; savepoints release them before the refresh waits for
+     Spotify's answer. The worker's `credential:{connection_id}` target lock
+     stays for what it was for, keeping one connection's runs from
+     overlapping, but the refresher doesn't take it and nothing relies on it
+     to protect the token. A web refresh therefore never waits on a worker
+     run. Rewrite the comment at `worker.py:94` to say so.
    - **The row lock conflicts with itself, and `lock_user_inventory` takes
      the same one.** `lock_user_inventory` (`services/base.py:16-22`) locks
      the same `users` row, and its callers hold the lock until they commit or
@@ -530,8 +536,9 @@ throwaway script, not committed, with no token pasted anywhere)
 - Don't treat every 403 as an app failure; playlist 403s are ordinary.
 - Don't read a refresh token from the session or hold one in a closure
   across a refresh.
-- Don't rely on an advisory lock to protect the refresh token, and don't hold
-  a lock around a whole run for it. The refresh is its own short transaction.
+- Don't rely on a session-level advisory lock to protect the refresh token,
+  and don't hold a lock around a whole run for it. The refresh is its own
+  short transaction, and its advisory lock ends with that transaction.
 - Don't use a plain `FOR UPDATE` or a session-level `SET lock_timeout` for it.
 - Don't let a lock or database timeout reach `AuthenticationError`: it is not
   "signed out". Don't move `SpotifyRefreshUnavailable` out of the transient

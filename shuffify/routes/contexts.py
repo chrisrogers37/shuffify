@@ -44,6 +44,7 @@ from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
 from shuffify.spotify.exceptions import spotify_failure_of
 
 logger = logging.getLogger(__name__)
@@ -196,10 +197,11 @@ def workshop_context(playlist_id, api=None, workspace=None):
         if failure := spotify_failure_of(error):
             raise failure
         return json_error("That playlist doesn't exist or is not accessible.", 404)
+    # Navigation is optional: the Workshop loads without it, a busy workspace included.
     try:
         favorites, visible, _hidden, _preferences = _playlist_sections(api, workspace)
         ordered = favorites + visible
-    except Exception:
+    except (Exception, SpotifyDispatchBusyCancel):
         logger.warning("Could not load Workshop playlist navigation", exc_info=True)
         ordered = []
     ids = [row["id"] for row in ordered]

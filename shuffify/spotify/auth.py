@@ -19,6 +19,7 @@ import requests
 
 from .credentials import SpotifyCredentials
 from .deadline import SpotifyDeadlineError, check_deadline, remaining_timeout
+from .dispatch_guard import is_dispatch_database_error, raised_by_dispatch_guard
 from .endpoints import ACCOUNTS_BASE_URL
 from .exceptions import (
     SpotifyAppRejected,
@@ -308,11 +309,13 @@ class SpotifyAuthManager:
             logger.info("Successfully exchanged code for token")
             return token_info
 
-        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyTokenError):
+        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyTokenError):
             raise
         except SpotifyAuthError:
             raise
         except Exception as e:
+            if is_dispatch_database_error(e):
+                raise
             check_deadline()
             logger.error("Token exchange failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token exchange failed: {e}")
@@ -334,6 +337,8 @@ class SpotifyAuthManager:
             SpotifyAppRejected: If Spotify refuses the app (``invalid_client``).
             SpotifyGrantRevoked: If Spotify refuses the refresh token (``invalid_grant``).
             SpotifyTokenError: If refresh fails otherwise or no refresh_token available.
+
+        An error the dispatch guard raises before the request is sent leaves as it is.
         """
         if not token_info.refresh_token:
             raise SpotifyTokenError("Cannot refresh: no refresh_token available")
@@ -377,6 +382,9 @@ class SpotifyAuthManager:
             check_deadline()
             raise SpotifyReadTransientError("Spotify token refresh is temporarily unavailable.") from error
         except Exception as e:
+            if raised_by_dispatch_guard(e):
+                # Not a refusal of the token: the refresher answers a database error as unavailable.
+                raise
             check_deadline()
             logger.error("Token refresh failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token refresh failed: {e}")

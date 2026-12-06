@@ -2,12 +2,20 @@
 
 import os
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from sqlalchemy.exc import OperationalError
 
+from shuffify.spotify.dispatch_guard import (
+    authorize_spotify_wire,
+    check_spotify_dispatch,
+    guard_spotify_dispatch,
+    raised_by_dispatch_guard,
+)
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyForbiddenError,
@@ -27,6 +35,7 @@ from shuffify.spotify.http_client import (
     _calculate_backoff_delay,
     get_shared_adapter,
 )
+from shuffify.spotify.observation import observe_mutations
 from tests.netrc_server import netrc_named_server
 
 # =========================================================================
@@ -265,6 +274,24 @@ class TestErrorHandling:
 
         with pytest.raises(SpotifyTokenExpiredError):
             client.get("/me")
+
+    @patch("shuffify.spotify.http_client.requests.Session")
+    def test_401_refresh_preserves_database_failure_from_dispatch_guard(self, mock_session_cls):
+        mock_session_cls.return_value.headers = {}
+        mock_session_cls.return_value.request.return_value = _mock_response(401)
+        failure = OperationalError(None, None, RuntimeError("database unavailable"))
+
+        def check():
+            raise failure
+
+        def refresh():
+            with guard_spotify_dispatch(check):
+                check_spotify_dispatch()
+
+        client = SpotifyHTTPClient("token", on_token_refresh=refresh)
+        with pytest.raises(OperationalError) as raised:
+            client.get("/me")
+        assert raised.value is failure
 
     @patch("shuffify.spotify.http_client.requests.Session")
     def test_401_only_refreshes_once(self, mock_session_cls):
@@ -607,6 +634,92 @@ class TestWriteOutcomeCertainty:
         else:
             refresh.assert_not_called()
             sleep.assert_called_once()
+
+
+class TestWritesTheGuardStopped:
+    """The dispatch guard runs before a write is sent: what it raises is no transport failure."""
+
+    class Attempts:
+        """The journal's record of each attempt."""
+
+        def __init__(self):
+            self.events = []
+
+        def before_http(self, method, path, body):
+            self.events.append("before")
+            return "ticket"
+
+        def after_http(self, ticket, response):
+            self.events.append("after")
+
+        def http_failed(self, ticket, error):
+            self.events.append(("failed", type(error).__name__))
+
+    @staticmethod
+    def database_error():
+        return OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("server closed the connection"))
+
+    @staticmethod
+    def write(client, attempts, written):
+        """Write once through a session that takes the reservation around the write, as the transport does."""
+
+        def request(method, url, **kwargs):
+            with authorize_spotify_wire():
+                written.append(method)
+            return _mock_response(200, {"snapshot_id": "saved"})
+
+        client._session.request = request
+        with observe_mutations(attempts):
+            client.put("/playlists/p1/items", json={"uris": ["a"]})
+
+    @staticmethod
+    def reservation(failure, *, after_the_write=False):
+        @contextmanager
+        def reserve():
+            if not after_the_write:
+                raise failure
+            yield
+            raise failure
+
+        return reserve
+
+    def test_a_database_error_taking_the_reservation_sends_nothing(self):
+        failure = self.database_error()
+        client = SpotifyHTTPClient("token", reserve_dispatch=self.reservation(failure))
+        attempts, written = self.Attempts(), []
+
+        with pytest.raises(OperationalError) as raised:
+            self.write(client, attempts, written)
+
+        assert raised.value is failure and raised_by_dispatch_guard(failure)
+        assert written == [] and attempts.events == ["before"]
+
+    def test_a_database_error_at_the_check_before_the_write_sends_nothing(self):
+        failure = self.database_error()
+        attempts, written = self.Attempts(), []
+
+        def before_dispatch():
+            if attempts.events:  # the check after the journal recorded the attempt
+                raise failure
+
+        client = SpotifyHTTPClient("token", before_dispatch=before_dispatch)
+
+        with pytest.raises(OperationalError):
+            self.write(client, attempts, written)
+
+        assert raised_by_dispatch_guard(failure)
+        assert written == [] and attempts.events == ["before"]
+
+    def test_a_database_error_as_the_reservation_ends_is_a_transport_failure(self):
+        failure = self.database_error()
+        client = SpotifyHTTPClient("token", reserve_dispatch=self.reservation(failure, after_the_write=True))
+        attempts, written = self.Attempts(), []
+
+        with pytest.raises(OperationalError):
+            self.write(client, attempts, written)
+
+        assert not raised_by_dispatch_guard(failure)
+        assert written == ["PUT"] and attempts.events == ["before", ("failed", "OperationalError")]
 
 
 # =========================================================================

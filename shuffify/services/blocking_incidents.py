@@ -23,6 +23,8 @@ _WINDOW_SECONDS = 900
 ALERT_RETENTION = timedelta(days=30)
 _PRUNE_LIMIT = 100
 _REQUEST_INCIDENT = "shuffify.blocking_incident"
+# Set on a 5xx answer to an expected, short-lived state, which the server failure hook then passes over.
+_NOT_A_SERVER_FAILURE = "shuffify_not_a_server_failure"
 
 
 class BlockingIncident(str, Enum):
@@ -170,8 +172,14 @@ def report_blocking_incident(incident: BlockingIncident) -> None:
         reporter.report(incident)
 
 
+def not_a_server_failure(response):
+    """Mark ``response``, a 5xx answer to an expected, short-lived state, as no server failure."""
+    setattr(response, _NOT_A_SERVER_FAILURE, True)
+    return response
+
+
 def _record_server_failure(response):
-    if 500 <= response.status_code < 600:
+    if 500 <= response.status_code < 600 and not getattr(response, _NOT_A_SERVER_FAILURE, False):
         report_blocking_incident(BlockingIncident.SERVER_FAILURE)
     return response
 

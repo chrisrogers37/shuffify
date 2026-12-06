@@ -285,6 +285,19 @@ def validate_json(schema_class):
         )
 
 
+def _run_signed_in_view(view, preflight_error, *args, **kwargs):
+    """End a busy manual or automatically authenticated Spotify read before view fallbacks."""
+    from shuffify.models.db import db
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel, cancel_request_when_busy
+
+    try:
+        with cancel_request_when_busy():
+            return run_with_read_limit(view, preflight_error, *args, **kwargs)
+    except SpotifyDispatchBusyCancel as cancel:
+        db.session.rollback()
+        raise cancel.busy
+
+
 def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
     """
     Decorator that enforces database availability, a signed-in person and a
@@ -308,6 +321,12 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
     ``on_preflight_error(message, status_code)`` optionally formats these
     gate failures and a refused Spotify data read.
+
+    A Spotify request that finds the workspace busy ends the view, through any
+    ``except Exception`` in it, with the app's busy answer (503 with
+    Retry-After); the view's database session is rolled back first. A part of
+    a view that is optional catches ``SpotifyDispatchBusyCancel`` to go on
+    without it.
 
     Usage::
 
@@ -358,7 +377,7 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
         with guard_spotify_dispatch(
             check, under_lock=lambda storage: require_current_grant(*grant, storage=storage),
         ), guard_spotify_wire(reserve):
-            return run_with_read_limit(f, preflight_error, *args, **kwargs)
+            return _run_signed_in_view(f, preflight_error, *args, **kwargs)
 
     return decorated_function
 
@@ -383,7 +402,7 @@ def require_session_and_db(view=None, *, on_preflight_error=None):
         workspace = connected_workspace()
         if workspace is None:
             return preflight_error("Please log in first.", 401)
-        return run_with_read_limit(view, preflight_error, *args, workspace=workspace, **kwargs)
+        return _run_signed_in_view(view, preflight_error, *args, workspace=workspace, **kwargs)
 
     return authorized
 

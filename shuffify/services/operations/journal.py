@@ -7,7 +7,12 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 from shuffify.spotify.deadline import SpotifyDeadlineError, check_deadline
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBlockedBeforeSend
+from shuffify.spotify.dispatch_guard import (
+    SpotifyDispatchBlocked,
+    SpotifyDispatchBlockedBeforeSend,
+    SpotifyDispatchBusy,
+    raised_by_dispatch_guard,
+)
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyForbiddenError,
@@ -62,6 +67,22 @@ class OperationAborted(SpotifyWriteUnverifiedError):
 
 class ReadRetryExhausted(OperationAborted):
     """A persisted safe-read budget cannot authorize another deferral."""
+
+
+def _busy_dispatch(error):
+    """The SpotifyDispatchBusy behind an error, if any: a request the workspace's lock kept from being sent."""
+    current, seen = error, set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, SpotifyDispatchBusy):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
+    return None
+
+
+def _wait_for_workspace(busy):
+    """Defer until a busy workspace's retry hint has passed: a busy workspace delays a run and never fails it."""
+    return OperationDeferred(datetime.now(timezone.utc) + timedelta(seconds=busy.retry_after))
 
 
 class DurableJournal:
@@ -345,6 +366,10 @@ class DurableJournal:
 
         if isinstance(error, OperationDeferred):
             raise error
+        busy = _busy_dispatch(error)
+        if busy is not None:
+            # A read waits for a busy workspace as a write does, and spends no read budget on it.
+            raise _wait_for_workspace(busy) from error
         delay = read_retry_delay(error)
         if delay is None:
             raise error
@@ -793,7 +818,7 @@ class DurableJournal:
                     check_deadline()
                 except SpotifyDeadlineError as error:
                     self.defer_read(error, batch_key)
-                prior_state, prior_attempts = item["state"], item["attempts"]
+                prior_attempts = item["attempts"]
                 item.update(state="dispatched", dispatched_at=datetime.now(timezone.utc).isoformat())
                 self._save()
                 self.active_batch = (step, item)
@@ -803,16 +828,12 @@ class DurableJournal:
                         response = self.dispatch(item["method"], item["path"], deepcopy(item["body"]))
                     self._ack(step, item, response)
                 except SpotifyDispatchBlocked as error:
-                    if isinstance(error, SpotifyDispatchBlockedBeforeSend) and self._prior_dispatch is not None:
-                        for key in DISPATCH_FIELDS:
-                            item.pop(key, None)
-                        item.update(self._prior_dispatch)
-                        self._save()
+                    if isinstance(error, SpotifyDispatchBlockedBeforeSend):
+                        self._restore_unsent(item)
                     raise
                 except SpotifyDeadlineError as error:
-                    if item["attempts"] == prior_attempts:
-                        item["state"] = prior_state
-                        self._save()
+                    if raised_by_dispatch_guard(error) or item["attempts"] == prior_attempts:
+                        self._restore_unsent(item)
                         self.defer_read(error, batch_key)
                     raise
                 except (SpotifyAuthError, SpotifyForbiddenError, SpotifyNotFoundError,
@@ -820,6 +841,13 @@ class DurableJournal:
                     if item["state"] != "acknowledged":
                         item["state"] = "rejected"
                         self._save()
+                    raise
+                except Exception as error:
+                    if raised_by_dispatch_guard(error):
+                        # The guard stopped the request before it was written: the batch keeps its evidence, and the
+                        # run waits to send it when the error is transient, as a busy workspace or a database error is.
+                        self._restore_unsent(item)
+                        self.defer_read(error, batch_key)
                     raise
                 finally:
                     self.active_batch = None
@@ -982,6 +1010,14 @@ class DurableJournal:
     @staticmethod
     def _dispatch_evidence(item):
         return {key: item[key] for key in DISPATCH_FIELDS if key in item}
+
+    def _restore_unsent(self, item):
+        """Give a batch whose request was never written the evidence it had before this attempt."""
+        if self._prior_dispatch is not None:
+            for key in DISPATCH_FIELDS:
+                item.pop(key, None)
+            item.update(self._prior_dispatch)
+            self._save()
 
     def before_http(self, method, path, body):
         if self.active_batch is None:
