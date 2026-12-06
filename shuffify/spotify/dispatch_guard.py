@@ -5,7 +5,7 @@ from contextvars import ContextVar
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from shuffify.spotify.deadline import check_deadline
+from shuffify.spotify.deadline import SpotifyDeadlineError, check_deadline
 from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyReadTransientError
 
 
@@ -47,11 +47,14 @@ class SpotifyDispatchBusyCancel(BaseException):
 
 @contextmanager
 def before_spotify_send():
-    """Classify a denial only around work that cannot send the request."""
+    """Classify denials and expired budgets around work that cannot send the request."""
     try:
         yield
     except SpotifyDispatchBlocked as error:
         raise SpotifyDispatchBlockedBeforeSend() from error
+    except SpotifyDeadlineError as error:
+        setattr(error, _RAISED_BY_GUARD, True)
+        raise
 
 
 # Set on an error the guard raises. The error keeps its type, so a database error stays one.

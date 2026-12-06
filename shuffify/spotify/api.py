@@ -11,7 +11,10 @@ Supports optional Redis caching for improved performance.
 import logging
 import re
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from .auth import SpotifyAuthManager, TokenInfo
 from .deadline import check_deadline
@@ -58,11 +61,6 @@ def _write_may_have_applied(error: Exception) -> bool:
         SpotifyTokenExpiredError,
         SpotifyWriteRejectedError,
     ))
-
-
-def _first_batch_refused(error):
-    """A pre-send refusal or an expired token keeps its specific recovery path."""
-    return raised_by_dispatch_guard(error) or isinstance(error, SpotifyTokenExpiredError)
 
 
 def playlist_item_count(playlist: Dict[str, Any], default: Optional[int] = 0) -> Optional[int]:
@@ -466,38 +464,41 @@ class SpotifyAPI:
         # Clearing is a real PUT and needs the same failure diagnostics as
         # replacing a nonempty playlist.
         total_batches = max(1, (len(track_uris) + self.BATCH_SIZE - 1) // self.BATCH_SIZE)
-        completed: List[str] = []
 
         for batch_idx in range(total_batches):
             i = batch_idx * self.BATCH_SIZE
             batch = track_uris[i : i + self.BATCH_SIZE]
             write = self._http.put if batch_idx == 0 else self._http.post
-            try:
+            with self._write_batch(playlist_id, "update", track_uris, batch_idx, total_batches):
                 write(
                     f"/playlists/{playlist_id}/items",
                     json={"uris": batch},
                 )
-            except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
-                if batch_idx > 0 or _write_may_have_applied(e):
-                    self._invalidate_playlist_write_cache(playlist_id)
-                if batch_idx == 0 and _first_batch_refused(e):
-                    raise
-                raise SpotifyPartialBatchError(
-                    playlist_id=playlist_id,
-                    method="update",
-                    completed_batches=batch_idx,
-                    total_batches=total_batches,
-                    completed_uris=list(completed),
-                    remaining_uris=list(track_uris[i:]),
-                    cause=e,
-                ) from e
-            completed.extend(batch)
 
         logger.info(f"Updated playlist {playlist_id} with {len(track_uris)} tracks")
 
         self._invalidate_playlist_write_cache(playlist_id)
 
         return True
+
+    @contextmanager
+    def _write_batch(self, playlist_id, method, track_uris, batch_idx, total_batches):
+        """Keep the confirmed prefix when a subsequent batch fails before or during dispatch."""
+        try:
+            yield
+        except (SpotifyAPIError, SpotifyTokenExpiredError, SQLAlchemyError) as error:
+            refused = raised_by_dispatch_guard(error)
+            if isinstance(error, SQLAlchemyError) and not refused:
+                raise
+            if batch_idx > 0 or _write_may_have_applied(error):
+                self._invalidate_playlist_write_cache(playlist_id)
+            if batch_idx == 0 and (refused or isinstance(error, SpotifyTokenExpiredError)):
+                raise
+            start = batch_idx * self.BATCH_SIZE
+            raise SpotifyPartialBatchError(
+                playlist_id=playlist_id, method=method, completed_batches=batch_idx, total_batches=total_batches,
+                completed_uris=list(track_uris[:start]), remaining_uris=list(track_uris[start:]), cause=error,
+            ) from error
 
     def _invalidate_playlist_write_cache(self, playlist_id: str) -> None:
         """Discard cached order and counts after a known or possible write."""
@@ -588,33 +589,17 @@ class SpotifyAPI:
             return True
 
         total_batches = (len(track_uris) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
-        completed: List[str] = []
 
         for batch_idx, i in enumerate(range(0, len(track_uris), self.BATCH_SIZE)):
             batch = track_uris[i : i + self.BATCH_SIZE]
             payload: Dict[str, Any] = {"uris": batch}
             if position is not None:
                 payload["position"] = position + i
-            try:
+            with self._write_batch(playlist_id, "add", track_uris, batch_idx, total_batches):
                 self._http.post(
                     f"/playlists/{playlist_id}/items",
                     json=payload,
                 )
-            except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
-                if batch_idx > 0 or _write_may_have_applied(e):
-                    self._invalidate_playlist_write_cache(playlist_id)
-                if batch_idx == 0 and _first_batch_refused(e):
-                    raise
-                raise SpotifyPartialBatchError(
-                    playlist_id=playlist_id,
-                    method="add",
-                    completed_batches=batch_idx,
-                    total_batches=total_batches,
-                    completed_uris=list(completed),
-                    remaining_uris=list(track_uris[i:]),
-                    cause=e,
-                ) from e
-            completed.extend(batch)
 
         if self._cache:
             self._cache.invalidate_playlist(playlist_id)
@@ -651,30 +636,14 @@ class SpotifyAPI:
             return True
 
         total_batches = (len(track_uris) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
-        completed: List[str] = []
 
         for batch_idx, i in enumerate(range(0, len(track_uris), self.BATCH_SIZE)):
             batch = track_uris[i : i + self.BATCH_SIZE]
-            try:
+            with self._write_batch(playlist_id, "remove", track_uris, batch_idx, total_batches):
                 self._http.delete(
                     f"/playlists/{playlist_id}/items",
                     json={"items": [{"uri": u} for u in batch]},
                 )
-            except (SpotifyAPIError, SpotifyTokenExpiredError) as e:
-                if batch_idx > 0 or _write_may_have_applied(e):
-                    self._invalidate_playlist_write_cache(playlist_id)
-                if batch_idx == 0 and _first_batch_refused(e):
-                    raise
-                raise SpotifyPartialBatchError(
-                    playlist_id=playlist_id,
-                    method="remove",
-                    completed_batches=batch_idx,
-                    total_batches=total_batches,
-                    completed_uris=list(completed),
-                    remaining_uris=list(track_uris[i:]),
-                    cause=e,
-                ) from e
-            completed.extend(batch)
 
         logger.info(
             "Removed %d tracks from playlist %s",

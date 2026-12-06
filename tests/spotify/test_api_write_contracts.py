@@ -15,13 +15,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from sqlalchemy.exc import OperationalError
 
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.cache import SpotifyCache
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import SpotifyDeadlineError, spotify_deadline
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy, authorize_spotify_wire
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy, authorize_spotify_wire, guard_spotify_wire
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyForbiddenError,
@@ -309,6 +310,43 @@ class TestBatchAuthenticationFailure:
 
 
 class TestBatchDispatchBusy:
+    @pytest.mark.parametrize("method, verbs", [
+        ("update_playlist_tracks", ("put", "post")),
+        ("playlist_add_items", ("post", "post")),
+        ("playlist_remove_items", ("delete", "delete")),
+    ])
+    @pytest.mark.parametrize("refused_batch", [0, 1])
+    def test_database_refusal_preserves_confirmed_batches(self, token_info, auth_manager, method, verbs, refused_batch):
+        failure = OperationalError("reservation", {}, RuntimeError("disconnected"))
+        sent = []
+
+        def reserve():
+            raise failure
+
+        def write(*args, **kwargs):
+            if len(sent) == refused_batch:
+                with guard_spotify_wire(reserve), authorize_spotify_wire():
+                    pytest.fail("A refused batch reached the sender")
+            sent.append(kwargs["json"])
+
+        uris = _three_batches()
+        cache = MagicMock(spec=SpotifyCache)
+        with patch("shuffify.spotify.api.SpotifyHTTPClient", autospec=True) as http:
+            for verb in verbs:
+                getattr(http.return_value, verb).side_effect = write
+            api = SpotifyAPI(token_info, auth_manager, cache=cache)
+            with pytest.raises(OperationalError if refused_batch == 0 else SpotifyPartialBatchError) as raised:
+                getattr(api, method)("p1", uris)
+        assert len(sent) == refused_batch
+        if refused_batch == 0:
+            assert raised.value is failure
+            cache.invalidate_playlist.assert_not_called()
+        else:
+            partial = raised.value
+            assert partial.cause is failure and partial.completed_batches == 1 and partial.total_batches == 3
+            assert partial.completed_uris == uris[:100] and partial.remaining_uris == uris[100:]
+            cache.invalidate_playlist.assert_called_once_with("p1")
+
     @pytest.mark.parametrize("method, http_method", [
         ("update_playlist_tracks", "put"),
         ("playlist_add_items", "post"),

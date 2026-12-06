@@ -34,7 +34,7 @@ READ_DEADLINE_LIMIT = 3
 # Successful reads release only their own budget, so reads that fail in turn
 # could otherwise defer forever. Nothing but a new phase resets this total.
 PHASE_DEFERRAL_LIMIT = 24
-READ_BUDGET_FIELDS = ("attempts", "first_deferred_at", "deadline_expiries")
+READ_BUDGET_FIELDS = ("attempts", "first_deferred_at", "deadline_expiries", "workspace_wait_seconds")
 DISPATCH_FIELDS = ("state", "attempts", "dispatched_at", "snapshot_before")
 
 
@@ -83,6 +83,31 @@ def _busy_dispatch(error):
 def _wait_for_workspace(busy):
     """Defer until a busy workspace's retry hint has passed: a busy workspace delays a run and never fails it."""
     return OperationDeferred(datetime.now(timezone.utc) + timedelta(seconds=busy.retry_after))
+
+
+def pause_read_retry_for_workspace(document, now):
+    """Record the first confirmed workspace wait only when this operation has outstanding read budgets."""
+    retry = (document or {}).get("read_retry")
+    if not retry or retry.get("exhausted") or "workspace_busy_since" in retry:
+        return document
+    return {**document, "read_retry": {**retry, "workspace_busy_since": now.isoformat()}}
+
+
+def _resume_read_retry(retry, now):
+    """Exclude the wait from every open read budget when Spotify reads can make progress again."""
+    if "workspace_busy_since" not in retry:
+        return retry
+    retry = deepcopy(retry)
+    paused = datetime.fromisoformat(retry.pop("workspace_busy_since"))
+    waited = max(0, (now - paused).total_seconds())
+    for budget in (retry, *retry.get("parked", {}).values()):
+        if "first_deferred_at" in budget:
+            budget["workspace_wait_seconds"] = budget.get("workspace_wait_seconds", 0) + waited
+    return retry
+
+
+def _read_retry_cutoff(first, budget):
+    return first + timedelta(seconds=READ_DEFERRAL_WINDOW_SECONDS + budget.get("workspace_wait_seconds", 0))
 
 
 class DurableJournal:
@@ -270,11 +295,11 @@ class DurableJournal:
         deadlines = []
         read_retry = self.doc.get("read_retry", {})
         first = read_retry.get("first_deferred_at")
-        if first and not read_retry.get("exhausted"):
+        if first and not read_retry.get("exhausted") and "workspace_busy_since" not in read_retry:
             started = datetime.fromisoformat(first)
             if started.tzinfo is None:
                 raise JournalError("A retry start must include its timezone")
-            if (now - started).total_seconds() >= READ_DEFERRAL_WINDOW_SECONDS:
+            if now >= _read_retry_cutoff(started, read_retry):
                 self._exhaust_read_retry()
         retry = read_retry.get("next_attempt_at")
         if retry:
@@ -368,14 +393,17 @@ class DurableJournal:
             raise error
         busy = _busy_dispatch(error)
         if busy is not None:
-            # A read waits for a busy workspace as a write does, and spends no read budget on it.
+            paused = pause_read_retry_for_workspace(self.doc, datetime.now(timezone.utc))
+            if paused is not self.doc:
+                self.doc = paused
+                self._save()
             raise _wait_for_workspace(busy) from error
         delay = read_retry_delay(error)
         if delay is None:
             raise error
         now = datetime.now(timezone.utc)
         key = key or self._read_key("operation")
-        previous = self.doc.get("read_retry", {})
+        previous = _resume_read_retry(self.doc.get("read_retry", {}), now)
         parked = deepcopy(previous.get("parked", {}))
         held = {name: previous[name] for name in READ_BUDGET_FIELDS if name in previous}
         # A budget persisted before reads were keyed belongs to the next failing read.
@@ -401,7 +429,7 @@ class DurableJournal:
                 deadlines += 1
                 break
             current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
-        cutoff = first + timedelta(seconds=READ_DEFERRAL_WINDOW_SECONDS)
+        cutoff = _read_retry_cutoff(first, budget)
         # Clamp before constructing a timedelta: even an enormous Retry-After
         # must not overflow or reserve this target beyond its durable window.
         due = now + timedelta(seconds=min(delay, max(0, (cutoff - now).total_seconds())))
@@ -412,6 +440,8 @@ class DurableJournal:
                                   "deadline_expiries": deadlines,
                                   "error_code": "read_rate_limited" if isinstance(error, SpotifyRateLimitError)
                                   else "read_temporarily_unavailable"}
+        if "workspace_wait_seconds" in budget:
+            self.doc["read_retry"]["workspace_wait_seconds"] = budget["workspace_wait_seconds"]
         if parked:
             self.doc["read_retry"]["parked"] = parked
         self.doc["read_deferrals"] = {"phase": self._retry_phase(), "count": deferrals + 1}
@@ -423,9 +453,10 @@ class DurableJournal:
 
     def _release_read_budget(self, key):
         """Release the budget of the read that just succeeded, and nothing else."""
-        retry = self.doc.get("read_retry")
-        if not retry:
+        previous = self.doc.get("read_retry")
+        if not previous:
             return
+        retry = _resume_read_retry(previous, datetime.now(timezone.utc))
         # Failures raised outside a keyed read, and budgets persisted before
         # reads were keyed, cannot be matched to one read: any successful read
         # releases them. The phase total still bounds their deferrals.
@@ -437,7 +468,7 @@ class DurableJournal:
             remaining = {name: value for name, value in retry.items() if name != "parked"}
             if parked:
                 remaining["parked"] = parked
-        if remaining == retry:
+        if remaining == previous:
             return
         if remaining is None:
             self.doc.pop("read_retry")
