@@ -585,6 +585,68 @@ def test_incident_report_replaces_a_dead_connection_and_bounds_its_pre_ping(
         assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
 
 
+@pytest.mark.parametrize(
+    "alert_database", [pytest.param("postgres", marks=pytest.mark.integration)], indirect=True,
+)
+@pytest.mark.parametrize("stall", ["pre_ping", "commit"])
+def test_report_abandons_a_lost_reply_and_recovers_without_duplicate_work(alert_database, caplog, stall):
+    from sqlalchemy.engine import make_url
+
+    from tests.incident_proxy import withholding_postgres_replies
+
+    caplog.set_level(logging.INFO)
+    observer = Flask("incident-durable-state")
+    observer.config.update(**alert_database)
+    db.init_app(observer)
+    with observer.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+    direct = make_url(alert_database["SQLALCHEMY_DATABASE_URI"])
+    app = Flask("incident-missing-reply")
+    with withholding_postgres_replies(direct) as (url, withhold, discarded), app.app_context():
+        app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+        app.config["SQLALCHEMY_DATABASE_URI"] = url
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_pre_ping"] = True
+        db.init_app(app)
+        register_blocking_incidents(app)
+        engine = app.extensions["blocking_incidents"].enqueue_engine()
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT 1")) == 1
+        if stall == "pre_ping":
+            withhold.set()
+        else:
+            event.listen(engine, "commit", lambda connection: withhold.set(), once=True)
+
+        def report():
+            started = time.monotonic()
+            with app.app_context():
+                report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+            return time.monotonic() - started
+
+        with ThreadPoolExecutor(max_workers=5) as callers:
+            pending = [callers.submit(report)]
+            assert discarded.wait(timeout=5)
+            assert sum(t.name == "incident-postgres" for t in threading.enumerate()) == 1
+            pending.extend(callers.submit(report) for _ in range(4))
+            durations = [call.result(timeout=5) for call in pending]
+        assert 1.5 <= max(durations) < 4
+        assert [e["alert_outcome"] for e in events(caplog)] == ["enqueue_failed"]
+        assert [r.incident_code for r in alerts(observer)] == (["server_failure"] if stall == "commit" else [])
+
+        # A bounded caller may return just before the driver finishes invalidating its interrupted socket.
+        limit = time.monotonic() + 5
+        while any(t.name == "incident-postgres" for t in threading.enumerate()) and time.monotonic() < limit:
+            time.sleep(0.01)
+        assert not any(t.name == "incident-postgres" for t in threading.enumerate())
+        assert engine.pool.checkedout() == 0
+        withhold.clear()
+        report()
+        assert [r.incident_code for r in alerts(observer)] == ["server_failure"]
+        assert [e["alert_outcome"] for e in events(caplog)] == (
+            ["enqueue_failed", "queued"] if stall == "pre_ping" else ["enqueue_failed"]
+        )
+        engine.dispose()
+
+
 def test_report_bounds_a_postgres_connection_that_accepts_tcp_but_never_replies(caplog):
     caplog.set_level(logging.INFO)
     with socket.socket() as listener:

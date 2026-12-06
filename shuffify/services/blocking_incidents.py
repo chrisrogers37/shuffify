@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
 from shuffify.services.base import begin_sqlite_write
+from shuffify.services.incident_postgres import PostgresReports, watch_postgres_io
 from shuffify.services.operations.wake import direct_url
 
 logger = logging.getLogger(__name__)
@@ -48,11 +49,13 @@ def _incident_postgres_engine(engine):
     options = connect_args.get("options", url.query.get("options", os.getenv("PGOPTIONS", "")))
     wait = f"{_DATABASE_WAIT_SECONDS}s"
     connect_args["options"] = f"{options} -c lock_timeout={wait} -c statement_timeout={wait}".strip()
-    return create_engine(
+    reporter_engine = create_engine(
         url, pool_size=1, max_overflow=0, pool_timeout=_DATABASE_WAIT_SECONDS,
-        pool_recycle=settings.get("pool_recycle", -1), pool_pre_ping=settings.get("pool_pre_ping", False),
+        pool_recycle=settings.get("pool_recycle", -1),
         hide_parameters=True, execution_options=engine.get_execution_options(), connect_args=connect_args,
     )
+    watch_postgres_io(reporter_engine, pre_ping=settings.get("pool_pre_ping", False))
+    return reporter_engine
 
 
 class _Reporter:
@@ -60,6 +63,7 @@ class _Reporter:
         self.local_until = {}
         self.lock = Lock()
         self.postgres_engine = None
+        self.postgres_reports = PostgresReports()
 
     def enqueue_engine(self):
         engine = db.engine
@@ -91,7 +95,12 @@ class _Reporter:
                 # Finish Flask's scoped DB work before opening the alert transaction.
                 # File SQLite allows one writer. In-memory SQLite shares the connection.
                 db.session.remove()
-            if _enqueue(incident, self.enqueue_engine()):
+            engine = self.enqueue_engine()
+            if engine.dialect.name == "postgresql":
+                queued = self.postgres_reports.run(_DATABASE_WAIT_SECONDS, _enqueue, incident, engine)
+            else:
+                queued = _enqueue(incident, engine)
+            if queued:
                 log_incident(incident, "queued")
         except Exception:
             # A failed or uncertain commit never changes the caller's outcome.

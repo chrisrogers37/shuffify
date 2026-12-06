@@ -31,9 +31,12 @@ window. With alerts enabled, the database serializes checks per code across
 workspaces and commits the first pending intent in an independent transaction.
 Each process uses a one-connection pool on the direct PostgreSQL endpoint for
 incident writes. Pool checkout and connection establishment each have a
-two-second timeout. PostgreSQL starts each incident connection with two-second
-statement and lock timeouts, including the query that checks an idle connection
-before reuse.
+two-second timeout. Each report has a two-second wall-clock deadline across
+checkout, connection, SQL and commit. If an established connection stops
+returning data, the reporter shuts down its socket. Its single reporting slot
+stays occupied until the driver releases the connection. PostgreSQL starts each
+incident connection with two-second statement and lock timeouts, including the
+query that checks an idle connection before reuse.
 Retries share an alert for 15 minutes from its creation. An unsent pending row
 continues to group retries while it waits for a drainer. After a database
 error, the app preserves the request or worker outcome and logs
