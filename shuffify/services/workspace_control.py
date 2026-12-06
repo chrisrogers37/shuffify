@@ -233,6 +233,7 @@ def require_current_attempt(workspace_id, generation):
 
 
 def lock_dispatch_control(storage, workspace_id, *, busy_retry_after=None):
+    wait_started_at = datetime.now(timezone.utc)
     try:
         return lock_control(storage, workspace_id)
     except NoResultFound as error:
@@ -241,7 +242,7 @@ def lock_dispatch_control(storage, workspace_id, *, busy_retry_after=None):
         if busy_retry_after is None or not lock_not_available(error):
             raise
         logger.warning("Workspace %s stayed locked past a Spotify dispatch's wait; nothing was sent", workspace_id)
-        raise SpotifyDispatchBusy(retry_after=busy_retry_after).for_caller() from error
+        raise SpotifyDispatchBusy(retry_after=busy_retry_after, wait_started_at=wait_started_at).for_caller() from error
 
 
 @contextmanager

@@ -578,6 +578,7 @@ class OperationRepository:
             row = session.scalar(statement.limit(1).with_for_update(skip_locked=True))
             if row is None:
                 return None
+            wait_started_at = datetime.now(timezone.utc)
             try:
                 control = lock_claim_control(session, row.workspace_id)
             except NoResultFound:
@@ -590,7 +591,7 @@ class OperationRepository:
                 # back for a second and pass its workspace's turn, so other workspaces' work goes first.
                 from .journal import pause_read_retry_for_workspace
 
-                row.journal = pause_read_retry_for_workspace(row.journal, now)
+                row.journal = pause_read_retry_for_workspace(row.journal, wait_started_at)
                 row.lease_owner, row.lease_expires_at = None, now + timedelta(seconds=1)
                 if operation_id is not None:
                     return None

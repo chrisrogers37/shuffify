@@ -188,7 +188,7 @@ class SpotifyPartialBatchError(SpotifyAPIError):
             2xx response.
         remaining_uris: URIs whose write was not attempted or
             could not be confirmed.
-        cause: The underlying HTTP/Spotify error, if any.
+        cause: The underlying request or reservation error, if any.
     """
 
     def __init__(
@@ -199,7 +199,7 @@ class SpotifyPartialBatchError(SpotifyAPIError):
         total_batches: int,
         completed_uris: list,
         remaining_uris: list,
-        cause: "SpotifyError | None" = None,
+        cause: "Exception | None" = None,
     ):
         self.playlist_id = playlist_id
         self.method = method

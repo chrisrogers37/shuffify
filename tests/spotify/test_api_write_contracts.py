@@ -11,6 +11,7 @@ return stale URIs.
 
 import re
 import time
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -316,18 +317,25 @@ class TestBatchDispatchBusy:
         ("playlist_remove_items", ("delete", "delete")),
     ])
     @pytest.mark.parametrize("refused_batch", [0, 1])
-    def test_database_refusal_preserves_confirmed_batches(self, token_info, auth_manager, method, verbs, refused_batch):
+    @pytest.mark.parametrize("after_send", [False, True], ids=["before-send", "after-send"])
+    def test_database_refusal_preserves_confirmed_batches(
+        self, token_info, auth_manager, method, verbs, refused_batch, after_send,
+    ):
         failure = OperationalError("reservation", {}, RuntimeError("disconnected"))
         sent = []
 
+        @contextmanager
         def reserve():
+            if after_send:
+                yield
             raise failure
 
         def write(*args, **kwargs):
             if len(sent) == refused_batch:
                 with guard_spotify_wire(reserve), authorize_spotify_wire():
-                    pytest.fail("A refused batch reached the sender")
-            sent.append(kwargs["json"])
+                    sent.append(kwargs["json"])
+            else:
+                sent.append(kwargs["json"])
 
         uris = _three_batches()
         cache = MagicMock(spec=SpotifyCache)
@@ -335,16 +343,19 @@ class TestBatchDispatchBusy:
             for verb in verbs:
                 getattr(http.return_value, verb).side_effect = write
             api = SpotifyAPI(token_info, auth_manager, cache=cache)
-            with pytest.raises(OperationalError if refused_batch == 0 else SpotifyPartialBatchError) as raised:
+            first_unsent = refused_batch == 0 and not after_send
+            with pytest.raises(OperationalError if first_unsent else SpotifyPartialBatchError) as raised:
                 getattr(api, method)("p1", uris)
-        assert len(sent) == refused_batch
-        if refused_batch == 0:
+        assert len(sent) == refused_batch + int(after_send)
+        if first_unsent:
             assert raised.value is failure
             cache.invalidate_playlist.assert_not_called()
         else:
             partial = raised.value
-            assert partial.cause is failure and partial.completed_batches == 1 and partial.total_batches == 3
-            assert partial.completed_uris == uris[:100] and partial.remaining_uris == uris[100:]
+            assert partial.cause is failure
+            assert partial.completed_batches == refused_batch and partial.total_batches == 3
+            prefix = refused_batch * 100
+            assert partial.completed_uris == uris[:prefix] and partial.remaining_uris == uris[prefix:]
             cache.invalidate_playlist.assert_called_once_with("p1")
 
     @pytest.mark.parametrize("method, http_method", [
