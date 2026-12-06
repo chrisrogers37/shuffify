@@ -23,8 +23,9 @@ from shuffify.services.blocking_incidents import (
 )
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
-    SpotifyAppRejected,
     SpotifyForbiddenError,
+    SpotifyGrantRevoked,
+    SpotifyPartialBatchError,
     SpotifyReadRejectedError,
     SpotifyReadTransientError,
     SpotifyWriteRejectedError,
@@ -386,8 +387,7 @@ def test_spotify_request_reports_fresh_provider_refusal_but_not_expected_disconn
     assert [row.incident_code for row in alerts(app)] == ["spotify_unavailable"]
 
 
-def behind_api_error(cause):
-    error = SpotifyAPIError("The Spotify request failed.")
+def caused_by(error, cause):
     error.__cause__ = cause
     return error
 
@@ -419,10 +419,18 @@ def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
 
 @pytest.mark.parametrize("failure", [
     SpotifyReadTransientError("Server error 503 after 5 attempts"),
-    SpotifyWriteUnverifiedError("Spotify write lost its response; its outcome is unverified"),
-    behind_api_error(SpotifyAppRejected("synthetic invalid client")),
+    caused_by(
+        SpotifyWriteUnverifiedError("Spotify write lost its response; its outcome is unverified"),
+        SpotifyGrantRevoked("synthetic withdrawn grant"),
+    ),
+    caused_by(
+        SpotifyAPIError("The Spotify request failed."),
+        SpotifyPartialBatchError(
+            "playlist", "add", 1, 2, ["written"], ["remaining"], cause=SpotifyGrantRevoked("synthetic withdrawn grant"),
+        ),
+    ),
     SpotifyAPIError("synthetic unexpected failure"),
-], ids=["server-error", "unverified-write", "typed-failure", "other"])
+], ids=["server-error", "unverified-write", "partial-write-withdrawn-grant", "other"])
 def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
     app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
 

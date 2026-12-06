@@ -155,7 +155,7 @@ def handle_authentication_error(error: AuthenticationError):
     return json_error_response("Authentication failed. Please log in again.", 401)
 
 
-def handle_spotify_not_connected(error: SpotifyNotConnected):
+def handle_spotify_not_connected(error: SpotifyNotConnected | SpotifyGrantRevoked):
     """A signed-in workspace with no Spotify connection that can act.
 
     Not retryable: the page reads the session again, which says what the
@@ -477,10 +477,16 @@ def handle_spotify_api_error(
 ):
     """Handle general Spotify API errors.
 
-    A refusal is answered with its 4xx. Any other failure (a 5xx, a transport
-    fault, a typed failure behind the error, anything unexpected) is reported
-    as Spotify being unavailable and answered 500.
+    The SDK wraps a pre-request token refusal in a plain API error. A typed
+    write error can carry the same cause after a mutation was dispatched,
+    so preserve that outer error's outcome.
     """
+    if type(error) is SpotifyAPIError:
+        cause = error.__cause__
+        if isinstance(cause, SpotifyGrantRevoked):
+            return handle_spotify_not_connected(cause)
+        if isinstance(cause, SPOTIFY_FAILURES):
+            return handle_spotify_app_broken(cause)
     for kind, status, level in _SPOTIFY_REFUSALS:
         if isinstance(error, kind):
             logger.log(level, "Spotify refused the request (%s)", type(error).__name__)
