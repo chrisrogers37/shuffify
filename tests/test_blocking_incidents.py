@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from flask import Flask
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import BlockingIncidentAlert, db
@@ -490,6 +490,76 @@ def test_report_bounds_checkout_when_another_incident_uses_the_alert_connection(
         assert alerts(app) == []
         report_blocking_incident(BlockingIncident.SERVER_FAILURE)
     assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+
+
+@pytest.mark.parametrize(("url_mode", "effective_mode"), [
+    ("prefer", "require"), ("verify-ca", "verify-ca"), ("verify-full", "verify-full"),
+])
+def test_incident_connection_uses_the_direct_neon_endpoint_and_preserves_tls(url_mode, effective_mode):
+    app = Flask("incident-neon")
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI=(
+            "postgresql+psycopg2://fixture@ep-example-pooler.us-east-2.aws.neon.tech/fixture"
+            f"?sslmode={url_mode}&sslrootcert=fixture.pem&channel_binding=require"
+        ),
+        SQLALCHEMY_ENGINE_OPTIONS={"connect_args": {"sslmode": "require"}},
+    )
+    db.init_app(app)
+    register_blocking_incidents(app)
+    with app.app_context():
+        engine = app.extensions["blocking_incidents"].enqueue_engine()
+
+        class CapturedConnection(Exception):
+            pass
+
+        @event.listens_for(engine, "do_connect")
+        def capture(dialect, record, args, kwargs):
+            assert kwargs["host"] == "ep-example.us-east-2.aws.neon.tech"
+            assert kwargs["sslmode"] == effective_mode
+            assert kwargs["sslrootcert"] == "fixture.pem"
+            assert kwargs["channel_binding"] == "require"
+            assert kwargs["connect_timeout"] == 2
+            raise CapturedConnection
+
+        with pytest.raises(CapturedConnection):
+            engine.connect()
+        assert db.engine.url.host == "ep-example-pooler.us-east-2.aws.neon.tech"
+
+
+@pytest.mark.parametrize(
+    "alert_database", [pytest.param("postgres", marks=pytest.mark.integration)], indirect=True,
+)
+@pytest.mark.parametrize("idle_connection", ["terminated", "slow_ping"])
+def test_incident_report_replaces_a_dead_connection_and_bounds_its_pre_ping(
+    alert_database, monkeypatch, caplog, idle_connection,
+):
+    app = Flask("incident-pre-ping")
+    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_pre_ping"] = True
+    db.init_app(app)
+    register_blocking_incidents(app)
+    caplog.set_level(logging.INFO)
+    with app.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+        engine = app.extensions["blocking_incidents"].enqueue_engine()
+        with engine.connect() as connection:
+            pid = connection.scalar(text("SELECT pg_backend_pid()"))
+        if idle_connection == "terminated":
+            with db.engine.connect() as admin:
+                assert admin.scalar(text("SELECT pg_terminate_backend(:pid, 2000)"), {"pid": pid})
+        else:
+            monkeypatch.setattr(engine.dialect, "_dialect_specific_select_one", "SELECT pg_sleep(8)")
+
+        started = time.monotonic()
+        report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+        waited = time.monotonic() - started
+    if idle_connection == "terminated":
+        assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+        assert [event["alert_outcome"] for event in events(caplog)] == ["queued"]
+    else:
+        assert 1.5 <= waited < 6
+        assert alerts(app) == []
+        assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
 
 
 def test_report_bounds_a_postgres_connection_that_accepts_tcp_but_never_replies(caplog):

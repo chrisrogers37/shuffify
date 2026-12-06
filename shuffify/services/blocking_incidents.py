@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
 from shuffify.services.base import begin_sqlite_write
+from shuffify.services.operations.wake import direct_url
 
 logger = logging.getLogger(__name__)
 _EXTENSION = "blocking_incidents"
@@ -32,6 +34,25 @@ class BlockingIncident(str, Enum):
     OPERATION_OUTCOME_UNKNOWN = "operation_outcome_unknown"
 
 
+def _incident_postgres_engine(engine):
+    # PgBouncer can wait for a backend even after the client connection succeeds.
+    url = direct_url(engine.url)
+    settings = current_app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
+    connect_args = {**settings.get("connect_args", {}), "connect_timeout": _DATABASE_WAIT_SECONDS}
+    if connect_args.get("sslmode") == "require" and url.query.get("sslmode") in {"verify-ca", "verify-full"}:
+        # Production sets a TLS floor. Keep stricter certificate verification in the database URL.
+        connect_args["sslmode"] = url.query["sslmode"]
+    # Apply the limits at startup so they also cover the pool's first SQL and its pre-ping.
+    options = connect_args.get("options", url.query.get("options", os.getenv("PGOPTIONS", "")))
+    wait = f"{_DATABASE_WAIT_SECONDS}s"
+    connect_args["options"] = f"{options} -c lock_timeout={wait} -c statement_timeout={wait}".strip()
+    return create_engine(
+        url, pool_size=1, max_overflow=0, pool_timeout=_DATABASE_WAIT_SECONDS,
+        pool_recycle=settings.get("pool_recycle", -1), pool_pre_ping=settings.get("pool_pre_ping", False),
+        hide_parameters=True, execution_options=engine.get_execution_options(), connect_args=connect_args,
+    )
+
+
 class _Reporter:
     def __init__(self):
         self.local_until = {}
@@ -46,13 +67,7 @@ class _Reporter:
             if self.postgres_engine is None:
                 # Request teardown may still hold the last slot in the application pool.
                 # One separate connection bounds concurrent alert work per process.
-                options = current_app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
-                self.postgres_engine = create_engine(
-                    engine.url, pool_size=1, max_overflow=0, pool_timeout=_DATABASE_WAIT_SECONDS,
-                    pool_recycle=options.get("pool_recycle", -1), hide_parameters=True,
-                    execution_options=engine.get_execution_options(),
-                    connect_args={**options.get("connect_args", {}), "connect_timeout": _DATABASE_WAIT_SECONDS},
-                )
+                self.postgres_engine = _incident_postgres_engine(engine)
             return self.postgres_engine
 
     def log_once(self, incident, outcome):
@@ -86,11 +101,6 @@ def _enqueue(incident, engine):
     postgres = engine.dialect.name == "postgresql"
     with Session(engine) as storage, storage.begin():
         if postgres:
-            # Local to this transaction, so a pooled connection keeps neither setting.
-            storage.execute(
-                text("SELECT set_config('lock_timeout', :wait, true), set_config('statement_timeout', :wait, true)"),
-                {"wait": f"{_DATABASE_WAIT_SECONDS}s"},
-            )
             storage.execute(
                 text("SELECT pg_advisory_xact_lock(12305, hashtext(:code))"),
                 {"code": incident.value},
