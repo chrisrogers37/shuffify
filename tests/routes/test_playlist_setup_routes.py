@@ -18,6 +18,7 @@ from shuffify.spotify.exceptions import (
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
 )
+from tests.busy_workspace import assert_busy_answer, busy_workspace, over_the_wire
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import (
     TARGET,
@@ -177,6 +178,15 @@ def test_spotify_failures_reading_the_target_are_refused_as_retryable(auth_clien
     with as_user(api):
         response = auth_client.get(CONTEXT)
     assert (response.status_code, response.get_json()["error_code"]) == (401, "authentication_required")
+
+
+def test_a_busy_workspace_reading_spotify_gets_the_shared_busy_answer(auth_client, api, monkeypatch):
+    monkeypatch.setattr(api, "get_playlist_summary", over_the_wire(api.get_playlist_summary))
+    monkeypatch.setattr(api, "get_user_playlists", over_the_wire(api.get_user_playlists))
+    for path in (CONTEXT, PLAYLISTS):
+        with as_user(api), busy_workspace():
+            response = auth_client.get(path)
+        assert_busy_answer(response)
 
 
 # --- Request bodies ---------------------------------------------------------------------

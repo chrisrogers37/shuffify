@@ -20,6 +20,7 @@ from shuffify.services.spotify_connect_flow import SpotifyConnectFlow
 from shuffify.services.token_service import TokenService
 from shuffify.spotify.auth import code_challenge
 from shuffify.spotify.credentials import SpotifyCredentials
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyGrantRevoked, SpotifyUserNotAllowed
 from tests.google_sign_in import CLIENT_ID, unsigned_id_token
 from tests.paths import api_path
@@ -803,6 +804,20 @@ class TestSpotifyConnect:
             assert connection.spotify_id == PROFILE["id"]
             assert TokenService.decrypt_token(connection.encrypted_refresh_token) == "other-grant"
             assert connection.credential_generation == 1
+
+    def test_a_workspace_kept_locked_through_the_exchange_gets_the_invalid_state_notice_and_no_alert(self, connecting):
+        state = start_connect(connecting)["state"]
+        before = connection_state(connecting)
+
+        with (
+            patch("shuffify.spotify.auth.request_with_deadline", side_effect=SpotifyDispatchBusy(retry_after=10)),
+            patch("shuffify.routes.core.report_blocking_incident") as report,
+        ):
+            resp = connecting.get(SPOTIFY_CALLBACK, query_string={"code": "spotify-code", "state": state})
+
+        assert (resp.headers["Location"], connect_notice_of(connecting)) == ("/setup/4", "invalid_state")
+        report.assert_not_called()
+        assert connection_state(connecting) == before
 
     def test_a_connect_refuses_an_account_another_workspace_holds(self, db_app, connecting):
         with db_app.app_context():

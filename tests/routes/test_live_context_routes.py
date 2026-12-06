@@ -10,6 +10,7 @@ from werkzeug.exceptions import InternalServerError
 from shuffify.models.db import ActivityLog, JobExecution, PlaylistSnapshot
 from shuffify.services.live_review_bindings import scope_fingerprint
 from shuffify.spotify.exceptions import SpotifyError
+from tests.busy_workspace import assert_busy_answer, busy_workspace, over_the_wire
 from tests.mutable_spotify import MutableSpotify, uri
 from tests.paths import api_path
 from tests.queued_operations import post_and_run
@@ -428,6 +429,17 @@ def test_check_preflight_failure_is_unknown_never_no_effect(auth_client, api, bo
     assert (operation["kind"], operation["aggregate_status"], operation["retryable"]) == (kind, "unknown", False)
     assert "This check did not run" in response_body["message"]
     assert api.reads == 0
+
+
+@pytest.mark.parametrize("kind", ["tracks", "privacy"])
+def test_a_busy_workspace_check_gets_the_shared_busy_answer(auth_client, api, metadata, monkeypatch, kind):
+    spotify = metadata if kind == "privacy" else api
+    for name in ("get_playlist", "get_playlist_items_raw"):
+        if hasattr(spotify, name):
+            monkeypatch.setattr(spotify, name, over_the_wire(getattr(spotify, name)))
+    with as_user(spotify), busy_workspace():
+        response = auth_client.post(INSPECT, json={"kind": kind})
+    assert_busy_answer(response)
 
 
 @pytest.mark.parametrize("path,body", [(CONTEXT, {"kind": "undo"}), (INSPECT, {"kind": "tracks"})])

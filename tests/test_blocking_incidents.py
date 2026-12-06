@@ -202,6 +202,29 @@ def test_app_factory_observes_normalized_public_api_failure(app, caplog):
     assert [event["incident_code"] for event in events(caplog)] == ["server_failure"]
 
 
+def test_app_factory_records_no_incident_for_a_busy_workspace(app, caplog):
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
+
+    caplog.set_level(logging.INFO)
+
+    def busy():
+        raise SpotifyDispatchBusy(retry_after=10)
+
+    app.add_url_rule("/api/busy", view_func=busy)
+    app.add_url_rule("/api/down", view_func=lambda: ("", 503))
+    client = app.test_client()
+
+    response = client.get("/api/busy")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "10"
+    assert response.json["message"] == "Your workspace is busy right now. Please try again in a moment."
+    assert events(caplog) == []
+
+    # Any other 5xx answer is still a server failure.
+    assert client.get("/api/down").status_code == 503
+    assert [event["incident_code"] for event in events(caplog)] == ["server_failure"]
+
+
 def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced(app, caplog):
     caplog.set_level(logging.INFO)
     app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True

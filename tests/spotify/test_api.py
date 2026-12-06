@@ -9,11 +9,13 @@ import time
 from unittest.mock import Mock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.cache import SpotifyCache
 from shuffify.spotify.credentials import SpotifyCredentials
+from shuffify.spotify.dispatch_guard import guard_spotify_dispatch, raised_by_dispatch_guard
 from shuffify.spotify.error_handling import api_error_handler
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
@@ -1088,3 +1090,17 @@ class TestPlaylistItemCount:
         from shuffify.spotify.api import playlist_item_count
 
         assert playlist_item_count(playlist) == expected
+
+
+def test_profile_read_preserves_database_failure_from_dispatch_guard(valid_token_info):
+    failure = OperationalError(None, None, RuntimeError("database unavailable"))
+
+    def check():
+        raise failure
+
+    api = SpotifyAPI(valid_token_info)
+    with guard_spotify_dispatch(check), pytest.raises(OperationalError) as raised:
+        api.get_current_user()
+
+    assert raised.value is failure
+    assert raised_by_dispatch_guard(failure)

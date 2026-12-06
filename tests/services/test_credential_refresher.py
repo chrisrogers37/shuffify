@@ -15,6 +15,7 @@ from unittest.mock import create_autospec, patch
 from uuid import uuid4
 
 import pytest
+import requests
 from flask import session as flask_session
 from flask.sessions import SecureCookieSession
 from sqlalchemy import event, insert, select, text, update
@@ -37,8 +38,10 @@ from shuffify.services.operations.control import read_retry_delay
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.services.workshop_commit_service import WorkshopCommitService
+from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.auth import DEFAULT_SCOPES, SpotifyAuthManager, TokenInfo
 from shuffify.spotify.credentials import SpotifyCredentials
+from shuffify.spotify.dispatch_guard import guard_spotify_dispatch
 from shuffify.spotify.exceptions import (
     SpotifyAppRejected,
     SpotifyGrantRevoked,
@@ -270,6 +273,65 @@ class TestDatabaseErrorsAreTransient:
 
         assert read_retry_delay(unavailable) is not None
         assert not isinstance(unavailable, SpotifyTokenError)
+
+    def test_a_database_error_at_the_dispatch_check(self, connection):
+        spotify = RotatingSpotify()
+
+        def check():
+            raise OperationalError("SELECT lease", {}, Exception("connection lost"))
+
+        with guard_spotify_dispatch(check), pytest.raises(SpotifyRefreshUnavailable):
+            bound_refresher(auth_manager(spotify), connection.id).refresh_token()
+
+        assert spotify.presented == []
+
+    def test_a_database_error_at_the_dispatch_check_after_a_401_takes_the_503_path(self, connection):
+        spotify, answered = RotatingSpotify(), []
+        token = TokenInfo(access_token="access-0", token_type="Bearer", expires_at=time.time() + 3600)
+        api = SpotifyAPI(token, auth_manager=bound_refresher(auth_manager(spotify), connection.id))
+
+        def rejected(method, url, **kwargs):
+            answered.append(method)
+            response = requests.Response()
+            response.status_code = 401
+            return response
+
+        def check():
+            if answered:  # the database fails once Spotify has answered 401
+                raise OperationalError("SELECT lease", {}, Exception("connection lost"))
+
+        api._http._session.request = rejected
+        with guard_spotify_dispatch(check), pytest.raises(SpotifyRefreshUnavailable) as raised:
+            api._http.put("/playlists/p1/items", json={"uris": ["a"]})
+
+        # The web answers it 503 and keeps the session, where "Session expired" is a 401.
+        assert not isinstance(raised.value, SpotifyTokenError)
+        assert answered == ["PUT"] and spotify.presented == []
+
+    @pytest.mark.parametrize("where", ["dispatch check", "reservation"])
+    def test_a_database_error_at_the_token_requests_guard(self, connection, monkeypatch, where):
+        failure = OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Exception("lock timeout"))
+        checks, reads = [], []
+        read_stored = credential_refresher._locked_stored_token
+
+        def check():
+            checks.append(True)
+            if where == "dispatch check" and len(checks) == 2:  # the token request's own check
+                raise failure
+
+        def read(storage, connection_id, version):
+            reads.append(True)
+            if where == "reservation" and len(reads) == 2:  # the reservation taken inside the token request
+                raise failure
+            return read_stored(storage, connection_id, version)
+
+        monkeypatch.setattr(credential_refresher, "_locked_stored_token", read)
+        manager = SpotifyAuthManager(SpotifyCredentials(FAKE_CLIENT_ID))
+        manager._TOKEN_URL = "http://127.0.0.1:9/api/token"  # the guard fails before a connection opens
+        with guard_spotify_dispatch(check), pytest.raises(SpotifyRefreshUnavailable) as raised:
+            bound_refresher(manager, connection.id).refresh_token()
+
+        assert raised.value.__cause__ is failure
 
 
 class TestFailedSave:

@@ -4,6 +4,7 @@ import pytest
 
 from shuffify.models.db import JobExecution, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
@@ -15,6 +16,17 @@ def client(case, token):
     with result.session_transaction() as session:
         session.update(session_values(case.workspace))
     return result
+
+
+def test_restore_context_propagates_contention_during_authentication(restoration, sample_token, monkeypatch):
+    def busy_authentication():
+        raise SpotifyDispatchBusy(retry_after=2)
+
+    monkeypatch.setattr("shuffify.routes.require_auth", busy_authentication)
+    response = client(restoration, sample_token).get(f"/api/operations/{restoration.parent_id}/restore-context")
+    assert response.status_code == 503 and response.get_json()["error_code"] == "workspace_busy"
+    assert response.headers["Retry-After"] == "2"
+    assert restoration.world.writes == []
 
 
 def test_owned_review_then_local_only_acceptance_replay_and_worker_completion(restoration, sample_token, monkeypatch):

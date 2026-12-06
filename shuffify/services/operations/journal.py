@@ -7,7 +7,12 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 from shuffify.spotify.deadline import SpotifyDeadlineError, check_deadline
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBlockedBeforeSend
+from shuffify.spotify.dispatch_guard import (
+    SpotifyDispatchBlocked,
+    SpotifyDispatchBlockedBeforeSend,
+    SpotifyDispatchBusy,
+    raised_by_dispatch_guard,
+)
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyForbiddenError,
@@ -29,7 +34,7 @@ READ_DEADLINE_LIMIT = 3
 # Successful reads release only their own budget, so reads that fail in turn
 # could otherwise defer forever. Nothing but a new phase resets this total.
 PHASE_DEFERRAL_LIMIT = 24
-READ_BUDGET_FIELDS = ("attempts", "first_deferred_at", "deadline_expiries")
+READ_BUDGET_FIELDS = ("attempts", "first_deferred_at", "deadline_expiries", "workspace_wait_seconds")
 DISPATCH_FIELDS = ("state", "attempts", "dispatched_at", "snapshot_before")
 
 
@@ -62,6 +67,47 @@ class OperationAborted(SpotifyWriteUnverifiedError):
 
 class ReadRetryExhausted(OperationAborted):
     """A persisted safe-read budget cannot authorize another deferral."""
+
+
+def _busy_dispatch(error):
+    """The SpotifyDispatchBusy behind an error, if any: a request the workspace's lock kept from being sent."""
+    current, seen = error, set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, SpotifyDispatchBusy):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
+    return None
+
+
+def _wait_for_workspace(busy):
+    """Defer until a busy workspace's retry hint has passed: a busy workspace delays a run and never fails it."""
+    return OperationDeferred(datetime.now(timezone.utc) + timedelta(seconds=busy.retry_after))
+
+
+def pause_read_retry_for_workspace(document, now):
+    """Record the first confirmed workspace wait only when this operation has outstanding read budgets."""
+    retry = (document or {}).get("read_retry")
+    if not retry or retry.get("exhausted") or "workspace_busy_since" in retry:
+        return document
+    return {**document, "read_retry": {**retry, "workspace_busy_since": now.isoformat()}}
+
+
+def _resume_read_retry(retry, now):
+    """Exclude the wait from every open read budget when the worker resumes."""
+    if "workspace_busy_since" not in retry:
+        return retry
+    retry = deepcopy(retry)
+    paused = datetime.fromisoformat(retry.pop("workspace_busy_since"))
+    waited = max(0, (now - paused).total_seconds())
+    for budget in (retry, *retry.get("parked", {}).values()):
+        if "first_deferred_at" in budget:
+            budget["workspace_wait_seconds"] = budget.get("workspace_wait_seconds", 0) + waited
+    return retry
+
+
+def _read_retry_cutoff(first, budget):
+    return first + timedelta(seconds=READ_DEFERRAL_WINDOW_SECONDS + budget.get("workspace_wait_seconds", 0))
 
 
 class DurableJournal:
@@ -248,12 +294,14 @@ class DurableJournal:
         now = datetime.now(timezone.utc)
         deadlines = []
         read_retry = self.doc.get("read_retry", {})
-        first = read_retry.get("first_deferred_at")
-        if first and not read_retry.get("exhausted"):
+        resumed = _resume_read_retry(read_retry, now)
+        first = resumed.get("first_deferred_at")
+        if first and not resumed.get("exhausted"):
             started = datetime.fromisoformat(first)
             if started.tzinfo is None:
                 raise JournalError("A retry start must include its timezone")
-            if (now - started).total_seconds() >= READ_DEFERRAL_WINDOW_SECONDS:
+            if now >= _read_retry_cutoff(started, resumed):
+                self.doc["read_retry"] = resumed
                 self._exhaust_read_retry()
         retry = read_retry.get("next_attempt_at")
         if retry:
@@ -267,6 +315,9 @@ class DurableJournal:
         )
         if deadlines:
             raise OperationDeferred(max(deadlines))
+        if resumed is not read_retry:
+            self.doc["read_retry"] = resumed
+            self._save()
 
     @staticmethod
     def _rejected_batch_deadlines(steps, now):
@@ -345,12 +396,19 @@ class DurableJournal:
 
         if isinstance(error, OperationDeferred):
             raise error
+        busy = _busy_dispatch(error)
+        if busy is not None:
+            paused = pause_read_retry_for_workspace(self.doc, busy.wait_started_at or datetime.now(timezone.utc))
+            if paused is not self.doc:
+                self.doc = paused
+                self._save()
+            raise _wait_for_workspace(busy) from error
         delay = read_retry_delay(error)
         if delay is None:
             raise error
         now = datetime.now(timezone.utc)
         key = key or self._read_key("operation")
-        previous = self.doc.get("read_retry", {})
+        previous = _resume_read_retry(self.doc.get("read_retry", {}), now)
         parked = deepcopy(previous.get("parked", {}))
         held = {name: previous[name] for name in READ_BUDGET_FIELDS if name in previous}
         # A budget persisted before reads were keyed belongs to the next failing read.
@@ -376,7 +434,7 @@ class DurableJournal:
                 deadlines += 1
                 break
             current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
-        cutoff = first + timedelta(seconds=READ_DEFERRAL_WINDOW_SECONDS)
+        cutoff = _read_retry_cutoff(first, budget)
         # Clamp before constructing a timedelta: even an enormous Retry-After
         # must not overflow or reserve this target beyond its durable window.
         due = now + timedelta(seconds=min(delay, max(0, (cutoff - now).total_seconds())))
@@ -387,6 +445,8 @@ class DurableJournal:
                                   "deadline_expiries": deadlines,
                                   "error_code": "read_rate_limited" if isinstance(error, SpotifyRateLimitError)
                                   else "read_temporarily_unavailable"}
+        if "workspace_wait_seconds" in budget:
+            self.doc["read_retry"]["workspace_wait_seconds"] = budget["workspace_wait_seconds"]
         if parked:
             self.doc["read_retry"]["parked"] = parked
         self.doc["read_deferrals"] = {"phase": self._retry_phase(), "count": deferrals + 1}
@@ -398,9 +458,10 @@ class DurableJournal:
 
     def _release_read_budget(self, key):
         """Release the budget of the read that just succeeded, and nothing else."""
-        retry = self.doc.get("read_retry")
-        if not retry:
+        previous = self.doc.get("read_retry")
+        if not previous:
             return
+        retry = _resume_read_retry(previous, datetime.now(timezone.utc))
         # Failures raised outside a keyed read, and budgets persisted before
         # reads were keyed, cannot be matched to one read: any successful read
         # releases them. The phase total still bounds their deferrals.
@@ -412,7 +473,7 @@ class DurableJournal:
             remaining = {name: value for name, value in retry.items() if name != "parked"}
             if parked:
                 remaining["parked"] = parked
-        if remaining == retry:
+        if remaining == previous:
             return
         if remaining is None:
             self.doc.pop("read_retry")
@@ -793,7 +854,7 @@ class DurableJournal:
                     check_deadline()
                 except SpotifyDeadlineError as error:
                     self.defer_read(error, batch_key)
-                prior_state, prior_attempts = item["state"], item["attempts"]
+                prior_attempts = item["attempts"]
                 item.update(state="dispatched", dispatched_at=datetime.now(timezone.utc).isoformat())
                 self._save()
                 self.active_batch = (step, item)
@@ -803,16 +864,12 @@ class DurableJournal:
                         response = self.dispatch(item["method"], item["path"], deepcopy(item["body"]))
                     self._ack(step, item, response)
                 except SpotifyDispatchBlocked as error:
-                    if isinstance(error, SpotifyDispatchBlockedBeforeSend) and self._prior_dispatch is not None:
-                        for key in DISPATCH_FIELDS:
-                            item.pop(key, None)
-                        item.update(self._prior_dispatch)
-                        self._save()
+                    if isinstance(error, SpotifyDispatchBlockedBeforeSend):
+                        self._restore_unsent(item)
                     raise
                 except SpotifyDeadlineError as error:
-                    if item["attempts"] == prior_attempts:
-                        item["state"] = prior_state
-                        self._save()
+                    if raised_by_dispatch_guard(error) or item["attempts"] == prior_attempts:
+                        self._restore_unsent(item)
                         self.defer_read(error, batch_key)
                     raise
                 except (SpotifyAuthError, SpotifyForbiddenError, SpotifyNotFoundError,
@@ -820,6 +877,13 @@ class DurableJournal:
                     if item["state"] != "acknowledged":
                         item["state"] = "rejected"
                         self._save()
+                    raise
+                except Exception as error:
+                    if raised_by_dispatch_guard(error):
+                        # The guard stopped the request before it was written: the batch keeps its evidence, and the
+                        # run waits to send it when the error is transient, as a busy workspace or a database error is.
+                        self._restore_unsent(item)
+                        self.defer_read(error, batch_key)
                     raise
                 finally:
                     self.active_batch = None
@@ -982,6 +1046,14 @@ class DurableJournal:
     @staticmethod
     def _dispatch_evidence(item):
         return {key: item[key] for key in DISPATCH_FIELDS if key in item}
+
+    def _restore_unsent(self, item):
+        """Give a batch whose request was never written the evidence it had before this attempt."""
+        if self._prior_dispatch is not None:
+            for key in DISPATCH_FIELDS:
+                item.pop(key, None)
+            item.update(self._prior_dispatch)
+            self._save()
 
     def before_http(self, method, path, body):
         if self.active_batch is None:

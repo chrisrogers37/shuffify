@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from flask import current_app
 from sqlalchemy import Text, and_, case, cast, event, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import NoResultFound
@@ -19,8 +20,10 @@ from sqlalchemy.orm import Session, aliased
 
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.base import lock_not_available, set_lock_timeout
 from shuffify.services.execution_result_service import serialize_execution_detail
-from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL
+from shuffify.services.operations.control import has_open_read_retry
+from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL, direct_engine
 from shuffify.services.playlist_lock import (
     _held_targets,
     _local_guard,
@@ -34,6 +37,7 @@ from shuffify.services.workspace_control import (
     WorkspaceAdmissionBlocked,
     cancel_queued,
     ended_before_write,
+    lock_claim_control,
     lock_control,
     pause_cancellation,
     read_control,
@@ -86,6 +90,11 @@ class OutstandingOperationLimit(RuntimeError):
 
 class LeaseLost(RuntimeError):
     """The caller no longer owns an unexpired execution lease."""
+
+
+@dataclass(frozen=True)
+class ParkedWorkspace:
+    workspace_id: int
 
 
 @dataclass(frozen=True)
@@ -222,6 +231,8 @@ class OperationRepository:
         self.lease_seconds = _positive_seconds(lease_seconds)
         self.local_completion_callback = None
         self._postgres = self.engine.dialect.name == "postgresql"
+        self._require_lock_tls = engine is None and current_app.config.get("CONFIG_NAME") == "production"
+        self._lock_engine = None
 
     @contextmanager
     def _transaction(self, *, write=False):
@@ -533,8 +544,12 @@ class OperationRepository:
         last_turn = latest.where(previous.workspace_id == JobExecution.workspace_id).scalar_subquery()
         return func.coalesce(last_turn, JobExecution.started_at)
 
-    def claim(self, *, operation_id=None, lease_seconds=None):
-        """Atomically claim queued work or recover an expired execution with a fresh fence token."""
+    def claim(self, *, operation_id=None, lease_seconds=None, exclude_workspaces=()):
+        """Atomically claim queued work or recover an expired execution with a fresh fence token.
+
+        An untargeted claim returns ParkedWorkspace when a busy row is deferred for a second so
+        a drain can continue with other workspaces. An empty or unavailable targeted claim returns None.
+        """
         duration = self.lease_seconds if lease_seconds is None else _positive_seconds(lease_seconds)
         with self._transaction(write=True) as session:
             now = self._now(session)
@@ -555,6 +570,8 @@ class OperationRepository:
             statement = select(JobExecution).where(
                 JobExecution.kind.is_not(None), or_(ready, settle_deferred, canceled_on_pause),
             )
+            if exclude_workspaces:
+                statement = statement.where(JobExecution.workspace_id.not_in(exclude_workspaces))
             if operation_id is not None:
                 statement = statement.where(JobExecution.id == operation_id)
             else:
@@ -562,13 +579,25 @@ class OperationRepository:
             row = session.scalar(statement.limit(1).with_for_update(skip_locked=True))
             if row is None:
                 return None
+            wait_started_at = datetime.now(timezone.utc)
             try:
-                control = lock_control(session, row.workspace_id, shared=True)
+                control = lock_claim_control(session, row.workspace_id, nowait=has_open_read_retry(row.journal))
             except NoResultFound:
                 # Old storage without enforced foreign keys can retain an orphan.
                 # Its running work can still publish the journal's local evidence.
                 control = ControlStatus(state="withdrawn")
             now = self._now(session)
+            if control is None:
+                # Another transaction kept the workspace row locked past the claim's wait. Put the row
+                # back for a second and pass its workspace's turn, so other workspaces' work goes first.
+                from .journal import pause_read_retry_for_workspace
+
+                row.journal = pause_read_retry_for_workspace(row.journal, wait_started_at)
+                row.lease_owner, row.lease_expires_at = None, now + timedelta(seconds=1)
+                if operation_id is not None:
+                    return None
+                row.last_claimed_at = now
+                return ParkedWorkspace(row.workspace_id)
             if row.state == "queued":
                 if control.blocks_spotify or control.generation != row.control_generation:
                     cancel_queued(session, row.workspace_id, now, ended_before_write(), operation_id=row.id)
@@ -752,6 +781,10 @@ class OperationRepository:
         deadline = time.monotonic() + max(0.0, timeout_s)
         owner = _owner()
         required = [target for target in targets if (owner, "execution", target) not in _held_targets.get()]
+        if not required:
+            # This owner has every target already: nothing to lock, so no connection to open.
+            yield True
+            return
         with ExitStack() as stack:
             acquired = stack.enter_context(self._postgres_locks(required, deadline) if self._postgres
                                            else self._sqlite_locks(required, deadline))
@@ -760,9 +793,16 @@ class OperationRepository:
                     stack.enter_context(_mark_owned((owner, "execution", target), True))
             yield acquired
 
+    def _target_lock_engine(self):
+        # A session advisory lock outlives the transaction that takes it. Behind a transaction-mode
+        # pooler a later transaction can run on another server connection and miss the release.
+        if self._lock_engine is None:
+            self._lock_engine = direct_engine(self.engine.url, require_tls=self._require_lock_tls)
+        return self._lock_engine
+
     @contextmanager
     def _postgres_locks(self, targets, deadline):
-        connection, acquired, complete = self.engine.connect(), [], True
+        connection, acquired, complete = self._target_lock_engine().connect(), [], True
         try:
             for target in targets:
                 remaining = deadline - time.monotonic()
@@ -775,13 +815,12 @@ class OperationRepository:
                                 complete = False
                                 break
                         else:
-                            connection.execute(text("SELECT set_config('lock_timeout', :timeout, true)"),
-                                               {"timeout": f"{max(1, int(remaining * 1000))}ms"})
+                            set_lock_timeout(connection, remaining)
                             connection.execute(text("SELECT pg_advisory_lock(:key)"),
                                                {"key": _playlist_lock_key(target)})
                         acquired.append(target)
                 except Exception as error:
-                    if getattr(getattr(error, "orig", None), "pgcode", None) != "55P03":
+                    if not lock_not_available(error):
                         raise
                     complete = False
                     break
@@ -790,8 +829,10 @@ class OperationRepository:
             try:
                 with connection.begin():
                     for target in reversed(acquired):
-                        connection.execute(text("SELECT pg_advisory_unlock(:key)"),
-                                           {"key": _playlist_lock_key(target)})
+                        released = connection.scalar(text("SELECT pg_advisory_unlock(:key)"),
+                                                     {"key": _playlist_lock_key(target)})
+                        if not released:
+                            logger.warning("Operation target lock %s was missing at release", target)
             except Exception:
                 logger.warning("Could not release operation target locks; discarding connection", exc_info=True)
                 connection.invalidate()

@@ -8,6 +8,8 @@ and entity ownership verification. Used across all service modules.
 import logging
 from typing import Optional, Type
 
+from sqlalchemy import text
+
 from shuffify.models.db import Workspace, db
 
 logger = logging.getLogger(__name__)
@@ -20,7 +22,24 @@ def begin_sqlite_write(storage) -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
+def set_lock_timeout(storage, seconds) -> None:
+    """Bound how long the current PostgreSQL transaction waits for any lock.
+
+    The setting ends with the transaction. Production connects through a
+    transaction-mode pooler, where a session-level setting would stay on the
+    server connection and reach whichever client gets it next. The bound is at
+    least 1 ms: PostgreSQL reads 0 as no limit.
+    """
+    storage.execute(text("SELECT set_config('lock_timeout', :timeout, true)"),
+                    {"timeout": f"{max(1, int(seconds * 1000))}ms"})
+
+
+def lock_not_available(error) -> bool:
+    """Whether a database error is PostgreSQL's lock_not_available (55P03), as when lock_timeout runs out."""
+    return getattr(getattr(error, "orig", None), "pgcode", None) == "55P03"
+
+
+def lock_workspace_inventory(workspace_id: int, *, session=None, nowait=False) -> None:
     """Serialize writes to one workspace's inventory through commit on PostgreSQL.
 
     NO KEY UPDATE permits unrelated inserts with foreign keys to this workspace.
@@ -29,7 +48,7 @@ def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
     write to this inventory waits on a Spotify call.
     """
     storage = session if session is not None else db.session
-    storage.query(Workspace.id).filter_by(id=workspace_id).with_for_update(key_share=True).one()
+    storage.query(Workspace.id).filter_by(id=workspace_id).with_for_update(key_share=True, nowait=nowait).one()
 
 
 def commit_failure(exception_class: Type[Exception], operation_name: str) -> Exception:

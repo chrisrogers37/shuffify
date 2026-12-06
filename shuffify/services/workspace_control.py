@@ -1,19 +1,38 @@
 """Transaction-scoped workspace controls and Spotify dispatch authorization."""
 
+import logging
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import NoResultFound
+from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
-from shuffify.services.base import begin_sqlite_write, lock_workspace_inventory
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
+from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
+
+logger = logging.getLogger(__name__)
+# Maximum wait for the workspace row, also sent to the caller as its retry hint on contention.
+DISPATCH_LOCK_TIMEOUT_SECONDS = 10
+# Maximum wait for a claim. An open read budget uses NOWAIT for the row lock.
+CLAIM_LOCK_TIMEOUT_SECONDS = 2
+_nonblocking_dispatch = ContextVar("nonblocking_workspace_dispatch", default=False)
+
+
+@contextmanager
+def nonblocking_workspace_dispatch():
+    """A worker resuming a read budget defers immediately if its pre-send workspace row is locked."""
+    token = _nonblocking_dispatch.set(True)
+    try:
+        yield
+    finally:
+        _nonblocking_dispatch.reset(token)
 
 
 @dataclass(frozen=True)
@@ -48,14 +67,34 @@ def read_control(storage, workspace_id):
     return ControlStatus(*row) if row is not None else ControlStatus()
 
 
-def lock_control(storage, workspace_id, *, shared=False):
+def lock_control(storage, workspace_id, *, shared=False, nowait=False):
     if storage.get_bind().dialect.name == "sqlite":
         begin_sqlite_write(storage)
     if shared:
-        storage.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update(read=True)).one()
+        storage.execute(select(Workspace.id).where(Workspace.id == workspace_id)
+                        .with_for_update(read=True, nowait=nowait)).one()
     else:
-        lock_workspace_inventory(workspace_id, session=storage)
+        lock_workspace_inventory(workspace_id, session=storage, nowait=nowait)
     return read_control(storage, workspace_id)
+
+
+def lock_claim_control(storage, workspace_id, *, nowait=False):
+    """Share-lock the workspace row for a claim, or return None when the row lock is unavailable.
+
+    A savepoint keeps the claim's transaction usable after the wait times out. The
+    bound stays for the rest of that transaction, whose later statements wait on no
+    lock another transaction can have.
+    """
+    if storage.get_bind().dialect.name != "postgresql":
+        return lock_control(storage, workspace_id, shared=True)
+    try:
+        with storage.begin_nested():
+            set_lock_timeout(storage, CLAIM_LOCK_TIMEOUT_SECONDS)
+            return lock_control(storage, workspace_id, shared=True, nowait=nowait)
+    except OperationalError as error:
+        if not lock_not_available(error):
+            raise
+        return None
 
 
 def _set_control(storage, workspace_id, state, generation, *, current):
@@ -205,17 +244,27 @@ def require_current_attempt(workspace_id, generation):
         _check_attempt(storage, workspace_id, read_control(storage, workspace_id), generation)
 
 
-def lock_dispatch_control(storage, workspace_id):
+def lock_dispatch_control(storage, workspace_id, *, busy_retry_after=None):
+    wait_started_at = datetime.now(timezone.utc)
     try:
-        return lock_control(storage, workspace_id)
+        # Post-send credential storage must still finish its existing recovery path.
+        return lock_control(storage, workspace_id, nowait=busy_retry_after is not None and _nonblocking_dispatch.get())
     except NoResultFound as error:
         raise SpotifyDispatchBlocked() from error
+    except OperationalError as error:
+        if busy_retry_after is None or not lock_not_available(error):
+            raise
+        logger.warning("Workspace %s is locked; the Spotify request was deferred before send", workspace_id)
+        raise SpotifyDispatchBusy(retry_after=busy_retry_after, wait_started_at=wait_started_at).for_caller() from error
 
 
 @contextmanager
 def _locked_dispatch(engine, workspace_id):
     with Session(engine) as storage, storage.begin():
-        yield storage, lock_dispatch_control(storage, workspace_id)
+        if engine.dialect.name == "postgresql":
+            set_lock_timeout(storage, DISPATCH_LOCK_TIMEOUT_SECONDS)
+        current = lock_dispatch_control(storage, workspace_id, busy_retry_after=DISPATCH_LOCK_TIMEOUT_SECONDS)
+        yield storage, current
 
 
 @contextmanager

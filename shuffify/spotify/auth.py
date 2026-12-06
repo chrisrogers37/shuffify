@@ -19,6 +19,7 @@ import requests
 
 from .credentials import SpotifyCredentials
 from .deadline import SpotifyDeadlineError, check_deadline, remaining_timeout
+from .dispatch_guard import is_dispatch_database_error, raised_by_dispatch_guard
 from .endpoints import ACCOUNTS_BASE_URL
 from .exceptions import (
     SpotifyAppRejected,
@@ -241,9 +242,11 @@ class SpotifyAuthManager:
         """Post to a token endpoint as a public client: the client ID in the
         body and no Authorization header, not even one from a .netrc file. A
         3xx answer is a refusal."""
-        from shuffify.spotify.dispatch_guard import check_spotify_dispatch
+        from shuffify.spotify.dispatch_guard import before_spotify_send, check_spotify_dispatch
 
-        check_spotify_dispatch()
+        with before_spotify_send():
+            timeout = remaining_timeout(timeout)
+            check_spotify_dispatch()
         response = request_with_deadline(
             requests.post, "POST", url,
             data={**data, "client_id": self._credentials.client_id},
@@ -285,7 +288,7 @@ class SpotifyAuthManager:
                     "redirect_uri": redirect_uri,
                     "code_verifier": code_verifier,
                 },
-                remaining_timeout(30),
+                30,
             )
 
             if response.status_code == 429:
@@ -308,11 +311,13 @@ class SpotifyAuthManager:
             logger.info("Successfully exchanged code for token")
             return token_info
 
-        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyTokenError):
+        except (SpotifyDeadlineError, SpotifyRateLimitError, SpotifyReadTransientError, SpotifyTokenError):
             raise
         except SpotifyAuthError:
             raise
         except Exception as e:
+            if is_dispatch_database_error(e):
+                raise
             check_deadline()
             logger.error("Token exchange failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token exchange failed: {e}")
@@ -334,6 +339,8 @@ class SpotifyAuthManager:
             SpotifyAppRejected: If Spotify refuses the app (``invalid_client``).
             SpotifyGrantRevoked: If Spotify refuses the refresh token (``invalid_grant``).
             SpotifyTokenError: If refresh fails otherwise or no refresh_token available.
+
+        An error the dispatch guard raises before the request is sent leaves as it is.
         """
         if not token_info.refresh_token:
             raise SpotifyTokenError("Cannot refresh: no refresh_token available")
@@ -342,7 +349,7 @@ class SpotifyAuthManager:
             response = self._post_token_request(
                 self._TOKEN_URL,
                 {"grant_type": "refresh_token", "refresh_token": token_info.refresh_token},
-                remaining_timeout(30),
+                30,
             )
 
             if response.status_code == 429:
@@ -377,6 +384,9 @@ class SpotifyAuthManager:
             check_deadline()
             raise SpotifyReadTransientError("Spotify token refresh is temporarily unavailable.") from error
         except Exception as e:
+            if raised_by_dispatch_guard(e):
+                # Not a refusal of the token: the refresher answers a database error as unavailable.
+                raise
             check_deadline()
             logger.error("Token refresh failed (%s)", type(e).__name__)
             raise SpotifyTokenError(f"Token refresh failed: {e}")
@@ -421,7 +431,7 @@ class SpotifyAuthManager:
             response = self._post_token_request(
                 self._REVOKE_URL,
                 {"token": access_token, "token_type_hint": "access_token"},
-                remaining_timeout(2),
+                2,
             )
             # RFC 7009: 200 means revoked (or already invalid)
             if response.status_code == 200:

@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import SpotifyConnection, db
-from shuffify.services.base import begin_sqlite_write
+from shuffify.services.base import begin_sqlite_write, set_lock_timeout
 from shuffify.services.token_service import TokenEncryptionError, TokenService
 from shuffify.spotify.auth import SpotifyAuthManager, TokenInfo
 from shuffify.spotify.deadline import spotify_deadline
@@ -164,19 +164,12 @@ def bound_lock_wait(storage: Session) -> None:
 
     SQLite drops SELECT FOR UPDATE. Its credential writers must reserve the
     database before inspecting the generation or reading a refresh token.
-
-    Production connects through a transaction-mode pooler, where a
-    session-level setting would stay on the server connection and reach
-    whichever client gets it next.
     """
     dialect = storage.get_bind().dialect.name
     if dialect == "sqlite":
         begin_sqlite_write(storage)
     elif dialect == "postgresql":
-        storage.execute(
-            text("SELECT set_config('lock_timeout', :timeout, true)"),
-            {"timeout": f"{LOCK_TIMEOUT_SECONDS * 1000}ms"},
-        )
+        set_lock_timeout(storage, LOCK_TIMEOUT_SECONDS)
 
 
 def _locked_stored_token(storage: Session, connection_id: int, version: _CredentialVersion) -> Optional[str]:
@@ -367,12 +360,7 @@ class CredentialRefresher:
             raise
 
     def _row(self) -> int:
-        connection_id = self._connection_id
-        if callable(connection_id):
-            try:
-                connection_id = connection_id()
-            except SQLAlchemyError as error:
-                raise refresh_unavailable(error, None) from error
+        connection_id = self._connection_id() if callable(self._connection_id) else self._connection_id
         if connection_id is None:
             raise SpotifyTokenError("There is no stored refresh token to refresh with")
         return connection_id
@@ -389,19 +377,20 @@ class CredentialRefresher:
             guard_spotify_wire,
         )
 
-        check_spotify_dispatch()
         authorize = require_retained_grant_for_probe if self._probe_retained_grant else require_current_grant
-        connection_id = self._row()
-        rotated = None
+        connection_id = rotated = None
         try:
+            # The dispatch check and the row lookup read the database too.
+            check_spotify_dispatch()
+            connection_id = self._row()
             with serialize_refresh(db.engine, connection_id) as storage:
                 postgres = storage.get_bind().dialect.name == "postgresql"
                 workspace_id = _workspace_for_refresh(storage, connection_id)
                 if not postgres:
                     storage.rollback()
 
-                def locked_token():
-                    lock_dispatch_control(storage, workspace_id)
+                def locked_token(*, busy_retry_after=None):
+                    lock_dispatch_control(storage, workspace_id, busy_retry_after=busy_retry_after)
                     return _locked_stored_token(storage, connection_id, self._version)
 
                 def check_grant():
@@ -410,7 +399,7 @@ class CredentialRefresher:
                     )
 
                 with _refresh_send_lock(storage):
-                    stored = locked_token()
+                    stored = locked_token(busy_retry_after=LOCK_TIMEOUT_SECONDS)
                     if not stored:
                         raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
                     check_spotify_under_lock(storage)
@@ -421,7 +410,7 @@ class CredentialRefresher:
                 @contextmanager
                 def reserve():
                     with _refresh_send_lock(storage):
-                        if locked_token() != stored:
+                        if locked_token(busy_retry_after=LOCK_TIMEOUT_SECONDS) != stored:
                             raise SpotifyRefreshUnavailable(
                                 "The Spotify connection changed. Refresh through a new client.",
                             )
