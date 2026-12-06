@@ -67,8 +67,9 @@ the address Railway's edge reports.
   passes to the API only. Production's API doesn't start without it.
 - Vercel: the environment variable `EDGE_ORIGIN_SECRET` with the same value,
   Production scope only, added as a Sensitive variable so its value can't be
-  read back. Preview deployments don't receive it, so their requests keep the
-  address Railway reports.
+  read back. If the value is absent or malformed, the middleware drops the
+  forwarding headers and the API uses the address Railway reports. Preview
+  deployments use this fallback.
 
 Use a cryptographically random value of at least 32 characters from the URL-safe
 alphabet of ASCII letters, digits, `-` and `_`. Enter the same value through

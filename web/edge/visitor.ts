@@ -34,10 +34,10 @@ export default function visitor(request: Request): Response {
   });
   const address = ipAddress(request);
   const value = process.env.EDGE_ORIGIN_SECRET;
-  if (address && value) {
-    // The origin's proxy supplies its own hop. Only send the visitor's IP in
-    // the protected header, including while the previous API release serves.
-    for (const name of ["forwarded", "x-forwarded-for", "x-real-ip", "x-vercel-forwarded-for"]) headers.delete(name);
+  // Railway supplies its own proxy hop. Do not forward extra copies of the
+  // visitor's address to the API, including on previews without a credential.
+  for (const name of ["forwarded", "x-forwarded-for", "x-real-ip", "x-vercel-forwarded-for"]) headers.delete(name);
+  if (address && value && /^[A-Za-z0-9_-]{32,}$/.test(value)) {
     headers.set("x-raccoon-visitor-authorization", address);
     headers.set("x-raccoon-origin-authorization", value);
   }

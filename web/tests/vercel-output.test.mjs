@@ -131,12 +131,12 @@ test("the middleware is one Edge Runtime module that reads the shared value when
       });
       assert.doesNotMatch(await readFile(join(func, "index.js"), "utf8"), /^\s*import\b|\brequire\(/m);
 
-      process.env.EDGE_ORIGIN_SECRET = "fixture-value-at-run-91c4b2";
+      process.env.EDGE_ORIGIN_SECRET = "fixture-value-at-run-long-enough-91c4b2";
       const { default: middleware } = await import(pathToFileURL(join(func, "index.js")).href);
       const response = middleware(new Request("https://site.example.invalid/login", { headers: { "x-real-ip": "203.0.113.42" } }));
       assert.equal(response.headers.get("x-middleware-next"), "1");
       assert.equal(response.headers.get("x-middleware-request-x-raccoon-visitor-authorization"), "203.0.113.42");
-      assert.equal(response.headers.get("x-middleware-request-x-raccoon-origin-authorization"), "fixture-value-at-run-91c4b2");
+      assert.equal(response.headers.get("x-middleware-request-x-raccoon-origin-authorization"), "fixture-value-at-run-long-enough-91c4b2");
     } finally {
       if (previous === undefined) delete process.env.EDGE_ORIGIN_SECRET;
       else process.env.EDGE_ORIGIN_SECRET = previous;

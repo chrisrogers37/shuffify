@@ -74,12 +74,17 @@ test("values the request carried in either header are replaced", () => {
   });
 });
 
-test("without the shared value or the visitor's address, neither header continues", () => {
-  for (const [setting, ip] of [[undefined, address], ["", address], [value, null]]) {
+test("a missing or malformed credential or missing address forwards no private address headers", () => {
+  for (const [setting, ip] of [
+    [undefined, address], ["", address], ["short", address],
+    [value + "\n", address], ["a".repeat(32) + "\nb", address], [value, null],
+  ]) {
     withValue(setting, () => {
-      const headers = continuedWith(visitor(request("/api/session", claimed, ip)));
-      assert.equal(headers["x-raccoon-visitor-authorization"], undefined);
-      assert.equal(headers["x-raccoon-origin-authorization"], undefined);
+      const headers = continuedWith(visitor(request("/api/session", {
+        ...claimed, forwarded: `for=${address}`, "x-forwarded-for": address, "x-vercel-forwarded-for": address,
+        "x-public-test": "visible",
+      }, ip)));
+      assert.deepEqual(headers, { "x-public-test": "visible" });
     });
   }
 });
