@@ -54,20 +54,19 @@ def propagate_control(error):
         observer.check_pending_control()
 
 
-def propagate_refused_refresh(error, journal):
-    """Re-raise ``error`` when a token refresh the database refused caused it, so the worker defers the run.
+def propagate_dispatch_refusal(error, journal):
+    """Let the worker defer a refused refresh or pre-send guard check.
 
-    A command that settles its own read failures still lets this one through:
-    the stored refresh token could not be read just now, and nothing about the
-    command has failed. It does so only while no write is ambiguous, as the
-    worker defers a failed read only then.
+    Some commands publish their own terminal outcomes for ordinary read errors.
+    Preserve that policy for unresolved writes while letting a safe request wait.
     """
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy, is_dispatch_database_error
     from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 
     current, seen = error, set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, SpotifyRefreshUnavailable):
+        if isinstance(current, (SpotifyRefreshUnavailable, SpotifyDispatchBusy)) or is_dispatch_database_error(current):
             if not journal.has_ambiguous_write():
                 raise error
             return

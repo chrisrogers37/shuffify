@@ -92,6 +92,11 @@ class LeaseLost(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ParkedWorkspace:
+    workspace_id: int
+
+
+@dataclass(frozen=True)
 class Lease:
     operation_id: int
     owner: str
@@ -538,11 +543,11 @@ class OperationRepository:
         last_turn = latest.where(previous.workspace_id == JobExecution.workspace_id).scalar_subquery()
         return func.coalesce(last_turn, JobExecution.started_at)
 
-    def claim(self, *, operation_id=None, lease_seconds=None):
+    def claim(self, *, operation_id=None, lease_seconds=None, exclude_workspaces=()):
         """Atomically claim queued work or recover an expired execution with a fresh fence token.
 
-        A row whose workspace another transaction keeps locked past the wait is left for a second and
-        claims nothing.
+        An untargeted claim returns ParkedWorkspace when a busy row is deferred for a second so
+        a drain can continue with other workspaces. An empty or unavailable targeted claim returns None.
         """
         duration = self.lease_seconds if lease_seconds is None else _positive_seconds(lease_seconds)
         with self._transaction(write=True) as session:
@@ -564,6 +569,8 @@ class OperationRepository:
             statement = select(JobExecution).where(
                 JobExecution.kind.is_not(None), or_(ready, settle_deferred, canceled_on_pause),
             )
+            if exclude_workspaces:
+                statement = statement.where(JobExecution.workspace_id.not_in(exclude_workspaces))
             if operation_id is not None:
                 statement = statement.where(JobExecution.id == operation_id)
             else:
@@ -582,9 +589,10 @@ class OperationRepository:
                 # Another transaction kept the workspace row locked past the claim's wait. Put the row
                 # back for a second and pass its workspace's turn, so other workspaces' work goes first.
                 row.lease_owner, row.lease_expires_at = None, now + timedelta(seconds=1)
-                if operation_id is None:
-                    row.last_claimed_at = now
-                return None
+                if operation_id is not None:
+                    return None
+                row.last_claimed_at = now
+                return ParkedWorkspace(row.workspace_id)
             if row.state == "queued":
                 if control.blocks_spotify or control.generation != row.control_generation:
                     cancel_queued(session, row.workspace_id, now, ended_before_write(), operation_id=row.id)

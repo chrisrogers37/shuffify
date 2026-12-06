@@ -22,6 +22,7 @@ from shuffify.services.operations.repository import (
     LeaseLost,
     OperationRepository,
     OutstandingOperationLimit,
+    ParkedWorkspace,
     PlaylistNeedsReview,
     RequestKeyConflict,
 )
@@ -585,7 +586,7 @@ def test_postgres_claim_passes_over_a_workspace_another_transaction_keeps_locked
     with Session(repository.engine) as holder, holder.begin():
         workspace_control.lock_control(holder, 1)
         started = monotonic()
-        assert repository.claim() is None
+        assert repository.claim() == ParkedWorkspace(1)
         assert monotonic() - started < 5
         row = repository.get(busy.id)
         assert (row.state, row.lease_owner) == ("queued", None)

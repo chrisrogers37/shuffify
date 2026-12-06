@@ -5,6 +5,7 @@ from contextvars import ContextVar
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.spotify.deadline import check_deadline
 from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyReadTransientError
 
 
@@ -143,16 +144,16 @@ def cancel_request_when_busy():
 @contextmanager
 def authorize_spotify_wire():
     reserve = _wire_guard.get()
-    if reserve is None:
-        yield
-    else:
-        with ExitStack() as stack:
-            try:
-                # Only taking the reservation is the guard's: an error as it ends comes after the write.
-                with _mark_guard_errors(), before_spotify_send():
+    with ExitStack() as stack:
+        try:
+            # Acquiring the reservation can consume the remaining deadline. Both
+            # checks precede the socket write; releasing the reservation follows it.
+            with _mark_guard_errors(), before_spotify_send():
+                if reserve is not None:
                     stack.enter_context(reserve())
-            except SpotifyDispatchBusy as busy:
-                if _busy_cancels_request.get():
-                    raise SpotifyDispatchBusyCancel(busy)
-                raise
-            yield
+                check_deadline()
+        except SpotifyDispatchBusy as busy:
+            if _busy_cancels_request.get():
+                raise SpotifyDispatchBusyCancel(busy)
+            raise
+        yield

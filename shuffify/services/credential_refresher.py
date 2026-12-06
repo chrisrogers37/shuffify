@@ -389,8 +389,8 @@ class CredentialRefresher:
                 if not postgres:
                     storage.rollback()
 
-                def locked_token():
-                    lock_dispatch_control(storage, workspace_id)
+                def locked_token(*, busy_retry_after=None):
+                    lock_dispatch_control(storage, workspace_id, busy_retry_after=busy_retry_after)
                     return _locked_stored_token(storage, connection_id, self._version)
 
                 def check_grant():
@@ -410,7 +410,7 @@ class CredentialRefresher:
                 @contextmanager
                 def reserve():
                     with _refresh_send_lock(storage):
-                        if locked_token() != stored:
+                        if locked_token(busy_retry_after=LOCK_TIMEOUT_SECONDS) != stored:
                             raise SpotifyRefreshUnavailable(
                                 "The Spotify connection changed. Refresh through a new client.",
                             )

@@ -232,11 +232,16 @@ def require_current_attempt(workspace_id, generation):
         _check_attempt(storage, workspace_id, read_control(storage, workspace_id), generation)
 
 
-def lock_dispatch_control(storage, workspace_id):
+def lock_dispatch_control(storage, workspace_id, *, busy_retry_after=None):
     try:
         return lock_control(storage, workspace_id)
     except NoResultFound as error:
         raise SpotifyDispatchBlocked() from error
+    except OperationalError as error:
+        if busy_retry_after is None or not lock_not_available(error):
+            raise
+        logger.warning("Workspace %s stayed locked past a Spotify dispatch's wait; nothing was sent", workspace_id)
+        raise SpotifyDispatchBusy(retry_after=busy_retry_after) from error
 
 
 @contextmanager
@@ -244,13 +249,7 @@ def _locked_dispatch(engine, workspace_id):
     with Session(engine) as storage, storage.begin():
         if engine.dialect.name == "postgresql":
             set_lock_timeout(storage, DISPATCH_LOCK_TIMEOUT_SECONDS)
-        try:
-            current = lock_dispatch_control(storage, workspace_id)
-        except OperationalError as error:
-            if not lock_not_available(error):
-                raise
-            logger.warning("Workspace %s stayed locked past a Spotify dispatch's wait; nothing was sent", workspace_id)
-            raise SpotifyDispatchBusy(retry_after=DISPATCH_LOCK_TIMEOUT_SECONDS) from error
+        current = lock_dispatch_control(storage, workspace_id, busy_retry_after=DISPATCH_LOCK_TIMEOUT_SECONDS)
         yield storage, current
 
 

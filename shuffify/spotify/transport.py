@@ -10,7 +10,7 @@ from http.client import HTTPResponse
 import requests
 from requests.adapters import HTTPAdapter
 
-from .deadline import check_deadline, remaining_seconds
+from .deadline import remaining_seconds
 from .dispatch_guard import authorize_spotify_wire, check_spotify_dispatch, spotify_wire_is_guarded
 
 _before_read = ContextVar("before_spotify_read", default=None)
@@ -90,7 +90,6 @@ def _deadline_pool(pool_class):
             # urllib3 calls getresponse separately, after request has written
             # the headers and body. Release the fence before waiting for it.
             with authorize_spotify_wire():
-                check_deadline()
                 return super().request(*args, **kwargs)
 
     class Pool(pool_class):

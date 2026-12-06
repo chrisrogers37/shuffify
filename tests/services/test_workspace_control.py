@@ -37,6 +37,8 @@ from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispa
 from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 from shuffify.spotify.http_client import SpotifyHTTPClient
 from shuffify.spotify.transport import request_with_deadline
+from shuffify.worker import OperationWorker
+from tests.services.operations.test_read_deferral_budget import make_due
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.test_credential_refresher import add_workspace
 from tests.services.test_credential_refresher import make_postgres_app as make_postgres_app
@@ -285,3 +287,21 @@ def test_disconnect_invalidates_a_waiting_reconnect_even_when_already_disconnect
         pytest.fail("The older reconnect can no longer exchange its code.")
     with reserve_attempt_dispatch(workspace_id, disconnected.generation):
         pass
+
+
+@pytest.mark.integration
+def test_one_drain_finishes_another_workspaces_job_while_the_first_is_locked(postgres_app, monkeypatch):
+    first, second = saved_workspace("alice"), saved_workspace("bob")
+    repository = OperationRepository(db.engine)
+    busy = repository.enqueue(kind="ready", workspace_id=first.id, targets=["first"], payload={})
+    ready = repository.enqueue(kind="ready", workspace_id=second.id, targets=["other"], payload={})
+    handlers = {"ready": lambda runtime: {"success": True}}
+    worker = OperationWorker(postgres_app, repository=repository, handlers=handlers, heartbeat_interval=0)
+    monkeypatch.setattr(workspace_control, "CLAIM_LOCK_TIMEOUT_SECONDS", 0.2)
+    with Session(db.engine) as holder, holder.begin():
+        workspace_control.lock_control(holder, first.id)
+        assert worker.drain() == 1
+        assert repository.get(ready.id).state == "succeeded"
+        assert repository.get(busy.id).state == "queued"
+    make_due(worker, busy.id)
+    assert worker.drain() == 1 and repository.get(busy.id).state == "succeeded"

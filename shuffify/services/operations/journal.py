@@ -818,7 +818,7 @@ class DurableJournal:
                     check_deadline()
                 except SpotifyDeadlineError as error:
                     self.defer_read(error, batch_key)
-                prior_state, prior_attempts = item["state"], item["attempts"]
+                prior_attempts = item["attempts"]
                 item.update(state="dispatched", dispatched_at=datetime.now(timezone.utc).isoformat())
                 self._save()
                 self.active_batch = (step, item)
@@ -832,9 +832,8 @@ class DurableJournal:
                         self._restore_unsent(item)
                     raise
                 except SpotifyDeadlineError as error:
-                    if item["attempts"] == prior_attempts:
-                        item["state"] = prior_state
-                        self._save()
+                    if raised_by_dispatch_guard(error) or item["attempts"] == prior_attempts:
+                        self._restore_unsent(item)
                         self.defer_read(error, batch_key)
                     raise
                 except (SpotifyAuthError, SpotifyForbiddenError, SpotifyNotFoundError,
