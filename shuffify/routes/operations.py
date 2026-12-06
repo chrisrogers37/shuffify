@@ -14,6 +14,7 @@ from shuffify.routes import (
     usable_connection,
 )
 from shuffify.services.workspace_control import read_control
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy
 
 
 def can_show_spotify_history(workspace):
@@ -115,6 +116,8 @@ def operation_restore_context(operation_id, workspace=None):
         return json_success("Restoration review loaded.", context=context)
     except RestoreUnavailable as error:
         return _restore_error(error)
+    except SpotifyDispatchBusy:
+        raise
     except Exception as error:
         propagate_control(error)
         from flask import jsonify

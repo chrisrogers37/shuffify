@@ -285,6 +285,19 @@ def validate_json(schema_class):
         )
 
 
+def _run_signed_in_view(view, preflight_error, *args, **kwargs):
+    """End a busy manual or automatically authenticated Spotify read before view fallbacks."""
+    from shuffify.models.db import db
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel, cancel_request_when_busy
+
+    try:
+        with cancel_request_when_busy():
+            return run_with_read_limit(view, preflight_error, *args, **kwargs)
+    except SpotifyDispatchBusyCancel as cancel:
+        db.session.rollback()
+        raise cancel.busy
+
+
 def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
     """
     Decorator that enforces database availability, a signed-in person and a
@@ -354,28 +367,17 @@ def require_auth_and_db(f=None, *, on_preflight_error=None, parse_body=None):
 
         # The authenticated client guards its own transport. The view may
         # also read public Spotify embed pages through a separate client.
-        from shuffify.models.db import db
         from shuffify.services.workspace_control import require_current_grant, reserve_grant_dispatch
-        from shuffify.spotify.dispatch_guard import (
-            SpotifyDispatchBusyCancel,
-            cancel_request_when_busy,
-            guard_spotify_dispatch,
-            guard_spotify_wire,
-        )
+        from shuffify.spotify.dispatch_guard import guard_spotify_dispatch, guard_spotify_wire
 
         connection = workspace.spotify_connection
         grant = (connection.id, connection.credential_generation, getattr(connection, "control_generation", 0))
         check = functools.partial(require_current_grant, *grant)
         reserve = functools.partial(reserve_grant_dispatch, workspace.id, *grant)
-        try:
-            with guard_spotify_dispatch(
-                check, under_lock=lambda storage: require_current_grant(*grant, storage=storage),
-            ), guard_spotify_wire(reserve), cancel_request_when_busy():
-                return run_with_read_limit(f, preflight_error, *args, **kwargs)
-        except SpotifyDispatchBusyCancel as cancel:
-            # The cancel passed the view's except-Exception rollbacks: undo its unfinished work here.
-            db.session.rollback()
-            raise cancel.busy
+        with guard_spotify_dispatch(
+            check, under_lock=lambda storage: require_current_grant(*grant, storage=storage),
+        ), guard_spotify_wire(reserve):
+            return _run_signed_in_view(f, preflight_error, *args, **kwargs)
 
     return decorated_function
 
@@ -400,7 +402,7 @@ def require_session_and_db(view=None, *, on_preflight_error=None):
         workspace = connected_workspace()
         if workspace is None:
             return preflight_error("Please log in first.", 401)
-        return run_with_read_limit(view, preflight_error, *args, workspace=workspace, **kwargs)
+        return _run_signed_in_view(view, preflight_error, *args, workspace=workspace, **kwargs)
 
     return authorized
 

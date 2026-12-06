@@ -280,6 +280,27 @@ class TestFinalizeRestoreAuth:
 
 
 class TestArchiveFinalizers:
+    def test_restore_inspection_reports_a_busy_metadata_reservation(self, auth_client, monkeypatch):
+        from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy, authorize_spotify_wire, guard_spotify_wire
+        from tests.busy_workspace import assert_busy_answer
+
+        def busy():
+            raise SpotifyDispatchBusy(retry_after=10)
+
+        def read(*args):
+            with guard_spotify_wire(busy), authorize_spotify_wire():
+                pytest.fail("A busy read reached Spotify")
+
+        monkeypatch.setattr("shuffify.routes.require_auth", lambda: object())
+        monkeypatch.setattr("shuffify.services.workshop_finalize_service.WorkshopFinalizeService._linked_source",
+                            lambda *args: "archive123")
+        monkeypatch.setattr("shuffify.services.workshop_commit_service.WorkshopCommitService.read_complete", read)
+        uri = "spotify:track:" + "a" * 22
+        response = auth_client.post(api_path("/playlist/p1/pair/finalize-restore"), json={
+            "source_playlist_id": "archive123", "target_track_uris": [uri], "track_uris": [uri], "inspect_only": True,
+        })
+        assert_busy_answer(response)
+
     @pytest.mark.parametrize("endpoint,method,count_key", [
         ("finalize-restore", "finalize_restore", "restored_count"),
         ("archive", "append_archive", "archived_count"),

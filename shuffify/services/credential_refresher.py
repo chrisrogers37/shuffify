@@ -399,7 +399,7 @@ class CredentialRefresher:
                     )
 
                 with _refresh_send_lock(storage):
-                    stored = locked_token()
+                    stored = locked_token(busy_retry_after=LOCK_TIMEOUT_SECONDS)
                     if not stored:
                         raise SpotifyTokenError(f"Connection {connection_id} has no stored refresh token")
                     check_spotify_under_lock(storage)

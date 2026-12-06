@@ -241,7 +241,7 @@ def lock_dispatch_control(storage, workspace_id, *, busy_retry_after=None):
         if busy_retry_after is None or not lock_not_available(error):
             raise
         logger.warning("Workspace %s stayed locked past a Spotify dispatch's wait; nothing was sent", workspace_id)
-        raise SpotifyDispatchBusy(retry_after=busy_retry_after) from error
+        raise SpotifyDispatchBusy(retry_after=busy_retry_after).for_caller() from error
 
 
 @contextmanager

@@ -29,6 +29,10 @@ class SpotifyDispatchBusy(SpotifyReadTransientError):
         super().__init__("The workspace was busy, so the Spotify request was not sent.")
         self.retry_after = retry_after
 
+    def for_caller(self):
+        """A signed-in view asks for cancellation so broad read fallbacks cannot absorb contention."""
+        return SpotifyDispatchBusyCancel(self) if _busy_cancels_request.get() else self
+
 
 class SpotifyDispatchBusyCancel(BaseException):
     """A busy workspace ending a web request: it passes ``except Exception`` fallbacks to the request's one answer.
@@ -144,16 +148,20 @@ def cancel_request_when_busy():
 @contextmanager
 def authorize_spotify_wire():
     reserve = _wire_guard.get()
-    with ExitStack() as stack:
-        try:
-            # Acquiring the reservation can consume the remaining deadline. Both
-            # checks precede the socket write; releasing the reservation follows it.
-            with _mark_guard_errors(), before_spotify_send():
+    sending = False
+    try:
+        with ExitStack() as stack:
+            with before_spotify_send():
                 if reserve is not None:
                     stack.enter_context(reserve())
                 check_deadline()
-        except SpotifyDispatchBusy as busy:
-            if _busy_cancels_request.get():
-                raise SpotifyDispatchBusyCancel(busy)
-            raise
-        yield
+            sending = True
+            yield
+    except Exception as error:
+        # Rollback can replace the preflight error when a connection drops. The
+        # transport still hasn't been entered, whichever exception escapes cleanup.
+        if not sending:
+            setattr(error, _RAISED_BY_GUARD, True)
+            if isinstance(error, SpotifyDispatchBusy):
+                raise error.for_caller()
+        raise

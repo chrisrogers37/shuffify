@@ -28,7 +28,7 @@ def read_retry_delay(error, *, include_deadline=True):
         if isinstance(current, SpotifyRateLimitError):
             delay = max(1, 60 if current.retry_after is None else current.retry_after)
         elif (isinstance(current, SpotifyReadTransientError)
-              or include_deadline and isinstance(current, SpotifyDeadlineError)
+              or isinstance(current, SpotifyDeadlineError) and (include_deadline or raised_by_dispatch_guard(current))
               or isinstance(current, SQLAlchemyError) and raised_by_dispatch_guard(current)):
             delay = 5 if delay is None else delay
         current = current.__cause__ or current.__context__ or getattr(current, "cause", None)
@@ -60,13 +60,14 @@ def propagate_dispatch_refusal(error, journal):
     Some commands publish their own terminal outcomes for ordinary read errors.
     Preserve that policy for unresolved writes while letting a safe request wait.
     """
-    from shuffify.spotify.dispatch_guard import SpotifyDispatchBusy, is_dispatch_database_error
+    from shuffify.spotify.dispatch_guard import raised_by_dispatch_guard
     from shuffify.spotify.exceptions import SpotifyRefreshUnavailable
 
     current, seen = error, set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (SpotifyRefreshUnavailable, SpotifyDispatchBusy)) or is_dispatch_database_error(current):
+        if (isinstance(current, SpotifyRefreshUnavailable)
+                or raised_by_dispatch_guard(current) and read_retry_delay(current) is not None):
             if not journal.has_ambiguous_write():
                 raise error
             return

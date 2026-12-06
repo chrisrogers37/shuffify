@@ -17,7 +17,7 @@ from shuffify.services.operations.commands.assets import HANDLERS
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.spotify.auth import SpotifyAuthManager
-from shuffify.spotify.deadline import remaining_seconds, spotify_deadline
+from shuffify.spotify.deadline import SpotifyDeadlineError, remaining_seconds, spotify_deadline
 from shuffify.spotify.observation import current_observer
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_read_deferral_budget import make_due
@@ -112,7 +112,8 @@ def test_reservation_failure_records_whether_spotify_received_the_write(postgres
 
 
 @pytest.mark.integration
-def test_an_asset_metadata_read_waits_for_a_busy_workspace(postgres_app, fake_spotify, monkeypatch):
+@pytest.mark.parametrize("fault", ["busy metadata", "expired metadata", "disconnected rollback"])
+def test_queued_creation_retries_an_unsent_request(postgres_app, fake_spotify, monkeypatch, fault):
     owner = add_workspace()
     repository = OperationRepository(db.engine)
     target = spotify_id("playlist", "alice-morning-mix")
@@ -130,26 +131,69 @@ def test_an_asset_metadata_read_waits_for_a_busy_workspace(postgres_app, fake_sp
             workspace_control.lock_control(holder, owner.workspace)
             return read_metadata(runtime, resource)
 
+    locked_dispatch = workspace_control._locked_dispatch
+
+    @contextmanager
+    def expire_reservation(engine, workspace_id):
+        with locked_dispatch(engine, workspace_id) as (storage, current):
+            observer = current_observer()
+            batch = getattr(observer, "active_batch", None)
+            if fault == "expired metadata" or batch and batch[0]["kind"] == "create":
+                with spotify_deadline(0):
+                    try:
+                        yield storage, current
+                    except SpotifyDeadlineError:
+                        if fault == "disconnected rollback":
+                            pid = storage.scalar(text("SELECT pg_backend_pid()"))
+                            with engine.connect() as admin:
+                                assert admin.scalar(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid})
+                        raise
+            else:
+                yield storage, current
+
+    def expire_metadata(runtime, resource):
+        _ = runtime.api
+        with monkeypatch.context() as patch:
+            patch.setattr(workspace_control, "_locked_dispatch", expire_reservation)
+            return read_metadata(runtime, resource)
+
     with monkeypatch.context() as patch:
-        patch.setattr(workspace_control, "DISPATCH_LOCK_TIMEOUT_SECONDS", 0.2)
-        patch.setattr(OperationRuntime, "read_metadata_resource", busy_metadata)
+        if fault == "disconnected rollback":
+            patch.setattr(workspace_control, "_locked_dispatch", expire_reservation)
+        else:
+            patch.setattr(workspace_control, "DISPATCH_LOCK_TIMEOUT_SECONDS", 0.2)
+            patch.setattr(OperationRuntime, "read_metadata_resource",
+                          busy_metadata if fault == "busy metadata" else expire_metadata)
         assert not worker.run_once(row.id)
     pending = repository.get(row.id)
     assert pending.state == "running" and pending.lease_owner is None and pending.completed_at is None
-    assert "read_retry" not in pending.journal
-    assert fake_spotify.config["STORE"].calls == []
+    if fault == "busy metadata":
+        assert "read_retry" not in pending.journal
+    else:
+        assert pending.journal["read_retry"]["attempts"] == 1
+    if fault == "expired metadata":
+        assert pending.journal["read_retry"]["deadline_expiries"] == 1
+    if fault == "disconnected rollback":
+        batch = pending.journal["plans"][0]["batches"][0]
+        assert batch["state"] == "prepared" and batch["attempts"] == 0
+        assert "transport_error" not in batch and "dispatched_at" not in batch
+    assert all(call["operation"].startswith("GET ") for call in fake_spotify.config["STORE"].calls)
 
     make_due(worker, row.id)
     assert worker.run_once(row.id)
     assert repository.get(row.id).state == "succeeded"
+    creates = [call for call in fake_spotify.config["STORE"].calls if call["operation"] == "POST /me/playlists"]
+    assert len(creates) == 1
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("caller", ["worker", "web"])
-def test_a_busy_token_post_reservation_is_workspace_contention(postgres_app, fake_spotify, monkeypatch, caller):
+@pytest.mark.parametrize("when", ["initial read", "token reservation"])
+def test_a_busy_token_workspace_lock_is_contention(postgres_app, fake_spotify, monkeypatch, caller, when):
     owner = add_workspace()
     repository = OperationRepository(db.engine)
     refresh = SpotifyAuthManager.refresh_token
+    lock = workspace_control.lock_dispatch_control
     token_posts = []
     app = fake_spotify.wsgi_app
 
@@ -166,7 +210,14 @@ def test_a_busy_token_post_reservation_is_workspace_contention(postgres_app, fak
     monkeypatch.setattr(fake_spotify, "wsgi_app", record_token_posts)
     with monkeypatch.context() as patch:
         patch.setattr(credential_refresher, "LOCK_TIMEOUT_SECONDS", 0.2)
-        patch.setattr(SpotifyAuthManager, "refresh_token", hold_workspace_until_post_returns)
+        if when == "token reservation":
+            patch.setattr(SpotifyAuthManager, "refresh_token", hold_workspace_until_post_returns)
+        else:
+            def initial_lock(storage, workspace_id, **kwargs):
+                with Session(db.engine) as holder, holder.begin():
+                    workspace_control.lock_control(holder, workspace_id)
+                    return lock(storage, workspace_id, **kwargs)
+            patch.setattr(workspace_control, "lock_dispatch_control", initial_lock)
         if caller == "web":
             client = postgres_app.test_client()
             with client.session_transaction() as session:
