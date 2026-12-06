@@ -2,13 +2,15 @@
 
 import json
 import logging
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from flask import Flask
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import BlockingIncidentAlert, db
@@ -17,6 +19,15 @@ from shuffify.services.blocking_incidents import (
     BlockingIncident,
     register_blocking_incidents,
     report_blocking_incident,
+)
+from shuffify.spotify.exceptions import (
+    SpotifyAPIError,
+    SpotifyAppRejected,
+    SpotifyForbiddenError,
+    SpotifyReadRejectedError,
+    SpotifyReadTransientError,
+    SpotifyWriteRejectedError,
+    SpotifyWriteUnverifiedError,
 )
 
 
@@ -347,6 +358,96 @@ def test_spotify_request_reports_fresh_provider_refusal_but_not_expected_disconn
     assert response.status_code == 401
     assert response.json["error_code"] == "spotify_app_broken"
     assert [row.incident_code for row in alerts(app)] == ["spotify_unavailable"]
+
+
+def behind_api_error(cause):
+    error = SpotifyAPIError("The Spotify request failed.")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(("refusal", "status", "level"), [
+    (SpotifyForbiddenError("API error 403: synthetic"), 403, logging.INFO),
+    (SpotifyReadRejectedError("API error 400: synthetic"), 400, logging.WARNING),
+    (SpotifyWriteRejectedError("API error 400: synthetic"), 400, logging.WARNING),
+], ids=["forbidden", "read-rejected", "write-rejected"])
+def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
+    app, shuffify_logs, refusal, status, level
+):
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+
+    def refuse():
+        raise refusal
+
+    app.add_url_rule("/api/synthetic-refusal", view_func=refuse)
+    response = app.test_client().get("/api/synthetic-refusal")
+    assert response.status_code == status
+    assert response.json["message"] == "Spotify refused this request."
+    assert alerts(app) == []
+    levels = [
+        record.levelno for record in shuffify_logs.records
+        if record.getMessage().startswith("Spotify refused the request")
+    ]
+    assert levels == [level]
+
+
+@pytest.mark.parametrize("failure", [
+    SpotifyReadTransientError("Server error 503 after 5 attempts"),
+    SpotifyWriteUnverifiedError("Spotify write lost its response; its outcome is unverified"),
+    behind_api_error(SpotifyAppRejected("synthetic invalid client")),
+    SpotifyAPIError("synthetic unexpected failure"),
+], ids=["server-error", "unverified-write", "typed-failure", "other"])
+def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
+    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+
+    def fail():
+        raise failure
+
+    app.add_url_rule("/api/synthetic-failure", view_func=fail)
+    assert app.test_client().get("/api/synthetic-failure").status_code == 500
+    assert [row.incident_code for row in alerts(app)] == ["spotify_unavailable"]
+
+
+@pytest.mark.parametrize(
+    "alert_database", [pytest.param("postgres", marks=pytest.mark.integration)], indirect=True,
+)
+@pytest.mark.parametrize("delay", ["kept_lock", "slow_statement"])
+def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, monkeypatch, caplog, delay):
+    caplog.set_level(logging.INFO)
+    app = Flask("incident-wait")
+    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    db.init_app(app)
+    register_blocking_incidents(app)
+    with app.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+        holder = db.engine.connect()
+    if delay == "kept_lock":
+        # Another report of the same code keeps the lock until its transaction ends.
+        holder.execute(text("SELECT pg_advisory_xact_lock(12305, hashtext('spotify_unavailable'))"))
+    else:
+        monkeypatch.setattr(
+            blocking_incidents, "prune_expired_alerts",
+            lambda storage, now: storage.execute(text("SELECT pg_sleep(30)")),
+        )
+
+    def report():
+        with app.app_context():
+            report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+
+    reporter = threading.Thread(target=report)
+    started = time.monotonic()
+    reporter.start()
+    try:
+        reporter.join(timeout=10)
+        waited = time.monotonic() - started
+        assert not reporter.is_alive()
+    finally:
+        holder.rollback()
+        holder.close()
+        reporter.join()
+    assert waited > 1.5
+    assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
+    assert alerts(app) == []
 
 
 def test_successful_send_with_failed_receipt_write_is_not_replayed(app, caplog):

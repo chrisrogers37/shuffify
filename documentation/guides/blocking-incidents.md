@@ -29,6 +29,7 @@ the incident code.
 first event per code is logged in each process in a rolling 15-minute
 window. With alerts enabled, the database serializes checks per code across
 workspaces and commits the first pending intent in an independent transaction.
+PostgreSQL limits each statement and lock wait in that transaction to two seconds.
 Retries share an alert for 15 minutes from its creation. An unsent pending row
 continues to group retries while it waits for a drainer. After a database
 error, the app preserves the request or worker outcome and logs
@@ -38,7 +39,10 @@ logging policies apply independently.
 
 Operator alerts keep their own privacy-safe queue rows and use the same
 `EmailMessage` and `get_email_transport()` adapter as waitlist email. Set the
-recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. With alerting enabled and a
+recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. When incident alerts are enabled,
+the production worker checks this address and the configured Resend or SMTP
+transport at startup. With alerts disabled, the worker can still deliver
+waitlist invitations through the configured transport. With alerting enabled and a
 shared transport configured, the operation worker's email thread drains up to
 five alerts about every 30 seconds. To drain by hand, run
 `flask drain-incident-alerts --limit 25`. Sending requires alerting to be
