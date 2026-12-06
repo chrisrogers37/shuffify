@@ -378,8 +378,13 @@ class TestEdgeHeaderEgress:
 
     @pytest.mark.parametrize(
         ("header", "value"),
-        [("X-Raccoon-Visitor", VISITOR), ("X-Raccoon-Origin", PRESENTED)],
-        ids=["visitor", "origin"],
+        [
+            ("X-Raccoon-Visitor-Authorization", VISITOR),
+            ("X-Raccoon-Origin-Authorization", PRESENTED),
+            ("X-Middleware-Request-X-Raccoon-Visitor-Authorization", VISITOR),
+            ("X-Middleware-Request-X-Raccoon-Origin-Authorization", PRESENTED),
+        ],
+        ids=["visitor", "origin", "middleware-visitor", "middleware-origin"],
     )
     def test_an_edge_header_is_redacted_by_its_name(self, sentry_sink, sentry_client_teardown, header, value):
         from flask import Flask

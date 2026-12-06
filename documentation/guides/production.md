@@ -53,11 +53,12 @@ requires that origin for unsafe browser requests.
 
 The API's anonymous rate limits (sign-in, the Google and Spotify callbacks,
 Spotify connect, waitlist intake and invitation claims) and login history use
-the client address, and the limits count an IPv6 address by its /64. On the
-paths the site forwards, a Vercel Routing Middleware sets `X-Raccoon-Visitor`
-to the visitor's address and `X-Raccoon-Origin` to `EDGE_ORIGIN_SECRET`,
-replacing any value the request carried. The API takes `X-Raccoon-Visitor` as
-the client address only when `X-Raccoon-Origin` matches its
+the client address, and the limits count an IPv6 address by its /64. Large
+authenticated Workshop preview uploads go directly to Railway. All other
+forwarded paths use a Vercel Routing Middleware that sets `X-Raccoon-Visitor-Authorization`
+to the visitor's address and `X-Raccoon-Origin-Authorization` to `EDGE_ORIGIN_SECRET`,
+replacing any value the request carried. The API takes `X-Raccoon-Visitor-Authorization` as
+the client address only when `X-Raccoon-Origin-Authorization` matches its
 `EDGE_ORIGIN_SECRET` (or `EDGE_ORIGIN_SECRET_NEXT`) and the value is one IP
 address, and removes both headers from every request. Any other request keeps
 the address Railway's edge reports.

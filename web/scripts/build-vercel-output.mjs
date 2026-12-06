@@ -78,19 +78,23 @@ export async function buildVercelOutput({ root, apiUrl }) {
   await Promise.all(["index.html", "terms.html", "privacy.html", "signin.html"].map((name) => readFile(join(source, name))));
   await validateRelease(source);
   const output = join(root, ".vercel", "output");
+  const stripInternal = (type) => ["x-raccoon-", "x-middleware-"].map((prefix) => ({
+    type, op: "delete", target: { key: { pre: prefix } },
+  }));
+  const toApi = { dest: `${origin}/$1`, headers: noStore, transforms: stripInternal("response.headers") };
   const config = {
     version: 3,
     routes: [
       { src: "^/(.*)$", headers: securityHeaders, continue: true },
+      // A 10,000-track preview fits Flask's 8 MiB limit but exceeds Vercel's Edge body limit.
+      // It requires authentication and has no visitor-address guard.
+      {
+        src: "^/(api/workshop/[^/]+/preview-shuffle/?)$",
+        ...toApi,
+        transforms: [...stripInternal("request.headers"), ...toApi.transforms],
+      },
       { src: forwardedPaths, middlewarePath: visitorMiddleware, continue: true },
-      ...apiPaths.map((path) => ({
-        src: `^/(${path})$`,
-        dest: `${origin}/$1`,
-        headers: noStore,
-        transforms: ["x-raccoon-", "x-middleware-"].map((prefix) => ({
-          type: "response.headers", op: "delete", target: { key: { pre: prefix } },
-        })),
-      })),
+      ...apiPaths.map((path) => ({ src: `^/(${path})$`, ...toApi })),
       { src: "^/signin/?$", dest: "/signin.html" },
       { src: "^/guide/?$", dest: "/guide.html" },
       { src: "^/terms/?$", dest: "/terms.html" },

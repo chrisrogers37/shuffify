@@ -50,7 +50,7 @@ test("API and root authentication paths route to the build-time origin before th
     assert.equal(destination(config, "/privacy/"), "/privacy.html");
     const dynamic = config.routes.filter((route) => route.dest?.startsWith("https://"));
     for (const route of dynamic) {
-      assert.deepEqual(route.transforms, [
+      assert.deepEqual(route.transforms.filter((t) => t.type === "response.headers"), [
         { type: "response.headers", op: "delete", target: { key: { pre: "x-raccoon-" } } },
         { type: "response.headers", op: "delete", target: { key: { pre: "x-middleware-" } } },
       ]);
@@ -61,7 +61,7 @@ test("API and root authentication paths route to the build-time origin before th
   });
 });
 
-test("the visitor middleware runs on exactly the paths rewritten to the API, ahead of their rewrites", async () => {
+test("visitor-keyed API and authentication routes reach the middleware before the API", async () => {
   await fixture(async (root) => {
     const config = await buildVercelOutput({ root, apiUrl: "https://api.example.invalid" });
     const middleware = config.routes.findIndex((route) => route.middlewarePath);
@@ -69,15 +69,48 @@ test("the visitor middleware runs on exactly the paths rewritten to the API, ahe
     assert.equal(config.routes[middleware].middlewarePath, "visitor");
     assert.equal(config.routes[middleware].continue, true);
     assert.equal(config.routes.filter((route) => route.middlewarePath).length, 1);
-    const rewrites = config.routes.flatMap((route, index) => (route.dest?.startsWith("https://") ? [index] : []));
-    assert.ok(rewrites.length > 0 && rewrites.every((index) => index > middleware));
-    const forwarded = ["/api", "/api/session", "/login", "/logout/", "/health", "/auth/google/callback", "/spotify/connect", "/spotify/callback/"];
+    const forwarded = ["/api", "/api/session", "/api/waitlist", "/api/workshop/playlist/commit", "/api/workshop/playlist/preview-shuffle/other",
+      "/login", "/logout/", "/health", "/auth/google/callback", "/spotify/connect", "/spotify/callback/"];
     const other = ["/", "/library", "/login-help", "/apiary", "/callback", "/spotify/other", "/terms", "/assets/app-example.js", "/visitor"];
     for (const path of [...forwarded, ...other]) {
-      const runs = new RegExp(config.routes[middleware].src).test(path);
+      const firstRewrite = config.routes.findIndex((route) => route.dest && new RegExp(route.src, "i").test(path));
+      const runs = middleware < firstRewrite && new RegExp(config.routes[middleware].src, "i").test(path);
       assert.equal(runs, forwarded.includes(path), path);
       assert.equal(runs, destination(config, path) === `https://api.example.invalid${path}`, path);
     }
+  });
+});
+
+test("a full Workshop preview rewrites directly and the route removes internal headers in both directions", async () => {
+  await fixture(async (root) => {
+    const config = await buildVercelOutput({ root, apiUrl: "https://api.example.invalid" });
+    const track = JSON.parse(await readFile(new URL("../../tests/fixtures/workshop_preview_track.json", import.meta.url), "utf8"));
+    const body = JSON.stringify({ algorithm: "BasicShuffle", tracks: Array(10000).fill(track) });
+    assert.ok(Buffer.byteLength(body) > 4.5 * 1024 ** 2 && Buffer.byteLength(body) < 8 * 1024 ** 2);
+    const path = "/api/workshop/example-playlist/preview-shuffle";
+
+    // A terminal external rewrite wins before the body-limited Edge function runs.
+    const first = config.routes.find((route) =>
+      (route.dest || route.middlewarePath) && new RegExp(route.src, "i").test(path));
+    assert.equal(first.middlewarePath, undefined);
+    assert.ok(!first.continue);
+    assert.equal(destination(config, path), "https://api.example.invalid" + path);
+    const markers = { "x-raccoon-test": "private", "x-middleware-request-test": "private", "x-public-test": "visible" };
+    function transformed(type, headers) {
+      const result = new Headers(headers);
+      for (const rule of first.transforms.filter((t) => t.type === type)) {
+        assert.equal(rule.op, "delete");
+        for (const name of [...result.keys()]) if (name.startsWith(rule.target.key.pre)) result.delete(name);
+      }
+      return result;
+    }
+    const originRequest = new Request(destination(config, path), {
+      method: "POST", body, headers: transformed("request.headers", markers),
+    });
+    assert.deepEqual([...originRequest.headers.keys()].filter((name) => name.startsWith("x-")), ["x-public-test"]);
+    assert.equal((await originRequest.json()).tracks.length, 10000);
+    const originResponse = new Response(null, { headers: markers });
+    assert.deepEqual(Object.fromEntries(transformed("response.headers", originResponse.headers)), { "x-public-test": "visible" });
   });
 });
 
@@ -102,8 +135,8 @@ test("the middleware is one Edge Runtime module that reads the shared value when
       const { default: middleware } = await import(pathToFileURL(join(func, "index.js")).href);
       const response = middleware(new Request("https://site.example.invalid/login", { headers: { "x-real-ip": "203.0.113.42" } }));
       assert.equal(response.headers.get("x-middleware-next"), "1");
-      assert.equal(response.headers.get("x-middleware-request-x-raccoon-visitor"), "203.0.113.42");
-      assert.equal(response.headers.get("x-middleware-request-x-raccoon-origin"), "fixture-value-at-run-91c4b2");
+      assert.equal(response.headers.get("x-middleware-request-x-raccoon-visitor-authorization"), "203.0.113.42");
+      assert.equal(response.headers.get("x-middleware-request-x-raccoon-origin-authorization"), "fixture-value-at-run-91c4b2");
     } finally {
       if (previous === undefined) delete process.env.EDGE_ORIGIN_SECRET;
       else process.env.EDGE_ORIGIN_SECRET = previous;

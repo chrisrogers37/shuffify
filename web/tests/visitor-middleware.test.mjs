@@ -5,7 +5,10 @@ import visitor from "../edge/visitor.ts";
 // A fixed test value, never a deployed one, and documentation addresses (RFC 5737).
 const value = "fixture-edge-origin-value-8c2f6a1e5b3d7094";
 const address = "203.0.113.42";
-const claimed = { "x-raccoon-visitor": "198.51.100.9", "x-raccoon-origin": "chosen-value" };
+const claimed = {
+  "x-raccoon-visitor-authorization": "198.51.100.9", "x-raccoon-origin-authorization": "chosen-value",
+  "x-raccoon-test": "reserved-test", "x-middleware-request-test": "reserved-test",
+};
 
 function withValue(setting, run) {
   const previous = process.env.EDGE_ORIGIN_SECRET;
@@ -49,11 +52,14 @@ test("a forwarded request continues with the visitor's address and the shared va
       "/LOGIN/",
       "/HEALTH",
     ]) {
-      const headers = continuedWith(visitor(request(path, { cookie: "session=example", "x-forwarded-for": address })));
-      assert.equal(headers["x-raccoon-visitor"], address, path);
-      assert.equal(headers["x-raccoon-origin"], value, path);
+      const headers = continuedWith(visitor(request(path, {
+        cookie: "session=example", forwarded: `for=${address}`, "x-forwarded-for": address, "x-vercel-forwarded-for": address,
+      })));
+      assert.equal(headers["x-raccoon-visitor-authorization"], address, path);
+      assert.equal(headers["x-raccoon-origin-authorization"], value, path);
       assert.equal(headers.cookie, "session=example", path);
-      assert.equal(headers["x-forwarded-for"], address, path);
+      for (const name of ["forwarded", "x-forwarded-for", "x-real-ip", "x-vercel-forwarded-for"])
+        assert.equal(headers[name], undefined, path);
     }
   });
 });
@@ -61,8 +67,10 @@ test("a forwarded request continues with the visitor's address and the shared va
 test("values the request carried in either header are replaced", () => {
   withValue(value, () => {
     const headers = continuedWith(visitor(request("/login", claimed)));
-    assert.equal(headers["x-raccoon-visitor"], address);
-    assert.equal(headers["x-raccoon-origin"], value);
+    assert.equal(headers["x-raccoon-visitor-authorization"], address);
+    assert.equal(headers["x-raccoon-origin-authorization"], value);
+    assert.equal(headers["x-raccoon-test"], undefined);
+    assert.equal(headers["x-middleware-request-test"], undefined);
   });
 });
 
@@ -70,8 +78,8 @@ test("without the shared value or the visitor's address, neither header continue
   for (const [setting, ip] of [[undefined, address], ["", address], [value, null]]) {
     withValue(setting, () => {
       const headers = continuedWith(visitor(request("/api/session", claimed, ip)));
-      assert.equal(headers["x-raccoon-visitor"], undefined);
-      assert.equal(headers["x-raccoon-origin"], undefined);
+      assert.equal(headers["x-raccoon-visitor-authorization"], undefined);
+      assert.equal(headers["x-raccoon-origin-authorization"], undefined);
     });
   }
 });

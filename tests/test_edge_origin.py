@@ -24,9 +24,9 @@ def _edge(origin=EDGE_VALUE, visitor=VISITOR):
     """Request headers as the site's edge sends them, with any value left out when None."""
     headers = {"X-Forwarded-For": REPORTED}
     if origin is not None:
-        headers["X-Raccoon-Origin"] = origin
+        headers["X-Raccoon-Origin-Authorization"] = origin
     if visitor is not None:
-        headers["X-Raccoon-Visitor"] = visitor
+        headers["X-Raccoon-Visitor-Authorization"] = visitor
     return headers
 
 
@@ -97,7 +97,7 @@ class TestEdgeVisitorAddress:
     def test_a_value_outside_latin_1_is_refused_without_an_error(self, edge_app):
         assert _seen(
             edge_app, {"X-Forwarded-For": REPORTED},
-            HTTP_X_RACCOON_ORIGIN=EDGE_VALUE + "一", HTTP_X_RACCOON_VISITOR=VISITOR,
+            HTTP_X_RACCOON_ORIGIN_AUTHORIZATION=EDGE_VALUE + "一", HTTP_X_RACCOON_VISITOR_AUTHORIZATION=VISITOR,
         ) == _unchanged()
 
 

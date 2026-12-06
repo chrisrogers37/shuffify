@@ -642,11 +642,6 @@ _SENTRY_PII_EXACT_KEYS = (
     "client_id",
     "previous_client_id",
     "dashboard_url",
-    # The site's edge headers (shuffify.edge_origin): a visitor's address and
-    # the value shared with the edge. Sentry records request headers before
-    # the app removes them.
-    "x-raccoon-visitor",
-    "x-raccoon-origin",
 )
 
 # Whole query fields are redacted in structured events only.

@@ -1,8 +1,8 @@
 """Take the client address from the site's edge, for requests the edge forwarded.
 
 The site's Vercel Routing Middleware sets two request headers on the paths it
-forwards to the api: X-Raccoon-Visitor, the visitor's address, and
-X-Raccoon-Origin, a value shared only by it and the api (EDGE_ORIGIN_SECRET,
+forwards to the api: X-Raccoon-Visitor-Authorization, the visitor's address, and
+X-Raccoon-Origin-Authorization, a value shared only by it and the api (EDGE_ORIGIN_SECRET,
 or EDGE_ORIGIN_SECRET_NEXT while the value changes).
 """
 
@@ -10,12 +10,12 @@ import hmac
 import ipaddress
 
 # The WSGI environ keys of the two request headers.
-ORIGIN_KEY = "HTTP_X_RACCOON_ORIGIN"
-VISITOR_KEY = "HTTP_X_RACCOON_VISITOR"
+ORIGIN_KEY = "HTTP_X_RACCOON_ORIGIN_AUTHORIZATION"
+VISITOR_KEY = "HTTP_X_RACCOON_VISITOR_AUTHORIZATION"
 
 
 class EdgeVisitorAddress:
-    """Set REMOTE_ADDR to X-Raccoon-Visitor when X-Raccoon-Origin carries the shared value.
+    """Set REMOTE_ADDR to the edge visitor address after verifying the shared value.
 
     Installed inside ProxyFix, so it decides after ProxyFix has set REMOTE_ADDR
     from the forwarded address. Both headers are removed from every request.
