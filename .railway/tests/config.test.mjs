@@ -130,6 +130,7 @@ test("config plans leave alone the optional variables the app reads and the file
   assert.ok(Array.isArray(ignore), "the project declares variables.ignore");
   for (const service of [api, worker]) {
     for (const name of [
+      "EDGE_ORIGIN_SECRET_NEXT",
       "GIT_SHA",
       "SCHEDULER_THREAD_POOL_SIZE",
       "SENTRY_DSN",
@@ -232,6 +233,12 @@ test("only the API, which signs people in, gets the Google sign-in settings", ()
   }
 });
 
+test("only the API, which takes the visitor's address from the site's edge, gets the shared edge value", () => {
+  assert.deepEqual(api.variables.EDGE_ORIGIN_SECRET, { type: "sharedReference", name: "EDGE_ORIGIN_SECRET" });
+  assert.equal(worker.variables.EDGE_ORIGIN_SECRET, undefined);
+  for (const service of [api, worker]) assert.equal(service.variables.EDGE_ORIGIN_SECRET_NEXT, undefined);
+});
+
 
 test("both services declare the exact owner-supplied repository and branch without leaking authoring inputs into containers", () => {
   const expected = { type: "github", repo: sourceInputs[repoInput], branch: sourceInputs[branchInput] };
@@ -309,7 +316,7 @@ test("an injected shared-reference context is preserved", async () => {
   const shared = Object.fromEntries(names.map(name => [name, {
     type: "sharedReference", name: `provided_${name}`,
   }]));
-  const apiOnly = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS"];
+  const apiOnly = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_SIGNUP_SUBJECTS", "EDGE_ORIGIN_SECRET"];
   for (const name of apiOnly) shared[name] = { type: "sharedReference", name: `provided_${name}` };
   const injected = await evaluate(sourceInputs, {...original, shared});
   for (const service of injected.resources.filter(resource => ["api", "worker"].includes(resource.name))) {
