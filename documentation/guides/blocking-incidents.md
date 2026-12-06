@@ -29,7 +29,9 @@ the incident code.
 first event per code is logged in each process in a rolling 15-minute
 window. With alerts enabled, the database serializes checks per code across
 workspaces and commits the first pending intent in an independent transaction.
-PostgreSQL limits each statement and lock wait in that transaction to two seconds.
+Each process has one dedicated PostgreSQL connection for incident writes. Pool
+checkout, connection establishment, and each subsequent SQL statement or lock
+wait have two-second limits.
 Retries share an alert for 15 minutes from its creation. An unsent pending row
 continues to group retries while it waits for a drainer. After a database
 error, the app preserves the request or worker outcome and logs

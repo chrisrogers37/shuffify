@@ -2,6 +2,7 @@
 
 import json
 import logging
+import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -85,10 +86,12 @@ def alert_database(tmp_path, request):
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
-        yield {
-            "SQLALCHEMY_DATABASE_URI": url,
-            "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"options": f"-c search_path={schema}"}},
-        }
+        options = (
+            {"execution_options": {"schema_translate_map": {None: schema}}}
+            if request.param == "postgres_translated"
+            else {"connect_args": {"options": f"-c search_path={schema}"}}
+        )
+        yield {"SQLALCHEMY_DATABASE_URI": url, "SQLALCHEMY_ENGINE_OPTIONS": options}
     finally:
         with engine.begin() as connection:
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
@@ -189,7 +192,7 @@ def test_enqueue_failure_preserves_response_and_can_recover(app, caplog, monkeyp
     app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     app.add_url_rule("/public", view_func=lambda: ("", 503))
 
-    def unavailable(incident):
+    def unavailable(incident, engine):
         raise SQLAlchemyError("private database details")
 
     client = app.test_client()
@@ -448,6 +451,76 @@ def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, mo
     assert waited > 1.5
     assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
     assert alerts(app) == []
+
+
+@pytest.mark.parametrize(
+    "alert_database", [pytest.param("postgres_translated", marks=pytest.mark.integration)], indirect=True,
+)
+def test_report_can_enqueue_with_every_request_connection_checked_out(alert_database):
+    app = Flask("incident-isolation")
+    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"].update(pool_size=1, max_overflow=0, pool_timeout=3)
+    db.init_app(app)
+    register_blocking_incidents(app)
+    with app.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+        with db.engine.connect():
+            report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+    assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+
+
+@pytest.mark.parametrize(
+    "alert_database", [pytest.param("postgres", marks=pytest.mark.integration)], indirect=True,
+)
+def test_report_bounds_checkout_when_another_incident_uses_the_alert_connection(alert_database, caplog):
+    app = Flask("incident-checkout")
+    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    db.init_app(app)
+    register_blocking_incidents(app)
+    caplog.set_level(logging.INFO)
+    with app.app_context():
+        BlockingIncidentAlert.__table__.create(db.engine)
+        reporter = app.extensions["blocking_incidents"]
+        with reporter.enqueue_engine().connect():
+            started = time.monotonic()
+            report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+            waited = time.monotonic() - started
+        assert 1.5 <= waited < 6
+        assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
+        assert alerts(app) == []
+        report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+    assert [row.incident_code for row in alerts(app)] == ["server_failure"]
+
+
+def test_report_bounds_a_postgres_connection_that_accepts_tcp_but_never_replies(caplog):
+    caplog.set_level(logging.INFO)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        app = Flask("incident-connect")
+        app.config.update(
+            SQLALCHEMY_DATABASE_URI=f"postgresql+psycopg2://fixture@127.0.0.1:{listener.getsockname()[1]}/fixture",
+            BLOCKING_INCIDENT_ALERTS_ENABLED=True,
+        )
+        db.init_app(app)
+        register_blocking_incidents(app)
+
+        def report():
+            with app.app_context():
+                report_blocking_incident(BlockingIncident.SERVER_FAILURE)
+
+        reporter = threading.Thread(target=report)
+        started = time.monotonic()
+        reporter.start()
+        listener.settimeout(5)
+        conn, _ = listener.accept()
+        with conn:
+            reporter.join(timeout=6)
+            finished = not reporter.is_alive()
+        reporter.join(timeout=6)
+    assert finished
+    assert time.monotonic() - started >= 1
+    assert [event["alert_outcome"] for event in events(caplog)] == ["enqueue_failed"]
 
 
 def test_successful_send_with_failed_receipt_write_is_not_replayed(app, caplog):

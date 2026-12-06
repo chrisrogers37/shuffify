@@ -8,7 +8,7 @@ from threading import Lock
 from time import monotonic
 
 from flask import current_app, has_app_context, has_request_context, request
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import create_engine, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
@@ -16,14 +16,11 @@ from shuffify.services.base import begin_sqlite_write
 
 logger = logging.getLogger(__name__)
 _EXTENSION = "blocking_incidents"
+_DATABASE_WAIT_SECONDS = 2
 _WINDOW_SECONDS = 900
 ALERT_RETENTION = timedelta(days=30)
 _PRUNE_LIMIT = 100
 _REQUEST_INCIDENT = "shuffify.blocking_incident"
-# The longest a report waits on PostgreSQL, for its code's lock or for any one
-# statement, before it gives up as enqueue_failed. A request's teardown and the
-# worker's loop both wait on a report.
-_DATABASE_WAIT = "2s"
 
 
 class BlockingIncident(str, Enum):
@@ -39,6 +36,24 @@ class _Reporter:
     def __init__(self):
         self.local_until = {}
         self.lock = Lock()
+        self.postgres_engine = None
+
+    def enqueue_engine(self):
+        engine = db.engine
+        if engine.dialect.name != "postgresql":
+            return engine
+        with self.lock:
+            if self.postgres_engine is None:
+                # Request teardown may still hold the last slot in the application pool.
+                # One separate connection bounds concurrent alert work per process.
+                options = current_app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
+                self.postgres_engine = create_engine(
+                    engine.url, pool_size=1, max_overflow=0, pool_timeout=_DATABASE_WAIT_SECONDS,
+                    pool_recycle=options.get("pool_recycle", -1), hide_parameters=True,
+                    execution_options=engine.get_execution_options(),
+                    connect_args={**options.get("connect_args", {}), "connect_timeout": _DATABASE_WAIT_SECONDS},
+                )
+            return self.postgres_engine
 
     def log_once(self, incident, outcome):
         with self.lock:
@@ -59,7 +74,7 @@ class _Reporter:
                 # Finish Flask's scoped DB work before opening the alert transaction.
                 # File SQLite allows one writer. In-memory SQLite shares the connection.
                 db.session.remove()
-            if _enqueue(incident):
+            if _enqueue(incident, self.enqueue_engine()):
                 log_incident(incident, "queued")
         except Exception:
             # A failed or uncertain commit never changes the caller's outcome.
@@ -67,14 +82,14 @@ class _Reporter:
             self.log_once(incident, "enqueue_failed")
 
 
-def _enqueue(incident):
-    postgres = db.engine.dialect.name == "postgresql"
-    with Session(db.engine) as storage, storage.begin():
+def _enqueue(incident, engine):
+    postgres = engine.dialect.name == "postgresql"
+    with Session(engine) as storage, storage.begin():
         if postgres:
             # Local to this transaction, so a pooled connection keeps neither setting.
             storage.execute(
                 text("SELECT set_config('lock_timeout', :wait, true), set_config('statement_timeout', :wait, true)"),
-                {"wait": _DATABASE_WAIT},
+                {"wait": f"{_DATABASE_WAIT_SECONDS}s"},
             )
             storage.execute(
                 text("SELECT pg_advisory_xact_lock(12305, hashtext(:code))"),

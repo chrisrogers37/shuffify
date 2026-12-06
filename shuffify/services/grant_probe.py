@@ -11,8 +11,8 @@ from shuffify.enums import BrokenReason
 from shuffify.models.db import SpotifyConnection, db
 from shuffify.services.base import begin_sqlite_write
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
-from shuffify.services.credential_refresher import CredentialRefresher
-from shuffify.services.spotify_connection_health import ConnectionRef, SpotifyConnectionHealth
+from shuffify.services.credential_refresher import CredentialRefresher, bound_lock_wait
+from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import spotify_deadline
@@ -31,7 +31,7 @@ class RetainedGrant:
     generation: int
     control_generation: int
     created_at: datetime
-    broken_reason: str | None  # None unless the connection is broken (its check constraint)
+    already_revoked: bool
 
     def matches(self):
         return (
@@ -64,7 +64,8 @@ def claim_due(now):
         connection.grant_probe_at = now + RETRY_INTERVAL
         return RetainedGrant(
             connection.id, connection.workspace_id, connection.client_id, connection.credential_generation,
-            connection.control_generation, connection.created_at, connection.broken_reason,
+            connection.control_generation, connection.created_at,
+            connection.broken_reason == BrokenReason.ACCESS_REVOKED,
         )
 
 
@@ -83,12 +84,22 @@ def _withdraw_revoked(grant):
             disconnect_workspace(storage, grant.workspace_id)
 
 
+def _record_rejected_app(claim, next_probe):
+    with Session(db.engine) as storage, storage.begin():
+        bound_lock_wait(storage)
+        connection = storage.scalar(select(SpotifyConnection).where(*claim.matches()).with_for_update(key_share=True))
+        if connection is None:
+            return False
+        connection.grant_probe_at = next_probe
+        return SpotifyConnectionHealth.mark_locked_broken(storage, connection, BrokenReason.APP_REJECTED)
+
+
 def probe_one(*, now=None):
     now = now or datetime.now(timezone.utc)
     claim = claim_due(now)
     if claim is None:
         return False
-    revoked = claim.broken_reason == BrokenReason.ACCESS_REVOKED
+    revoked = claim.already_revoked
     if not revoked:
         refresher = CredentialRefresher(
             SpotifyAuthManager(SpotifyCredentials(claim.client_id)), claim.connection_id,
@@ -101,15 +112,9 @@ def probe_one(*, now=None):
         except SpotifyGrantRevoked:
             revoked = True
         except SpotifyAppRejected:
-            # Spotify no longer accepts the workspace's app. A connection not yet broken
-            # for that is marked, as a request's failure hook does, and reported once
-            # (mark_broken also answers True for one already broken, so the reason is
-            # checked first). Either way the grant is checked again after the full interval.
-            if claim.broken_reason != BrokenReason.APP_REJECTED and SpotifyConnectionHealth.mark_broken(
-                ConnectionRef(claim.connection_id, claim.workspace_id), BrokenReason.APP_REJECTED,
-                claim.generation, control_generation=claim.control_generation,
-            ):
+            if _record_rejected_app(claim, now + PROBE_INTERVAL):
                 report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+            return True
         except SpotifyDispatchBlocked:
             return True  # The grant changed after the probe reservation.
         except Exception:

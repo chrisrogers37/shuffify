@@ -89,6 +89,21 @@ class SpotifyConnectionHealth:
                 )
 
     @staticmethod
+    def mark_locked_broken(storage, connection, reason: BrokenReason) -> bool:
+        """Apply a refusal under the connection's row lock and return whether its reason changed."""
+        if connection.broken_reason == reason:
+            return False
+        connection.broken_reason = reason
+        if connection.status != ConnectionStatus.BROKEN:
+            connection.status = ConnectionStatus.BROKEN
+            connection.status_changed_at = datetime.now(timezone.utc)
+            ActivityLogService.log(
+                connection.workspace_id, ActivityType.SPOTIFY_APP_BROKEN, _DESCRIPTIONS[reason],
+                metadata={"reason": reason.value}, commit=False, session=storage,
+            )
+        return True
+
+    @staticmethod
     def mark_broken(
         connection, reason: BrokenReason, generation: int, *,
         attempt_is_current: Optional[Callable[[Session], bool]] = None,
@@ -102,7 +117,7 @@ class SpotifyConnectionHealth:
         so a refusal from a client built before them does nothing but log a
         warning, and can't undo them.
 
-        Updates conditional on that generation, in a short transaction of its
+        Locks the row for that generation, in a short transaction of its
         own that commits before this returns, so the mark outlives the
         caller's rollback. A connection that becomes broken gets its status,
         reason and ``status_changed_at``, and an activity row naming only the
@@ -126,35 +141,15 @@ class SpotifyConnectionHealth:
             bound_lock_wait(storage)
             if attempt_is_current is not None and not attempt_is_current(storage):
                 return False
-            became_broken = storage.execute(
-                update(SpotifyConnection)
-                .where(current, SpotifyConnection.status != ConnectionStatus.BROKEN)
-                .values(
-                    status=ConnectionStatus.BROKEN,
-                    broken_reason=reason,
-                    status_changed_at=datetime.now(timezone.utc),
-                )
-            ).rowcount
-            if became_broken:
-                ActivityLogService.log(
-                    connection.workspace_id,
-                    ActivityType.SPOTIFY_APP_BROKEN,
-                    _DESCRIPTIONS[reason],
-                    metadata={"reason": reason.value},
-                    commit=False,
-                    session=storage,
-                )
-            elif not storage.execute(
-                update(SpotifyConnection)
-                .where(current, SpotifyConnection.status == ConnectionStatus.BROKEN)
-                .values(broken_reason=reason)
-            ).rowcount:
+            row = storage.scalar(select(SpotifyConnection).where(current).with_for_update(key_share=True))
+            if row is None:
                 logger.warning(
                     "A Spotify refusal for workspace %s came from a client built before its credentials changed;"
                     " the connection is left as it is",
                     connection.workspace_id,
                 )
                 return False
+            SpotifyConnectionHealth.mark_locked_broken(storage, row, reason)
         logger.warning(
             "The Spotify connection of workspace %s is broken: %s",
             connection.workspace_id,
