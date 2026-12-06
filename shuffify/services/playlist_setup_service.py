@@ -669,7 +669,7 @@ class _Review:
                 self._metadata[playlist_id] = self.playlists.get_playlist_metadata(playlist_id)
             except PlaylistNotFoundError:
                 self._metadata[playlist_id] = None
-            except PlaylistError as error:
+            except (SpotifyForbiddenError, PlaylistError) as error:
                 if not any(isinstance(cause, SpotifyForbiddenError) for cause in _causes(error)):
                     raise
                 self._metadata[playlist_id] = None

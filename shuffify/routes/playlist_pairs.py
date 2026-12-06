@@ -45,6 +45,7 @@ from shuffify.services.workshop_finalize_service import (
     WorkshopFinalizeResult,
     WorkshopFinalizeService,
 )
+from shuffify.spotify.exceptions import SpotifyError
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,8 @@ def list_archive_tracks(
             "tracks": tracks,
             "total": total,
         })
+    except SpotifyError:
+        raise
     except Exception as e:
         logger.error(
             "Failed to list archive tracks: %s", e

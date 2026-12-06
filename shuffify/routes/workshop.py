@@ -44,6 +44,7 @@ from shuffify.services.workshop_commit_service import (
 )
 from shuffify.services.workshop_finalize_service import WorkshopFinalizeService
 from shuffify.spotify.api import MAX_PLAYLIST_TRACKS, TOO_MANY_TRACKS
+from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
 from shuffify.spotify.url_parser import (
     parse_spotify_playlist_url,
 )
@@ -254,7 +255,9 @@ def _load_playlist_by_url(api, ext_request, current_user_id=None):
                 and (playlist.total_tracks or 0) > 0
                 and playlist.owner_id != current_user_id
             )
-        except PlaylistAccessError:
+        except PlaylistAccessError as error:
+            if failure := spotify_failure_of(error):
+                raise failure
             # Another user's playlist: in Development Mode, Spotify gives
             # the metadata but refuses the tracks, and their count.
             playlist = playlist_service.get_playlist_summary(playlist_id)
@@ -360,6 +363,8 @@ def _search_playlists_by_query(api, ext_request):
             "playlists": results,
         })
 
+    except SpotifyError:
+        raise
     except Exception as e:
         logger.error(
             f"Playlist search failed: {e}",

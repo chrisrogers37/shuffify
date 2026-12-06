@@ -22,6 +22,7 @@ from shuffify.spotify.api import SpotifyAPI, playlist_item_count
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyAuthError,
+    SpotifyError,
     SpotifyForbiddenError,
     SpotifyNotFoundError,
 )
@@ -260,12 +261,15 @@ class PlaylistService:
             List of playlist dictionaries (owned or collaborative).
 
         Raises:
-            PlaylistError: If fetching playlists fails.
+            SpotifyError: If Spotify rejects the request or is unavailable.
+            PlaylistError: If fetching playlists fails for another reason.
         """
         try:
             playlists = self._api.get_user_playlists(skip_cache=skip_cache)
             logger.debug(f"Retrieved {len(playlists)} user playlists")
             return playlists
+        except SpotifyError:
+            raise
         except Exception as e:
             logger.error(f"Failed to get user playlists: {e}", exc_info=True)
             raise PlaylistError("Failed to fetch playlists.") from e
@@ -287,6 +291,7 @@ class PlaylistService:
             SpotifyAuthError: If Spotify refuses the session itself (a token
                 it rejects that cannot be refreshed). Left unwrapped so a
                 caller can tell an ended session from a playlist problem.
+            SpotifyError: If Spotify otherwise rejects the read or is unavailable.
             PlaylistError: If fetching fails for other reasons.
         """
         if not playlist_id:
@@ -303,7 +308,7 @@ class PlaylistService:
             raise PlaylistNotFoundError(f"Playlist not found: {playlist_id}")
         except SpotifyForbiddenError as e:
             raise PlaylistAccessError("Spotify refused this request for the playlist.") from e
-        except SpotifyAuthError:
+        except SpotifyError:
             raise
         except Exception as e:
             logger.error(f"Failed to get playlist {playlist_id}: {e}", exc_info=True)
@@ -346,6 +351,7 @@ class PlaylistService:
         Raises:
             PlaylistNotFoundError: If the playlist doesn't exist
                 and scraping also fails.
+            SpotifyError: If Spotify otherwise rejects the read or is unavailable.
             PlaylistError: If fetching fails for other reasons.
         """
         if not playlist_id:
@@ -378,6 +384,8 @@ class PlaylistService:
             raise PlaylistNotFoundError(
                 f"Playlist not found: {playlist_id}"
             )
+        except SpotifyError:
+            raise
         except Exception as e:
             logger.error(
                 f"Failed to get playlist metadata "
