@@ -94,7 +94,7 @@ def pause_read_retry_for_workspace(document, now):
 
 
 def _resume_read_retry(retry, now):
-    """Exclude the wait from every open read budget when Spotify reads can make progress again."""
+    """Exclude the wait from every open read budget when the worker resumes."""
     if "workspace_busy_since" not in retry:
         return retry
     retry = deepcopy(retry)
@@ -294,12 +294,14 @@ class DurableJournal:
         now = datetime.now(timezone.utc)
         deadlines = []
         read_retry = self.doc.get("read_retry", {})
-        first = read_retry.get("first_deferred_at")
-        if first and not read_retry.get("exhausted") and "workspace_busy_since" not in read_retry:
+        resumed = _resume_read_retry(read_retry, now)
+        first = resumed.get("first_deferred_at")
+        if first and not resumed.get("exhausted"):
             started = datetime.fromisoformat(first)
             if started.tzinfo is None:
                 raise JournalError("A retry start must include its timezone")
-            if now >= _read_retry_cutoff(started, read_retry):
+            if now >= _read_retry_cutoff(started, resumed):
+                self.doc["read_retry"] = resumed
                 self._exhaust_read_retry()
         retry = read_retry.get("next_attempt_at")
         if retry:
@@ -313,6 +315,9 @@ class DurableJournal:
         )
         if deadlines:
             raise OperationDeferred(max(deadlines))
+        if resumed is not read_retry:
+            self.doc["read_retry"] = resumed
+            self._save()
 
     @staticmethod
     def _rejected_batch_deadlines(steps, now):
@@ -393,7 +398,7 @@ class DurableJournal:
             raise error
         busy = _busy_dispatch(error)
         if busy is not None:
-            paused = pause_read_retry_for_workspace(self.doc, datetime.now(timezone.utc))
+            paused = pause_read_retry_for_workspace(self.doc, busy.wait_started_at or datetime.now(timezone.utc))
             if paused is not self.doc:
                 self.doc = paused
                 self._save()

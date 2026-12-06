@@ -488,8 +488,6 @@ class SpotifyAPI:
             yield
         except (SpotifyAPIError, SpotifyTokenExpiredError, SQLAlchemyError) as error:
             refused = raised_by_dispatch_guard(error)
-            if isinstance(error, SQLAlchemyError) and not refused:
-                raise
             if batch_idx > 0 or _write_may_have_applied(error):
                 self._invalidate_playlist_write_cache(playlist_id)
             if batch_idx == 0 and (refused or isinstance(error, SpotifyTokenExpiredError)):

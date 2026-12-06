@@ -23,11 +23,13 @@ class SpotifyDispatchBusy(SpotifyReadTransientError):
 
     It is transient: the worker puts the attempt back and defers the run, and
     the web answers 503. ``retry_after`` is the number of seconds to wait.
+    ``wait_started_at`` records when the caller started trying to acquire the lock.
     """
 
-    def __init__(self, *, retry_after):
+    def __init__(self, *, retry_after, wait_started_at=None):
         super().__init__("The workspace was busy, so the Spotify request was not sent.")
         self.retry_after = retry_after
+        self.wait_started_at = wait_started_at
 
     def for_caller(self):
         """A signed-in view asks for cancellation so broad read fallbacks cannot absorb contention."""

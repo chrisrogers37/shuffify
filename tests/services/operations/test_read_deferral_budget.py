@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
 
 from shuffify.models.db import JobExecution
 from shuffify.services.operations.repository import PlaylistNeedsReview
@@ -36,6 +38,63 @@ def make_due(case, operation_id, *, first_deferred_at=None):
 
 def failing_read(_runtime, _target):
     raise SpotifyReadTransientError('Private provider outage')
+
+
+@pytest.mark.parametrize("boundary", ["claim", "dispatch"])
+def test_first_lock_wait_crosses_the_cutoff_without_spending_the_last_five_seconds(terminal, monkeypatch, boundary):
+    from shuffify.services import workspace_control
+    from shuffify.services.operations import journal as journal_module
+    from shuffify.services.operations import repository as repository_module
+    from shuffify.services.operations.journal import OperationDeferred, ReadRetryExhausted
+    from tests.services.operations.test_crash_recovery import World, uri
+
+    class Clock(datetime):
+        instant = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.instant.astimezone(tz)
+
+    for module in (workspace_control, repository_module, journal_module):
+        monkeypatch.setattr(module, "datetime", Clock)
+    world = World([uri(1)])
+    with pytest.raises(OperationDeferred):
+        world.journal().defer_read(SpotifyDeadlineError("metadata deadline"))
+    Clock.instant += timedelta(minutes=15, seconds=-5)
+    wait_started_at = Clock.instant
+
+    def unavailable(*args, **kwargs):
+        Clock.instant += timedelta(seconds=10)
+        if boundary == "dispatch":
+            raise OperationalError("workspace lock", {}, SimpleNamespace(pgcode="55P03"))
+        return None
+
+    if boundary == "claim":
+        row = terminal.accept()
+        with terminal.repository.engine.begin() as connection:
+            connection.execute(update(JobExecution).where(JobExecution.id == row.id).values(journal=world.saved))
+        monkeypatch.setattr(repository_module, "lock_claim_control", unavailable)
+        assert terminal.repository.claim(operation_id=row.id) is None
+        world.saved = terminal.repository.get(row.id).journal
+    else:
+        monkeypatch.setattr(workspace_control, "lock_control", unavailable)
+        with pytest.raises(SpotifyDispatchBusy) as busy:
+            workspace_control.lock_dispatch_control(None, 1, busy_retry_after=10)
+        with pytest.raises(OperationDeferred):
+            world.journal().defer_read(busy.value)
+    assert world.saved["read_retry"]["workspace_busy_since"] == wait_started_at.isoformat()
+
+    Clock.instant += timedelta(minutes=20)
+    recovered = world.journal()
+    recovered.check_pending_control()
+    Clock.instant += timedelta(seconds=2)  # Work after the workspace became available.
+    with pytest.raises(OperationDeferred) as deferred:
+        recovered.defer_read(SpotifyReadTransientError("metadata unavailable"))
+    assert deferred.value.next_attempt_at == Clock.instant + timedelta(seconds=3)
+    assert world.saved["read_retry"]["attempts"] == 2 and world.saved["read_retry"]["deadline_expiries"] == 1
+    Clock.instant += timedelta(seconds=3)
+    with pytest.raises(ReadRetryExhausted):
+        world.journal().check_pending_control()
 
 
 def test_workspace_wait_preserves_active_and_parked_read_windows_across_restarts(monkeypatch):
