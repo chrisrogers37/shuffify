@@ -1,8 +1,16 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { build } from "vite";
+
+import { apiPaths, forwardedPaths } from "../edge/visitor.ts";
 import { securityHeaders } from "../security-headers.ts";
+
+const web = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// The Routing Middleware's function, at functions/<name>.func in the output.
+const visitorMiddleware = "visitor";
 
 const noStore = {
   "Cache-Control": "no-store",
@@ -43,6 +51,27 @@ async function validateRelease(directory, relative = "") {
   }
 }
 
+// The middleware as one self-contained ES module: an Edge Runtime function
+// reads its environment when it runs, so no value is written into the output.
+async function buildVisitorMiddleware(output) {
+  const directory = join(output, "functions", `${visitorMiddleware}.func`);
+  await build({
+    configFile: false,
+    root: web,
+    publicDir: false,
+    logLevel: "warn",
+    build: {
+      outDir: directory,
+      emptyOutDir: false,
+      lib: { entry: join(web, "edge", "visitor.ts"), formats: ["es"], fileName: () => "index.js" },
+      minify: false,
+      reportCompressedSize: false,
+    },
+  });
+  const manifest = { runtime: "edge", entrypoint: "index.js", envVarsInUse: ["EDGE_ORIGIN_SECRET"] };
+  await writeFile(join(directory, ".vc-config.json"), JSON.stringify(manifest, null, 2) + "\n");
+}
+
 export async function buildVercelOutput({ root, apiUrl }) {
   const origin = apiOrigin(apiUrl);
   const source = join(root, "dist");
@@ -53,12 +82,15 @@ export async function buildVercelOutput({ root, apiUrl }) {
     version: 3,
     routes: [
       { src: "^/(.*)$", headers: securityHeaders, continue: true },
-      { src: "^/(api(?:/.*)?)$", dest: `${origin}/$1`, headers: noStore },
-      {
-        src: "^/((?:login|logout|health|auth/google/callback|spotify/connect|spotify/callback)/?)$",
+      { src: forwardedPaths, middlewarePath: visitorMiddleware, continue: true },
+      ...apiPaths.map((path) => ({
+        src: `^/(${path})$`,
         dest: `${origin}/$1`,
         headers: noStore,
-      },
+        transforms: ["x-raccoon-", "x-middleware-"].map((prefix) => ({
+          type: "response.headers", op: "delete", target: { key: { pre: prefix } },
+        })),
+      })),
       { src: "^/signin/?$", dest: "/signin.html" },
       { src: "^/guide/?$", dest: "/guide.html" },
       { src: "^/terms/?$", dest: "/terms.html" },
@@ -72,11 +104,12 @@ export async function buildVercelOutput({ root, apiUrl }) {
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   await cp(source, join(output, "static"), { recursive: true });
+  await buildVisitorMiddleware(output);
   await writeFile(join(output, "config.json"), JSON.stringify(config, null, 2) + "\n");
   return config;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   await buildVercelOutput({ root: process.cwd(), apiUrl: process.env.RAILWAY_API_URL });
-  console.log("Built static Vercel output and same-origin API routes.");
+  console.log("Built static Vercel output, the visitor middleware and same-origin API routes.");
 }
