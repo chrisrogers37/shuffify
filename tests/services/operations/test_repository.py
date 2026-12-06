@@ -589,8 +589,10 @@ def test_postgres_claim_passes_over_a_workspace_another_transaction_keeps_locked
         assert monotonic() - started < 5
         row = repository.get(busy.id)
         assert (row.state, row.lease_owner) == ("queued", None)
-        assert row.lease_expires_at is not None and row.last_claimed_at is not None
-        assert repository.claim().operation_id == other.id
+        assert row.lease_expires_at - row.last_claimed_at == timedelta(seconds=1)
+        lease = repository.claim()
+        assert lease.operation_id == other.id
+        assert repository.finish(lease, "succeeded").state == "succeeded"
     with repository.engine.begin() as connection:
         connection.execute(update(JobExecution).where(JobExecution.id == busy.id).values(
             lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -668,11 +670,19 @@ def test_postgres_target_locks_hold_a_direct_connection_of_their_own_until_relea
     assert isinstance(lock_engine.pool, NullPool)
     assert lock_engine.url == direct_url(repository.engine.url)
     opened = opened_connections(monkeypatch, lock_engine)
+    releases = []
+
+    @event.listens_for(lock_engine, "after_cursor_execute")
+    def record_unlock(connection, cursor, statement, parameters, context, executemany):
+        if "pg_advisory_unlock" in statement:
+            releases.append((parameters["key"], connection.connection.driver_connection.get_backend_pid()))
+
     with repository.target_locks(["z", "a"], timeout_s=0) as acquired:
         assert acquired is True
         [connection] = opened
         backend = connection.connection.driver_connection.get_backend_pid()
         assert advisory_holders(repository.engine, "a") == advisory_holders(repository.engine, "z") == [backend]
+    assert sorted(releases) == sorted((_playlist_lock_key(target), backend) for target in ("a", "z"))
     assert connection.closed
     assert advisory_holders(repository.engine, "a") == advisory_holders(repository.engine, "z") == []
 
