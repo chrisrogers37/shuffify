@@ -557,6 +557,8 @@ def _editable_name(playlists, workspace, playlist_id, *, missing, not_editable):
     try:
         metadata = playlists.validate_user_can_edit(playlist_id, workspace.spotify_connection.spotify_id, lean=True)
     except PlaylistAccessError as error:
+        if failure := spotify_failure_of(error):
+            raise failure
         if isinstance(error.__cause__, SpotifyNotFoundError):
             raise PlaylistNotFoundError(missing) from error
         raise PlaylistAccessError(not_editable) from error
@@ -686,6 +688,8 @@ class _Review:
             except PlaylistNotFoundError:
                 self._metadata[playlist_id] = None
             except (SpotifyForbiddenError, PlaylistError) as error:
+                if failure := spotify_failure_of(error):
+                    raise failure
                 if not any(isinstance(cause, SpotifyForbiddenError) for cause in _causes(error)):
                     raise
                 self._metadata[playlist_id] = None
