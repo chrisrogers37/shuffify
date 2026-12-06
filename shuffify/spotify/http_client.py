@@ -36,6 +36,7 @@ from .exceptions import (
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadRejectedError,
     SpotifyReadTransientError,
     SpotifyRefreshUnavailable,
     SpotifyTokenExpiredError,
@@ -485,6 +486,8 @@ class SpotifyHTTPClient:
                     error = SpotifyWriteRejectedError
                 elif method != "GET":
                     error = SpotifyWriteUnverifiedError
+                elif 400 <= response.status_code < 500:
+                    error = SpotifyReadRejectedError
                 else:
                     error = SpotifyAPIError
                 raise error(f"API error {response.status_code}: {msg}")

@@ -2,20 +2,24 @@
 
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
 from time import monotonic
 
 from flask import current_app, has_app_context, has_request_context, request
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import create_engine, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import BlockingIncidentAlert, db
 from shuffify.services.base import begin_sqlite_write
+from shuffify.services.incident_postgres import PostgresReports, watch_postgres_io
+from shuffify.services.operations.wake import direct_url
 
 logger = logging.getLogger(__name__)
 _EXTENSION = "blocking_incidents"
+_DATABASE_WAIT_SECONDS = 2
 _WINDOW_SECONDS = 900
 ALERT_RETENTION = timedelta(days=30)
 _PRUNE_LIMIT = 100
@@ -33,10 +37,44 @@ class BlockingIncident(str, Enum):
     OPERATION_OUTCOME_UNKNOWN = "operation_outcome_unknown"
 
 
+def _incident_postgres_engine(engine):
+    # PgBouncer can wait for a backend even after the client connection succeeds.
+    url = direct_url(engine.url)
+    settings = current_app.config.get("SQLALCHEMY_ENGINE_OPTIONS", {})
+    connect_args = {**settings.get("connect_args", {}), "connect_timeout": _DATABASE_WAIT_SECONDS}
+    if connect_args.get("sslmode") == "require" and url.query.get("sslmode") in {"verify-ca", "verify-full"}:
+        # Production sets a TLS floor. Keep stricter certificate verification in the database URL.
+        connect_args["sslmode"] = url.query["sslmode"]
+    # Apply the limits at startup so they also cover the pool's first SQL and its pre-ping.
+    options = connect_args.get("options", url.query.get("options", os.getenv("PGOPTIONS", "")))
+    wait = f"{_DATABASE_WAIT_SECONDS}s"
+    connect_args["options"] = f"{options} -c lock_timeout={wait} -c statement_timeout={wait}".strip()
+    reporter_engine = create_engine(
+        url, pool_size=1, max_overflow=0, pool_timeout=_DATABASE_WAIT_SECONDS,
+        pool_recycle=settings.get("pool_recycle", -1),
+        hide_parameters=True, execution_options=engine.get_execution_options(), connect_args=connect_args,
+    )
+    watch_postgres_io(reporter_engine, pre_ping=settings.get("pool_pre_ping", False))
+    return reporter_engine
+
+
 class _Reporter:
     def __init__(self):
         self.local_until = {}
         self.lock = Lock()
+        self.postgres_engine = None
+        self.postgres_reports = PostgresReports()
+
+    def enqueue_engine(self):
+        engine = db.engine
+        if engine.dialect.name != "postgresql":
+            return engine
+        with self.lock:
+            if self.postgres_engine is None:
+                # Request teardown may still hold the last slot in the application pool.
+                # One separate connection bounds concurrent alert work per process.
+                self.postgres_engine = _incident_postgres_engine(engine)
+            return self.postgres_engine
 
     def log_once(self, incident, outcome):
         with self.lock:
@@ -57,7 +95,12 @@ class _Reporter:
                 # Finish Flask's scoped DB work before opening the alert transaction.
                 # File SQLite allows one writer. In-memory SQLite shares the connection.
                 db.session.remove()
-            if _enqueue(incident):
+            engine = self.enqueue_engine()
+            if engine.dialect.name == "postgresql":
+                queued = self.postgres_reports.run(_DATABASE_WAIT_SECONDS, _enqueue, incident, engine)
+            else:
+                queued = _enqueue(incident, engine)
+            if queued:
                 log_incident(incident, "queued")
         except Exception:
             # A failed or uncertain commit never changes the caller's outcome.
@@ -65,9 +108,9 @@ class _Reporter:
             self.log_once(incident, "enqueue_failed")
 
 
-def _enqueue(incident):
-    postgres = db.engine.dialect.name == "postgresql"
-    with Session(db.engine) as storage, storage.begin():
+def _enqueue(incident, engine):
+    postgres = engine.dialect.name == "postgresql"
+    with Session(engine) as storage, storage.begin():
         if postgres:
             storage.execute(
                 text("SELECT pg_advisory_xact_lock(12305, hashtext(:code))"),

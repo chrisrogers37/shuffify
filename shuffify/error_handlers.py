@@ -61,12 +61,15 @@ from shuffify.spotify.exceptions import (
     SpotifyAPIError,
     SpotifyAuthError,
     SpotifyError,
+    SpotifyForbiddenError,
     SpotifyGrantRevoked,
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadRejectedError,
     SpotifyRefreshUnavailable,
     SpotifyTokenExpiredError,
+    SpotifyWriteRejectedError,
 )
 
 logger = logging.getLogger(__name__)
@@ -152,7 +155,7 @@ def handle_authentication_error(error: AuthenticationError):
     return json_error_response("Authentication failed. Please log in again.", 401)
 
 
-def handle_spotify_not_connected(error: SpotifyNotConnected):
+def handle_spotify_not_connected(error: SpotifyNotConnected | SpotifyGrantRevoked):
     """A signed-in workspace with no Spotify connection that can act.
 
     Not retryable: the page reads the session again, which says what the
@@ -456,10 +459,38 @@ def handle_spotify_auth_error(
     )
 
 
+# Spotify refused this one request: a 403, or another 4xx with no handler of its
+# own (SpotifyUserNotAllowed, a 403, has one). The failure is the request's, not
+# Spotify's, so it raises no blocking incident, and its 4xx answer keeps it out
+# of the server_failure report that every 5xx answer makes. A 403 is logged at
+# INFO. A rejected read or write is logged at WARNING, which Sentry records,
+# since it can be a request this app built wrong.
+_SPOTIFY_REFUSALS = (
+    (SpotifyForbiddenError, 403, logging.INFO),
+    (SpotifyReadRejectedError, 400, logging.WARNING),
+    (SpotifyWriteRejectedError, 400, logging.WARNING),
+)
+
+
 def handle_spotify_api_error(
     error: SpotifyAPIError,
 ):
-    """Handle general Spotify API errors."""
+    """Handle general Spotify API errors.
+
+    The SDK wraps a pre-request token refusal in a plain API error. A typed
+    write error can carry the same cause after a mutation was dispatched,
+    so preserve that outer error's outcome.
+    """
+    if type(error) is SpotifyAPIError:
+        cause = error.__cause__
+        if isinstance(cause, SpotifyGrantRevoked):
+            return handle_spotify_not_connected(cause)
+        if isinstance(cause, SPOTIFY_FAILURES):
+            return handle_spotify_app_broken(cause)
+    for kind, status, level in _SPOTIFY_REFUSALS:
+        if isinstance(error, kind):
+            logger.log(level, "Spotify refused the request (%s)", type(error).__name__)
+            return json_error_response("Spotify refused this request.", status)
     report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     logger.error("Spotify API error (%s)", type(error).__name__)
     return json_error_response("Spotify API error. Please try again.", 500)

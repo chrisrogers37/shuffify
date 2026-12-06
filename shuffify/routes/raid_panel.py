@@ -88,6 +88,7 @@ from shuffify.services.workshop_finalize_service import (
     WorkshopFinalizeResult,
     WorkshopFinalizeService,
 )
+from shuffify.spotify.exceptions import SpotifyError
 from shuffify.spotify.url_parser import (
     parse_spotify_playlist_url,
 )
@@ -327,6 +328,8 @@ def raid_add_url(playlist_id, api=None, workspace=None):
             "deleted, or region-restricted.",
             404,
         )
+    except SpotifyError:
+        raise
     except Exception as e:
         logger.warning(
             "Could not fetch playlist metadata "

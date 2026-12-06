@@ -104,6 +104,10 @@ class SpotifyWriteRejectedError(SpotifyAPIError):
     pass
 
 
+class SpotifyReadRejectedError(SpotifyAPIError):
+    """Spotify refused a read with a client error (4xx) that has no class of its own, such as a 400."""
+
+
 class SpotifyRateLimitError(SpotifyAPIError):
     """Raised when rate limited by Spotify API."""
 

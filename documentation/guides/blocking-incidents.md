@@ -29,6 +29,14 @@ the incident code.
 first event per code is logged in each process in a rolling 15-minute
 window. With alerts enabled, the database serializes checks per code across
 workspaces and commits the first pending intent in an independent transaction.
+Each process uses a one-connection pool on the direct PostgreSQL endpoint for
+incident writes. Pool checkout and connection establishment each have a
+two-second timeout. Each report has a two-second wall-clock deadline across
+checkout, connection, SQL and commit. If an established connection stops
+returning data, the reporter shuts down its socket. Its single reporting slot
+stays occupied until the driver releases the connection. PostgreSQL starts each
+incident connection with two-second statement and lock timeouts, including the
+query that checks an idle connection before reuse.
 Retries share an alert for 15 minutes from its creation. An unsent pending row
 continues to group retries while it waits for a drainer. After a database
 error, the app preserves the request or worker outcome and logs
@@ -38,7 +46,10 @@ logging policies apply independently.
 
 Operator alerts keep their own privacy-safe queue rows and use the same
 `EmailMessage` and `get_email_transport()` adapter as waitlist email. Set the
-recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. With alerting enabled and a
+recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. When incident alerts are enabled,
+the production worker checks this address and the configured Resend or SMTP
+transport at startup. With alerts disabled, the worker can still deliver
+waitlist invitations through the configured transport. With alerting enabled and a
 shared transport configured, the operation worker's email thread drains up to
 five alerts about every 30 seconds. To drain by hand, run
 `flask drain-incident-alerts --limit 25`. Sending requires alerting to be
@@ -58,10 +69,21 @@ creation time in `blocking_incident_alerts` and the adapter delivery ID
 
 ## Local release checks
 
-Run from the checkout with the project interpreter:
+Run the incident tests from the checkout with the project interpreter. Put
+PostgreSQL's `initdb` and `pg_ctl` on `PATH` so the fixture can start and stop
+a disposable cluster. Alternatively, set `SHUFFIFY_TEST_POSTGRES_URL` to an
+existing disposable database on loopback, such as
+`postgresql+psycopg2://127.0.0.1/shuffify_incident_test`, with a role that
+can create schemas. The skip guard makes a missing fixture fail the check.
 
 ```sh
-python -m pytest -q -rs tests/test_blocking_incidents.py tests/test_error_handlers.py \
+python -m pytest -q -rs --fail-on-skip tests/test_blocking_incidents.py
+```
+
+Run the related release checks separately.
+
+```sh
+python -m pytest -q -rs tests/test_error_handlers.py \
   tests/test_sentry_init.py tests/test_sentry_egress.py \
   tests/services/operations/test_asset_process_recovery.py \
   tests/routes/test_worker_claim_fairness.py tests/routes/test_spotify_read_limit.py

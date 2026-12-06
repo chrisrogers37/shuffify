@@ -22,6 +22,7 @@ from shuffify.spotify.exceptions import (
     SpotifyNotFoundError,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadRejectedError,
     SpotifyTokenExpiredError,
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
@@ -309,7 +310,8 @@ class TestErrorHandling:
         refresh.assert_called_once()
 
     @patch("shuffify.spotify.http_client.requests.Session")
-    def test_400_raises_api_error(self, mock_session_cls):
+    def test_400_read_raises_read_rejected_error(self, mock_session_cls):
+        """A 400 read raises SpotifyReadRejectedError, which callers catching SpotifyAPIError also catch."""
         session = mock_session_cls.return_value
         session.headers = {}
         session.request.return_value = _mock_response(
@@ -320,9 +322,9 @@ class TestErrorHandling:
         client = SpotifyHTTPClient("token")
         client._session = session
 
-        with pytest.raises(SpotifyAPIError, match="Bad request") as raised:
+        with pytest.raises(SpotifyReadRejectedError, match="API error 400: Bad request"):
             client.get("/search")
-        assert type(raised.value) is SpotifyAPIError
+        assert issubclass(SpotifyReadRejectedError, SpotifyAPIError)
 
     @patch("shuffify.spotify.http_client.requests.Session")
     def test_403_raises_forbidden_error(self, mock_session_cls):

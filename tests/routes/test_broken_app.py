@@ -14,11 +14,18 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 
-from shuffify.models.db import Schedule, SpotifyConnection, db
+from shuffify.models.db import BlockingIncidentAlert, Schedule, SpotifyConnection, db
+from shuffify.services.auth_service import AuthService
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.spotify.api import SpotifyAPI
-from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyGrantRevoked, SpotifyUserNotAllowed
+from shuffify.spotify.exceptions import (
+    SpotifyAPIError,
+    SpotifyAppRejected,
+    SpotifyGrantRevoked,
+    SpotifyReadTransientError,
+    SpotifyUserNotAllowed,
+)
 from tests.paths import api_path
 from tests.routes.test_core_routes import OTHER_APP_ID, PROFILE, session_of, spotify_callback
 from tests.routes.test_core_routes import public_origin as public_origin
@@ -134,6 +141,57 @@ def test_a_refusal_reaching_the_request_reports_the_current_connection_state(
     else:
         assert answer(response) == (401, "spotify_app_broken", False)
         assert health(db_app) == ("broken", reason)
+
+
+@pytest.mark.parametrize("path", ["/routines", "/library", "/user-playlists"])
+@pytest.mark.parametrize(("fault", "failure_type", "expected_response", "health_after", "incidents"), [
+    ("grant_revoked", SpotifyGrantRevoked, (401, "spotify_not_connected", False), ("unchecked", None), []),
+    ("app_rejected", SpotifyAppRejected, (401, "spotify_app_broken", False), ("broken", "app_rejected"),
+     ["spotify_unavailable"]),
+    ("unavailable", SpotifyReadTransientError, (500, "internal_error", None), ("ok", None), ["spotify_unavailable"]),
+], ids=["invalid-grant", "invalid-client", "provider-unavailable"])
+def test_list_read_refreshes_a_token_that_expired_after_client_construction(
+    db_app, fake_spotify, connected, mocker, monkeypatch, path, fault, failure_type, expected_response, health_after,
+    incidents,
+):
+    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    client, ids = connected
+    with client.session_transaction() as session:
+        session["spotify_token"] = {
+            "access_token": "valid-at-construction", "token_type": "Bearer", "expires_at": time.time() + 3600,
+            **ids.binding,
+        }
+    build = AuthService.get_authenticated_api
+    token_checks = []
+
+    def expire_after_build(*args, **kwargs):
+        api = build(*args, **kwargs)
+        assert not api.token_info.is_expired
+        api.token_info.expires_at = time.time() - 1
+        token_checks.append(mocker.spy(api, "_ensure_valid_token"))
+        return api
+
+    if fault == "unavailable":
+        monkeypatch.setitem(fake_spotify.view_functions, "token", lambda: ("", 503))
+    else:
+        fake_spotify.config["FAULTS"].arm({"operation": "POST /api/token", "kind": fault})
+    with patch(BUILD, side_effect=expire_after_build):
+        response = client.get(api_path(path))
+
+    assert len(token_checks) == 1
+    failure = token_checks[0].spy_exception
+    if fault != "unavailable":
+        assert type(failure) is SpotifyAPIError
+        failure = failure.__cause__
+    assert isinstance(failure, failure_type)
+    body = response.get_json()
+    assert (response.status_code, body["error_code"], body.get("retryable")) == expected_response
+    assert health(db_app) == health_after
+    with db_app.app_context():
+        assert (db.session.get(SpotifyConnection, ids.connection).encrypted_refresh_token is None) == (
+            fault == "grant_revoked"
+        )
+        assert list(db.session.scalars(db.select(BlockingIncidentAlert.incident_code))) == incidents
 
 
 @pytest.fixture

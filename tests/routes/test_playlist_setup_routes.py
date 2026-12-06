@@ -5,16 +5,28 @@ from unittest.mock import patch
 import pytest
 
 from shuffify.enums import ActivityType
-from shuffify.models.db import ActivityLog, PlaylistPair, RaidPlaylistLink, Schedule, UpstreamSource
+from shuffify.models.db import (
+    ActivityLog,
+    BlockingIncidentAlert,
+    PlaylistPair,
+    RaidPlaylistLink,
+    Schedule,
+    UpstreamSource,
+    db,
+)
 from shuffify.routes import json_reply
 from shuffify.services import playlist_setup_service as setup
 from shuffify.services.playlist_lock import playlist_lock
 from shuffify.spotify.exceptions import (
     SpotifyAPIError,
+    SpotifyAppRejected,
     SpotifyForbiddenError,
+    SpotifyGrantRevoked,
     SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadTransientError,
     SpotifyTokenExpiredError,
+    SpotifyUserNotAllowed,
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
 )
@@ -241,6 +253,40 @@ def test_field_errors_answer_invalid_changes(auth_client, api, workspace):
             {"index": 1, "field": "playlist_id", "message": "You can only use your own or collaborative playlists"},
         ],
     }
+
+
+@pytest.mark.parametrize(("operation", "playlist_id"), [
+    ("link_collection", "col1"), ("pair_archive", "arc1"), ("add_playlist_source", "ext1"),
+])
+@pytest.mark.parametrize("phase", ["review", "save"])
+@pytest.mark.parametrize(("failure", "status", "code", "incident"), [
+    (SpotifyForbiddenError, 400, "invalid_changes", None),
+    (SpotifyUserNotAllowed, 401, "spotify_app_broken", "spotify_unavailable"),
+    (SpotifyAppRejected, 401, "spotify_app_broken", "spotify_unavailable"),
+    (SpotifyGrantRevoked, 401, "spotify_not_connected", None),
+    (SpotifyReadTransientError, 502, "spotify_unavailable", "spotify_unavailable"),
+])
+def test_setup_candidate_reads_distinguish_playlist_refusals_from_account_and_provider_failures(
+    db_app, auth_client, api, operation, playlist_id, phase, failure, status, code, incident,
+):
+    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    changes = [{"op": operation, "playlist_id": playlist_id}]
+    _, body = reviewed_body(auth_client, api, changes)
+    api.calls.clear()
+    api.read_failures[playlist_id] = failure("fixture read failure")
+
+    if phase == "review":
+        response = post_impact(auth_client, api, changes, revision=body["configuration_revision"])
+    else:
+        response = put_settings(auth_client, api, body)
+
+    assert api.calls[0] == ("get_playlist_summary", TARGET)
+    assert api.calls[-1][1] == playlist_id
+    assert (response.status_code, response.json["error_code"]) == (status, code)
+    assert list(db.session.scalars(db.select(BlockingIncidentAlert.incident_code))) == ([incident] if incident else [])
+    assert api.writes == []
+    assert PlaylistPair.query.count() == RaidPlaylistLink.query.count() == UpstreamSource.query.count() == 0
+    assert ActivityLog.query.count() == 0
 
 
 def test_another_users_source_is_not_found(auth_client, api, workspace):

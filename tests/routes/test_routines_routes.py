@@ -4,12 +4,23 @@ from unittest.mock import patch
 
 import pytest
 
-from shuffify.models.db import ActivityLog, RoutineActivationReceipt, Schedule
+from shuffify.models.db import ActivityLog, BlockingIncidentAlert, RoutineActivationReceipt, Schedule, db
 from shuffify.services import playlist_setup_service as setup_service
+from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduler_service import ScheduleBusyError, SchedulerService
+from shuffify.spotify.exceptions import (
+    SpotifyAppRejected,
+    SpotifyForbiddenError,
+    SpotifyGrantRevoked,
+    SpotifyQuotaExceededError,
+    SpotifyRateLimitError,
+    SpotifyReadRejectedError,
+    SpotifyReadTransientError,
+    SpotifyUserNotAllowed,
+)
 from tests.busy_workspace import assert_busy_answer, busy_workspace, over_the_wire
 from tests.paths import api_path
-from tests.playlist_setup_fixtures import SetupSpotify
+from tests.playlist_setup_fixtures import SetupSpotify, add_pair, add_routine
 from tests.workspaces import workspace_of
 
 BASE = "/playlist/target/routines"
@@ -97,6 +108,66 @@ def test_target_errors_match_setup(auth_client, api, target, status, code):
         response = auth_client.get(api_path(f"/playlist/{target}/routines/context"))
     assert response.status_code == status
     assert response.get_json()["error_code"] == code
+
+
+@pytest.mark.parametrize("phase", ["context", "review", "activate", "enable"])
+@pytest.mark.parametrize("playlist_id", ["target", "arc1"], ids=["target", "linked-archive"])
+@pytest.mark.parametrize(("failure", "status", "code", "incident"), [
+    (SpotifyUserNotAllowed, 401, "spotify_app_broken", "spotify_unavailable"),
+    (SpotifyAppRejected, 401, "spotify_app_broken", "spotify_unavailable"),
+    (SpotifyGrantRevoked, 401, "spotify_not_connected", None),
+    (SpotifyReadRejectedError, 400, "invalid_request", None),
+    (SpotifyRateLimitError, 429, "rate_limited", None),
+    (SpotifyQuotaExceededError, 429, "rate_limited", "spotify_unavailable"),
+    (SpotifyReadTransientError, 503, "prerequisites_unavailable", "spotify_unavailable"),
+])
+def test_routine_playlist_reads_classify_failures_before_changing_state(
+    db_app, auth_client, workspace, api, phase, playlist_id, failure, status, code, incident,
+):
+    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    add_pair(workspace)
+    params = {"target_size": 100}
+    request = {
+        "request_key": "archive-review",
+        "definition": {"job_type": "rotate", "algorithm_params": params, "timing": _TIMING},
+    }
+    with patch("shuffify.routes.require_auth", return_value=api):
+        if phase == "enable":
+            routine = add_routine(workspace, "rotate", params=params, enabled=False)
+            request = {"desired_enabled": True, "expected_revision": schedule_revision(routine)}
+        elif phase == "activate":
+            review = auth_client.post(api_path(f"{BASE}/review"), json=request)
+            assert review.status_code == 200, review.json
+            request.update({key: review.json[key] for key in ("definition", "intent", "dependency_revision")})
+        api.calls.clear()
+        api.read_failures[playlist_id] = failure("fixture Spotify failure")
+
+        if phase == "context":
+            response = auth_client.get(api_path(f"{BASE}/context"))
+        elif phase == "enable":
+            response = auth_client.put(api_path(f"/routines/{routine.id}/state"), json=request)
+        else:
+            response = auth_client.post(api_path(f"{BASE}/{phase}"), json=request)
+
+    assert ("get_playlist_summary", playlist_id) in api.calls
+    assert (response.status_code, response.json["error_code"]) == (status, code)
+    assert list(db.session.scalars(db.select(BlockingIncidentAlert.incident_code))) == ([incident] if incident else [])
+    assert RoutineActivationReceipt.query.count() == ActivityLog.query.count() == 0
+    assert Schedule.query.filter_by(is_enabled=True).count() == 0
+    assert api.writes == []
+
+
+def test_an_inaccessible_archive_leaves_other_routine_capabilities_available(db_app, auth_client, workspace, api):
+    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
+    add_pair(workspace)
+    api.read_failures["arc1"] = SpotifyForbiddenError("archive access refused")
+    with patch("shuffify.routes.require_auth", return_value=api):
+        response = auth_client.get(api_path(f"{BASE}/context"))
+
+    assert response.status_code == 200
+    assert response.json["capabilities"]["rotate"]["available"] is False
+    assert response.json["capabilities"]["shuffle"]["available"] is True
+    assert BlockingIncidentAlert.query.count() == 0
 
 
 def test_a_busy_workspace_checking_the_target_gets_the_shared_busy_answer(auth_client, api, monkeypatch):

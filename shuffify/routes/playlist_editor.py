@@ -6,7 +6,7 @@ from pydantic import TypeAdapter, ValidationError
 from shuffify.routes import json_error
 from shuffify.schemas.workshop_finalize_requests import PlaylistID
 from shuffify.services.auth_service import bound_session_token
-from shuffify.spotify.exceptions import SpotifyForbiddenError, SpotifyNotFoundError
+from shuffify.spotify.exceptions import SpotifyForbiddenError, SpotifyNotFoundError, SpotifyUserNotAllowed
 
 
 def playlist_editor_request_error(playlist_id, workspace):
@@ -46,6 +46,8 @@ def read_editor_playlist(api, playlist_id, spotify_id, *, with_snapshot=False):
             total = items.get("total") if isinstance(items, dict) else None
             if type(total) is not int or total < 0:
                 return None, json_error("Spotify could not confirm playlist access.", 502)
+    except SpotifyUserNotAllowed:
+        raise
     except (SpotifyForbiddenError, SpotifyNotFoundError):
         return None, json_error("This playlist is unavailable or you cannot edit it.", 403)
     return playlist, None

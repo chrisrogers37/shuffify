@@ -23,11 +23,10 @@ class EmailTransportError(Exception):
     """Email transport configuration is unusable."""
 
 
-def _resend_transport(config):
-    sender = normalize_email(config["EMAIL_FROM"])
-    key = config.get("RESEND_API_KEY")
-    if not key or not sender:
-        raise EmailTransportError("Resend requires a sending key and sender address")
+def _resend_transport(config, sender):
+    key = (config.get("RESEND_API_KEY") or "").strip()
+    if not key:
+        raise EmailTransportError("RESEND_API_KEY must be set")
 
     def deliver(message: EmailMessage):
         response = requests.post(
@@ -46,29 +45,37 @@ def _resend_transport(config):
     return deliver
 
 
-def get_email_transport():
-    """Return a callable or None. SMTP uses TLS from connection setup."""
-    config = current_app.config
+def get_email_transport(config=None):
+    """Validate settings and return a delivery callable without contacting the provider."""
+    if config is None:
+        config = current_app.config
     injected = config.get("EMAIL_TRANSPORT")
     if callable(injected):
         return injected
-    backend = config["EMAIL_TRANSPORT_BACKEND"]
+    backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
     if backend == "disabled":
         return None
+    if backend not in {"resend", "smtp"}:
+        raise EmailTransportError("EMAIL_TRANSPORT_BACKEND must be resend or smtp")
+    sender = normalize_email(config.get("EMAIL_FROM"))
+    if not sender:
+        raise EmailTransportError("EMAIL_FROM must be a valid address")
     if backend == "resend":
-        return _resend_transport(config)
-    if backend != "smtp":
-        raise EmailTransportError("Unknown email transport backend")
-    sender = normalize_email(config["EMAIL_FROM"])
-    host = config["EMAIL_SMTP_HOST"]
-    username = config["EMAIL_SMTP_USERNAME"]
-    password = config["EMAIL_SMTP_PASSWORD"]
+        return _resend_transport(config, sender)
+
+    host = (config.get("EMAIL_SMTP_HOST") or "").strip()
+    if not host:
+        raise EmailTransportError("EMAIL_SMTP_HOST must be set")
     try:
-        port = int(config["EMAIL_SMTP_PORT"])
+        port = int(config.get("EMAIL_SMTP_PORT", "465"))
     except (TypeError, ValueError):
         port = 0
-    if not sender or not host or not 1 <= port <= 65535 or bool(username) != bool(password):
-        raise EmailTransportError("Invalid SMTP configuration")
+    if not 1 <= port <= 65535:
+        raise EmailTransportError("EMAIL_SMTP_PORT must be a valid port")
+    username = config.get("EMAIL_SMTP_USERNAME", "")
+    password = config.get("EMAIL_SMTP_PASSWORD", "")
+    if bool(username) != bool(password):
+        raise EmailTransportError("EMAIL_SMTP_USERNAME and EMAIL_SMTP_PASSWORD must be supplied together")
 
     def deliver(message: EmailMessage):
         mail = SMTPMessage()
