@@ -3,6 +3,11 @@
 from shuffify.spotify.observation import current_observer
 
 
+def has_open_read_retry(document):
+    retry = (document or {}).get("read_retry")
+    return bool(retry and not retry.get("exhausted"))
+
+
 def read_retry_delay(error, *, include_deadline=True):
     """Recognize safe read exhaustion without treating authorization or quota as transient.
 

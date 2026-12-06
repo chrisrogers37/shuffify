@@ -39,7 +39,7 @@ def lock_not_available(error) -> bool:
     return getattr(getattr(error, "orig", None), "pgcode", None) == "55P03"
 
 
-def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
+def lock_workspace_inventory(workspace_id: int, *, session=None, nowait=False) -> None:
     """Serialize writes to one workspace's inventory through commit on PostgreSQL.
 
     NO KEY UPDATE permits unrelated inserts with foreign keys to this workspace.
@@ -48,7 +48,7 @@ def lock_workspace_inventory(workspace_id: int, *, session=None) -> None:
     write to this inventory waits on a Spotify call.
     """
     storage = session if session is not None else db.session
-    storage.query(Workspace.id).filter_by(id=workspace_id).with_for_update(key_share=True).one()
+    storage.query(Workspace.id).filter_by(id=workspace_id).with_for_update(key_share=True, nowait=nowait).one()
 
 
 def commit_failure(exception_class: Type[Exception], operation_name: str) -> Exception:
