@@ -26,14 +26,16 @@ EXTERNAL_URL = {"url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
     ("/api/library", None, "get_user_playlists", 403),
     ("/api/user-playlists", None, "get_user_playlists", 403),
     ("/api/routines", None, "get_user_playlists", 403),
+    ("/api/playlist/target/setup/context", None, "get_playlist_summary", 403),
+    ("/api/playlist/target/setup/playlists", None, "get_user_playlists", 403),
     ("/api/workshop/target", None, "get_playlist_summary", 404),
     ("/api/workshop/target", None, "get_playlist", 404),
     ("/api/workshop/load-external-playlist", EXTERNAL_URL, "get_playlist", 403),
     ("/api/playlist/target/raid-add-url", EXTERNAL_URL, "get_playlist_summary", 403),
     ("/api/playlist/target/raid-add-url", EXTERNAL_URL, "get_playlist", 403),
 ], ids=["playlist-search", "track-search", "archive-tracks", "library", "user-playlists",
-        "routines", "workshop-target-access", "workshop-playlist", "external-playlist-url",
-        "raid-target-access", "raid-source-metadata"])
+        "routines", "setup-context", "setup-playlists", "workshop-target-access", "workshop-playlist",
+        "external-playlist-url", "raid-target-access", "raid-source-metadata"])
 @pytest.mark.parametrize(("failure", "status", "incident"), [
     (SpotifyForbiddenError, None, None),
     (SpotifyReadRejectedError, 400, None),
@@ -59,6 +61,11 @@ def test_playlist_read_refusals_stay_quiet_and_outages_queue_spotify_incidents(
     response = auth_client.get(path) if body is None else auth_client.post(path, json=body)
 
     assert getattr(api, spotify_call).called
-    assert response.status_code == (status or forbidden_status)
+    # Setup carries its existing 502 spotify_unavailable envelope for an upstream outage.
+    if "/setup/" in path and failure is SpotifyReadTransientError:
+        assert response.status_code == 502
+        assert response.json["error_code"] == "spotify_unavailable"
+    else:
+        assert response.status_code == (status or forbidden_status)
     assert response.json["success"] is False
     assert list(db.session.scalars(db.select(BlockingIncidentAlert.incident_code))) == ([incident] if incident else [])

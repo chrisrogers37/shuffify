@@ -26,6 +26,7 @@ from shuffify.services import signed_digest
 from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.api_response import busy_error
 from shuffify.services.base import ensure_private, safe_commit
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.live_review_scope import (
     STEP_ROWS,
@@ -52,10 +53,14 @@ from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyError,
     SpotifyForbiddenError,
+    SpotifyGrantRevoked,
     SpotifyNotFoundError,
+    SpotifyQuotaExceededError,
     SpotifyRateLimitError,
+    SpotifyReadRejectedError,
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
+    spotify_failure_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -512,23 +517,34 @@ def _rate_limited(error, message, **extra):
 
 
 def _read_refusal(error):
-    """A Spotify read that failed for a reason other than the playlist itself; nothing was changed."""
+    """Keep the setup reply for a failed read and its operator incident, if any."""
+    if failure := spotify_failure_of(error):
+        if isinstance(failure, SpotifyGrantRevoked):
+            return refusal("spotify_not_connected", 401, "Connect Spotify to continue.", retryable=False)
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+        return refusal("spotify_app_broken", 401, "Fix your Spotify app to continue.", retryable=False)
+    if isinstance(error, (PlaylistNotFoundError, SpotifyNotFoundError)):
+        return refusal("playlist_not_found", 404, TARGET_NOT_FOUND)
+    if isinstance(error, PlaylistAccessError):
+        return refusal("access_denied", 403, TARGET_NOT_EDITABLE)
     chain = _causes(error)
     if any(isinstance(cause, SpotifyAuthError) for cause in chain):
         return refusal("authentication_required", 401, "Please log in again. Nothing was changed.")
     limited = next((cause for cause in chain if isinstance(cause, SpotifyRateLimitError)), None)
     if limited is not None:
+        if isinstance(limited, SpotifyQuotaExceededError):
+            report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
         return _rate_limited(limited, "Spotify is busy. Nothing was changed; try again shortly.")
+    if any(isinstance(cause, SpotifyForbiddenError) for cause in chain):
+        logger.info("Spotify refused the setup read")
+        return refusal("access_denied", 403, "Spotify refused this request.")
+    if any(isinstance(cause, SpotifyReadRejectedError) for cause in chain):
+        logger.warning("Spotify rejected the setup read")
+        return refusal("invalid_request", 400, "Spotify refused this request.")
+    if any(isinstance(cause, SpotifyError) for cause in chain):
+        report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     logger.warning("Playlist setup could not read Spotify: %s", error)
     return refusal("spotify_unavailable", 502, "Spotify could not be reached. Nothing was changed.", retryable=True)
-
-
-def _target_refusal(error):
-    if isinstance(error, PlaylistNotFoundError):
-        return refusal("playlist_not_found", 404, TARGET_NOT_FOUND)
-    if isinstance(error, PlaylistAccessError):
-        return refusal("access_denied", 403, TARGET_NOT_EDITABLE)
-    return _read_refusal(error)
 
 
 def _editable_name(playlists, workspace, playlist_id, *, missing, not_editable):
@@ -1017,7 +1033,7 @@ def _review_request(api, workspace, target_id, request, *, verify_acknowledgment
                 return refusal("acknowledgment_invalid", 409, ACK_MESSAGES[reason], reason=reason)
         review = _Review(api, workspace, target_id, target_name, state).run(changes)
     except (PlaylistError, SpotifyError) as error:
-        return _target_refusal(error)
+        return _read_refusal(error)
     if review.errors:
         return _invalid(review.errors)
     return _Reviewed(target_name, state, revision, changes, review, acknowledged)
@@ -1114,7 +1130,7 @@ class PlaylistSetupService:
         try:
             context = PlaylistSetupService.get_context(workspace, target_id, api)
         except (PlaylistError, SpotifyError) as error:
-            return _target_refusal(error)
+            return _read_refusal(error)
         return {"success": True, "context": context}, 200
 
     @staticmethod
@@ -1167,7 +1183,7 @@ class PlaylistSetupService:
         try:
             target_name = _target_name(api, workspace, target_id)
         except (PlaylistError, SpotifyError) as error:
-            return _target_refusal(error)
+            return _read_refusal(error)
         existing = _existing_asset(workspace.id, target_id, request.purpose)
         if existing is not None:
             error_code, message = ALREADY[request.purpose]
