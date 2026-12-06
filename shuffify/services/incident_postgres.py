@@ -91,7 +91,7 @@ class PostgresReports:
     def __init__(self):
         self.slot = Lock()
 
-    def run(self, timeout, enqueue, incident, engine):
+    def run(self, timeout, enqueue_incident, incident, engine):
         deadline = monotonic() + timeout
         if not self.slot.acquire(timeout=timeout):
             raise TimeoutError("Incident reporter is busy")
@@ -102,7 +102,7 @@ class PostgresReports:
             _attempt.set(attempt)
             try:
                 attempt.check()
-                queued = enqueue(incident, engine)
+                queued = enqueue_incident(incident, engine)
             except BaseException as error:
                 result.set_exception(error)
             else:
