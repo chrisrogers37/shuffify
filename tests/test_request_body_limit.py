@@ -7,21 +7,14 @@ to MAX_CONTENT_LENGTH, which the Workshop's JSON has to fit.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 from flask import request
 from werkzeug.exceptions import RequestEntityTooLarge
 
 # One track as the Workshop's preview shuffle sends it, with long metadata.
-TRACK = {
-    "id": "0000000000000000000001",
-    "name": "Fictional Symphony No. 9: IV. Evening Lights - Extended Finale (Live at the Example Concert Hall)",
-    "artists": ["Alice Example", "Example Philharmonic", "Bob Example", "Example Concert Choir"],
-    "album_name": "Example Orchestra: The Complete Symphonies (Remastered Deluxe Edition with Bonus Rehearsals)",
-    "album_image_url": "https://i.scdn.co/image/ab67616d0000b273" + "0" * 24,
-    "duration_ms": 1_440_000,
-    "uri": "spotify:track:0000000000000000000001",
-}
+TRACK = json.loads((Path(__file__).parent / "fixtures" / "workshop_preview_track.json").read_text())
 
 
 @pytest.fixture

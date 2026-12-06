@@ -49,8 +49,10 @@ jobs:
       - name: Web tests
         run: npm --prefix web test
 
-      - name: Web build
-        run: npm --prefix web run build
+      - name: Build Vercel deployment output
+        env:
+          RAILWAY_API_URL: https://api.example.invalid
+        run: npm --prefix web run build:vercel
 
       - name: Web static output tests
         run: npm --prefix web run test:static
