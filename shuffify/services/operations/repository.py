@@ -22,6 +22,7 @@ from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Worksp
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import lock_not_available, set_lock_timeout
 from shuffify.services.execution_result_service import serialize_execution_detail
+from shuffify.services.operations.control import has_open_read_retry
 from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL, direct_engine
 from shuffify.services.playlist_lock import (
     _held_targets,
@@ -580,7 +581,7 @@ class OperationRepository:
                 return None
             wait_started_at = datetime.now(timezone.utc)
             try:
-                control = lock_claim_control(session, row.workspace_id)
+                control = lock_claim_control(session, row.workspace_id, nowait=has_open_read_retry(row.journal))
             except NoResultFound:
                 # Old storage without enforced foreign keys can retain an orphan.
                 # Its running work can still publish the journal's local evidence.

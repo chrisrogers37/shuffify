@@ -17,11 +17,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from shuffify.enums import ConnectionStatus
 from shuffify.error_reporting import report_failure
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
-from shuffify.services.operations.control import propagate_control, read_retry_delay
+from shuffify.services.operations.control import has_open_read_retry, propagate_control, read_retry_delay
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository, ParkedWorkspace
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
-from shuffify.services.workspace_control import ended_before_write, reserve_operation_dispatch
+from shuffify.services.workspace_control import (
+    ended_before_write,
+    nonblocking_workspace_dispatch,
+    reserve_operation_dispatch,
+)
 from shuffify.spotify.deadline import fresh_spotify_deadline, spotify_deadline
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, guard_spotify_dispatch, guard_spotify_wire
 from shuffify.spotify.observation import observe_mutations
@@ -129,6 +133,8 @@ class OperationWorker:
                 row = self.repository.get(lease.operation_id)
                 if row is None:
                     raise LeaseLost("The claimed operation no longer exists.")
+                if has_open_read_retry(row.journal):
+                    stack.enter_context(nonblocking_workspace_dispatch())
                 try:
                     self.repository.check_dispatch(lease, row)
                 except SpotifyDispatchBlocked:

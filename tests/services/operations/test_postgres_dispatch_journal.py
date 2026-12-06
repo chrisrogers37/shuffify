@@ -2,8 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta
-from threading import Barrier
+from datetime import datetime, timedelta, timezone
+from threading import Barrier, Event
 from time import sleep
 
 import pytest
@@ -14,6 +14,7 @@ from harness.fake_spotify import spotify_id
 from shuffify.models.db import db
 from shuffify.services import credential_refresher, workspace_control
 from shuffify.services.operations import journal as journal_module
+from shuffify.services.operations import repository as repository_module
 from shuffify.services.operations.commands.asset_capture import capture_asset
 from shuffify.services.operations.commands.assets import HANDLERS
 from shuffify.services.operations.repository import OperationRepository
@@ -209,6 +210,16 @@ def test_contention_outlasting_an_open_retry_window_keeps_the_creation_retryable
     owner, repository, row, worker = queued_creation
     read_metadata = OperationRuntime.read_metadata_resource
 
+    class Clock(datetime):
+        instant = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.instant.astimezone(tz)
+
+    for module in (workspace_control, repository_module, journal_module):
+        monkeypatch.setattr(module, "datetime", Clock)
+
     def expire_metadata(runtime, resource):
         _ = runtime.api
         with spotify_deadline(0):
@@ -216,26 +227,44 @@ def test_contention_outlasting_an_open_retry_window_keeps_the_creation_retryable
 
     @contextmanager
     def held_workspace():
-        with Session(repository.engine) as holder, holder.begin():
-            workspace_control.lock_control(holder, owner.workspace)
-            yield
+        locked, finished = Event(), Event()
+
+        def hold():
+            with Session(repository.engine) as holder, holder.begin():
+                workspace_control.lock_control(holder, owner.workspace)
+                locked.set()
+                # A blocking SELECT can acquire this row before its database timeout. A NOWAIT
+                # probe gets a confirmed busy answer without ever joining PostgreSQL's wait queue.
+                has_waiter = text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                        AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                    )
+                """)
+                while not finished.wait(0.01):
+                    if holder.scalar(has_waiter):
+                        Clock.instant += timedelta(seconds=2)
+                        return
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holding = pool.submit(hold)
+            try:
+                assert locked.wait(10)
+                yield
+            finally:
+                finished.set()
+                holding.result()
 
     def blocked_metadata(runtime, resource):
         _ = runtime.api
         with held_workspace():
             return read_metadata(runtime, resource)
 
-    class Later(datetime):
-        @classmethod
-        def now(cls, tz):
-            return datetime.now(tz) + timedelta(minutes=20)
-
     with monkeypatch.context() as patch:
         patch.setattr(OperationRuntime, "read_metadata_resource", expire_metadata)
         assert not worker.run_once(row.id)
+    Clock.instant += timedelta(minutes=15, seconds=-1)
     with monkeypatch.context() as patch, (held_workspace() if blocked == "claim" else nullcontext()):
-        patch.setattr(workspace_control, "CLAIM_LOCK_TIMEOUT_SECONDS", 0.2)
-        patch.setattr(workspace_control, "DISPATCH_LOCK_TIMEOUT_SECONDS", 0.2)
         if blocked == "metadata dispatch":
             patch.setattr(OperationRuntime, "read_metadata_resource", blocked_metadata)
         for _ in range(2):
@@ -244,8 +273,15 @@ def test_contention_outlasting_an_open_retry_window_keeps_the_creation_retryable
             retry = repository.get(row.id).journal["read_retry"]
             assert retry["deadline_expiries"] == retry["attempts"] == 1
             assert "workspace_busy_since" in retry
-            monkeypatch.setattr(journal_module, "datetime", Later)
+            Clock.instant += timedelta(minutes=20)
     assert not fake_spotify.config["STORE"].calls
+    make_due(worker, row.id)
+    with monkeypatch.context() as patch:
+        patch.setattr(OperationRuntime, "read_metadata_resource", expire_metadata)
+        assert not worker.run_once(row.id)
+    retry = repository.get(row.id).journal["read_retry"]
+    assert retry["attempts"] == retry["deadline_expiries"] == 2
+    assert datetime.fromisoformat(retry["next_attempt_at"]) == Clock.instant + timedelta(seconds=1)
     make_due(worker, row.id)
     assert worker.run_once(row.id) and repository.get(row.id).state == "succeeded"
     assert len([call for call in fake_spotify.config["STORE"].calls if call["operation"] == "POST /me/playlists"]) == 1
