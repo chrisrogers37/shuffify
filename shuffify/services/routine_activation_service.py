@@ -11,6 +11,7 @@ from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE, is_playli
 from shuffify.services import signed_digest
 from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.api_response import busy_error
+from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError, PlaylistService
@@ -29,8 +30,17 @@ from shuffify.services.schedule_utils import (
 )
 from shuffify.services.workspace_control import lock_control
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
-from shuffify.spotify.exceptions import SpotifyError
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
+from shuffify.spotify.exceptions import (
+    SpotifyAuthError,
+    SpotifyError,
+    SpotifyForbiddenError,
+    SpotifyNotFoundError,
+    SpotifyRateLimitError,
+    SpotifyReadRejectedError,
+    SpotifyRefreshUnavailable,
+    spotify_failure_of,
+)
 
 INTENT_PURPOSE = "shuffify.routine.activation.v1"
 INTENT_AGE_S = 24 * 60 * 60
@@ -54,6 +64,19 @@ def _error(code, status, message, field=None, **extra):
     return payload, status
 
 
+def _prerequisite_failure(error):
+    """Use the registered provider response for account problems and specific request refusals."""
+    if failure := spotify_failure_of(error):
+        raise failure
+    if isinstance(error, (
+        SpotifyAuthError, SpotifyForbiddenError, SpotifyNotFoundError, SpotifyRateLimitError,
+        SpotifyReadRejectedError, SpotifyRefreshUnavailable, SpotifyDispatchBusy,
+    )):
+        raise error
+    report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
+    return _error("prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again.")
+
+
 def _target_context(api, workspace, target_id):
     try:
         context, state = PlaylistSetupService.get_context_and_state(workspace, target_id, api)
@@ -62,10 +85,8 @@ def _target_context(api, workspace, target_id):
         return None, None, _error("playlist_not_found", 404, "That playlist doesn't exist or was deleted.")
     except PlaylistAccessError:
         return None, None, _error("access_denied", 403, "You can only set up your own or collaborative playlists.")
-    except SpotifyError:
-        return None, None, _error(
-            "prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again."
-        )
+    except SpotifyError as error:
+        return None, None, _prerequisite_failure(error)
 
 
 def _receipt(workspace_id, key):
@@ -175,7 +196,7 @@ def _editable_asset(api, workspace, playlist_id, cache):
             PlaylistService(api).validate_user_can_edit(playlist_id, workspace.spotify_connection.spotify_id, lean=True)
             cache[playlist_id] = True
         except (PlaylistAccessError, SpotifyError) as error:
-            cache[playlist_id] = error
+            cache[playlist_id] = spotify_failure_of(error) or error
     result = cache[playlist_id]
     if isinstance(result, Exception):
         raise result
@@ -389,8 +410,8 @@ class RoutineActivationService:
                 capabilities[job_type] = {"available": True, "reason": None}
             except DefinitionError as exc:
                 capabilities[job_type] = {"available": False, "reason": str(exc)}
-            except SpotifyError:
-                return _error("prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again.")
+            except SpotifyError as error:
+                return _prerequisite_failure(error)
         return {
             "success": True, "target": setup["target"], "prerequisites": setup,
             "dependency_revision": configuration_revision(state),
@@ -431,8 +452,8 @@ class RoutineActivationService:
             )
         except DefinitionError as exc:
             return _error("invalid_definition", 422, str(exc), exc.path)
-        except SpotifyError:
-            return _error("prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again.")
+        except SpotifyError as error:
+            return _prerequisite_failure(error)
         revision = configuration_revision(state)
         reviewed = {**request, "definition": definition, "dependency_revision": revision}
         binding = _intent_payload(workspace.id, target_id, reviewed)
@@ -543,8 +564,8 @@ class RoutineActivationService:
                                   "create_another", candidate_schedule_ids=candidates)
         except DefinitionError as exc:
             return _error("invalid_definition", 422, str(exc), exc.path)
-        except SpotifyError:
-            return _error("prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again.")
+        except SpotifyError as error:
+            return _prerequisite_failure(error)
         try:
             check_routine_write(workspace.id, target_id, definition["schedule_type"], definition["schedule_value"],
                                 existing_id=schedule_id)
@@ -640,10 +661,8 @@ class RoutineActivationService:
                     return _error(exc.code, exc.status, str(exc))
                 except DefinitionError as exc:
                     return _error("invalid_definition", 422, str(exc), exc.path)
-                except SpotifyError:
-                    return _error(
-                        "prerequisites_unavailable", 503, "Playlist settings could not be checked. Try again."
-                    )
+                except SpotifyError as error:
+                    return _prerequisite_failure(error)
             if schedule.is_enabled != request["desired_enabled"]:
                 try:
                     if not request["desired_enabled"]:
