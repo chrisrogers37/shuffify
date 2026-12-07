@@ -289,7 +289,7 @@ def _dispatch_operator_digests(limit, transport, counts):
         first_entry, first_row = notices[0]
         message = EmailMessage(
             recipient=recipient,
-            subject="New Raccoon waitlist entries",
+            subject="New raccoon.fm waitlist entries",
             body=(
                 f"New waitlist entries ready for review: {len(notices)}. "
                 f"Run flask waitlist review --after {first_entry - 1} to see them."
@@ -369,9 +369,9 @@ def _invitation_email(invitation_id, origin):
     url = f"{origin}/invite#token={_signer().dumps(invitation_id)}"
     return EmailMessage(
         recipient=entry.email,
-        subject="You’re in! Set up your Raccoon workspace",
+        subject="You’re in! Set up your raccoon.fm workspace",
         body=(
-            f"Your spot on Raccoon is ready. Open this one-time link and sign in with Google as {entry.email}."
+            f"Your spot on raccoon.fm is ready. Open this one-time link and sign in with Google as {entry.email}."
             f"\n\n{url}\n\n"
             f"If this address is a Gmail or Google Workspace mailbox, you can also sign in directly at {origin}/signin."
             "\n\nIf you weren’t expecting this invitation, you can ignore it. Your workspace starts at sign-in.\n"

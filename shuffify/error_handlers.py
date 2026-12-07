@@ -399,7 +399,7 @@ def handle_spotify_refresh_unavailable(
     # The refresher has logged the database error's type and the row.
     logger.warning("Spotify token refresh unavailable")
     response, status = json_error_response(
-        "Raccoon couldn't reach your Spotify sign-in just now. Please try again in a moment.",
+        "raccoon.fm couldn't reach your Spotify sign-in just now. Please try again in a moment.",
         503,
     )
     if error.retry_after:
@@ -432,7 +432,7 @@ def handle_spotify_quota_exceeded(
     report_blocking_incident(BlockingIncident.SPOTIFY_UNAVAILABLE)
     logger.warning("Spotify quota exceeded")
     response, status = json_error_response(
-        "Raccoon has used up its Spotify request quota for now. Please try again later.",
+        "raccoon.fm has used up its Spotify request quota for now. Please try again later.",
         429,
     )
     if error.retry_after:

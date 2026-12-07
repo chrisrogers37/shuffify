@@ -134,7 +134,7 @@ test("landing is prerendered, hydrates without replacing content and keeps the p
   expect(response?.headers()["content-security-policy"]).not.toContain(
     "unsafe-inline",
   );
-  await expect(page).toHaveTitle("Raccoon: Evolve your collection.");
+  await expect(page).toHaveTitle("raccoon.fm: Evolve your collection.");
   await expect(page.locator("#hero-title")).toBeFocused();
   expect(
     await page
@@ -173,7 +173,7 @@ for (const item of [
     expect(html).toContain(`Last updated: ${item.updated}`);
     expect(html).toMatch(/within five days of the earliest/);
     expect(html).toMatch(/14[- ]day/);
-    await expect(page).toHaveTitle(`${item.title} - Raccoon`);
+    await expect(page).toHaveTitle(`${item.title} - raccoon.fm`);
     await expect(page.locator("main h1")).toHaveText(item.title);
     await expect(page.locator("main h1")).toBeFocused();
     expect(await page.locator(".legal-copy section").count()).toBe(
@@ -195,7 +195,7 @@ for (const item of [
       animations: "disabled",
     });
     await page
-      .getByRole("link", { name: "← Back to Raccoon", exact: true })
+      .getByRole("link", { name: "← Back to raccoon.fm", exact: true })
       .click();
     await expect(page).toHaveURL("/");
     await expect(page.locator("#hero-title")).toBeFocused();
@@ -410,7 +410,7 @@ test("all public pages retain useful content, native links and consent with Java
     await expect(page.locator("#waitlist").getByRole("textbox")).toHaveCount(0);
     await page.getByRole("navigation", { name: "Public navigation" })
       .getByRole("link", { name: "Sign in", exact: true }).click();
-    await expect(page.locator("main h1")).toHaveText("Sign in to Raccoon");
+    await expect(page.locator("main h1")).toHaveText("Sign in to raccoon.fm");
     const consent = page.getByRole("checkbox"),
       connect = page.getByRole("button", {
         name: "Continue with Google",
@@ -442,7 +442,7 @@ test("all public pages retain useful content, native links and consent with Java
       .click();
     await page.getByRole("navigation", { name: "Public navigation" })
       .getByRole("link", { name: "Sign in", exact: true }).click();
-    await expect(page.locator("main h1")).toHaveText("Sign in to Raccoon");
+    await expect(page.locator("main h1")).toHaveText("Sign in to raccoon.fm");
     let loginUrl = "";
     await page.route("**/login?*", (route) => {
       loginUrl = route.request().url();
@@ -537,8 +537,8 @@ test("control accessible names retain their visible labels and public aliases se
     const response = await page.goto(path);
     expect(await response?.text()).toContain(
       path === "/terms/"
-        ? "Terms of Service - Raccoon"
-        : "Privacy Policy - Raccoon",
+        ? "Terms of Service - raccoon.fm"
+        : "Privacy Policy - raccoon.fm",
     );
     await expect(page.locator("main h1")).toHaveText(
       path === "/terms/" ? "Terms of Service" : "Privacy Policy",
@@ -574,7 +574,7 @@ test("returning to the landing announces a new identical demo outcome once", asy
     .getByRole("link", { name: "Terms", exact: true })
     .click();
   await page
-    .getByRole("link", { name: "← Back to Raccoon", exact: true })
+    .getByRole("link", { name: "← Back to raccoon.fm", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Preview Shuffle", exact: true })

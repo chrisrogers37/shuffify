@@ -17,7 +17,7 @@ const actionLabels = {
 
 // What a Spotify withdrawal erases once its outstanding work settles: the
 // histories and routine fields that shuffify/services/account_closure.py clears.
-const erasure = "Once Raccoon records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines.";
+const erasure = "Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines.";
 
 const confirmations: Partial<Record<AccountAction, ConfirmOptions>> = {
   disconnect: {
@@ -27,7 +27,7 @@ const confirmations: Partial<Record<AccountAction, ConfirmOptions>> = {
     danger: true,
   },
   close: {
-    title: "Close your Raccoon account?",
+    title: "Close your raccoon.fm account?",
     message: `This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. ${erasure} Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.`,
     confirmLabel: actionLabels.close,
     danger: true,
@@ -145,14 +145,14 @@ export function AccountControls({
             {account.connected ? (
               <>
                 {control("disconnect")}
-                <p className="sh-field-help">This immediately withdraws Spotify access. A change already sent to Spotify may still happen. Raccoon then deletes what it keeps about your playlists, such as snapshots and activity. Reconnecting does not bring them back. Your playlists stay in Spotify.</p>
+                <p className="sh-field-help">This immediately withdraws Spotify access. A change already sent to Spotify may still happen. raccoon.fm then deletes what it keeps about your playlists, such as snapshots and activity. Reconnecting does not bring them back. Your playlists stay in Spotify.</p>
               </>
             ) : (
               <>
                 <p role="status">Spotify is disconnected.</p>
                 {!account.reconnect_ready ? (
                   <>
-                    <p className="sh-field-help">You can reconnect after Raccoon finishes removing data from your previous Spotify connection.</p>
+                    <p className="sh-field-help">You can reconnect after raccoon.fm finishes removing data from your previous Spotify connection.</p>
                     {checkStatus}
                   </>
                 ) : action ? (
@@ -171,7 +171,7 @@ export function AccountControls({
         </>
       ) : account.state === "closing" ? (
         <>
-          <p role="status">Account closure is pending while Raccoon records the outcome of outstanding work. Spotify is disconnected. You can leave this page and return to Settings to check your 14-day undo deadline.</p>
+          <p role="status">Account closure is pending while raccoon.fm records the outcome of outstanding work. Spotify is disconnected. You can leave this page and return to Settings to check your 14-day undo deadline.</p>
           {checkStatus}
         </>
       ) : (

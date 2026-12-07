@@ -80,8 +80,8 @@ export function Footer({ isPublic = false }: { isPublic?: boolean } = {}) {
     <footer className="sh-footer">
       <div className="sh-container sh-footer-inner">
         <div>
-          <p>Raccoon is an independent app, unaffiliated with Spotify.</p>
-          <p>© {copyrightYear} Raccoon. All rights reserved.</p>
+          <p>raccoon.fm is an independent app, unaffiliated with Spotify.</p>
+          <p>© {copyrightYear} raccoon.fm. All rights reserved.</p>
         </div>
         <nav className="sh-nav-links" aria-label="Legal navigation">
           {isPublic && <NavLink to="/signin" end>Sign in</NavLink>}
@@ -111,7 +111,7 @@ function RouteFocus() {
       lastHeading = heading;
       document.title =
         publicPage(location.pathname)?.title ??
-        `${heading.textContent ?? "Raccoon"} · Raccoon`;
+        `${heading.textContent ?? "raccoon.fm"} · raccoon.fm`;
       let fragment: HTMLElement | null = null;
       try {
         if (location.hash)

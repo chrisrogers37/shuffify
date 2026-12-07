@@ -343,7 +343,7 @@ export function RoutinesPage() {
     };
   }, [client]);
   useEffect(() => {
-    document.title = "Routines · Raccoon";
+    document.title = "Routines · raccoon.fm";
     heading.current?.focus();
   }, []);
   useEffect(() => {

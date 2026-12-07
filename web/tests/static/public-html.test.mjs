@@ -15,11 +15,11 @@ const config = JSON.parse(
 const source =
   process.env.SHUFFIFY_SOURCE_ROOT || config.sourceRoot || resolve(root, "..");
 const pages = [
-  ["/", "Raccoon: Evolve your collection.", "Evolve your"],
-  ["/signin", "Sign in - Raccoon", "Sign in to Raccoon"],
-  ["/guide", "Playlist Guide - Raccoon", "Raccoon playlist guide"],
-  ["/terms", "Terms of Service - Raccoon", "Terms of Service"],
-  ["/privacy", "Privacy Policy - Raccoon", "Privacy Policy"],
+  ["/", "raccoon.fm: Evolve your collection.", "Evolve your"],
+  ["/signin", "Sign in - raccoon.fm", "Sign in to raccoon.fm"],
+  ["/guide", "Playlist Guide - raccoon.fm", "raccoon.fm playlist guide"],
+  ["/terms", "Terms of Service - raccoon.fm", "Terms of Service"],
+  ["/privacy", "Privacy Policy - raccoon.fm", "Privacy Policy"],
 ];
 for (const [path, title, heading] of pages)
   test(`built ${path} has complete static semantic content and external assets`, async () => {

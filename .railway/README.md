@@ -8,7 +8,7 @@ The Railway PostgreSQL that held these services' data before the move to Neon wa
 
 Production is the only environment. Verify the project and endpoint from Neon metadata before any migration.
 
-Both services reference the owner-set shared HTTPS `PUBLIC_ORIGIN`. The API uses it for browser requests and OAuth; the private worker uses it to build invitation links. Use `https://raccoon.fm` for the Raccoon cutover.
+Both services reference the owner-set shared HTTPS `PUBLIC_ORIGIN`. The API uses it for browser requests and OAuth; the private worker uses it to build invitation links. Use `https://raccoon.fm`.
 
 The API alone signs people in with Google, so only it gets `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI`: the OAuth client of a Google Cloud project, and the redirect URI registered with it, byte for byte.
 
@@ -38,7 +38,7 @@ The default configuration has no SMTP or recipient references. The mail mode is 
 same authoring shell as the Git source inputs. Use the same value for
 planning and applying.
 
-For Resend, set the mode to `resend` and configure a worker-only sending key scoped to the verified Raccoon sending domain. Use the bare sender address in `EMAIL_FROM`.
+For Resend, set the mode to `resend` and configure a worker-only sending key scoped to the verified raccoon.fm sending domain. Use the bare sender address in `EMAIL_FROM`.
 
 For SMTP, set the mode to `smtp` for a relay without
 authentication or `smtp-auth` for SMTP credentials. Both modes use TLS
@@ -60,9 +60,9 @@ Keep actual credential values in Railway shared secrets. Start with the
 delivery flags set to `false`. The
 [operator delivery gate](../documentation/plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
 describes how to verify operator email, alerts and private invitations.
-Operators sign into Raccoon and open `/ops/waitlist` to review requests, admit a person or resend an invitation. Set `WAITLIST_OPERATOR_SUBJECTS` on the API to the Google subjects of authorized operators.
+Operators sign into raccoon.fm and open `/ops/waitlist` to review requests, admit a person or resend an invitation. Set `WAITLIST_OPERATOR_SUBJECTS` on the API to the Google subjects of authorized operators.
 
-Private Telegram approvals use a dedicated Raccoon bot. Configure `WAITLIST_TELEGRAM_BOT_TOKEN`, `WAITLIST_TELEGRAM_OPERATOR_ID` (the operator’s numeric private chat/user ID) and `WAITLIST_TELEGRAM_WEBHOOK_SECRET` on the API. After the operator starts the bot, register its HTTPS webhook at `https://raccoon.fm/api/ops/telegram/waitlist` with the same secret and the `callback_query` update type. Existing waitlist entries can always be reviewed in the operator page. Approvals use the same invitation transaction as the CLI. Verify each deployment’s resolved settings without logging secret values.
+Private Telegram approvals use a dedicated raccoon.fm bot. Configure `WAITLIST_TELEGRAM_BOT_TOKEN`, `WAITLIST_TELEGRAM_OPERATOR_ID` (the operator’s numeric private chat/user ID) and `WAITLIST_TELEGRAM_WEBHOOK_SECRET` on the API. After the operator starts the bot, register its HTTPS webhook at `https://raccoon.fm/api/ops/telegram/waitlist` with the same secret and the `callback_query` update type. Existing waitlist entries can always be reviewed in the operator page. Approvals use the same invitation transaction as the CLI. Verify each deployment’s resolved settings without logging secret values.
 
 ## Database and deployment
 

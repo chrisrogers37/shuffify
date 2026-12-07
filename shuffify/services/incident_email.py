@@ -39,8 +39,8 @@ def drain_incident_alerts(limit):
         alert_id, incident = claimed
         message = EmailMessage(
             recipient=recipient,
-            subject="Raccoon blocking incident",
-            body=f"Raccoon recorded a blocking incident: {incident.value}.",
+            subject="raccoon.fm blocking incident",
+            body=f"raccoon.fm recorded a blocking incident: {incident.value}.",
             delivery_id=f"blocking-incident-{alert_id}",
         )
         try:

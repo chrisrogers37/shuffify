@@ -32,7 +32,7 @@ def _resend_transport(config, sender):
         response = requests.post(
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {key}", "Idempotency-Key": message.delivery_id},
-            json={"from": f"Raccoon <{sender}>", "to": [message.recipient], "subject": message.subject,
+            json={"from": f'"raccoon.fm" <{sender}>', "to": [message.recipient], "subject": message.subject,
                   "text": message.body},
             timeout=10, allow_redirects=False,
         )

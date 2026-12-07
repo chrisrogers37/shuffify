@@ -9,7 +9,7 @@ is gone.
 | Piece | Where | Details |
 | --- | --- | --- |
 | Domain | Namecheap DNS, zone `raccoon.fm` | The apex `A` record (TTL 300) points at Vercel. The zone's MX and SPF `TXT` records are Namecheap's email forwarding; it has no `www` record. |
-| Invitation email | Resend, verified sending domain `mail.raccoon.fm` | The Railway worker sends from `Raccoon <invites@mail.raccoon.fm>` using a domain-scoped sending key. Namecheap hosts the records for this subdomain. |
+| Invitation email | Resend, verified sending domain `mail.raccoon.fm` | The Railway worker sends from `"raccoon.fm" <invites@mail.raccoon.fm>` using a domain-scoped sending key. Namecheap hosts the records for this subdomain. |
 | Previous domain | DigitalOcean DNS, zone `shuffify.app` | Apex `A` records `216.150.1.1` and `216.150.16.1` (TTL 300) point at Vercel, which redirects the domain, and `shuffify.vercel.app` with it, to `raccoon.fm`. The zone has no MX, TXT or `www` records. |
 | Frontend | Vercel project `shuffify` (team `chrisrogers37`), domain `raccoon.fm` | Root `web/`, build `npm run build:vercel`, production branch `main`. Serves the React app and forwards `/api`, `/login`, `/auth/google/callback`, `/spotify/connect`, `/spotify/callback`, `/logout` and `/health` to the URL in `RAILWAY_API_URL`, through a Routing Middleware that passes the [visitor's address](#visitor-address). |
 | API | Railway project `shuffify`, environment `production`, service `api` | Public at the service's Railway domain. Each deployment runs `scripts/pre-deploy.sh` (Alembic upgrade) first; a failure blocks it. |

@@ -22,11 +22,11 @@ export function SignInPage() {
   return (
     <div className="sh-landing sh-container">
       <section className="sh-signin" aria-labelledby="signin-title">
-        <Link to="/">← Back to Raccoon</Link>
-        <h1 id="signin-title">Sign in to Raccoon</h1>
+        <Link to="/">← Back to raccoon.fm</Link>
+        <h1 id="signin-title">Sign in to raccoon.fm</h1>
         {notice && <p role="alert">{notice}</p>}
         <ConnectForm returnToWaitlist={returnToWaitlist} />
-        <p>New here? Raccoon is invite-only for now. <Link to="/#waitlist">Join the waitlist</Link></p>
+        <p>New here? raccoon.fm is invite-only for now. <Link to="/#waitlist">Join the waitlist</Link></p>
       </section>
     </div>
   );

@@ -65,7 +65,7 @@ function InvitationForm({ token }: { token: string | null }) {
   return (
     <section className="sh-container sh-foundation-page">
       <header className="sh-foundation-heading">
-        <h1 className="sh-heading" tabIndex={-1}>Accept your Raccoon invitation</h1>
+        <h1 className="sh-heading" tabIndex={-1}>Accept your raccoon.fm invitation</h1>
       </header>
       {token ? (
         <form className="sh-foundation-card" onSubmit={(event) => void claim(event)}>

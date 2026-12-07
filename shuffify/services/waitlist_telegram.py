@@ -52,7 +52,7 @@ def notify(config, entry_id, email):
     if config["WAITLIST_INVITATIONS_ENABLED"]:
         buttons.append({"text": "Admit", "callback_data": f"raccoon-admit:{entry_id}"})
     joined = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    payload = {"chat_id": chat, "text": f"New Raccoon waitlist request\n{email}\n{joined}", "protect_content": True,
+    payload = {"chat_id": chat, "text": f"New raccoon.fm waitlist request\n{email}\n{joined}", "protect_content": True,
                "reply_markup": {"inline_keyboard": [buttons]}}
 
     def send():

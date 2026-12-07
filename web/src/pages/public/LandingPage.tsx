@@ -40,7 +40,7 @@ export function LandingPage() {
               <p>If you already have an invitation, open the link in your email and use the Google account it was sent to.</p>
             </section>
             <WaitlistForm availability={waitlist} />
-            <p id="access" className="sh-landing-signin">Already using Raccoon? <Link to="/signin">Sign in</Link></p>
+            <p id="access" className="sh-landing-signin">Already using raccoon.fm? <Link to="/signin">Sign in</Link></p>
           </div>
         </div>
         <ShuffleDemo />
@@ -260,7 +260,7 @@ export function LandingPage() {
       </section>
       <div className="sh-container sh-landing-section sh-landing-closing">
         <WaitlistForm availability={waitlist} variant="footer" />
-        <p className="sh-landing-signin">Already using Raccoon? <Link to="/signin">Sign in</Link></p>
+        <p className="sh-landing-signin">Already using raccoon.fm? <Link to="/signin">Sign in</Link></p>
       </div>
     </div>
   );

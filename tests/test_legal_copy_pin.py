@@ -10,8 +10,8 @@ COPY_DIR = Path(__file__).resolve().parent.parent / "assets" / "legal"
 # prerendered legal sources from these fragments, so regenerating cannot bless a
 # legal-text change: an intended edit updates the hash in the same change.
 LEGAL_COPY_SHA256 = {
-    "terms": "461b828d83e25ccc405112b926369ddcea8f11273b2e1fa1b832837c10bbc236",
-    "privacy": "a81f70ca4c059ecd02ee8a138d8df49f0f9a4e5880540c7f9152df457986ef44",
+    "terms": "a029f7c58513e33996a7d16cfd02919657328416b3097c8c39adfb4e4835fee2",
+    "privacy": "47a2cdc7eb9212987f38789d9324ce08ff068ae65b46f8365f785750d2e1a931",
 }
 
 
