@@ -312,7 +312,9 @@ JavaScript reads these core values; it does not introduce another motion recipe.
 
 The mark is a raccoon's face in the ink, base and accent tokens. The header shows
 `shuffify/static/images/mark.svg` at 34 px beside the raccoon.fm wordmark, whose
-.fm takes the accent. `favicon.svg` puts the face on a base-colored tile with
+.fm takes the accent. Below 320 px wide, the public header steps the lockup down
+to a 28 px mark and the 18 px `brand-narrow` wordmark, so its links still fit
+beside it. `favicon.svg` puts the face on a base-colored tile with
 rounded corners; `favicon.ico` (16, 32 and 48 px), `icon-192.png` and
 `icon-512.png` are exports of that tile, and `apple-touch-icon.png` (180 px)
 fills the whole square, since iOS rounds its own corners. Export them again when

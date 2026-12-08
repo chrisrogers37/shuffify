@@ -52,6 +52,8 @@
   --sh-type-leading-intro: 1.7;
   --sh-type-lead: 18px;
   --sh-type-leading-lead: 30px;
+  --sh-type-brand-narrow: 18px;
+  --sh-type-leading-brand-narrow: 1.2;
   --sh-type-card: 19px;
   --sh-type-leading-card: 1.4;
   --sh-type-subheading: 21px;
@@ -218,6 +220,8 @@
   --text-sh-intro--line-height: var(--sh-type-leading-intro);
   --text-sh-lead: var(--sh-type-lead);
   --text-sh-lead--line-height: var(--sh-type-leading-lead);
+  --text-sh-brand-narrow: var(--sh-type-brand-narrow);
+  --text-sh-brand-narrow--line-height: var(--sh-type-leading-brand-narrow);
   --text-sh-card: var(--sh-type-card);
   --text-sh-card--line-height: var(--sh-type-leading-card);
   --text-sh-subheading: var(--sh-type-subheading);
