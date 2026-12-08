@@ -590,7 +590,7 @@ test("privacy uses the shared metadata review and leaves an edited local track d
   expect(calls.filter((c) => c.path.endsWith("/commit"))).toHaveLength(0);
 });
 test.describe("visual evidence", () => {
-  test("After Hours tools evidence and keyboard focus at the actual viewport", async ({
+  test("Dusk tools evidence and keyboard focus at the actual viewport", async ({
     page,
   }, info) => {
     const { mkdir, writeFile } = await import("node:fs/promises");

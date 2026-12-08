@@ -79,10 +79,10 @@ shuffify/
 
 ## Visual design sources
 
-The After Hours design system styles the whole React application, public pages included.
+The Dusk design system styles the whole React application, public pages included.
 Authoritative tokens and recipes live in `assets/design/`; the frontend generates
 its theme from those inputs. See the
-[design system](documentation/design/after-hours/DESIGN.md).
+[design system](documentation/design/dusk/DESIGN.md).
 
 Flask serves the JSON API, OAuth endpoints and health checks. Product pages are
 rendered by `web/`; there are no server-rendered application templates. Run

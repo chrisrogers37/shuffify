@@ -7,7 +7,7 @@
   inherits: false;
 }
 
-/* Shared After Hours presentation. Every visual rule is opt-in. */
+/* Shared Dusk presentation. Every visual rule is opt-in. */
 @layer components {
   .sh-document {
     scroll-behavior: smooth;
@@ -103,17 +103,6 @@
 
   .sh-brand-mark {
     display: inline-flex;
-    color: var(--sh-accent);
-  }
-
-  .sh-brand-mark svg {
-    width: 23px;
-    height: 23px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
 
   .sh-nav-links {

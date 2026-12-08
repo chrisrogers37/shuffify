@@ -128,7 +128,7 @@ const entry = await readFile(
   "utf8",
 );
 let recipes =
-  "/* Generated compatibility composition of authoritative After Hours sources. */\n";
+  "/* Generated compatibility composition of authoritative Dusk sources. */\n";
 for (const match of entry.matchAll(/@import "(.+?)";/g)) {
   const file = resolve(source, "assets", match[1]);
   let content = await readFile(file, "utf8");
@@ -142,9 +142,25 @@ for (const match of entry.matchAll(/@import "(.+?)";/g)) {
     throw Error("Unconverted legacy screen directive");
   recipes += `/* ${match[1]} */\n${content}\n`;
 }
+const manifest =
+  JSON.stringify(
+    {
+      name: "raccoon.fm",
+      icons: [192, 512].map((size) => ({
+        src: `/images/icon-${size}.png`,
+        sizes: `${size}x${size}`,
+        type: "image/png",
+      })),
+      theme_color: tokens.colors.base,
+      background_color: tokens.colors.base,
+    },
+    null,
+    2,
+  ) + "\n";
 const outputs = {
   "src/design/generated/theme.css": css,
   "src/design/generated/recipes.css": recipes,
+  "public/site.webmanifest": manifest,
 };
 const generatedDirectory = resolve(outputRoot, "src/design/generated");
 for (const name of await readdir(generatedDirectory).catch((error) => {
@@ -165,23 +181,38 @@ for (const [relative, content] of Object.entries(outputs)) {
       throw Error(`Missing or stale design output: ${relative}`);
   } else await writeFile(path, content);
 }
+async function copyAsset(from, to, name) {
+  if (process.argv.includes("--check")) {
+    const existing = await readFile(to).catch(() => null);
+    if (!existing || !existing.equals(await readFile(from)))
+      throw Error(`Missing/stale asset: ${name}`);
+  } else await copyFile(from, to);
+}
+const images = [
+  "spotify-logo-white.svg",
+  "favicon.svg",
+  "mark.svg",
+  "apple-touch-icon.png",
+  "icon-192.png",
+  "icon-512.png",
+];
 for (const directory of ["fonts", "images"]) {
   await mkdir(resolve(outputRoot, "public", directory), { recursive: true });
   for (const name of await readdir(
     resolve(source, "shuffify/static", directory),
   )) {
-    if (
-      directory === "images" &&
-      !["spotify-logo-white.svg", "favicon.svg", "favicon.ico"].includes(name)
-    )
-      continue;
-    const from = resolve(source, "shuffify/static", directory, name),
-      to = resolve(outputRoot, "public", directory, name);
-    if (process.argv.includes("--check")) {
-      const existing = await readFile(to).catch(() => null);
-      if (!existing || !existing.equals(await readFile(from)))
-        throw Error(`Missing/stale asset: ${directory}/${name}`);
-    } else await copyFile(from, to);
+    if (directory === "images" && !images.includes(name)) continue;
+    await copyAsset(
+      resolve(source, "shuffify/static", directory, name),
+      resolve(outputRoot, "public", directory, name),
+      `${directory}/${name}`,
+    );
   }
 }
+// Browsers and other clients request /favicon.ico without reading the page.
+await copyAsset(
+  resolve(source, "shuffify/static/images/favicon.ico"),
+  resolve(outputRoot, "public/favicon.ico"),
+  "favicon.ico",
+);
 console.log("Verified/generated shared tokens, recipes and local assets.");
