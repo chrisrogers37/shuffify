@@ -220,6 +220,16 @@
       display: none;
     }
   }
+  /* A folding phone's cover screen: a smaller lockup keeps the links beside it without sideways scrolling. */
+  @media (max-width: 319px) {
+    .sh-public-nav .sh-brand {
+      font-size: var(--sh-type-brand-narrow);
+    }
+    .sh-public-nav .sh-brand-mark {
+      width: 28px;
+      height: 28px;
+    }
+  }
   .sh-public-nav .sh-public-waitlist-link {
     justify-content: center;
     color: var(--sh-accent-ink);

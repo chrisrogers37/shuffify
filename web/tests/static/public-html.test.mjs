@@ -37,7 +37,17 @@ for (const [path, title, heading] of pages)
     assert.equal((html.match(/<main\b/g) || []).length, 1);
     assert.equal((html.match(/<h1\b/g) || []).length, 1);
     assert.ok(html.includes(heading));
-    assert.ok(html.includes('Raccoon<span class="sh-text-accent">.</span>'));
+    assert.ok(html.includes('raccoon<span class="sh-text-accent">.fm</span>'));
+    assert.ok(html.includes('aria-label="raccoon.fm home"'));
+    assert.ok(html.includes('src="/images/mark.svg"'));
+    for (const tag of [
+      '<meta name="theme-color" content="',
+      '<link rel="manifest" href="/site.webmanifest"',
+      '<link rel="apple-touch-icon" href="/images/apple-touch-icon.png"',
+      '<link rel="icon" href="/favicon.ico" sizes="32x32"',
+      '<link rel="icon" href="/images/favicon.svg"',
+    ])
+      assert.ok(html.includes(tag), tag);
     assert.doesNotMatch(
       html,
       /<script(?![^>]*\bsrc=)[^>]*>|<style\b|\s(?:style|on\w+)\s*=/i,

@@ -118,3 +118,50 @@ test("font tokens must name at least one non-blank font family", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("the web app manifest, browser color and mark follow the color tokens", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "shuffify-icons-"));
+  try {
+    const generated = run(directory);
+    assert.equal(generated.status, 0, generated.stderr);
+    const { base, ink, accent } = tokens.colors;
+    const manifest = JSON.parse(
+      await readFile(join(directory, "public/site.webmanifest"), "utf8"),
+    );
+    assert.equal(manifest.name, "raccoon.fm");
+    assert.equal(manifest.theme_color, base);
+    assert.equal(manifest.background_color, base);
+    const pngSize = (png) => `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;
+    assert.deepEqual(
+      manifest.icons.map((icon) => icon.sizes),
+      ["192x192", "512x512"],
+    );
+    for (const icon of manifest.icons)
+      assert.equal(
+        pngSize(await readFile(join(directory, "public", icon.src))),
+        icon.sizes,
+        icon.src,
+      );
+    assert.equal(
+      pngSize(
+        await readFile(join(directory, "public/images/apple-touch-icon.png")),
+      ),
+      "180x180",
+    );
+    await readFile(join(directory, "public/favicon.ico"));
+    const html = await readFile(resolve(root, "index.html"), "utf8");
+    assert.ok(html.includes(`<meta name="theme-color" content="${base}" />`));
+    for (const name of ["favicon.svg", "mark.svg"]) {
+      const svg = await readFile(
+        resolve(source, "shuffify/static/images", name),
+        "utf8",
+      );
+      const fills = new Set(
+        [...svg.matchAll(/fill="([^"]+)"/g)].map(([, fill]) => fill),
+      );
+      assert.deepEqual([...fills].sort(), [accent, base, ink].sort(), name);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

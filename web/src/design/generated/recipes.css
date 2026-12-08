@@ -1,4 +1,4 @@
-/* Generated compatibility composition of authoritative After Hours sources. */
+/* Generated compatibility composition of authoritative Dusk sources. */
 /* ./design/core.css */
 /* A sticky action footer's measured space (AppPanels.reserveFooter), written on the document
    element and read there alone (components/action-footer.css). Registered as not inherited, a
@@ -9,7 +9,7 @@
   inherits: false;
 }
 
-/* Shared After Hours presentation. Every visual rule is opt-in. */
+/* Shared Dusk presentation. Every visual rule is opt-in. */
 @layer components {
   .sh-document {
     scroll-behavior: smooth;
@@ -105,17 +105,6 @@
 
   .sh-brand-mark {
     display: inline-flex;
-    color: var(--sh-accent);
-  }
-
-  .sh-brand-mark svg {
-    width: 23px;
-    height: 23px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
 
   .sh-nav-links {
@@ -1522,7 +1511,7 @@
 
 /* ./design/pages/landing.css */
 @layer components {
-/* After Hours landing presentation. All selectors stay inside this page. */
+/* Dusk landing presentation. All selectors stay inside this page. */
 .sh-landing .sh-landing-icon {
     width: 19px;
     height: 19px;
@@ -1960,7 +1949,7 @@
 
 /* ./design/pages/errors.css */
 @layer components {
-/* Anonymous error pages opt in to the After Hours public design system. */
+/* Anonymous error pages opt in to the Dusk public design system. */
 .sh-error-main {
     display: flex;
 }

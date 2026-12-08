@@ -1,22 +1,22 @@
 /* Generated from assets/design/tokens.json; do not edit. */
 :root {
-  --sh-ink: #f4f6ef;
-  --sh-muted: #aeb5b9;
-  --sh-base: #111417;
-  --sh-surface: #1a1e22;
-  --sh-raised: #22272c;
-  --sh-border: #3b4247;
-  --sh-control-border: #74818b;
-  --sh-accent: #c9ed75;
-  --sh-accent-ink: #171e0b;
-  --sh-accent-hover: #d5f39c;
-  --sh-success: #9cdfca;
-  --sh-success-surface: #182a25;
-  --sh-error: #ffb4ab;
-  --sh-error-surface: #321f20;
-  --sh-warning: #f3cd81;
-  --sh-warning-surface: #302719;
-  --sh-illustration-cover: #374045;
+  --sh-ink: #f3effa;
+  --sh-muted: #b5adca;
+  --sh-base: #15101f;
+  --sh-surface: #1d1729;
+  --sh-raised: #262035;
+  --sh-border: #3c3452;
+  --sh-control-border: #8177a2;
+  --sh-accent: #cba3ff;
+  --sh-accent-ink: #1e0d3d;
+  --sh-accent-hover: #dbbfff;
+  --sh-success: #8edcc1;
+  --sh-success-surface: #13262a;
+  --sh-error: #ffaea8;
+  --sh-error-surface: #341b26;
+  --sh-warning: #f2cf83;
+  --sh-warning-surface: #2d251b;
+  --sh-illustration-cover: #372f4d;
   --sh-illustration-cover-2: #ba9a8a;
   --sh-illustration-ink-2: #291a14;
   --sh-illustration-cover-3: #9eb5c1;
@@ -52,6 +52,8 @@
   --sh-type-leading-intro: 1.7;
   --sh-type-lead: 18px;
   --sh-type-leading-lead: 30px;
+  --sh-type-brand-narrow: 18px;
+  --sh-type-leading-brand-narrow: 1.2;
   --sh-type-card: 19px;
   --sh-type-leading-card: 1.4;
   --sh-type-subheading: 21px;
@@ -218,6 +220,8 @@
   --text-sh-intro--line-height: var(--sh-type-leading-intro);
   --text-sh-lead: var(--sh-type-lead);
   --text-sh-lead--line-height: var(--sh-type-leading-lead);
+  --text-sh-brand-narrow: var(--sh-type-brand-narrow);
+  --text-sh-brand-narrow--line-height: var(--sh-type-leading-brand-narrow);
   --text-sh-card: var(--sh-type-card);
   --text-sh-card--line-height: var(--sh-type-leading-card);
   --text-sh-subheading: var(--sh-type-subheading);

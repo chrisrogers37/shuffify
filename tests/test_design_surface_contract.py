@@ -1,4 +1,4 @@
-"""Keep every page and dynamic builder on the shared After Hours design system."""
+"""Keep every page and dynamic builder on the shared Dusk design system."""
 
 import os
 import re

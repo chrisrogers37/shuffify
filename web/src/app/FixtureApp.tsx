@@ -204,7 +204,7 @@ function FoundationReview() {
             Foundation review
           </h1>
           <p className="sh-foundation-muted">
-            After Hours shells, controls and task behavior.
+            Dusk shells, controls and task behavior.
           </p>
         </div>
         <Link className="sh-button-secondary" to="/__foundation/public">

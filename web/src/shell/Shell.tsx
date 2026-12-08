@@ -9,22 +9,22 @@ const destinations = [
   ["Activity", "/activity"],
   ["Settings", "/settings"],
 ] as const;
-// One flex item, so the .sh-brand gap never comes before the dot.
+// One flex item, so the .sh-brand gap never comes before the .fm.
 function Wordmark() {
   return (
     <span>
-      Raccoon<span className="sh-text-accent">.</span>
+      raccoon<span className="sh-text-accent">.fm</span>
     </span>
   );
 }
 function Brand() {
   return (
-    <Link className="sh-brand" to="/" aria-label="Raccoon. Home">
+    <Link className="sh-brand" to="/" aria-label="raccoon.fm home">
       <img
         className="sh-brand-mark"
-        src="/images/favicon.svg"
-        width="32"
-        height="32"
+        src="/images/mark.svg"
+        width="34"
+        height="34"
         alt=""
       />
       <Wordmark />

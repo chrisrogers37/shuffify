@@ -1,8 +1,8 @@
-# After Hours design system
+# Dusk design system
 
-Design direction: **After Hours**.
+Design direction: **Dusk**.
 
-Raccoon uses graphite surfaces, warm white text, and a citron accent. Manrope
+Raccoon uses deep violet surfaces, lavender-white text, and a lilac accent. Manrope
 gives headings their character; DM Sans keeps controls and track information
 easy to scan. The landing page introduces an asymmetric hero with a playlist
 preview. Every authenticated page must use this exact theme and its shared components.
@@ -10,7 +10,7 @@ There is one product design system; page-specific rules describe composition onl
 
 Pages are built with React, TypeScript, Vite and Tailwind; Flask serves the API. Library, Workshop, Routines,
 Activity, Settings and every authenticated error page share the authenticated
-navigation and task-view infrastructure, and use the full After Hours
+navigation and task-view infrastructure, and use the full Dusk
 presentation, as do their dynamic dialogs and feedback.
 Library lists playlists as rows whose artwork and Open playlist link open the
 playlist workspace; a labelled Playlist actions disclosure holds quick shuffle,
@@ -37,7 +37,7 @@ another palette, font or component recipe, or link a second presentation bundle.
 Frontend theme, static-output and browser checks enforce this for public and
 authenticated compositions.
 
-After Hours is the default on every page. Public and authenticated layouts
+Dusk is the default on every page. Public and authenticated layouts
 provide their respective navigation; failures preserve the authenticated
 workspace. The `sh-document`/`sh-shell` markers scope shared scrollbars, focus
 and motion. The common Announcer and feedback components provide text-only
@@ -45,22 +45,22 @@ messages without replacing retained operation facts.
 
 | Role | Value | Use |
 | --- | --- | --- |
-| Ink | `#f4f6ef` | Headings and primary text |
-| Muted | `#aeb5b9` | Secondary text and captions |
-| Base | `#111417` | Page background |
-| Surface | `#1a1e22` | Cards and input backgrounds |
-| Raised | `#22272c` | Hover and disabled surfaces |
-| Border | `#3b4247` | Decorative divisions and panel edges |
-| Control border | `#74818b` | Identifiable input and secondary-button boundaries |
-| Accent | `#c9ed75` | Primary actions and focus rings |
-| Accent ink | `#171e0b` | Text on the accent |
-| Accent hover | `#d5f39c` | Primary-action hover feedback |
-| Success / surface | `#9cdfca` / `#182a25` | Confirmation messages |
-| Error / surface | `#ffb4ab` / `#321f20` | Error messages and invalid fields |
-| Warning / surface | `#f3cd81` / `#302719` | Attention required |
+| Ink | `#f3effa` | Headings and primary text |
+| Muted | `#b5adca` | Secondary text and captions |
+| Base | `#15101f` | Page background |
+| Surface | `#1d1729` | Cards and input backgrounds |
+| Raised | `#262035` | Hover and disabled surfaces |
+| Border | `#3c3452` | Decorative divisions and panel edges |
+| Control border | `#8177a2` | Identifiable input and secondary-button boundaries |
+| Accent | `#cba3ff` | Primary actions and focus rings |
+| Accent ink | `#1e0d3d` | Text on the accent |
+| Accent hover | `#dbbfff` | Primary-action hover feedback |
+| Success / surface | `#8edcc1` / `#13262a` | Confirmation messages |
+| Error / surface | `#ffaea8` / `#341b26` | Error messages and invalid fields |
+| Warning / surface | `#f2cf83` / `#2d251b` | Attention required |
 | Scrim | `#00000099` | Blocking modal backdrop |
 
-Status colors are distinct from the citron action color. Include an explicit
+Status colors are distinct from the lilac action color. Include an explicit
 status label or icon; color alone does not communicate success, error, or warning.
 
 ### Type
@@ -140,7 +140,7 @@ uses the shared `sh-*` components.
 | `sh-public-shell`, `sh-app-shell` | Public and authenticated presentation markers |
 | `sh-container` | Consistent responsive content width |
 | `sh-public-nav`, `sh-nav-inner` | Public header with 68 px mobile / 84 px desktop minimum height |
-| `sh-brand`, `sh-brand-mark` | Manrope wordmark with an independent shuffle mark |
+| `sh-brand`, `sh-brand-mark` | Manrope wordmark with the raccoon face mark |
 | `sh-nav-links` | Wrapping links with 44 px minimum target height |
 | `sh-footer`, `sh-footer-inner` | Shared public footer, stacked on mobile |
 | `sh-skip-link` | Keyboard-visible skip to main content |
@@ -283,17 +283,17 @@ Calculated WCAG relative-luminance ratios for the token pairs:
 
 | Pair | Contrast |
 | --- | --- |
-| Ink on base | 16.96:1 |
-| Muted on base / surface / raised | 8.90:1 / 8.07:1 / 7.25:1 |
-| Accent ink on accent | 12.92:1 |
-| Control border on surface | 4.20:1 |
-| Focus ring on surface / raised | 12.66:1 / 11.37:1 |
-| Success / error / warning on their status surfaces | 9.90:1 / 9.15:1 / 9.69:1 |
+| Ink on base | 16.47:1 |
+| Muted on base / surface / raised | 8.70:1 / 8.12:1 / 7.31:1 |
+| Accent ink on accent | 8.66:1 |
+| Control border on surface | 4.22:1 |
+| Focus ring on surface / raised | 8.47:1 / 7.63:1 |
+| Success / error / warning on their status surfaces | 9.83:1 / 8.92:1 / 10.08:1 |
 
 These text pairs exceed AA's 4.5:1 threshold; the control border exceeds the
 3:1 threshold for identifying controls. The quieter panel border is decorative,
 so do not reuse it as the only visible input boundary. The public shell uses a
-3 px citron `:focus-visible` outline with a 4 px offset, including the skip link.
+3 px lilac `:focus-visible` outline with a 4 px offset, including the skip link.
 
 ### Motion
 
@@ -308,13 +308,28 @@ User-triggered reorder demonstrations use the shared 720 ms `reorder` motion
 token and standard easing, so the movement of individual tracks is legible.
 JavaScript reads these core values; it does not introduce another motion recipe.
 
+## Mark and icons
+
+The mark is a raccoon's face in the ink, base and accent tokens. The header shows
+`shuffify/static/images/mark.svg` at 34 px beside the raccoon.fm wordmark, whose
+.fm takes the accent. Below 320 px wide, the public header steps the lockup down
+to a 28 px mark and the 18 px `brand-narrow` wordmark, so its links still fit
+beside it. `favicon.svg` puts the face on a base-colored tile with
+rounded corners; `favicon.ico` (16, 32 and 48 px), `icon-192.png` and
+`icon-512.png` are exports of that tile, and `apple-touch-icon.png` (180 px)
+fills the whole square, since iOS rounds its own corners. Export them again when
+the mark or those three tokens change. The theme generator copies them into
+`web/public/`, puts `favicon.ico` at the site root and writes `site.webmanifest`
+with the 192 and 512 px icons and the base token as its theme and background
+color.
+
 ## Spotify content and branding
 
 Follow [Spotify's Design & Branding Guidelines](https://developer.spotify.com/documentation/design).
-The independent Raccoon mark stays separate from Spotify branding and does not
-imply endorsement. Use the unmodified official white full logo on graphite
+The independent raccoon.fm mark stays separate from Spotify branding and does not
+imply endorsement. Use the unmodified official white full logo on dark
 surfaces, at least 70 px wide, with clear space of half the icon height. Do not
-recolor, stretch, animate, or combine it with the Raccoon wordmark.
+recolor, stretch, animate, or combine it with the raccoon.fm wordmark.
 
 Spotify artwork remains intact: no cropping, overlays, blurring, or distortion.
 Use 4 px corners on small and medium devices and 8 px on large devices. Keep

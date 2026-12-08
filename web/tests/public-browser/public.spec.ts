@@ -438,7 +438,7 @@ test("all public pages retain useful content, native links and consent with Java
       page.getByText("Last updated: December 5, 2026", { exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("link", { name: "Raccoon. Home", exact: true })
+      .getByRole("link", { name: "raccoon.fm home", exact: true })
       .click();
     await page.getByRole("navigation", { name: "Public navigation" })
       .getByRole("link", { name: "Sign in", exact: true }).click();
