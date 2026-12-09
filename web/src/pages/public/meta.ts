@@ -1,6 +1,6 @@
 export const publicPages = {
   "/": {
-    title: "raccoon.fm: Just diggin’.",
+    title: "raccoon.fm: Let’s go diggin’.",
     description:
       "raccoon.fm digs through the playlists you trust, brings buried favorites back to the top, and keeps your mix fresh on your schedule.",
   },

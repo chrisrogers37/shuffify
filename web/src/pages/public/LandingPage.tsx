@@ -26,7 +26,7 @@ export function LandingPage() {
             Playlist tools for Spotify
           </p>
           <h1 id="hero-title" tabIndex={-1}>
-            Just
+            Let’s go
             <br />
             <span>diggin’.</span>
           </h1>

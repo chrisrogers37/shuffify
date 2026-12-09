@@ -134,7 +134,7 @@ test("landing is prerendered, hydrates without replacing content and keeps the p
   expect(response?.headers()["content-security-policy"]).not.toContain(
     "unsafe-inline",
   );
-  await expect(page).toHaveTitle("raccoon.fm: Just diggin’.");
+  await expect(page).toHaveTitle("raccoon.fm: Let’s go diggin’.");
   await expect(page.locator("#hero-title")).toBeFocused();
   expect(
     await page
@@ -399,7 +399,7 @@ test("all public pages retain useful content, native links and consent with Java
   try {
     await page.goto("http://127.0.0.1:4174/");
     await expect(page.locator("#hero-title")).toHaveText(
-      "Justdiggin’.",
+      "Let’s godiggin’.",
     );
     await expect(page.locator("#shuffle-demo-controls")).toBeHidden();
     await expect(page.locator("[data-demo-track]")).toHaveCount(5);
