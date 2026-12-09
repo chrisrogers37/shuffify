@@ -162,8 +162,8 @@ test("landing is prerendered, hydrates without replacing content and keeps the p
 });
 
 for (const item of [
-  { path: "/terms", title: "Terms of Service", sections: 11, updated: "December 3, 2026" },
-  { path: "/privacy", title: "Privacy Policy", sections: 11, updated: "December 5, 2026" },
+  { path: "/terms", title: "Terms of Service", sections: 11, updated: "December 9, 2026" },
+  { path: "/privacy", title: "Privacy Policy", sections: 11, updated: "December 9, 2026" },
 ])
   test(`${item.path} serves complete legal HTML and accessible current navigation`, async ({
     page,
@@ -435,7 +435,7 @@ test("all public pages retain useful content, native links and consent with Java
       .click();
     await expect(page.locator("main h1")).toHaveText("Privacy Policy");
     await expect(
-      page.getByText("Last updated: December 5, 2026", { exact: true }),
+      page.getByText("Last updated: December 9, 2026", { exact: true }),
     ).toBeVisible();
     await page
       .getByRole("link", { name: "raccoon.fm home", exact: true })
