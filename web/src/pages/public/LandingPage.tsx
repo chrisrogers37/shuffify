@@ -26,9 +26,9 @@ export function LandingPage() {
             Playlist tools for Spotify
           </p>
           <h1 id="hero-title" tabIndex={-1}>
-            Dig around.
+            Just
             <br />
-            <span>Find songs.</span>
+            <span>diggin’.</span>
           </h1>
           <p className="sh-landing-description">
             raccoon.fm digs through the playlists you trust, brings buried
@@ -76,7 +76,7 @@ export function LandingPage() {
       <Showcase
         id="raid"
         eyebrow="New finds · Raid"
-        title="Dig through playlists you trust."
+        title="Dig around. Find songs."
         description="Watch Spotify playlists from friends and curators. Raid copies new songs into a playlist you choose, ready to listen to or add automatically to your everyday mix with Drip."
         steps={[
           [

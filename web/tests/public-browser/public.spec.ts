@@ -127,14 +127,14 @@ test("landing is prerendered, hydrates without replacing content and keeps the p
     return route.fulfill({ json: signedOut });
   });
   const response = await stable(page);
-  expect(await response?.text()).toContain("Dig around.");
+  expect(await response?.text()).toContain("diggin’.");
   expect(response?.headers()["content-security-policy"]).toContain(
     "script-src 'self'",
   );
   expect(response?.headers()["content-security-policy"]).not.toContain(
     "unsafe-inline",
   );
-  await expect(page).toHaveTitle("raccoon.fm: Dig around. Find songs.");
+  await expect(page).toHaveTitle("raccoon.fm: Just diggin’.");
   await expect(page.locator("#hero-title")).toBeFocused();
   expect(
     await page
@@ -399,7 +399,7 @@ test("all public pages retain useful content, native links and consent with Java
   try {
     await page.goto("http://127.0.0.1:4174/");
     await expect(page.locator("#hero-title")).toHaveText(
-      "Dig around.Find songs.",
+      "Justdiggin’.",
     );
     await expect(page.locator("#shuffle-demo-controls")).toBeHidden();
     await expect(page.locator("[data-demo-track]")).toHaveCount(5);

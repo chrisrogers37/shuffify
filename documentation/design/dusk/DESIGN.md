@@ -402,7 +402,7 @@ sits beside the consent form.
 The examples show supported job types, without suggesting a configurable
 dependency graph.
 
-The landing leads with "Dig around. Find songs." under
+The landing leads with "Just diggin’." under
 the "Playlist tools for Spotify" category. It sells discovery, familiar music
 in rotation and scheduled updates together. "Dig up buried favorites" is a
 supporting label on the Shuffle example, rather than the

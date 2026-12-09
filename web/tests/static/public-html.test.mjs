@@ -15,7 +15,7 @@ const config = JSON.parse(
 const source =
   process.env.SHUFFIFY_SOURCE_ROOT || config.sourceRoot || resolve(root, "..");
 const pages = [
-  ["/", "raccoon.fm: Dig around. Find songs.", "Dig around."],
+  ["/", "raccoon.fm: Just diggin’.", "diggin’."],
   ["/signin", "Sign in - raccoon.fm", "Sign in to raccoon.fm"],
   ["/guide", "Playlist Guide - raccoon.fm", "raccoon.fm playlist guide"],
   ["/terms", "Terms of Service - raccoon.fm", "Terms of Service"],
