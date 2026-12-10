@@ -384,6 +384,7 @@ class TestRegistry:
         ({"client_id": "harness-fake-client-id", "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
         ({"client_id": CLIENT_ID.upper(), "redirect_uris": [REDIRECT]}, "32 lowercase hexadecimal"),
         ({"client_id": CLIENT_ID, "redirect_uris": []}, "non-empty list"),
+        ({"client_id": CLIENT_ID, "redirect_uris": ["https://[::1/callback"]}, "refuses these redirect URIs"),
         ({"client_id": CLIENT_ID, "redirect_uris": [REDIRECT], "allowed_users": ["nobody"]}, "no such fake users"),
         ({"client_id": CLIENT_ID, "redirect_uris": [REDIRECT], "client_secret": "x"}, "unknown app fields"),
     ])
