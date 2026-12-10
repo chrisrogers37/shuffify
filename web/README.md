@@ -1,4 +1,4 @@
-# Raccoon web frontend
+# raccoon.fm web frontend
 
 The React/Vite application uses the Dusk design system. It provides public landing and legal pages, shared app controls, session and API clients, an authenticated Settings form, Activity run and event views, the playlist Library, and Routines with guided and playlist setup.
 

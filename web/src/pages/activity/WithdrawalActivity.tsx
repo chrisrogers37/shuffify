@@ -5,8 +5,8 @@ import { useServices } from "../../auth/SessionProvider";
 import { Button } from "../../components/ui/controls";
 
 const statusCopy = {
-  pending: ["Checking the outcome", "Raccoon is recording the last known outcome of outstanding work."],
-  outcome_unknown: ["Outcome unknown", "Spotify access ended before Raccoon could verify a change. Check your playlist in Spotify for its current order."],
+  pending: ["Checking the outcome", "raccoon.fm is recording the last known outcome of outstanding work."],
+  outcome_unknown: ["Outcome unknown", "Spotify access ended before raccoon.fm could verify a change. Check your playlist in Spotify for its current order."],
   none: ["No withdrawal status available", "There is no local withdrawal status to show."],
 } as const;
 type WithdrawalStatus = keyof typeof statusCopy;
@@ -51,7 +51,7 @@ export function WithdrawalActivity() {
     <div className="sh-container sh-foundation-page">
       <header className="sh-foundation-heading">
         <h1 className="sh-heading" tabIndex={-1}>Activity</h1>
-        <p>Spotify is disconnected. Raccoon can check its local withdrawal status.</p>
+        <p>Spotify is disconnected. raccoon.fm can check its local withdrawal status.</p>
       </header>
       <section className="sh-foundation-card" aria-label="Spotify withdrawal status">
         {status === "loading" ? (

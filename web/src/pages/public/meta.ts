@@ -1,27 +1,27 @@
 export const publicPages = {
   "/": {
-    title: "Raccoon: Evolve your collection.",
+    title: "raccoon.fm: Evolve your collection.",
     description:
       "Find new songs, keep favorites in rotation, and choose how your playlists refresh on your schedule.",
   },
   "/signin": {
-    title: "Sign in - Raccoon",
-    description: "Sign in to Raccoon with Google.",
+    title: "Sign in - raccoon.fm",
+    description: "Sign in to raccoon.fm with Google.",
     noindex: true,
   },
   "/guide": {
-    title: "Playlist Guide - Raccoon",
-    description: "Set up Raccoon for Spotify and learn how to collect new songs and schedule playlist updates.",
+    title: "Playlist Guide - raccoon.fm",
+    description: "Set up raccoon.fm for Spotify and learn how to collect new songs and schedule playlist updates.",
   },
   "/terms": {
-    title: "Terms of Service - Raccoon",
+    title: "Terms of Service - raccoon.fm",
     description:
-      "Terms of Service for Raccoon, the independent Spotify playlist management app.",
+      "Terms of Service for raccoon.fm, the independent Spotify playlist management app.",
   },
   "/privacy": {
-    title: "Privacy Policy - Raccoon",
+    title: "Privacy Policy - raccoon.fm",
     description:
-      "How Raccoon collects, uses, stores and protects your information.",
+      "How raccoon.fm collects, uses, stores and protects your information.",
   },
 } as const;
 export type PublicPath = keyof typeof publicPages;

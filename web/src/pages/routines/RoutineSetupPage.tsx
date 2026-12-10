@@ -165,8 +165,8 @@ export function RoutineSetupPage() {
   }, [client, playlistId, query, actor, navigation]);
   useEffect(() => {
     document.title = selected
-      ? `Edit routine #${selected} · Raccoon`
-      : "Create routine · Raccoon";
+      ? `Edit routine #${selected} · raccoon.fm`
+      : "Create routine · raccoon.fm";
     heading.current?.focus();
   }, [selected]);
   useEffect(() => {

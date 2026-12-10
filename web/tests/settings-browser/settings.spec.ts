@@ -13,11 +13,11 @@ const activeAccount = {
   purge_at: null,
 };
 const disconnectHelp =
-  "This immediately withdraws Spotify access. A change already sent to Spotify may still happen. Raccoon then deletes what it keeps about your playlists, such as snapshots and activity. Reconnecting does not bring them back. Your playlists stay in Spotify.";
+  "This immediately withdraws Spotify access. A change already sent to Spotify may still happen. raccoon.fm then deletes what it keeps about your playlists, such as snapshots and activity. Reconnecting does not bring them back. Your playlists stay in Spotify.";
 const disconnectWords =
-  "This immediately withdraws Spotify access and stops new work. A change already sent to Spotify may still happen. Once Raccoon records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Reconnecting does not bring them back. Your playlists stay in Spotify.";
+  "This immediately withdraws Spotify access and stops new work. A change already sent to Spotify may still happen. Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Reconnecting does not bring them back. Your playlists stay in Spotify.";
 const closeWords =
-  "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. Once Raccoon records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.";
+  "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/account/status", (route) =>
@@ -96,7 +96,7 @@ test("complete settings groups use typed saved values, current identity, local f
   await expect(
     page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeFocused();
-  await expect(page).toHaveTitle("Settings · Raccoon");
+  await expect(page).toHaveTitle("Settings · raccoon.fm");
   for (const name of [
     "Shuffle defaults",
     "Snapshots & History",
@@ -725,7 +725,7 @@ test("account closure confirms once, shows pending and allows undo before the se
   });
   await page.goto("/settings");
   await page.getByRole("button", { name: "Close account", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Close your Raccoon account?" });
+  const dialog = page.getByRole("dialog", { name: "Close your raccoon.fm account?" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAccessibleDescription(closeWords);
   await page.screenshot({ path: testInfo.outputPath("close-dialog.png") });

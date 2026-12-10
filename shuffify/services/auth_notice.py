@@ -20,8 +20,8 @@ AUTH_NOTICE_MESSAGES = {
         "missing_code": "Google didn't finish signing you in. Try again.",
         "oauth_failed": "Google sign-in did not complete. Try again.",
         "authentication_failed": "We couldn't sign you in. Try again.",
-        "invitation_required": "Creating a Raccoon account requires an invitation. Contact the site owner.",
-        "consent_required": "You must agree to the Terms of Service and Privacy Policy to use Raccoon.",
+        "invitation_required": "Creating a raccoon.fm account requires an invitation. Contact the site owner.",
+        "consent_required": "You must agree to the Terms of Service and Privacy Policy to use raccoon.fm.",
         "login_failed": _LOGIN_FAILED,
     },
     # A connect that couldn't start; how a connect ended is a connect notice.

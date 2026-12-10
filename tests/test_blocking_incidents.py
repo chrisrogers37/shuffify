@@ -283,8 +283,8 @@ def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced
 
     assert received[1:] == [
         EmailMessage(
-            recipient="operator@example.test", subject="Raccoon blocking incident",
-            body=f"Raccoon recorded a blocking incident: {code}.", delivery_id=f"blocking-incident-{index}",
+            recipient="operator@example.test", subject="raccoon.fm blocking incident",
+            body=f"raccoon.fm recorded a blocking incident: {code}.", delivery_id=f"blocking-incident-{index}",
         )
         for index, code in enumerate(("waitlist_unavailable", "sign_in_unavailable"), start=1)
     ]

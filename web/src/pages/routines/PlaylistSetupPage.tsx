@@ -182,7 +182,7 @@ export function PlaylistSetupPage() {
     };
   }, [client, playlistId, returnTarget, validReturn]);
   useEffect(() => {
-    document.title = "Playlist setup · Raccoon";
+    document.title = "Playlist setup · raccoon.fm";
     heading.current?.focus();
   }, []);
   const memory = (purpose: Purpose) =>

@@ -2,7 +2,7 @@
 
 Design direction: **Dusk**.
 
-Raccoon uses deep violet surfaces, lavender-white text, and a lilac accent. Manrope
+raccoon.fm uses deep violet surfaces, lavender-white text, and a lilac accent. Manrope
 gives headings their character; DM Sans keeps controls and track information
 easy to scan. The landing page introduces an asymmetric hero with a playlist
 preview. Every authenticated page must use this exact theme and its shared components.
