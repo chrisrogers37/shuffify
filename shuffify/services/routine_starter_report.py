@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
-from sqlalchemy import and_, case, func, literal_column, select, tuple_
+from sqlalchemy import Text, and_, case, cast, func, literal_column, select, tuple_
+from sqlalchemy.dialects.postgresql import BIT
 
 from shuffify.enums import ConnectionStatus
 from shuffify.models.db import (
@@ -25,7 +26,50 @@ class StarterCohortChanged(RuntimeError):
     """The report could not validate a stable set of retained visits."""
 
 
-def _cohort_page_statement(dialect, as_of, *, after, limit, include_proof=True):
+class _MembershipFingerprint:
+    """Count distinct visit rows and combine their SHA-256 hashes without sorting."""
+
+    def __init__(self):
+        self.count = 0
+        self.bits = 0
+
+    def step(self, visit_id, eligible_at, workspace_id, control_generation, user_id, connection_id):
+        if isinstance(eligible_at, str):
+            # The connection-local SQLite aggregate receives raw UTC timestamps.
+            eligible_at = datetime.fromisoformat(eligible_at)
+        timestamp = eligible_at.replace(tzinfo=None).isoformat(timespec="microseconds")
+        identity = f"{visit_id}|{timestamp}|{workspace_id}|{control_generation}|{user_id}|{connection_id}"
+        self.count += 1
+        self.bits ^= int.from_bytes(sha256(identity.encode("ascii")).digest(), "big")
+
+    def finalize(self):
+        return format(self.bits, "0256b") if self.count else None
+
+    def signature(self):
+        return self.count, self.finalize()
+
+
+def _cohort_authority(cohort):
+    retained = and_(
+        User.is_active.is_(True),
+        SpotifyConnection.status.in_((ConnectionStatus.OK, ConnectionStatus.BROKEN)),
+        # Credential replacement can preserve consent. Withdrawal advances the
+        # workspace generation before erasure starts; no retired cohort qualifies.
+        cohort.c.control_generation == SpotifyConnection.control_generation,
+        cohort.c.control_generation == func.coalesce(WorkspaceControl.generation, 0),
+        (WorkspaceControl.state.is_(None) | WorkspaceControl.state.in_(("active", "paused"))),
+    )
+    return select(
+        cohort.c.id, cohort.c.eligible_at, cohort.c.workspace_id, cohort.c.control_generation,
+        User.id.label("user_id"), SpotifyConnection.id.label("connection_id"), retained.label("retained"),
+    ).select_from(cohort).outerjoin(
+        Workspace, Workspace.id == cohort.c.workspace_id,
+    ).outerjoin(User, User.id == Workspace.user_id).outerjoin(
+        SpotifyConnection, SpotifyConnection.workspace_id == cohort.c.workspace_id,
+    ).outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == cohort.c.workspace_id)
+
+
+def _cohort_page_statement(dialect, as_of, *, after, limit):
     visit = RoutineStarterVisit
     page = select(visit.id, visit.eligible_at, visit.workspace_id, visit.control_generation).where(
         visit.eligible_at <= as_of - timedelta(days=WINDOW_DAYS),
@@ -34,25 +78,7 @@ def _cohort_page_statement(dialect, as_of, *, after, limit, include_proof=True):
         page = page.where(tuple_(visit.eligible_at, visit.id) > after)
     page = page.order_by(visit.eligible_at, visit.id).limit(limit).subquery("cohort_page")
     eligible_at = page.c.eligible_at
-    retained = and_(
-        User.is_active.is_(True),
-        SpotifyConnection.status.in_((ConnectionStatus.OK, ConnectionStatus.BROKEN)),
-        # Credential replacement can preserve consent. Withdrawal advances the
-        # workspace generation before erasure starts; no retired cohort qualifies.
-        page.c.control_generation == SpotifyConnection.control_generation,
-        page.c.control_generation == func.coalesce(WorkspaceControl.generation, 0),
-        (WorkspaceControl.state.is_(None) | WorkspaceControl.state.in_(("active", "paused"))),
-    )
-    statement = select(
-        page.c.id, eligible_at, page.c.workspace_id, page.c.control_generation,
-        User.id.label("user_id"), SpotifyConnection.id.label("connection_id"), retained.label("retained"),
-    ).select_from(page).outerjoin(
-        Workspace, Workspace.id == page.c.workspace_id,
-    ).outerjoin(User, User.id == Workspace.user_id).outerjoin(
-        SpotifyConnection, SpotifyConnection.workspace_id == page.c.workspace_id,
-    ).outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == page.c.workspace_id).order_by(eligible_at, page.c.id)
-    if not include_proof:
-        return statement
+    statement = _cohort_authority(page).order_by(eligible_at, page.c.id)
     if dialect == "sqlite":
         # Advance the UTC date and keep the complete stored time, including microseconds.
         deadline = func.date(func.substr(eligible_at, 1, 10), f"+{WINDOW_DAYS} days").concat(
@@ -69,7 +95,43 @@ def _cohort_page_statement(dialect, as_of, *, after, limit, include_proof=True):
     ).order_by(JobExecution.completed_at, JobExecution.id).limit(1).correlate(page).scalar_subquery()
     # Keep a cursor even for a fully withdrawn page. CASE prevents a proof
     # lookup for those rows, including while their executions still exist.
+    retained = statement.selected_columns.retained
     return statement.add_columns(case((retained, completed)).label("completed_at"))
+
+
+def _membership_statement(dialect, as_of):
+    visit = RoutineStarterVisit.__table__
+    cohort = _cohort_authority(visit).where(
+        visit.c.eligible_at <= as_of - timedelta(days=WINDOW_DAYS),
+    ).subquery("cohort_authority")
+    row = cohort.c
+    if dialect == "postgresql":
+        # Match the paged UTC timestamp and numeric identifiers without using
+        # the server's display timezone or requiring a database extension.
+        timestamp = func.to_char(func.timezone("UTC", row.eligible_at), 'YYYY-MM-DD"T"HH24:MI:SS.US')
+        identity = func.concat_ws("|", row.id, timestamp, row.workspace_id, row.control_generation,
+                                  row.user_id, row.connection_id)
+        digest = func.encode(func.sha256(func.convert_to(identity, "UTF8")), "hex")
+        fingerprint = cast(func.bit_xor(cast(func.concat("x", digest), BIT(256))), Text)
+    else:
+        fingerprint = func.starter_membership_fingerprint(
+            row.id, row.eligible_at, row.workspace_id, row.control_generation, row.user_id, row.connection_id,
+        )
+    return select(func.count(), fingerprint).select_from(cohort).where(row.retained)
+
+
+def _fresh_membership(connection, as_of):
+    dialect = connection.dialect.name
+    statement = _membership_statement(dialect, as_of)
+    if dialect == "postgresql":
+        return tuple(connection.execute(statement).one())
+
+    driver = connection.connection.driver_connection
+    driver.create_aggregate("starter_membership_fingerprint", 6, _MembershipFingerprint)
+    try:
+        return tuple(connection.execute(statement).one())
+    finally:
+        driver.create_aggregate("starter_membership_fingerprint", 6, None)
 
 
 @contextmanager
@@ -95,49 +157,38 @@ def starter_cohort_report(engine, *, as_of=None, page_size=MAX_COHORT_PAGE):
         with _report_snapshot(engine) as connection:
             report, expected_membership = _scan_cohorts(connection, as_of=as_of, page_size=page_size)
 
-        # The first read in this fresh snapshot defines the publication boundary.
-        membership = sha256()
+        # The final aggregate runs as the first and only read in a new snapshot.
+        # Its snapshot is the publication boundary.
         with _report_snapshot(engine) as connection:
-            for _visit in _retained_cohorts(connection, as_of, page_size, membership, include_proof=False):
-                pass
-        if membership.digest() == expected_membership:
-            return report
+            if _fresh_membership(connection, as_of) == expected_membership:
+                return report
     raise StarterCohortChanged("Starter cohort membership changed while the report was running.")
 
 
-def _retained_cohorts(connection, as_of, page_size, membership, *, include_proof):
+def _scan_cohorts(connection, *, as_of, page_size=MAX_COHORT_PAGE):
     dialect = connection.dialect.name
+    membership = _MembershipFingerprint()
+    verified = 0
+    elapsed = timedelta()
     after = None
     while True:
-        rows = connection.execute(_cohort_page_statement(
-            dialect, as_of, after=after, limit=page_size, include_proof=include_proof,
-        )).all()
+        rows = connection.execute(_cohort_page_statement(dialect, as_of, after=after, limit=page_size)).all()
         for row in rows:
-            if row.retained:
-                # Deterministic order and delimited integer and UTC timestamp fields.
-                membership.update((
-                    f"{row.id}|{row.eligible_at.isoformat()}|{row.workspace_id}|"
-                    f"{row.control_generation}|{row.user_id}|{row.connection_id}\n"
-                ).encode("ascii"))
-                yield row
+            if not row.retained:
+                continue
+            membership.step(
+                row.id, row.eligible_at, row.workspace_id, row.control_generation, row.user_id, row.connection_id,
+            )
+            if row.completed_at is not None:
+                verified += 1
+                elapsed += row.completed_at - row.eligible_at
         if len(rows) < page_size:
-            return
+            break
         after = rows[-1].eligible_at, rows[-1].id
-
-
-def _scan_cohorts(connection, *, as_of, page_size=MAX_COHORT_PAGE):
-    membership = sha256()
-    eligible = verified = 0
-    elapsed = timedelta()
-    for row in _retained_cohorts(connection, as_of, page_size, membership, include_proof=True):
-        eligible += 1
-        if row.completed_at is not None:
-            verified += 1
-            elapsed += row.completed_at - row.eligible_at
     return {
         "as_of": as_of.isoformat(),
         "window_days": WINDOW_DAYS,
-        "eligible_workspaces": eligible,
+        "eligible_workspaces": membership.count,
         "verified_workspaces": verified,
         "mean_elapsed_seconds": elapsed.total_seconds() / verified if verified else None,
-    }, membership.digest()
+    }, membership.signature()

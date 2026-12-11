@@ -194,10 +194,26 @@ test("a starter shuffle begun on the exact Routines card cannot replay after a r
   expect(original?.path).toBe(runPath);
   state.authority.scope = "c".repeat(64);
   await retry.click();
-  await expect(panel.getByText("Your starter session changed. The original run request could not be checked."))
-    .toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator("#routine-1").getByRole("button", { name: "Shuffle now", exact: true })).toBeEnabled();
   expect(state.writes.slice(writesBeforeRun)).toEqual([original]);
   expect(state.operations).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("opening a starter run with a replaced scope rechecks before reading the run context", async ({ page }) => {
+  const state = await activateStarter(page);
+  await page.getByRole("link", { name: "View exact routine", exact: true }).click();
+  const card = page.locator("#routine-1");
+  const shuffle = card.getByRole("button", { name: "Shuffle now", exact: true });
+  await expect(shuffle).toBeEnabled();
+  state.authority.scope = "c".repeat(64);
+  const sessionCheck = page.waitForResponse("**/api/session");
+  await shuffle.click();
+  await sessionCheck;
+  await expect(page.locator(".sh-task-panel:visible")).toHaveCount(0);
+  await expect(shuffle).toBeEnabled();
+  expect(state.reviews).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });
 

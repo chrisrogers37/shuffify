@@ -122,6 +122,24 @@ def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context
     assert auth_client.get(path).status_code == 200
 
 
+@pytest.mark.parametrize("path, read", [
+    ("/api/schedules/latest-results", "SchedulerService.get_latest_executions"),
+    ("/api/schedules/1/history", "SchedulerService.get_execution_history"),
+    ("/api/schedules/1/run-context", "LiveExecutorContextService.schedule"),
+])
+def test_routine_task_reads_reject_a_replaced_grant(auth_client, context_api, monkeypatch, path, read):
+    workspace = workspace_of("user123")
+    old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    workspace.spotify_connection.credential_generation += 1
+    db.session.commit()
+    lookup = Mock(side_effect=RuntimeError("stale read reached the routine"))
+    monkeypatch.setattr(f"shuffify.routes.schedules.{read}", lookup)
+    response = auth_client.get(path, headers={"X-Spotify-Grant-Scope": old_scope})
+    assert response.status_code == 409 and response.json["error_code"] == "session_changed"
+    assert response.headers["Cache-Control"] == "no-store"
+    lookup.assert_not_called()
+
+
 def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_client):
     set_flow(auth_client, {"connect_notice": "access_denied"})
     assert auth_client.get("/api/session").json["setup"]["connect_notice"] == "access_denied"

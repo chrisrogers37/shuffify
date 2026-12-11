@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router";
+import type { ApiClient } from "../../api/client";
 import type {
   JobExecution,
   RoutineRow,
@@ -68,18 +69,38 @@ const inBrowserScope = (value: Admission, browserScope: string) =>
 
 type ScopedRunReview = { review: RunReview; starterSessionScope: string | undefined };
 
+class StarterGrantChanged extends Error {}
+
+function isSessionChanged(problem: unknown): boolean {
+  return problem instanceof StarterGrantChanged ||
+    (problem instanceof ApiRequestError && problem.status === 409 && problem.error.error_code === "session_changed");
+}
+
+async function readRunStarterScope(
+  api: ApiClient,
+  expectedGrant: string | undefined,
+) {
+  const { scope } = await readStarterSession(api);
+  if (expectedGrant !== undefined && scope !== expectedGrant) throw new StarterGrantChanged();
+  return scope ?? undefined;
+}
+
 function RunTask({
   row,
   actor,
   browserScope,
+  grant,
+  recheck,
 }: {
   row: RoutineRow;
   actor: string;
   browserScope: string;
+  grant: string | undefined;
+  recheck: () => void;
 }) {
   const { api } = useServices(),
     session = useSession(),
-    client = useMemo(() => createRoutineClient(api), [api]),
+    client = useMemo(() => createRoutineClient(api, grant), [api, grant]),
     store = getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, store),
     entries = useSyncExternalStore(store.subscribe, store.getSnapshot),
@@ -112,7 +133,7 @@ function RunTask({
     if (busy || observed || pendingRun) return;
     let active = true;
     read.current ??= (async () => {
-      const starterSessionScope = starterShuffle ? (await readStarterSession(api)).scope ?? undefined : undefined;
+      const starterSessionScope = starterShuffle ? await readRunStarterScope(api, grant) : undefined;
       if (starterShuffle && !starterSessionScope) {
         throw new Error("The starter session could not be verified. Check your connection and try again.");
       }
@@ -127,13 +148,15 @@ function RunTask({
         if (active) setReviewed(value);
       },
       (problem) => {
-        if (active) setError(problem.message);
+        if (!active) return;
+        if (isSessionChanged(problem)) recheck();
+        else setError(problem.message);
       },
     );
     return () => {
       active = false;
     };
-  }, [api, busy, client, row.schedule_id, row.schedule.target_playlist_id, observed, pendingRun, starterShuffle]);
+  }, [api, busy, client, grant, recheck, row.schedule_id, row.schedule.target_playlist_id, observed, pendingRun, starterShuffle]);
   const entry = observed ? entries.get(observed.operationId) : undefined;
   const resources =
     pendingRun?.request.resources ??
@@ -168,8 +191,12 @@ function RunTask({
     };
     try {
       const starterSessionScope = unknown && pendingRun.request.starterSessionScope !== undefined
-        ? (await readStarterSession(api)).scope ?? undefined
+        ? await readRunStarterScope(api, grant)
         : reviewed?.starterSessionScope;
+      if (
+        grant !== undefined && unknown && pendingRun.request.starterSessionScope !== undefined &&
+        starterSessionScope !== pendingRun.request.starterSessionScope
+      ) throw new StarterGrantChanged();
       const reply = unknown
         ? await admissions.retry(
             key,
@@ -204,6 +231,10 @@ function RunTask({
       observe(reply.operation.id);
       store.accept(reply.operation);
     } catch (problem) {
+      if (isSessionChanged(problem)) {
+        recheck();
+        return;
+      }
       const retained = admissions.getSnapshot().get(key);
       if (retained?.operationId) observe(retained.operationId);
       setError(
@@ -325,7 +356,7 @@ export function RoutinesPage({ authority, owner }: {
     { confirm } = useConfirm(),
     announce = useAnnouncer(),
     location = useLocation();
-  const { signal, reject } = authority;
+  const { signal, recheck } = authority;
   const preferredRoutine = useMemo(() => {
     try {
       return listDeepLink(location.search, location.hash);
@@ -392,12 +423,11 @@ export function RoutinesPage({ authority, owner }: {
       },
       (problem) => {
         if (!isCurrent()) return;
-        if (problem instanceof ApiRequestError && problem.error.error_code === "session_changed")
-          reject();
+        if (isSessionChanged(problem)) recheck();
         else setProblem({ scope, message: problem.message });
       },
     );
-  }, [client, preferredRoutine, reject]);
+  }, [client, preferredRoutine, recheck]);
   useEffect(() => {
     if (!signal) return;
     let active = true;
@@ -406,13 +436,15 @@ export function RoutinesPage({ authority, owner }: {
       (reply) => {
         if (active && !signal.aborted) setLatestRead({ scope: signal, results: reply.results });
       },
-      () => {},
+      (problem) => {
+        if (active && !signal.aborted && isSessionChanged(problem)) recheck();
+      },
     );
     return () => {
       active = false;
       listRequest.current = null;
     };
-  }, [client, readList, signal]);
+  }, [client, readList, recheck, signal]);
   useEffect(() => {
     document.title = "Routines · raccoon.fm";
     heading.current?.focus();
@@ -452,9 +484,13 @@ export function RoutinesPage({ authority, owner }: {
           rows: { ...(old?.scope === requests.scope ? old.rows : {}), [id]: rows },
         }));
       }
-      void client.history(id, signal).then(save, () => save(null));
+      void client.history(id, signal).then(save, (problem) => {
+        if (signal.aborted || historyRequests.current !== requests) return;
+        if (isSessionChanged(problem)) recheck();
+        else save(null);
+      });
     }
-  }, [client, context, openHistory, signal]);
+  }, [client, context, openHistory, recheck, signal]);
   const rows =
     context?.routines.filter(
       (row) =>
@@ -484,8 +520,7 @@ export function RoutinesPage({ authority, owner }: {
         throw Error("The response names a different routine.");
       const proofList = row.starter_progress && !changed.starter_progress
         ? await client.list(row.schedule_id, signal).catch((problem) => {
-            if (!signal.aborted && problem instanceof ApiRequestError && problem.error.error_code === "session_changed")
-              reject();
+            if (!signal.aborted && isSessionChanged(problem)) recheck();
             return null;
           })
         : null;
@@ -932,7 +967,8 @@ export function RoutinesPage({ authority, owner }: {
                               title: `Run routine #${row.schedule_id}`,
                               trigger: event.currentTarget,
                               fallback: heading.current,
-                              content: <RunTask row={row} actor={actor} browserScope={browserScope} />,
+                              content: <RunTask row={row} actor={actor} browserScope={browserScope}
+                                grant={grant} recheck={recheck} />,
                             });
                           }}
                         >

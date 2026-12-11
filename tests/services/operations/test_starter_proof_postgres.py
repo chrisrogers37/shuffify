@@ -7,7 +7,12 @@ import pytest
 from sqlalchemy.orm import Session
 
 from shuffify.services.routine_starter_proof_queries import _starter_executions_statement, select_starter_executions
-from shuffify.services.routine_starter_report import _cohort_page_statement, _scan_cohorts
+from shuffify.services.routine_starter_report import (
+    _cohort_page_statement,
+    _fresh_membership,
+    _membership_statement,
+    _scan_cohorts,
+)
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 
 ELIGIBLE = datetime(2026, 2, 28, 23, 59, 59, 999999, tzinfo=timezone.utc)
@@ -130,7 +135,8 @@ def test_forge_starter_proof_index_plans(postgres_repository):
             assert matches["starter-19"] == (None, None)
             assert all(first is None for first, _ in list(matches.values())[1:])
 
-        report, _ = _scan_cohorts(connection, as_of=AS_OF)
+        report, expected_membership = _scan_cohorts(connection, as_of=AS_OF)
+        assert _fresh_membership(connection, AS_OF) == expected_membership
         assert report["eligible_workspaces"] == 10000
         assert report["verified_workspaces"] == 999
         assert report["mean_elapsed_seconds"] == pytest.approx((998 * 3600 + 1209600 - 0.000001) / 999)
@@ -166,12 +172,18 @@ def test_forge_starter_proof_index_plans(postgres_repository):
                         _cohort_page_statement("postgresql", AS_OF, after=None, limit=500))
         _check_ordered_probe(page, "ix_job_executions_starter_cohort", loops=499)
 
-        validation = _explain(connection, "authority-only validation page", _cohort_page_statement(
-            "postgresql", AS_OF, after=None, limit=500, include_proof=False,
-        ))
-        assert validation["Actual Rows"] == 500
-        assert all(node.get("Relation Name") != "job_executions" for node in _walk(validation))
-        visit_scan, = [
-            node for node in _walk(validation) if node.get("Index Name") == "ix_routine_starter_visits_eligible"
-        ]
-        assert (visit_scan["Actual Loops"], visit_scan["Actual Rows"]) == (1, 500)
+        validation = _explain(connection, "final scalar membership", _membership_statement("postgresql", AS_OF))
+        assert validation["Node Type"] == "Aggregate" and validation["Actual Rows"] == 1
+        assert all(
+            node.get("Relation Name") != "job_executions" and node["Node Type"] not in {"Sort", "Incremental Sort"}
+            for node in _walk(validation)
+        )
+        assert _fresh_membership(connection, AS_OF)[0] == 9999
+        connection.exec_driver_sql(
+            "INSERT INTO routine_starter_visits (id, workspace_id, surface, eligible_at, "
+            "credential_generation, control_generation) VALUES (10001, 10001, 'library', %s, 0, 0)",
+            (ELIGIBLE,),
+        )
+        count, fingerprint = _fresh_membership(connection, AS_OF)
+        assert count == expected_membership[0]
+        assert fingerprint != expected_membership[1]

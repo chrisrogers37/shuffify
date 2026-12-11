@@ -71,6 +71,69 @@ async function setup(
   return { calls, unexpected };
 }
 const card = (page: Page, id: number) => page.locator(`#routine-${id}`);
+test("a grant replaced after the list cannot mix Run now or History with the old cards", async ({
+  page, context,
+}) => {
+  const original = session.setup.spotify_grant_scope;
+  const backend = createRoutinesFixtures("routines-happy");
+  const rejected: { path: string; supplied: string | undefined }[] = [];
+  const latestGrants: string[] = [];
+  let pendingSession: ReturnType<typeof deferred> | null = null;
+  const protectedRead = /^\/api\/schedules\/(?:latest-results|1\/(?:run-context|history))$/u;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const cookie = (await request.allHeaders()).cookie ?? "";
+    const grant = /(?:^|; )proof_grant=([ef])(?:;|$)/u.exec(cookie)?.[1]?.repeat(64) ?? original;
+    if (url.pathname === "/api/session") {
+      if (grant !== original && pendingSession) await pendingSession.promise;
+      return route.fulfill({ json: { ...session, setup: { ...session.setup, spotify_grant_scope: grant } } });
+    }
+    if (url.pathname === "/api/routines" || protectedRead.test(url.pathname)) {
+      const supplied = request.headers()["x-spotify-grant-scope"];
+      if (supplied !== grant) {
+        rejected.push({ path: url.pathname, supplied });
+        return route.fulfill({ status: 409, json: {
+          success: false, category: "error", error_code: "session_changed", message: "The Spotify session changed.",
+        } });
+      }
+      if (url.pathname.endsWith("/latest-results")) latestGrants.push(grant);
+    }
+    const response = await backend(url.pathname + url.search, request.method());
+    if (!response) return route.abort();
+    const json = await response.json();
+    if (url.pathname === "/api/routines")
+      json.routines[0].schedule.target_playlist_name = `Routine for grant ${grant[0]}`;
+    return route.fulfill({ status: response.status, json });
+  });
+  try {
+    await page.goto("/routines");
+    let current = original;
+    for (const [action, suffix, next] of [
+      ["Run now", "run-context", "e"],
+      ["History", "history", "f"],
+    ] as const) {
+      await expect(card(page, 1)).toContainText(`Routine for grant ${current[0]}`);
+      await expect.poll(() => latestGrants).toContain(current);
+      pendingSession = deferred();
+      await context.addCookies([{ name: "proof_grant", value: next, url: page.url() }]);
+      await card(page, 1).getByRole("button", { name: action, exact: true }).click();
+      await expect.poll(() => rejected.at(-1)).toEqual({
+        path: `/api/schedules/1/${suffix}`, supplied: current,
+      });
+      await expect(page.locator(".sh-routine-card")).toHaveCount(0);
+      await expect(page.locator(".sh-task-panel:not(.sh-panel-modal):visible")).toHaveCount(0);
+      pendingSession.resolve();
+      pendingSession = null;
+      current = next.repeat(64);
+    }
+    await expect(card(page, 1)).toContainText("Routine for grant f");
+    expect(rejected).toHaveLength(2);
+  } finally {
+    pendingSession?.resolve();
+  }
+});
+
 test("a replacement grant for the same account discards an open routine review", async ({ page, context }) => {
   const backend = createRoutinesFixtures("routines-happy");
   await page.route("**/api/**", async (route) => {

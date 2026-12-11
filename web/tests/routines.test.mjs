@@ -97,6 +97,27 @@ test("the routines client prioritizes only a requested exact card and validates 
     ...row, starter_progress: { ...progress, execution_id: null },
   }), { name: "ProtocolError" });
 });
+test("the three routine proof readers send a checked grant and omit it for legacy callers", async () => {
+  const backend = createRoutinesFixtures("routines-happy");
+  for (const grant of [undefined, "b".repeat(64)]) {
+    const headers = new Map();
+    const api = createApiClient({
+      transport: async (path, init) => {
+        headers.set(path, new Headers(init.headers).get("X-Spotify-Grant-Scope"));
+        return backend(path, init.method, init);
+      },
+    });
+    const client = createRoutineClient(api, grant);
+    await client.latest();
+    await client.runReview(1);
+    await client.history(1);
+    assert.deepEqual([...headers], [
+      ["/api/schedules/latest-results", grant ?? null],
+      ["/api/schedules/1/run-context", grant ?? null],
+      ["/api/schedules/1/history", grant ?? null],
+    ]);
+  }
+});
 test("an activation reply's state is its code, a deleted replay's included", async () => {
   const activate = (fields) =>
     createRoutineClient(

@@ -199,7 +199,8 @@ def test_closure_hides_mature_cohort_at_request_and_erases_with_workspace(starte
 
 
 @pytest.mark.integration
-def test_report_revalidates_after_withdrawal_and_closure_between_pages(postgres_app):
+@pytest.mark.parametrize("barrier", ["measurement", "before_validation", "after_validation"])
+def test_report_membership_publication_boundary(postgres_app, barrier):
     with postgres_app.app_context():
         first = make_workspace("snapshot-withdrawal")
         second = make_workspace("snapshot-closure")
@@ -211,50 +212,72 @@ def test_report_revalidates_after_withdrawal_and_closure_between_pages(postgres_
         db.session.commit()
         engine = db.engine
 
-    first_page_read, resume = Event(), Event()
-    report_pages = []
+    barrier_reached, resume = Event(), Event()
+    barrier_backend = []
+    report_queries = []
 
-    def observe_report_page(connection, cursor, statement, *_):
-        if "AS cohort_page" not in statement:
+    def pause_reader(cursor):
+        if barrier_reached.is_set():
             return
-        phase = "proof" if "job_executions" in statement else "authority"
+        barrier_backend.append(cursor.connection.get_backend_pid())
+        barrier_reached.set()
+        assert resume.wait(10), "report did not resume after the lifecycle transaction"
+
+    def before_report_query(connection, cursor, statement, *_):
+        if barrier == "before_validation" and "AS cohort_authority" in statement:
+            pause_reader(cursor)
+
+    def after_report_query(connection, cursor, statement, *_):
+        if "AS cohort_page" in statement:
+            phase = "measurement"
+        elif "AS cohort_authority" in statement:
+            phase = "validation"
+        else:
+            return
         with cursor.connection.cursor() as details:
             details.execute(
-                "SELECT pg_backend_pid(), current_setting('transaction_isolation'), "
+                "SELECT current_setting('transaction_isolation'), "
                 "current_setting('transaction_read_only'), pg_current_snapshot()::text"
             )
-            report_pages.append((phase, *details.fetchone()))
-        if len(report_pages) == 1:
-            first_page_read.set()
-            assert resume.wait(10), "report did not resume after the lifecycle transaction"
+            report_queries.append((phase, *details.fetchone()))
+        if (barrier, phase) in {("measurement", "measurement"), ("after_validation", "validation")}:
+            pause_reader(cursor)
 
-    event.listen(engine, "after_cursor_execute", observe_report_page)
+    event.listen(engine, "before_cursor_execute", before_report_query)
+    event.listen(engine, "after_cursor_execute", after_report_query)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             result = pool.submit(starter_cohort_report, engine, as_of=MATURE, page_size=1)
             try:
-                assert first_page_read.wait(10), "report did not reach its first page"
-                with Session(engine) as writer, writer.begin():
-                    writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
-                    reader_pid = report_pages[0][1]
-                    assert reader_pid != writer_pid
-                    # These transitions commit together. A two-workspace report
-                    # could not correspond to either side of the commit.
-                    withdraw_workspace(writer, first_workspace)
-                    account_closure.request_close(writer, second_user, None)
+                assert barrier_reached.wait(10), "report did not reach the selected barrier"
+                with Session(engine) as writer:
+                    with writer.begin():
+                        assert writer.scalar(text("SELECT pg_backend_pid()")) != barrier_backend[0]
+                        assert set_workspace_paused(writer, first_workspace, paused=True).state == "paused"
+                    with writer.begin():
+                        assert read_control(writer, first_workspace).state == "paused"
+                        withdraw_workspace(writer, first_workspace)
+                        account_closure.request_close(writer, second_user, None)
             finally:
                 resume.set()
             published = result.result(timeout=10)
     finally:
-        event.remove(engine, "after_cursor_execute", observe_report_page)
+        event.remove(engine, "before_cursor_execute", before_report_query)
+        event.remove(engine, "after_cursor_execute", after_report_query)
 
+    attempts = 1 if barrier == "after_validation" else 2
+    assert [query[0] for query in report_queries] == (["measurement"] * 4 + ["validation"]) * attempts
+    assert {query[1:3] for query in report_queries} == {("repeatable read", "on")}
+    for start in range(0, len(report_queries), 5):
+        assert len({query[3] for query in report_queries[start:start + 4]}) == 1
+    if barrier == "after_validation":
+        assert (published["eligible_workspaces"], published["verified_workspaces"]) == (3, 3)
+        assert published["mean_elapsed_seconds"] == pytest.approx(7 / 3)
+        published = starter_cohort_report(engine, as_of=MATURE, page_size=1)
+    else:
+        assert report_queries[0][3] != report_queries[4][3]
     assert (published["eligible_workspaces"], published["verified_workspaces"]) == (1, 1)
     assert published["mean_elapsed_seconds"] == 4
-    assert [page[0] for page in report_pages] == (["proof"] * 4 + ["authority"] * 4) * 2
-    assert {page[2:4] for page in report_pages} == {("repeatable read", "on")}
-    for start in range(0, len(report_pages), 4):
-        assert len({page[4] for page in report_pages[start:start + 4]}) == 1
-    assert report_pages[0][4] != report_pages[4][4]
 
 
 def test_cli_withholds_aggregate_when_membership_keeps_changing(db_app, monkeypatch):
@@ -262,18 +285,15 @@ def test_cli_withholds_aggregate_when_membership_keeps_changing(db_app, monkeypa
     _visit(workspace)
     db.session.commit()
 
-    build_page = routine_starter_report._cohort_page_statement
+    build_membership = routine_starter_report._membership_statement
     validations = 0
 
-    def changed_membership(*args, include_proof, **kwargs):
+    def changed_membership(dialect, as_of):
         nonlocal validations
-        page = build_page(*args, include_proof=include_proof, **kwargs)
-        if include_proof:
-            return page
         validations += 1
-        return page.where(false())
+        return build_membership(dialect, as_of).where(false())
 
-    monkeypatch.setattr(routine_starter_report, "_cohort_page_statement", changed_membership)
+    monkeypatch.setattr(routine_starter_report, "_membership_statement", changed_membership)
     result = db_app.test_cli_runner().invoke(args=["report-starter-cohort", "--as-of", MATURE.isoformat()])
     assert validations == 2
     assert result.exit_code == 1

@@ -34,11 +34,15 @@ export function createRoutineClient(api: ApiClient, grant?: string) {
     return reply.data;
   }
   const base = (target: string) => "/api" + playlistPath(target);
+  const proofRead = (signal?: AbortSignal) => ({
+    signal: signal ?? null,
+    headers: spotifyGrantHeaders(grant),
+  });
   return {
     list: async (routineId: number | null = null, signal?: AbortSignal) =>
       parseRoutines(await completed<RoutinesContext>(
         routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
-        { signal: signal ?? null, headers: spotifyGrantHeaders(grant) },
+        proofRead(signal),
       )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(
@@ -58,15 +62,16 @@ export function createRoutineClient(api: ApiClient, grant?: string) {
     remove: (id: number) =>
       completed(`/api/schedules/${id}`, { method: "DELETE" }),
     history: async (id: number, signal?: AbortSignal) =>
-      parseHistory(await completed(`/api/schedules/${id}/history`, { signal: signal ?? null })),
+      parseHistory(await completed(`/api/schedules/${id}/history`, proofRead(signal))),
     latest: (signal?: AbortSignal) =>
       completed<{ success: true; results: Record<string, unknown> }>(
         "/api/schedules/latest-results",
-        { signal: signal ?? null },
+        proofRead(signal),
       ),
     runReview: async (id: number): Promise<RunReview> => {
       const value = await completed<{ success: true; context: RunReview }>(
         `/api/schedules/${id}/run-context`,
+        proofRead(),
       );
       if (
         !record(value.context) ||
