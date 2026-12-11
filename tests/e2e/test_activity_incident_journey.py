@@ -11,14 +11,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
+from shuffify import create_app
+from shuffify.models.activity_email import ActivityEmailDelivery
 from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.activity_deliveries import drain_activity_deliveries, reconcile_activity_email
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
 from shuffify.services.scheduled_admission import GRACE_SECONDS, build_cadence, recoverable_fire, recovery_evidence
@@ -47,13 +50,23 @@ def eventually(read, *, timeout=45):
 
 
 @pytest.fixture
-def database():
+def database(record_property):
     HarnessConfig.assert_safe()
     assert getattr(socket, "SHUFFIFY_NETGUARD_ACTIVE", False)
-    assert HarnessConfig.EMAIL_TRANSPORT_BACKEND == "disabled"
+    assert not HarnessConfig.ACTIVITY_EMAIL_ENABLED and HarnessConfig.EMAIL_TRANSPORT_BACKEND == "disabled"
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
         yield engine
+        with create_app("harness").app_context():
+            assert reconcile_activity_email() == 0
+            assert not any(drain_activity_deliveries().values())
+        with Session(engine) as storage:
+            intents, attempts = storage.execute(select(
+                func.count(ActivityEmailDelivery.id), func.coalesce(func.sum(ActivityEmailDelivery.attempts), 0),
+            )).one()
+            assert (intents, attempts) == (0, 0)
+            record_property("mail_disabled_outbox_intents", intents)
+            record_property("mail_disabled_submission_attempts", attempts)
     finally:
         engine.dispose()
 
@@ -152,6 +165,26 @@ def restart_worker(ids):
     assert current["worker_id"] != old["worker_id"] and current["generation"] != old["generation"]
 
 
+def restart_inside_held_slot(engine, held_ids, ids, tue):
+    """Prove the new leader starts while these held slots are still eligible for recovery."""
+    with Session(engine) as storage:
+        routines = storage.scalars(select(Schedule).where(Schedule.id.in_(held_ids))).all()
+        latest, activations = recovery_evidence(storage, routines)
+        for item in routines:
+            assert recoverable_fire(item, build_cadence(item), datetime.now(timezone.utc),
+                                    latest=latest.get(item.id), activation_at=activations.get(item.id),
+                                    grace_seconds=GRACE_SECONDS) == tue
+    restart_worker(ids)
+    assert timedelta(0) < datetime.now(timezone.utc) - tue < timedelta(seconds=GRACE_SECONDS)
+    # The new leader observed Tuesday and advanced both recurring jobs.
+
+    def caught_up():
+        rows = control().registrations(ids)["registrations"]
+        return all(rows[str(sid)] and datetime.fromisoformat(rows[str(sid)]["next_run_at"]) > tue for sid in ids)
+
+    eventually(caught_up)
+
+
 @contextmanager
 def unavailable_schedule_finalization(engine, schedule_id):
     """Refuse this routine's final local history update after verified provider writes."""
@@ -224,22 +257,7 @@ def test_verified_partial_hold_survives_review_and_tuesday_restart(alice, fake, 
     owner_page.get_by_role("button", name="Keep current playlist and release hold").click()
     owner_page.get_by_text("Released the reviewed hold on this playlist.").wait_for()
     assert alice.ok("get", review_path)["review"] is None
-    with Session(database) as storage:
-        routines = storage.scalars(select(Schedule).where(Schedule.id.in_((routine, overlap)))).all()
-        latest, activations = recovery_evidence(storage, routines)
-        for item in routines:
-            assert recoverable_fire(item, build_cadence(item), datetime.now(timezone.utc),
-                                    latest=latest.get(item.id), activation_at=activations.get(item.id),
-                                    grace_seconds=GRACE_SECONDS) == tue
-    restart_worker(ids)
-    assert timedelta(0) < datetime.now(timezone.utc) - tue < timedelta(seconds=GRACE_SECONDS)
-    # The new leader observed Tuesday and advanced both recurring jobs.
-
-    def caught_up():
-        rows = control().registrations(ids)["registrations"]
-        return all(rows[str(sid)] and datetime.fromisoformat(rows[str(sid)]["next_run_at"]) > tue for sid in ids)
-
-    eventually(caught_up)
+    restart_inside_held_slot(database, [routine, overlap], ids, tue)
     for sid in (routine, overlap):
         assert fire(database, sid, tue).code == "needs_attention"
     assert writes(fake) == zero and fake.uris(LONG) == held_order

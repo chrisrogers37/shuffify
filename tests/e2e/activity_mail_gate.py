@@ -20,6 +20,8 @@ from tests.e2e.test_activity_incident_journey import (
     create_daily,
     existing_before_monday,
     fire,
+    restart_inside_held_slot,
+    run,
     three_days,
     verified_partial_hold,
     writes,
@@ -82,7 +84,7 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             assert recipient and settings["available"]
             assert not any(option["enabled"] for option in settings["types"])
             _enroll(alice, workspace_id, "routine_partial", True)
-            monday, tuesday, _ = three_days()
+            monday, tuesday, wednesday = three_days()
             schedule = create_daily(alice, LONG, tuesday)
             existing_before_monday(engine, [schedule], monday)
             operation, opened = verified_partial_hold(alice, engine, schedule, monday)
@@ -123,6 +125,45 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             tick()
             assert len(deliveries("routine_partial")) == sink.submissions == 1
             assert writes(fake) == before
+            # Release through the original playlist's signed recovery action.
+            # The new leader still sees a recoverable due instant and its durable held disposition.
+            hold = f"/playlist/{LONG}/operation-review"
+            token = alice.ok("get", hold)["review"]
+            assert token
+            alice.ok("post", hold, json={"review": token})
+            restart_inside_held_slot(engine, [schedule], [schedule], tuesday)
+            assert fire(engine, schedule, tuesday).code == "needs_attention"
+            tick()
+            assert writes(fake) == before
+            assert len(deliveries("routine_partial")) == sink.submissions == len(sink.messages) == 1
+            record_property("tuesday_writes_after_release_restart_and_replay", len(writes(fake)) - len(before))
+            record_property("additional_opening_emails_after_restart", sink.submissions - 1)
+
+            playlist = fake.uris(LONG)
+            next_run = run(alice, engine, schedule, wednesday)
+            assert next_run["state"] == "succeeded" and next_run["id"] != operation["id"]
+            assert sorted(fake.uris(LONG)) == sorted(playlist) and fake.uris(LONG) != playlist
+            completed_writes = writes(fake)
+            assert len(completed_writes) > len(before)
+            assert fire(engine, schedule, wednesday).operation_id == next_run["id"]
+            tick()
+            assert writes(fake) == completed_writes
+            with Session(engine) as storage:
+                commands = storage.scalars(select(JobExecution).where(
+                    JobExecution.schedule_id == schedule, JobExecution.scheduled_for.in_((tuesday, wednesday)),
+                )).all()
+                assert [(j.id, j.scheduled_for) for j in commands] == [(next_run["id"], wednesday)]
+                skips = storage.scalars(select(JobExecution).where(
+                    JobExecution.schedule_id == schedule, JobExecution.started_at == tuesday,
+                    JobExecution.status == "skipped",
+                )).all()
+                assert len(skips) == 1 and skips[0].result_json["schedule_skip_code"] == "needs_attention"
+            delivered, = deliveries("routine_partial")
+            assert (delivered.event_id, delivered.state, delivered.attempts) == (event_id, "accepted", 1)
+            assert sink.submissions == len(sink.messages) == 1
+            record_property("wednesday_verified_shuffle_batches", len(completed_writes) - len(before))
+            record_property("wednesday_command_count", len(commands))
+            record_property("opening_emails_through_wednesday", sink.submissions)
             _check_browser_link(link, fake, opened["title"])
 
             # A recorded routine definition is another prospective feed type.
