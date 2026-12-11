@@ -73,6 +73,7 @@ export interface WorkspaceSetup {
   // Whether the workspace's Spotify connection can act: an account connected,
   // its refresh token stored, and not broken.
   spotify_connected: boolean;
+  routine_starter_enabled?: boolean;
   // This session has an app awaiting a successful connect.
   spotify_app_pending: boolean;
   // The site's public origin plus /spotify/callback; null when none is configured.

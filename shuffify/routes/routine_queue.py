@@ -1,8 +1,12 @@
 """Local-only capture of routine commands after each route's public parsing."""
 
+from hmac import compare_digest
+
+from flask import session
 from pydantic import ValidationError
 
 from shuffify.routes.queue import AdmissionRejected, enqueue_command
+from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.operations.commands.routine_capture import (
     DIRECT_MODELS,
     CaptureNotFound,
@@ -10,6 +14,7 @@ from shuffify.services.operations.commands.routine_capture import (
     capture_direct,
     capture_schedule,
 )
+from shuffify.services.routine_starter_eligibility import starter_browser_scope, starter_grant
 
 
 def _capture(build, on_rejection):
@@ -25,13 +30,25 @@ def _capture(build, on_rejection):
         raise AdmissionRejected(on_rejection(message, 400)) from error
 
 
-def admit_schedule(workspace, schedule_id, *, reviewed, on_rejection):
+def admit_schedule(workspace, schedule_id, *, reviewed, starter_scope, on_rejection):
     """Replay an accepted key before reading this routine's current definition."""
+    intent = {"schedule_id": schedule_id, "reviewed": reviewed}
+    if starter_scope is not None:
+        intent["starter_scope_digest"] = fingerprint(starter_scope)
+
     def build(storage):
+        if starter_scope is not None:
+            # The queue has locked the workspace and checked the request's current grant.
+            login_session_id = getattr(session, "sid", None)
+            if not login_session_id or not compare_digest(
+                starter_scope, starter_browser_scope(workspace, starter_grant(workspace), login_session_id),
+            ):
+                raise AdmissionRejected(on_rejection(
+                    "Your starter session changed. Go back to Routines to review this run.", 409,
+                ))
         return _capture(lambda: capture_schedule(storage, workspace.id, schedule_id, reviewed=reviewed), on_rejection)
 
-    return enqueue_command(workspace, "schedule_run", {"schedule_id": schedule_id, "reviewed": reviewed}, build,
-                           schedule_id=schedule_id)
+    return enqueue_command(workspace, "schedule_run", intent, build, schedule_id=schedule_id)
 
 
 def admit_direct(workspace, playlist_id, kind, *, source_playlist_ids=None, reviewed=None, on_rejection):

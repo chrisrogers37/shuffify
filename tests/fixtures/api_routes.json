@@ -337,6 +337,13 @@
     "endpoint": "api.routine_review"
   },
   {
+    "path": "/api/playlist/<playlist_id>/routines/starter-preview",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.routine_starter_preview"
+  },
+  {
     "path": "/api/playlist/<playlist_id>/setup/context",
     "methods": [
       "GET"
@@ -412,6 +419,13 @@
       "GET"
     ],
     "endpoint": "api.routine_starter_eligibility"
+  },
+  {
+    "path": "/api/routines/starter/session",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.routine_starter_session"
   },
   {
     "path": "/api/routines/starter/visit",

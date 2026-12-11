@@ -64,3 +64,18 @@ test("loading, failed read and empty fixture states stay deterministic without n
     page.getByRole("heading", { name: "No playlists yet", exact: true }),
   ).toBeVisible();
 });
+
+test("the Library welcome opens the shared owned-playlist starter", async ({ page }) => {
+  const network: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/")) network.push(request.url());
+  });
+  await page.goto("/library?scenario=starter-journey");
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await expect(page).toHaveURL(/\/routines\/starter\?from=library$/u);
+  await expect(page.getByRole("heading", { name: /shuffle routine/i, level: 1 })).toBeVisible();
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await expect(page.getByRole("heading", { name: "Shuffle example for Evening collection" })).toBeVisible();
+  expect(network).toEqual([]);
+});

@@ -19,6 +19,33 @@ import signedIn from "../fixtures/valid/session-signed-in.json" with { type: "js
 import routinesSeed from "../fixtures/routines/initial.json" with { type: "json" };
 import { createApiClient } from "../src/api/client.ts";
 import { createRoutineClient } from "../src/pages/routines/client.ts";
+import {
+  clearRoutineContinuation,
+  STARTER_DRAFT_KEY,
+  STARTER_PENDING_KEY,
+  starterStorageFallback,
+} from "../src/auth/browser-storage.ts";
+
+test("sign-out clears both in-document starter records when storage is blocked", (t) => {
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      get sessionStorage() {
+        throw new Error("Storage blocked");
+      },
+    },
+  });
+  t.after(() => {
+    starterStorageFallback.clear();
+    if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow);
+    else delete globalThis.window;
+  });
+  starterStorageFallback.set(STARTER_DRAFT_KEY, "draft");
+  starterStorageFallback.set(STARTER_PENDING_KEY, "pending");
+  clearRoutineContinuation();
+  assert.equal(starterStorageFallback.size, 0);
+});
 
 test("deep links accept exact positive IDs and finite origin codes only", () => {
   assert.deepEqual(parseNavigation("?schedule_id=12&from=routines"), {

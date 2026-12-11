@@ -31,6 +31,8 @@ export interface AdmissionRequest {
     | "workshop"
     | "restoration";
   readonly label: string;
+  /** Local authority for retrying a starter manual run. */
+  readonly starterSessionScope?: string;
   readonly resources: readonly AdmissionResource[];
   readonly path: string;
   readonly body:
@@ -1068,12 +1070,23 @@ export function createAdmissionRegistry(
       };
       return perform(admission, confirmedActor, false);
     },
-    async retry(key: string, confirmedActor: string | null) {
+    async retry(
+      key: string,
+      confirmedActor: string | null,
+      confirmedStarterSessionScope?: string,
+    ) {
       if (confirmedActor !== actor) throw new MissingCsrfTokenError();
       const a = snapshot.get(key);
       if (!a || a.status !== "unknown")
         throw new TypeError(
           "Only an unknown original admission can be retried explicitly.",
+        );
+      if (
+        a.request.starterSessionScope !== undefined &&
+        a.request.starterSessionScope !== confirmedStarterSessionScope
+      )
+        throw new Error(
+          "Your starter session changed. The original run request could not be checked.",
         );
       if (Date.now() < a.retryUntil)
         throw new RateLimitError(

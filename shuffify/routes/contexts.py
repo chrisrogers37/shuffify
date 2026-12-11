@@ -5,6 +5,7 @@ from datetime import datetime
 
 from flask import jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
+from sqlalchemy.exc import OperationalError
 
 from shuffify.error_handlers import json_error_response
 from shuffify.models.db import db
@@ -32,6 +33,7 @@ from shuffify.services import (
     UserSettingsService,
 )
 from shuffify.services.auth_notice import CONNECT_NOTICE, auth_notice, connect_notice
+from shuffify.services.base import lock_not_available
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.page_context_service import (
     activity_row,
@@ -49,9 +51,11 @@ from shuffify.services.routine_starter_eligibility import (
     starter_available,
     starter_eligibility,
     starter_grant,
+    starter_session_state,
 )
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
+from shuffify.services.starter_policy import starter_offer_enabled
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
@@ -107,6 +111,7 @@ def session_context():
             "spotify_app": status,
             "spotify_app_pending": pending,
             "spotify_connected": usable_connection(workspace) is not None,
+            "routine_starter_enabled": starter_offer_enabled(),
             "redirect_url": spotify_redirect_url(),
             "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
             "broken_reason": connection.broken_reason if status == "broken" else None,
@@ -219,7 +224,8 @@ def _starter_eligibility_preflight(message, status_code):
 @require_auth_and_db(on_preflight_error=_starter_eligibility_preflight, parse_body=_starter_eligibility_input)
 def _load_starter_eligibility(api=None, workspace=None, body=None):
     surface, grant = body
-    return json_success("Starter eligibility loaded.", **starter_eligibility(api, workspace, surface, grant))
+    eligibility = starter_eligibility(api, workspace, surface, grant, getattr(session, "sid", None))
+    return json_success("Starter eligibility loaded.", **eligibility)
 
 
 @api_bp.get("/routines/starter/eligibility")
@@ -233,6 +239,29 @@ def routine_starter_eligibility():
         if retry_after := getattr(error, "retry_after", None):
             response.retry_after = retry_after
         return response
+
+
+@api_bp.get("/routines/starter/session")
+@no_store
+def routine_starter_session():
+    """Read browser draft and receipt authority from the local session."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    try:
+        return jsonify(success=True, **starter_session_state(db.session, workspace, getattr(session, "sid", None)))
+    except OperationalError as error:
+        if not lock_not_available(error):
+            raise
+        return json_error_response(
+            "Workspace settings are changing. Try again.", 503, retryable=True,
+        )
+    finally:
+        db.session.rollback()
 
 
 @api_bp.post("/routines/starter/visit")
