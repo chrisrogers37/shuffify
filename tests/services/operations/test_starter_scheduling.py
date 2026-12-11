@@ -10,7 +10,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import BrokenReason, ConnectionStatus
-from shuffify.models.db import Schedule, db
+from shuffify.models.db import DeferredScheduleFire, Schedule, db
 from shuffify.scheduler import get_schedule_registration
 from shuffify.services.operations.commands.routine_capture import CaptureRejected, capture_schedule, recapture
 from shuffify.services.operations.commands.routine_schemas import ScheduleRunCommand
@@ -18,6 +18,7 @@ from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
 from shuffify.services.schedule_utils import schedule_revision, stored_definition
 from shuffify.services.scheduled_admission import (
+    GRACE_SECONDS,
     AdmissionResult,
     build_cadence,
     starter_first_outcomes,
@@ -254,7 +255,7 @@ def test_expired_first_slots_and_history_retry_leave_live_capacity(schedule, db_
             release.set()
         assert retry_armed.wait(2)
         first_id, first_due = first_history
-        retry_id = worker._retry_id(first_id, expired[first_id], first_due)
+        retry_id = worker._retry_id(first_id, expired[first_id], worker._generation, first_due)
         retry_job = worker._scheduler.get_job(retry_id)
         assert retry_job.executor == "history" and retry_job.kwargs["history_only"]
         scheduler_clock[0] = retry_job.next_run_time
@@ -467,10 +468,20 @@ def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(sch
     assert row.result_json["schedule_skip_code"] == "app_broken"
 
 
-def test_same_worker_reacquires_before_fenced_first_callback_returns(schedule, db_app, scheduler_clock):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_same_worker_reacquires_before_fenced_first_callback_returns(schedule, db_app, scheduler_clock, deferred):
     db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_THREAD_POOL_SIZE=2)
     _save_starter(schedule)
     repository = OperationRepository()
+    if deferred:
+        blocker = repository.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
+        repository.finish(repository.claim(operation_id=blocker.id), "failed")
+        db.session.add(DeferredScheduleFire(
+            schedule_id=schedule.id, scheduled_for=NOW,
+            cadence=build_cadence(schedule).fingerprint, blocking_operation_id=blocker.id,
+        ))
+        db.session.commit()
+        scheduler_clock[0] = NOW + timedelta(seconds=GRACE_SECONDS - 1)
     old_entered, release_old, admitted = Event(), Event(), Event()
 
     def admit(repository, schedule_id, cadence, due, *, is_leader, **options):
@@ -484,13 +495,14 @@ def test_same_worker_reacquires_before_fenced_first_callback_returns(schedule, d
         try:
             assert worker.ready.wait(2)
             old_generation = worker._generation
-            scheduler_clock[0] = NOW
-            worker._scheduler.wakeup()
+            if not deferred:
+                scheduler_clock[0] = NOW
+                worker._scheduler.wakeup()
             assert old_entered.wait(2)
             worker._lose_leadership()
-            assert admitted.wait(2), "Reacquired leader lost the one-shot job while the old callback was still open"
+            assert admitted.wait(2), "The current leader lost its attempt while the old callback was still open"
             assert worker._generation != old_generation
         finally:
             release_old.set()
-    row, = executions(repository)
-    assert row.scheduled_for == NOW
+    scheduled = [row.scheduled_for for row in executions(repository) if row.kind == "schedule_run"]
+    assert scheduled == [NOW]

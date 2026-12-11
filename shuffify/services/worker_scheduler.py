@@ -514,7 +514,7 @@ class WorkerScheduler:
         if (
             self._admission_executor.submitted_due(job_id, args) == due
             or self._history_executor.submitted_due(job_id, args) == due
-            or self._scheduler.get_job(self._retry_id(args[0], args[1], due)) is not None
+            or self._scheduler.get_job(self._retry_id(*args, due)) is not None
         ):
             return
         # Preserve the reviewed slot independently of recurring coalescing and
@@ -570,8 +570,8 @@ class WorkerScheduler:
                 self._scheduler.shutdown(wait=True)
 
     @staticmethod
-    def _retry_id(schedule_id, cadence, due):
-        return f"retry_{schedule_id}_{cadence}_{due.isoformat()}"
+    def _retry_id(schedule_id, cadence, generation, due):
+        return f"retry_{schedule_id}_{cadence}_{generation}_{due.isoformat()}"
 
     def blockers_finished(self, operation_ids):
         """Expedite just the pending jobs that were waiting for these commits."""
@@ -590,7 +590,7 @@ class WorkerScheduler:
         with self._state_lock:
             if generation != self._generation or self._stop.is_set():
                 return False
-            job_id = self._retry_id(schedule_id, cadence, due)
+            job_id = self._retry_id(schedule_id, cadence, generation, due)
             job = self._scheduler.get_job(job_id)
             if job is not None and job.kwargs["history_only"] and not history_only:
                 return False
@@ -676,7 +676,7 @@ class WorkerScheduler:
             return result
         if retry_due is not None and result.code != "leadership_lost":
             with self._state_lock:
-                job_id = self._retry_id(schedule_id, expected_cadence, due)
+                job_id = self._retry_id(schedule_id, expected_cadence, generation, due)
                 if generation == self._generation and self._scheduler.get_job(job_id) is not None:
                     self._scheduler.remove_job(job_id)
                     self._retry_blockers.pop(job_id, None)
@@ -731,7 +731,7 @@ class WorkerScheduler:
         # exact retry ID, including retries restored from durable deferrals.
         candidate = job.trigger.get_next_fire_time(None, floor)
         if candidate <= observed:
-            retry_job = self._scheduler.get_job(self._retry_id(args[0], args[1], candidate))
+            retry_job = self._scheduler.get_job(self._retry_id(*args, candidate))
             if (
                 retry_job is not None
                 and tuple(retry_job.args) == (*args, candidate)
