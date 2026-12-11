@@ -26,7 +26,7 @@ import {
 } from "../../operations/admissions";
 import { getOperationStore } from "../../operations/store";
 import { createRoutineClient } from "./client";
-import { activationBody, type RunReview } from "./model";
+import { activationBody, matchesReviewedShuffle, type RunReview } from "./model";
 import { OperationView } from "./OperationView";
 import {
   readStarterEligibility,
@@ -1136,15 +1136,9 @@ function ManualShuffle({
         claim.request.expected.target === accepted.target,
     );
   const [answer, setAnswer] = useState<RunReview | null>(null);
-  const review =
-    answer?.kind === "schedule" &&
-    record(answer.schedule) &&
-    answer.schedule.id === accepted.id &&
-    answer.schedule.job_type === "shuffle" &&
-    record(answer.target) &&
-    answer.target.id === accepted.target
-      ? answer
-      : null;
+  const review = answer && matchesReviewedShuffle(answer, accepted.id, accepted.target)
+    ? answer
+    : null;
   const changed = !!answer && !review;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

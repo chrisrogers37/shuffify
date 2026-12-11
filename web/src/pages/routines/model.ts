@@ -202,6 +202,16 @@ export interface RunReview {
   }[];
   [name: string]: unknown;
 }
+
+export function matchesReviewedShuffle(review: RunReview, scheduleId: number, target: string): boolean {
+  return review.kind === "schedule" &&
+    record(review.schedule) &&
+    review.schedule.id === scheduleId &&
+    review.schedule.job_type === "shuffle" &&
+    record(review.target) &&
+    review.target.id === target;
+}
+
 export function parseSetup(value: unknown): SetupContext {
   if (
     !record(value) ||

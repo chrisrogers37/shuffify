@@ -218,6 +218,22 @@ test("an edit to Rotate sends the starter owner to the normal review without a w
   expect(state.unexpected).toEqual([]);
 });
 
+test("a stale Routines card cannot offer a Rotate run under Shuffle now", async ({ page }) => {
+  const state = await activateStarter(page);
+  const writesBeforeReview = state.writes.length;
+  await page.getByRole("link", { name: "View exact routine", exact: true }).click();
+  const shuffle = page.locator("#routine-1").getByRole("button", { name: "Shuffle now", exact: true });
+  await expect(shuffle).toBeEnabled();
+  state.saved.jobType = "rotate";
+  await shuffle.click();
+  const panel = page.locator(".sh-task-panel:visible");
+  await expect(panel.getByText("This routine changed. Reload Routines before running it.")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Run reviewed routine" })).toHaveCount(0);
+  expect(state.reviews).toEqual([contextPath]);
+  expect(state.writes.slice(writesBeforeReview)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
 for (const [field, mismatch] of [
   ["schedule ID", { id: 2 }],
   ["target", { target: "target2" }],

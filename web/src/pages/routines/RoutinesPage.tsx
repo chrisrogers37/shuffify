@@ -33,6 +33,7 @@ import {
   operationLabel,
   playlistPath,
   listDeepLink,
+  matchesReviewedShuffle,
   safeAvailableDetail,
 } from "./model";
 import type { RunReview } from "./model";
@@ -107,7 +108,11 @@ function RunTask({
       if (starterShuffle && !starterSessionScope) {
         throw new Error("The starter session could not be verified. Check your connection and try again.");
       }
-      return { review: await client.runReview(row.schedule_id), starterSessionScope };
+      const context = await client.runReview(row.schedule_id);
+      if (starterShuffle && !matchesReviewedShuffle(context, row.schedule_id, row.schedule.target_playlist_id)) {
+        throw new Error("This routine changed. Reload Routines before running it.");
+      }
+      return { review: context, starterSessionScope };
     })();
     void read.current.then(
       (value) => {
@@ -120,7 +125,7 @@ function RunTask({
     return () => {
       active = false;
     };
-  }, [api, busy, client, row.schedule_id, observed, pendingRun, starterShuffle]);
+  }, [api, busy, client, row.schedule_id, row.schedule.target_playlist_id, observed, pendingRun, starterShuffle]);
   const entry = observed ? entries.get(observed.operationId) : undefined;
   const resources =
     pendingRun?.request.resources ??
