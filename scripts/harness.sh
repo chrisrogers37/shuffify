@@ -184,6 +184,11 @@ print(",".join(str(urlsplit(u).port or d) for u, d in zip(sys.argv[1:], (6379, 5
 ' "$(redis_url)" "$(database_url)")"
   fi
   ALLOW_PORTS="${URL_PORTS},${APP_PORT},${API_PORT},${FAKE_SPOTIFY_PORT},${FAKE_GOOGLE_PORT},${WORKER_CONTROL_PORT}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    [[ "${HARNESS_ACTIVITY_MAIL_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] && (( HARNESS_ACTIVITY_MAIL_PORT <= 65535 )) \
+      || die "HARNESS_ACTIVITY_MAIL_PORT must be a TCP port"
+    ALLOW_PORTS+=",$HARNESS_ACTIVITY_MAIL_PORT"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -203,7 +208,7 @@ clean_env() {
 # Fills HARNESS_CMD with the command wrapped in the harness environment.
 harness_cmd() {
   local py="$1"; shift
-  local overrides=() secrets=()
+  local overrides=() secrets=() mail=()
   while [[ "$1" != "--" ]]; do overrides+=("$1"); shift; done
   shift
 
@@ -213,6 +218,11 @@ harness_cmd() {
   allow_ports "${py}"
   mapfile -t secrets < "${STATE}/secrets.env"
   clean_env "${py}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    mail=(ACTIVITY_EMAIL_ENABLED=true EMAIL_TRANSPORT_BACKEND=smtp
+          EMAIL_FROM=activity@example.test EMAIL_SMTP_HOST=127.0.0.1 EMAIL_SMTP_PORT="${HARNESS_ACTIVITY_MAIL_PORT}"
+          SSL_CERT_FILE="${STATE}/mail-cert.pem")
+  fi
 
   # No proxy variables: harness processes have no business on the internet,
   # and the network guard would refuse the proxy's port regardless.
@@ -239,6 +249,7 @@ harness_cmd() {
     SHUFFIFY_NETGUARD_ALLOW_PORTS="${ALLOW_PORTS}"
     SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
     "${secrets[@]}"
+    "${mail[@]}"
     "${overrides[@]}"
     "$@")
 }
@@ -658,6 +669,9 @@ cmd_setup() {
   py="$(python_bin)"
   install_deps "${py}"
   ensure_secrets "${py}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    "${py}" -c 'from pathlib import Path; import sys; from tests.loopback_mail import create_local_identity; create_local_identity(Path(sys.argv[1]))' "${STATE}"
+  fi
   start_services "${py}"
   migrate "${py}"
   build_frontend

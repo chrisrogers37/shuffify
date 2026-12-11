@@ -452,6 +452,10 @@ class HarnessConfig(Config):
             problems.append("DATABASE_URL must be a PostgreSQL (psycopg2) URL whose every libpq host is on localhost")
         if any(os.environ.get(name) for name in _LIBPQ_REDIRECT_ENV):
             problems.append(f"{'/'.join(_LIBPQ_REDIRECT_ENV)} must not be set (libpq would connect where they say)")
+        if cls.EMAIL_TRANSPORT_BACKEND != "disabled" and (
+            cls.EMAIL_TRANSPORT_BACKEND != "smtp" or cls.EMAIL_SMTP_HOST != "127.0.0.1"
+        ):
+            problems.append("Harness email must use the loopback SMTP sink")
         if not cls.REDIS_URL.startswith("redis://") or not _is_loopback_url(cls.REDIS_URL):
             problems.append("REDIS_URL must be a redis:// URL on localhost")
         if cls.SENTRY_DSN:

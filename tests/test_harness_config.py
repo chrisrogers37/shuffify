@@ -227,3 +227,15 @@ def test_harness_config_never_falls_back_to_create_all():
     """TESTING would route it to db.create_all() and skip the migration chain."""
     assert HarnessConfig.TESTING is False
     assert HarnessConfig.MIGRATE_ON_STARTUP is False
+
+
+def test_owner_mail_qualification_requires_the_local_sink(harness, monkeypatch):
+    monkeypatch.setattr(harness, "EMAIL_TRANSPORT_BACKEND", "resend")
+    with pytest.raises(HarnessSafetyError, match="loopback SMTP sink"):
+        harness.assert_safe()
+    monkeypatch.setattr(harness, "EMAIL_TRANSPORT_BACKEND", "smtp")
+    monkeypatch.setattr(harness, "EMAIL_SMTP_HOST", "mail.example.test")
+    with pytest.raises(HarnessSafetyError, match="loopback SMTP sink"):
+        harness.assert_safe()
+    monkeypatch.setattr(harness, "EMAIL_SMTP_HOST", "127.0.0.1")
+    harness.assert_safe()
