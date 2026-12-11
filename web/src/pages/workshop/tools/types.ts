@@ -52,6 +52,8 @@ export interface SearchPage {
 }
 export interface PreviewResult {
   uris: string[];
+  /** Previewed row behind each slot; absent from servers that predate it. */
+  sources?: number[];
   algorithm: string;
 }
 export interface PreviewBody {

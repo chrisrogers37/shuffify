@@ -65,8 +65,13 @@ class OperationBookkeeping:
         )
         return activity.to_dict()
 
-    def reconcile_locks(self, playlist_id, track_uris):
-        """Apply the existing orphan-removal and position rules without a separate commit."""
+    def reconcile_locks(self, playlist_id, track_uris, *, sources=None, before_uris=None):
+        """Apply the orphan-removal and position rules without a separate commit.
+
+        With ``sources`` and ``before_uris`` each pin follows its own row; without them a pin on a
+        duplicated URI stays only while its slot still holds that URI.
+        """
         return TrackLockService.update_positions_after_reorder(
             self.workspace_id, playlist_id, list(track_uris), session=self.session, commit=False,
+            sources=sources, before_uris=None if sources is None else list(before_uris),
         )

@@ -127,3 +127,24 @@ test("naive lock expiry uses server UTC rather than the browser timezone", async
     {},
   );
 });
+test("resolveLocks holds the pinned copy only, falls back to every copy when it cannot tell", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const rows = [
+    { key: "k", uri: "u:k" },
+    { key: "o", uri: "u:dup" },
+    { key: "n", uri: "u:dup" },
+  ];
+  const pin = (id, position) => ({
+    id, track_uri: "u:dup", position, lock_tier: "super", expires_at: null,
+  });
+  assert.deepEqual(resolveLocks(rows, rows, [pin(1, 1)]).held, { o: true });
+  assert.deepEqual(resolveLocks(rows, rows, [pin(1, 2)]).byKey.n.id, 1);
+  assert.deepEqual(resolveLocks(rows, rows, [pin(1, 0)]).held, { o: true, n: true });
+  assert.deepEqual(
+    resolveLocks(rows, rows, [pin(1, 0)], new Map([[1, "n"]])).held,
+    { n: true },
+  );
+  assert.deepEqual(resolveLocks(rows, rows.slice(0, 2), [pin(1, 2)]).held, {});
+  const expired = { ...pin(1, 1), lock_tier: "standard", expires_at: "2000-01-01T00:00:00Z" };
+  assert.deepEqual(resolveLocks(rows, rows, [expired]).held, {});
+});

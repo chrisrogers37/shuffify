@@ -48,18 +48,27 @@ class TrackLockService:
         playlist_id: str,
         track_uri: str,
         position: int,
+        lock_id: Optional[int] = None,
     ) -> Optional[Dict]:
         """
         Cycle lock tier: unlocked -> standard -> super -> unlocked.
 
+        A pin belongs to one row. ``lock_id`` names the pin being cycled;
+        without it only a pin on this URI at this exact position is
+        cycled, so pinning a second copy of a URI never changes the first.
+
         Returns:
             Dict with new lock state, or None if unlocked.
         """
-        existing = TrackLock.query.filter_by(
+        query = TrackLock.query.filter_by(
             workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
             track_uri=track_uri,
-        ).first()
+        )
+        if lock_id is not None:
+            existing = query.filter_by(id=lock_id).first()
+        else:
+            existing = query.filter_by(position=position).first()
 
         if existing is None:
             return TrackLockService._create_lock(
@@ -78,7 +87,6 @@ class TrackLockService:
         if existing.lock_tier == LockTier.STANDARD:
             existing.lock_tier = LockTier.SUPER
             existing.expires_at = None
-            existing.position = position
             safe_commit(
                 "upgrade lock to super for "
                 f"{track_uri} in {playlist_id}",
@@ -237,16 +245,19 @@ class TrackLockService:
         *,
         session=None,
         commit=True,
+        sources: Optional[List[Optional[int]]] = None,
+        before_uris: Optional[List[str]] = None,
     ) -> int:
         """
         Reconcile lock positions after a playlist reorder.
 
-        Updates position for locks whose track still exists
-        in the playlist. Deletes locks for tracks that were
-        removed.
-
-        Args:
-            new_uri_order: The new ordered list of track URIs.
+        A pin follows its own row. ``sources[new]`` is the old index of the
+        row now at ``new`` (None for an added row) and ``before_uris`` the
+        old order: together they tell which copy of a duplicated URI a pin
+        was on. Without them a pin on a URI that appears more than once
+        stays only if its slot still holds that URI, and is dropped
+        otherwise, since another copy would be a guess. Pins on removed
+        rows are deleted.
 
         Returns:
             Number of locks updated (not deleted).
@@ -262,24 +273,49 @@ class TrackLockService:
         if not locks:
             return 0
 
-        uri_to_position = {
-            uri: idx
-            for idx, uri in enumerate(new_uri_order)
-        }
+        copies: Dict[str, List[int]] = {}
+        for idx, uri in enumerate(new_uri_order):
+            copies.setdefault(uri, []).append(idx)
+        new_by_old = {}
+        if sources is not None and before_uris is not None:
+            new_by_old = {
+                old: new for new, old in enumerate(sources) if old is not None
+            }
 
-        updated = 0
+        outcomes = []
         for lock in locks:
-            new_pos = uri_to_position.get(lock.track_uri)
+            if sources is not None and before_uris is not None:
+                new_pos = TrackLockService._follow_row(
+                    lock, before_uris, new_by_old, new_uri_order
+                )
+            else:
+                slots = copies.get(lock.track_uri, [])
+                if len(slots) == 1:
+                    new_pos = slots[0]
+                elif lock.position in slots:
+                    new_pos = lock.position
+                else:
+                    new_pos = None
+            outcomes.append((lock, new_pos))
+
+        # Delete, park movers on unused negative slots, then settle: the
+        # unique slot constraint must hold between every statement.
+        for lock, new_pos in outcomes:
             if new_pos is None:
                 storage.delete(lock)
                 logger.info(
-                    "Deleted orphaned lock for %s in %s",
-                    lock.track_uri, playlist_id,
+                    "Deleted lock for %s at %s in %s: its row was removed "
+                    "or cannot be told from another copy",
+                    lock.track_uri, lock.position, playlist_id,
                 )
-            else:
-                if lock.position != new_pos:
-                    lock.position = new_pos
-                updated += 1
+        storage.flush()
+        movers = [(l, p) for l, p in outcomes if p is not None and l.position != p]
+        for lock, _ in movers:
+            lock.position = -lock.id
+        storage.flush()
+        for lock, new_pos in movers:
+            lock.position = new_pos
+        updated = sum(1 for _, p in outcomes if p is not None)
 
         if commit:
             safe_commit(
@@ -291,6 +327,22 @@ class TrackLockService:
             storage.flush()
         return updated
 
+    @staticmethod
+    def _follow_row(lock, before_uris, new_by_old, new_uri_order):
+        """New slot of the one row a lock was on, or None."""
+        pos = lock.position
+        if 0 <= pos < len(before_uris) and before_uris[pos] == lock.track_uri:
+            old = pos
+        else:
+            held = [i for i, uri in enumerate(before_uris) if uri == lock.track_uri]
+            if len(held) != 1:
+                return None
+            old = held[0]
+        new = new_by_old.get(old)
+        if new is None or new_uri_order[new] != lock.track_uri:
+            return None
+        return new
+
     # ---------------------------------------------------------
     # Graceful-fallback helper for callers that should never
     # crash when the lock update fails.
@@ -301,11 +353,12 @@ class TrackLockService:
         workspace_id: int,
         playlist_id: str,
         new_uris: List[str],
+        **row_identity,
     ) -> None:
         """update_positions_after_reorder with graceful fallback."""
         try:
             TrackLockService.update_positions_after_reorder(
-                workspace_id, playlist_id, new_uris
+                workspace_id, playlist_id, new_uris, **row_identity
             )
         except Exception as e:
             db.session.rollback()

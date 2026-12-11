@@ -34,20 +34,63 @@ export function parameterErrors(
   }
   return errors;
 }
+const lockActive = (
+  l: Pick<TrackLock, "lock_tier" | "expires_at">,
+  now: number,
+) =>
+  l.lock_tier === "super" ||
+  l.expires_at === null ||
+  (snapshotDate(l.expires_at)?.getTime() ?? 0) > now;
 export function activeLockMap(
   locks: readonly Pick<TrackLock, "track_uri" | "lock_tier" | "expires_at">[],
   now = Date.now(),
 ): Record<string, boolean> {
   return Object.fromEntries(
-    locks
-      .filter(
-        (l) =>
-          l.lock_tier === "super" ||
-          l.expires_at === null ||
-          (snapshotDate(l.expires_at)?.getTime() ?? 0) > now,
-      )
-      .map((l) => [l.track_uri, true]),
+    locks.filter((l) => lockActive(l, now)).map((l) => [l.track_uri, true]),
   );
+}
+export interface LockResolution {
+  /** Draft rows held, by occurrence key. */
+  held: Record<string, boolean>;
+  /** The pin holding each held row. */
+  byKey: Record<string, TrackLock>;
+  /** The rows each pin holds (several only when its copy cannot be told). */
+  keysByLock: Record<number, string[]>;
+}
+/**
+ * Say which draft rows each active pin holds. A pin names a URI and the slot it
+ * was set at. Prefer the row the user just pinned, then the saved row at that
+ * slot, then the only copy; when copies cannot be told apart every copy is held
+ * so the pinned one can never be moved, and nothing is re-pointed at a copy
+ * that was not pinned.
+ */
+export function resolveLocks(
+  baseline: readonly { key: string; uri: string }[],
+  working: readonly { key: string; uri: string }[],
+  locks: readonly TrackLock[],
+  known: ReadonlyMap<number, string> = new Map(),
+  now = Date.now(),
+): LockResolution {
+  const out: LockResolution = { held: {}, byKey: {}, keysByLock: {} };
+  const inDraft = new Map(working.map((r) => [r.key, r]));
+  for (const lock of locks) {
+    if (!lockActive(lock, now)) continue;
+    const pinned = known.get(lock.id),
+      atSlot = baseline[lock.position],
+      copies = working.filter((r) => r.uri === lock.track_uri);
+    let keys: string[];
+    if (pinned !== undefined && inDraft.get(pinned)?.uri === lock.track_uri)
+      keys = [pinned];
+    else if (atSlot?.uri === lock.track_uri)
+      keys = inDraft.has(atSlot.key) ? [atSlot.key] : [];
+    else keys = copies.map((r) => r.key);
+    out.keysByLock[lock.id] = keys;
+    for (const key of keys) {
+      out.held[key] = true;
+      out.byKey[key] ??= lock;
+    }
+  }
+  return out;
 }
 export function lockLabel(
   lock: Pick<TrackLock, "lock_tier" | "expires_at">,

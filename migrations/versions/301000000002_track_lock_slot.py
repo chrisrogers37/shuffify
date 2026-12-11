@@ -1,0 +1,33 @@
+"""Let each copy of a duplicated track hold its own pin."""
+
+from alembic import op
+
+revision = "301000000002"
+down_revision = "301000000001"
+branch_labels = None
+depends_on = None
+
+OLD = "uq_track_lock_workspace_playlist_track"
+NEW = "uq_track_lock_workspace_playlist_track_slot"
+
+
+def upgrade():
+    with op.batch_alter_table("track_locks") as locks:
+        locks.drop_constraint(OLD, type_="unique")
+        locks.create_unique_constraint(
+            NEW, ["workspace_id", "spotify_playlist_id", "track_uri", "position"]
+        )
+
+
+def downgrade():
+    # Keep one pin per URI (the lowest slot) so the narrower constraint holds.
+    op.execute(
+        "DELETE FROM track_locks WHERE id NOT IN ("
+        "SELECT MIN(id) FROM track_locks "
+        "GROUP BY workspace_id, spotify_playlist_id, track_uri)"
+    )
+    with op.batch_alter_table("track_locks") as locks:
+        locks.drop_constraint(NEW, type_="unique")
+        locks.create_unique_constraint(
+            OLD, ["workspace_id", "spotify_playlist_id", "track_uri"]
+        )

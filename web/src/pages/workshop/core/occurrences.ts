@@ -134,3 +134,26 @@ export function observedOccurrences(
       : occurrence(track);
   });
 }
+/**
+ * Which baseline row each draft slot holds (null for a row added in the draft).
+ * Omitted when it cannot be stated exactly, so the save falls back to URIs.
+ */
+export function commitSources(
+  baseline: readonly Occurrence[],
+  working: readonly Occurrence[],
+): { sources?: (number | null)[] } {
+  const at = new Map(baseline.map((r, i) => [r.key, i]));
+  const seen = new Set<number>();
+  const sources: (number | null)[] = [];
+  for (const row of working) {
+    const i = at.get(row.key);
+    if (i === undefined) {
+      sources.push(null);
+      continue;
+    }
+    if (seen.has(i) || baseline[i]!.uri !== row.uri) return {};
+    seen.add(i);
+    sources.push(i);
+  }
+  return { sources };
+}

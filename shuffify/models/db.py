@@ -1446,7 +1446,8 @@ class TrackLock(db.Model):
             "workspace_id",
             "spotify_playlist_id",
             "track_uri",
-            name="uq_track_lock_workspace_playlist_track",
+            "position",
+            name="uq_track_lock_workspace_playlist_track_slot",
         ),
         db.Index(
             "ix_track_lock_playlist",

@@ -325,3 +325,18 @@ class TestUnlockAllListBound:
         assert response.status_code == 200
         assert response.get_json()["count"] == removed
         assert sorted(lock["track_uri"] for lock in locks.get_json()["locks"]) == remaining
+
+
+class TestToggleRowIdentity:
+    """The toggle request names the pin it cycles."""
+
+    def test_lock_id_is_optional_and_positive(self):
+        from pydantic import ValidationError
+
+        from shuffify.schemas.track_lock_requests import TrackLockToggleRequest
+
+        base = {"track_uri": "spotify:track:t1", "position": 1}
+        assert TrackLockToggleRequest(**base).lock_id is None
+        assert TrackLockToggleRequest(**base, lock_id=3).lock_id == 3
+        with pytest.raises(ValidationError):
+            TrackLockToggleRequest(**base, lock_id=0)

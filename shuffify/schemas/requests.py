@@ -8,7 +8,7 @@ import json
 import re
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.spotify.api import MAX_PLAYLIST_TRACKS
@@ -173,6 +173,30 @@ def parse_shuffle_request(form_data: Dict[str, Any]) -> ShuffleRequest:
     return ShuffleRequest(**parsed)
 
 
+def check_row_sources(baseline, desired, sources):
+    """Require ``sources`` to say, per saved slot, which baseline row it is.
+
+    Each entry is a baseline index holding the same URI (used once) or None
+    for a row added in the draft. Returns the list unchanged.
+    """
+    if sources is None:
+        return None
+    if len(sources) != len(desired):
+        raise ValueError("sources must name one row per saved slot")
+    seen = set()
+    for slot, source in enumerate(sources):
+        if source is None:
+            continue
+        if (
+            not 0 <= source < len(baseline)
+            or source in seen
+            or baseline[source] != desired[slot]
+        ):
+            raise ValueError("sources do not match the baseline order")
+        seen.add(source)
+    return sources
+
+
 class WorkshopCommitRequest(BaseModel):
     """Schema for committing workshop changes to Spotify."""
 
@@ -188,6 +212,19 @@ class WorkshopCommitRequest(BaseModel):
         max_length=MAX_PLAYLIST_TRACKS,
         description="Ordered list of track URIs to save",
     )
+    sources: Optional[List[Optional[int]]] = Field(
+        default=None,
+        max_length=MAX_PLAYLIST_TRACKS,
+        description=(
+            "Per saved slot, the baseline index of the row placed there "
+            "(null for an added row); lets track pins follow their own row"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_sources(self):
+        check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
+        return self
 
     @field_validator("baseline_track_uris", "track_uris")
     @classmethod

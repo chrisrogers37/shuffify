@@ -30,6 +30,7 @@ import {
   verifiedRestore,
 } from "./client.ts";
 import {
+  commitSources,
   freeze,
   moveOccurrence,
   occurrences,
@@ -306,7 +307,7 @@ export function createWorkshopController(
       from = rows.findIndex((r) => r.key === key),
       to = Math.max(0, Math.min(rows.length - 1, Math.trunc(position) - 1));
     if (from < 0 || !Number.isFinite(position)) return false;
-    if (state.locks[rows[from]!.uri] || state.locks[rows[to]!.uri]) {
+    if (state.locks[rows[from]!.key] || state.locks[rows[to]!.key]) {
       update({
         notice:
           "Held tracks cannot be moved directly or used as a destination. Choose an unheld row and destination.",
@@ -342,6 +343,8 @@ export function createWorkshopController(
       expectedLockRevision?: number;
       tracks?: readonly DeepReadonly<WorkshopTrack>[];
       discardStaging?: boolean;
+      /** Rows already matched to `next` by identity; skips URI matching. */
+      rows?: readonly Occurrence[];
     },
   ) {
     if (refuse("draft")) return false;
@@ -363,7 +366,7 @@ export function createWorkshopController(
       return false;
     }
     if (args.discardStaging) discardStaging();
-    changed(remap(state.working, next, args.tracks));
+    changed(args.rows ? [...args.rows] : remap(state.working, next, args.tracks));
     return true;
   }
   function append(
@@ -403,16 +406,33 @@ export function createWorkshopController(
     return freeze({
       draftRevision: state.revision,
       lockRevision: state.lockRevision,
+      keys: state.working.map((r) => r.key),
       track_uris: uris(state.working),
       locked_positions: Object.fromEntries(
         state.working.flatMap((r, i) =>
-          state.locks[r.uri] ? [[i, r.uri]] : [],
+          state.locks[r.key] ? [[i, r.uri]] : [],
         ),
       ),
     });
   }
-  function applyPreview(input: PreviewInput, next: readonly string[]) {
+  /**
+   * Apply a preview order. `sources[i]` is the previewed row that fills slot i,
+   * so duplicates of one URI keep their own identity; without it rows are
+   * matched by URI and the result must still leave every held row in place.
+   */
+  function applyPreview(
+    input: PreviewInput,
+    next: readonly string[],
+    sources?: readonly number[],
+  ) {
     if (refuse("preview")) return false;
+    const refused = () => {
+      update({
+        notice:
+          "The preview did not preserve the complete order and held positions.",
+      });
+      return false;
+    };
     const a = [...input.track_uris].sort(),
       b = [...next].sort();
     if (
@@ -420,16 +440,37 @@ export function createWorkshopController(
       Object.entries(input.locked_positions).some(
         ([i, uri]) => next[Number(i)] !== uri,
       )
-    ) {
-      update({
-        notice:
-          "The preview did not preserve the complete order and held positions.",
-      });
-      return false;
+    )
+      return refused();
+    let rows: Occurrence[] | undefined;
+    if (state.revision === input.draftRevision) {
+      const byKey = new Map(state.working.map((r) => [r.key, r]));
+      if (sources) {
+        const taken = new Set<number>();
+        rows = sources.map((s, i) => {
+          const row = byKey.get(input.keys[s] ?? "");
+          if (!row || taken.has(s) || row.uri !== next[i]) return undefined!;
+          taken.add(s);
+          return row;
+        });
+        if (
+          sources.length !== next.length ||
+          rows.some((r) => !r)
+        )
+          return refused();
+      } else {
+        rows = remap(state.working, next);
+      }
+      const held = new Set(
+        Object.keys(input.locked_positions).map(Number),
+      );
+      if (held.size && [...held].some((i) => rows![i]?.key !== input.keys[i]))
+        return refused();
     }
     return replace(next, {
       expectedRevision: input.draftRevision,
       expectedLockRevision: input.lockRevision,
+      rows,
     });
   }
   function setLocks(
@@ -495,6 +536,7 @@ export function createWorkshopController(
       body: {
         baseline_track_uris: uris(state.baseline),
         track_uris: uris(state.working),
+        ...commitSources(state.baseline, state.working),
       },
     });
     update({ reviewing: true, notice: "" });
@@ -655,6 +697,9 @@ export function createWorkshopController(
               ? {
                   baseline_track_uris: [...review.body.baseline_track_uris],
                   track_uris: [...review.body.track_uris],
+                  ...(review.body.sources
+                    ? { sources: [...review.body.sources] }
+                    : {}),
                 }
               : review.kind === "privacy"
                 ? { public: review.public, reviewed_scope: binding!.scope }

@@ -120,7 +120,7 @@ test("Workshop operation observations must match the reviewed kind and target", 
 test("locks block moving held rows/landing on held positions but removal remains allowed", async () => {
   const { c } = await harness();
   const rows = c.getSnapshot().working;
-  c.setLocks({ [uri(2)]: true });
+  c.setLocks({ [rows[1].key]: true });
   assert.equal(c.moveOccurrence(rows[0].key, 2), false);
   assert.equal(c.moveOccurrence(rows[1].key, 3), false);
   assert.equal(c.removeOccurrence(rows[1].key), true);
@@ -172,6 +172,7 @@ test("review is deeply frozen; duplicate activation dispatches one exact queued 
     {
       baseline_track_uris: [uri(1), uri(2), uri(1)],
       track_uris: [uri(2), uri(1), uri(1)],
+      sources: [1, 2, 0],
     },
   );
 });
@@ -639,7 +640,7 @@ test("manual moves preserve legacy source/destination lock checks and permit cro
   c.removeOccurrence(c.getSnapshot().working[2].key);
   c.appendTracks([track(3)], { mode: "append", origin: "test" });
   const rows = c.getSnapshot().working;
-  c.setLocks({ [uri(2)]: true });
+  c.setLocks({ [rows[1].key]: true });
   assert.equal(c.moveOccurrence(rows[0].key, 3), true);
   assert.deepEqual(
     c.getSnapshot().working.map((r) => r.uri),
@@ -647,6 +648,38 @@ test("manual moves preserve legacy source/destination lock checks and permit cro
   );
   const input = c.getPreviewInput();
   assert.equal(c.applyPreview(input, [uri(3), uri(2), uri(1)]), false);
+});
+test("a preview keeps each duplicate's own row instead of matching rows by URI", async () => {
+  const { c } = await harness();
+  const [a, b, d] = c.getSnapshot().working; // [A, B, A again]
+  const input = c.getPreviewInput();
+  assert.equal(c.applyPreview(input, [uri(1), uri(1), uri(2)], [2, 0, 1]), true);
+  assert.deepEqual(
+    c.getSnapshot().working.map((r) => r.key),
+    [d.key, a.key, b.key],
+  );
+});
+test("a preview that moves the held copy of a duplicate onto the other copy is refused", async () => {
+  const { c } = await harness();
+  const [a, , d] = c.getSnapshot().working;
+  c.setLocks({ [a.key]: true });
+  const input = c.getPreviewInput();
+  assert.deepEqual(input.locked_positions, { 0: uri(1) });
+  const before = c.getSnapshot().working.map((r) => r.key);
+  // The URIs satisfy the held slot, but the row there is the other copy.
+  assert.equal(c.applyPreview(input, [uri(1), uri(2), uri(1)], [2, 1, 0]), false);
+  assert.deepEqual(c.getSnapshot().working.map((r) => r.key), before);
+  assert.equal(c.applyPreview(input, [uri(1), uri(1), uri(2)], [0, 2, 1]), true);
+  assert.equal(c.getSnapshot().working[0].key, a.key);
+  assert.equal(c.getSnapshot().working[1].key, d.key);
+});
+test("a preview without row identity still leaves the held copy in its slot", async () => {
+  const { c } = await harness();
+  const [, , d] = c.getSnapshot().working;
+  c.setLocks({ [d.key]: true });
+  const input = c.getPreviewInput();
+  assert.equal(c.applyPreview(input, [uri(2), uri(1), uri(1)]), true);
+  assert.equal(c.getSnapshot().working[2].key, d.key);
 });
 test("a settled blocking ID cannot adopt another action as this refused Workshop save", async () => {
   const t = await harness((path) =>

@@ -110,13 +110,14 @@ def context():
         )
 
 
-def commit(ctx, baseline=None, desired=None):
+def commit(ctx, baseline=None, desired=None, sources=None):
     return ctx.service.commit(
         "playlist",
         ctx.workspace,
         ctx.session,
         [A, B] if baseline is None else baseline,
         [B, A] if desired is None else desired,
+        sources=sources,
     ).to_dict()
 
 
@@ -139,6 +140,13 @@ def test_saved_order_is_read_back_before_history_and_locks(context):
     assert context.snapshots.create_snapshot.call_args.kwargs["track_uris"] == [A, B]
     context.locks.safe_reconcile_positions.assert_called_once_with(
         7, "playlist", [B, A]
+    )
+
+
+def test_saved_row_identity_reaches_the_lock_reconcile(context):
+    commit(context, sources=[1, 0])
+    context.locks.safe_reconcile_positions.assert_called_once_with(
+        7, "playlist", [B, A], sources=[1, 0], before_uris=[A, B]
     )
 
 

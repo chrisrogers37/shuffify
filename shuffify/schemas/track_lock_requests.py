@@ -19,6 +19,12 @@ class TrackLockToggleRequest(BaseModel):
         ..., ge=0, description="0-indexed track position"
     )
 
+    lock_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="The pin being cycled; omit to pin this row afresh",
+    )
+
     @field_validator("track_uri")
     @classmethod
     def validate_track_uri(cls, v: str) -> str:

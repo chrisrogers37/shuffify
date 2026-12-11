@@ -82,6 +82,7 @@ def toggle_track_lock(
             playlist_id,
             req.track_uri,
             req.position,
+            lock_id=req.lock_id,
         )
 
         if result is None:

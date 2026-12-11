@@ -141,7 +141,7 @@ export function TrackList({
             row={row}
             position={i + 1}
             total={s.working.length}
-            held={s.locks[row.uri] === true}
+            held={s.locks[row.key] === true}
             active={active === row.key}
             permitted={c.permission("draft").allowed}
             onOpen={() => setActive(active === row.key ? null : row.key)}

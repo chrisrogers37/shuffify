@@ -4,7 +4,7 @@ from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from shuffify.schemas.requests import ShuffleRequest
+from shuffify.schemas.requests import ShuffleRequest, check_row_sources
 from shuffify.schemas.workshop_finalize_requests import PlaylistID
 from shuffify.services.live_review_bindings import ReviewBindingError, json_binding
 from shuffify.spotify.api import MAX_PLAYLIST_TRACKS
@@ -105,3 +105,9 @@ class SnapshotRestoreCommand(ReviewedCommand):
 class WorkshopCommitCommand(Command):
     baseline_track_uris: PlaylistTracks
     track_uris: PlaylistTracks
+    sources: list[StrictInt | None] | None = Field(default=None, max_length=MAX_PLAYLIST_TRACKS)
+
+    @model_validator(mode='after')
+    def validate_sources(self):
+        check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
+        return self

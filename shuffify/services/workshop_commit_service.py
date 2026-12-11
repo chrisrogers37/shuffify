@@ -135,12 +135,15 @@ class WorkshopCommitService:
         session,
         baseline_track_uris: list[str],
         track_uris: list[str],
+        sources: list | None = None,
     ) -> WorkshopTargetResult:
         try:
             with playlist_lock(playlist_id, timeout_s=_LOCK_WAIT_SECONDS) as acquired:
                 if not acquired:
                     return self._busy()
-                prepared = self.prepare_commit(playlist_id, workspace, baseline_track_uris, track_uris)
+                prepared = self.prepare_commit(
+                    playlist_id, workspace, baseline_track_uris, track_uris, sources=sources,
+                )
                 return self.apply_prepared(prepared, workspace, session)
         except SpotifyForbiddenError as error:
             raise PlaylistAccessError(
@@ -161,7 +164,7 @@ class WorkshopCommitService:
                 retryable=True,
             )
 
-    def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris):
+    def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris, sources=None):
         """Read and calculate a complete JSON action without performing any effects.
 
         The lock is owned by the caller. Each occurrence's track representation
@@ -176,6 +179,7 @@ class WorkshopCommitService:
         prepared = {
             "version": 1, "kind": "workshop_commit", "target_id": playlist_id,
             "before": None, "desired_track_uris": list(desired), "changed": False,
+            "sources": None if sources is None else list(sources),
             "initial_outcome": None, "initial_result": None,
         }
         if failure:
@@ -240,6 +244,7 @@ class WorkshopCommitService:
             ))
         result = self._write_and_verify(
             playlist_id, workspace, session, before, desired, execution=execution, plan_id=plan_id,
+            sources=prepared.get("sources"),
         )
         if snapshot is not None:
             result = replace(result, extra={**result.extra, "bookkeeping": {
@@ -373,7 +378,8 @@ class WorkshopCommitService:
             "track_url": (track.get("external_urls") or {}).get("spotify", ""),
         }
 
-    def _write_and_verify(self, playlist_id, workspace, session, before, desired, *, execution=None, plan_id=None):
+    def _write_and_verify(self, playlist_id, workspace, session, before, desired, *, execution=None, plan_id=None,
+                          sources=None):
         total = max(1, (len(desired) + _BATCH_SIZE - 1) // _BATCH_SIZE)
         if execution is not None:
             total = len(execution.journal.doc["plans"][plan_id]["batches"])
@@ -420,6 +426,7 @@ class WorkshopCommitService:
             execution.protect_verified("direct.publication.v1", verified)
         return self._confirmed(
             "saved", playlist_id, workspace, session, before, observed, total, execution=execution,
+            sources=sources,
         )
 
     @staticmethod
@@ -463,7 +470,7 @@ class WorkshopCommitService:
         return self._unknown(0, total)
 
     @staticmethod
-    def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None):
+    def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None, sources=None):
         before_uris, saved_uris = list(before.track_uris), list(observed.track_uris)
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:
@@ -488,7 +495,9 @@ class WorkshopCommitService:
                 facts["history"] = "failed"
                 WorkshopCommitService._log_failure("history", playlist_id, error)
             locks = WorkshopCommitService._optional_local_step(
-                execution, "locks", lambda bookkeeping: bookkeeping.reconcile_locks(playlist_id, saved_uris),
+                execution, "locks", lambda bookkeeping: bookkeeping.reconcile_locks(
+                    playlist_id, saved_uris, sources=sources, before_uris=before_uris,
+                ),
             )
             facts["locks"] = locks["status"]
             if status == "saved":
@@ -520,8 +529,9 @@ class WorkshopCommitService:
                         session, playlist_id, list(uris)
                     )
             extra["playlist_state"] = state.to_dict()
+            row_identity = {} if sources is None else {"sources": sources, "before_uris": before_uris}
             TrackLockService.safe_reconcile_positions(
-                workspace.id, playlist_id, list(saved_uris)
+                workspace.id, playlist_id, list(saved_uris), **row_identity
             )
             if status == "saved":
                 ActivityLogService.log(

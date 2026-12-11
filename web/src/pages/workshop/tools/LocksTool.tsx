@@ -13,14 +13,14 @@ export function LockRowAction({
 }) {
   const { t, state } = useTools(context.controller),
     s = state.locks,
-    lock = s.items.find((l) => l.track_uri === occurrence.uri),
+    lock = t.lockFor(occurrence.key),
     p = context.controller.permission("locks"),
     wait = useRetry(s.retryUntil);
   return (
     <div className="sh-tools-row-lock">
       <p>
-        {lock ? lockLabel(lock) : "Not held"}. A lock applies to every
-        occurrence of this track.
+        {lock ? lockLabel(lock) : "Not held"}. A lock holds this row only, not
+        other copies of the same track.
       </p>
       <Button
         variant="secondary"
@@ -114,7 +114,8 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
       )}
       <ul className="sh-tools-list">
         {s.items.map((lock) => {
-          const rows = workshop.working.filter((o) => o.uri === lock.track_uri),
+          const keys = t.keysFor(lock.id),
+            rows = workshop.working.filter((o) => keys.includes(o.key)),
             track = t.knownTrack(lock.track_uri);
           return (
             <li key={lock.id} className="sh-tools-card">
@@ -124,7 +125,7 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
                 {rows.length} matching{" "}
                 {rows.length === 1 ? "occurrence" : "occurrences"} in this draft
                 {rows.length
-                  ? ` · positions ${workshop.working.flatMap((o, i) => (o.uri === lock.track_uri ? [i + 1] : [])).join(", ")}`
+                  ? ` · positions ${workshop.working.flatMap((o, i) => (keys.includes(o.key) ? [i + 1] : [])).join(", ")}`
                   : ""}
               </p>
               {rows[0] && (

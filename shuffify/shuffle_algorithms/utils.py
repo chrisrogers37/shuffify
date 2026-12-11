@@ -38,6 +38,25 @@ def split_keep_first(uris: List[str], keep_first: int) -> Tuple[List[str], List[
     return uris[:keep_first], uris[keep_first:]
 
 
+def split_locked_indices(
+    tracks: List[Dict[str, Any]],
+    locked_positions: Dict[int, str],
+) -> Tuple[Dict[int, str], List[int]]:
+    """
+    Validate position pins and return the indices left free to move.
+
+    A pin names one slot and the URI expected there. It is honoured only
+    when that exact slot still holds that URI; it is never transferred to
+    another copy of the same URI.
+    """
+    validated = {}
+    for pos, uri in (locked_positions or {}).items():
+        pos = int(pos)
+        if 0 <= pos < len(tracks) and tracks[pos].get("uri") == uri:
+            validated[pos] = uri
+    return validated, [i for i in range(len(tracks)) if i not in validated]
+
+
 def split_locked_tracks(
     tracks: List[Dict[str, Any]],
     locked_positions: Dict[int, str],
@@ -57,19 +76,40 @@ def split_locked_tracks(
     """
     if not locked_positions:
         return {}, list(tracks)
+    validated, free = split_locked_indices(tracks, locked_positions)
+    return validated, [tracks[i] for i in free]
 
-    validated = {}
-    locked_indices = set()
-    for pos, uri in locked_positions.items():
-        pos = int(pos)
-        if 0 <= pos < len(tracks):
-            track_uri = tracks[pos].get("uri")
-            if track_uri == uri:
-                validated[pos] = uri
-                locked_indices.add(pos)
 
-    unlocked = [t for i, t in enumerate(tracks) if i not in locked_indices]
-    return validated, unlocked
+def assign_occurrence_sources(
+    tracks: List[Dict[str, Any]],
+    uris: List[str],
+    held: Dict[int, str],
+) -> List[int]:
+    """
+    Say which input row fills each slot of a URI result.
+
+    Held slots keep their own row. Free slots take the unheld rows with the
+    same URI in their original order, so an algorithm that returns only URIs
+    never relabels one copy as another. Raises ValueError unless ``uris`` is
+    a rearrangement of the input.
+    """
+    if len(uris) != len(tracks):
+        raise ValueError("An order must keep every row.")
+    queues: Dict[str, List[int]] = {}
+    for i, track in enumerate(tracks):
+        if i not in held:
+            queues.setdefault(track.get("uri"), []).append(i)
+    sources = []
+    for slot, uri in enumerate(uris):
+        if slot in held:
+            if held[slot] != uri:
+                raise ValueError("A held slot changed.")
+            sources.append(slot)
+            continue
+        if not queues.get(uri):
+            raise ValueError("An order must be a rearrangement of the input.")
+        sources.append(queues[uri].pop(0))
+    return sources
 
 
 def reassemble_with_locks(

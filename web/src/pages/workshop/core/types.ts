@@ -83,6 +83,8 @@ export interface ResourceClaim {
 export interface PreviewInput {
   readonly draftRevision: number;
   readonly lockRevision: number;
+  /** Occurrence keys of the draft rows, in the order previewed. */
+  readonly keys: readonly string[];
   readonly track_uris: readonly string[];
   readonly locked_positions: Readonly<Record<number, string>>;
 }
@@ -94,6 +96,8 @@ export interface OrderSummary {
 export interface CommitBody {
   readonly baseline_track_uris: readonly string[];
   readonly track_uris: readonly string[];
+  /** Per saved slot, the baseline index of its row (null when added); lets pins follow their own row. */
+  readonly sources?: readonly (number | null)[];
 }
 export interface ReviewBinding {
   version: 1;

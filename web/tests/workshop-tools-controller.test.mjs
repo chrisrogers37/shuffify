@@ -132,10 +132,56 @@ test("initial lock read blocks editing until all duplicate occurrences are held;
   read.resolve(json({ success: true, locks: [lock()] }));
   await retry;
   assert.equal(h.c.permission("draft").allowed, true);
-  assert.deepEqual(h.c.getPreviewInput().locked_positions, {
-    0: uri(1),
-    2: uri(1),
+  // The pin sits at slot 0, so only that copy of the duplicated track is held.
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+});
+test("a pin holds its own copy of a duplicated track and the other copy stays free", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks") ? json({ success: true, locks: [lock(1)] }) : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.equal(h.t.lockFor(second.key), undefined);
+});
+test("a pin whose slot no longer names its track holds every copy rather than guessing one", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks")
+      ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
+      : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+});
+test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  let toggled;
+  const h = await harness((path, init) => {
+    if (path.endsWith("/locks/toggle")) {
+      toggled = JSON.parse(init.body);
+      return json({
+        success: true,
+        lock: { ...lock(1), id: 9, position: toggled.position },
+      });
+    }
+    return path.endsWith("/locks")
+      ? json({ success: true, locks: [lock(1)] })
+      : null;
   });
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  await h.t.toggleLock(second.key);
+  assert.deepEqual(toggled, {
+    track_uri: uri(1),
+    position: 2,
+  });
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.toggleLock(first.key);
+  assert.equal(toggled.lock_id, 1);
 });
 test("preview freezes complete duplicate metadata and cannot apply after either option or core revision changes", async () => {
   const pending = deferred();
@@ -186,7 +232,7 @@ test("unconfirmed lock cycle is never retried; read reconciliation clears the pr
   assert.equal(h.t.getSnapshot().locks.unknown, true);
   await h.t.loadLocks();
   assert.equal(h.c.permission("draft").allowed, true);
-  assert.equal(h.c.getSnapshot().locks[uri(1)], true);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
 });
 test("confirmed lock reply waits for an independent claim before installing, without repeating the write", async () => {
   const pending = deferred();
@@ -204,10 +250,10 @@ test("confirmed lock reply waits for an independent claim before installing, wit
   pending.resolve(json({ success: true, lock: lock() }));
   await toggle;
   assert.equal(h.t.getSnapshot().locks.phase, "installing");
-  assert.equal(h.c.getSnapshot().locks[uri(1)], undefined);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], undefined);
   release();
   assert.equal(h.t.getSnapshot().locks.phase, "ready");
-  assert.equal(h.c.getSnapshot().locks[uri(1)], true);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
   assert.equal(h.calls.filter((c) => c.path.endsWith("/toggle")).length, 1);
 });
 test("catalog stale response cannot replace newer input, load-more failure retains rows, additions are missing-only", async () => {
@@ -406,7 +452,7 @@ test("actor switch blocks tool mutation and late results cannot install another 
   await h.changeActor("bob");
   pending.resolve(json({ success: true, lock: lock() }));
   await action;
-  assert.equal(h.c.getSnapshot().locks[uri(1)], undefined);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], undefined);
   assert.equal(h.c.permission("draft").allowed, false);
   assert.equal(h.t.addTrack(uri(3)), false);
 });
@@ -472,10 +518,56 @@ test("context read failure followed by core retry cannot expose edits before the
   pending.resolve(json({ success: true, locks: [lock()] }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.t.getSnapshot().locks.phase, "ready");
-  assert.deepEqual(h.c.getPreviewInput().locked_positions, {
-    0: uri(1),
-    2: uri(1),
+  // The pin sits at slot 0, so only that copy of the duplicated track is held.
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+});
+test("a pin holds its own copy of a duplicated track and the other copy stays free", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks") ? json({ success: true, locks: [lock(1)] }) : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.equal(h.t.lockFor(second.key), undefined);
+});
+test("a pin whose slot no longer names its track holds every copy rather than guessing one", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks")
+      ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
+      : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+});
+test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  let toggled;
+  const h = await harness((path, init) => {
+    if (path.endsWith("/locks/toggle")) {
+      toggled = JSON.parse(init.body);
+      return json({
+        success: true,
+        lock: { ...lock(1), id: 9, position: toggled.position },
+      });
+    }
+    return path.endsWith("/locks")
+      ? json({ success: true, locks: [lock(1)] })
+      : null;
   });
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  await h.t.toggleLock(second.key);
+  assert.deepEqual(toggled, {
+    track_uri: uri(1),
+    position: 2,
+  });
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.toggleLock(first.key);
+  assert.equal(toggled.lock_id, 1);
 });
 test("full lock retry hint is respected without any automatic POST replay", async () => {
   let count = 0;
@@ -506,7 +598,7 @@ test("full lock retry hint is respected without any automatic POST replay", asyn
     Date.now = () => clock() + 120001;
     await h.t.toggleLock(key);
     assert.equal(count, 2);
-    assert.equal(h.c.getSnapshot().locks[uri(1)], true);
+    assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
   } finally {
     Date.now = clock;
   }

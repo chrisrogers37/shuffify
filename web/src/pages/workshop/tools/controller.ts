@@ -10,10 +10,10 @@ import type { DeepReadonly } from "../core/types.ts";
 import { createToolsClient } from "./client.ts";
 import type { ToolsClient } from "./client.ts";
 import {
-  activeLockMap,
   externalIntent,
   parameterDefaults,
   parameterErrors,
+  resolveLocks,
 } from "./model.ts";
 import type { ExternalResult, Snapshot, TrackLock } from "./types.ts";
 interface Action {
@@ -136,6 +136,12 @@ export function createToolsController(
     installing = false,
     initialized = false,
     claimingLocks = false;
+  // The row each pin was last set on in this draft; saved slots decide the rest.
+  const pinnedRows = new Map<number, string>();
+  const lockResolution = (items: readonly TrackLock[] = state.locks.items) => {
+    const view = core.getSnapshot();
+    return resolveLocks(view.baseline, view.working, items, pinnedRows);
+  };
   let deferredList: Snapshot[] | null = null;
   const lockClaim = () => {
     if (releaseLocks || claimingLocks) return;
@@ -158,7 +164,7 @@ export function createToolsController(
     installing = true;
     const items = confirmedLocks;
     release();
-    if (core.permission("locks").allowed && core.setLocks(activeLockMap(items))) {
+    if (core.permission("locks").allowed && core.setLocks(lockResolution(items).held)) {
       confirmedLocks = null;
       update("locks", {
         items,
@@ -293,7 +299,7 @@ export function createToolsController(
       if (ticket !== previewTicket) return false;
       if (
         revision !== algorithmRevision ||
-        !core.applyPreview(input, result.uris)
+        !core.applyPreview(input, result.uris, result.sources)
       ) {
         update("algorithm", {
           message:
@@ -321,19 +327,27 @@ export function createToolsController(
       !core.permission("locks").allowed
     )
       return;
-    const rows = core.getSnapshot().working,
-      index = rows.findIndex((o) => o.key === key),
-      row = rows[index];
+    const view = core.getSnapshot(),
+      rows = view.working,
+      row = rows.find((o) => o.key === key);
     if (!row) return;
+    // A pin sits at a saved slot; a row added in this draft has only its draft slot.
+    const saved = view.baseline.findIndex((o) => o.key === key),
+      position = saved >= 0 ? saved : rows.indexOf(row),
+      existing = lockResolution().byKey[key];
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
-      const value = await client.toggleLock(row.uri, index);
+      const value = await client.toggleLock(row.uri, position, existing?.id);
       if (!canRead()) return;
       const items = state.locks.items.filter(
-        (l) => l.track_uri !== row.uri,
+        (l) => l.id !== existing?.id,
       ) as TrackLock[];
-      if (value) items.push(value);
+      if (existing) pinnedRows.delete(existing.id);
+      if (value) {
+        items.push(value);
+        pinnedRows.set(value.id, key);
+      }
       confirmedLocks = items;
       installLocks();
     } catch (e) {
@@ -363,6 +377,7 @@ export function createToolsController(
     try {
       await client.unlockAll();
       if (!canRead()) return;
+      pinnedRows.clear();
       confirmedLocks = [];
       installLocks();
     } catch (e) {
@@ -678,6 +693,8 @@ export function createToolsController(
     closeSnapshot,
     confirmingSnapshot,
     deleteSnapshot,
+    lockFor: (key: string) => lockResolution().byKey[key],
+    keysFor: (lockId: number) => lockResolution().keysByLock[lockId] ?? [],
     knownTrack: (uri: string) => allTracks().find((t) => t.uri === uri),
   };
 }

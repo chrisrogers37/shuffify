@@ -408,3 +408,32 @@ class TestShuffleRequestLockedPositionsBound:
         assert [(error["loc"], error["type"]) for error in refused.value.errors()] == [
             (("locked_positions",), "too_long")
         ]
+
+
+class TestCommitRowSources:
+    """A commit may say which baseline row each saved slot holds."""
+
+    A = "spotify:track:" + "a" * 22
+    B = "spotify:track:" + "b" * 22
+
+    def _request(self, baseline, desired, sources):
+        from shuffify.schemas.requests import WorkshopCommitRequest
+
+        return WorkshopCommitRequest(
+            baseline_track_uris=baseline, track_uris=desired, sources=sources
+        )
+
+    def test_duplicates_are_told_apart_by_source(self):
+        request = self._request(
+            [self.B, self.A, self.A], [self.A, self.A, self.B], [2, 1, 0]
+        )
+        assert request.sources == [2, 1, 0]
+
+    def test_sources_may_be_omitted_or_mark_added_rows(self):
+        assert self._request([self.A], [self.A], None).sources is None
+        assert self._request([self.A], [self.A, self.B], [0, None]).sources == [0, None]
+
+    @pytest.mark.parametrize("sources", [[0], [0, 0], [1, 0], [5, 0]])
+    def test_sources_that_do_not_match_the_baseline_are_refused(self, sources):
+        with pytest.raises(Exception):
+            self._request([self.A, self.B], [self.A, self.B], sources)
