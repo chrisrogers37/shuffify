@@ -50,6 +50,12 @@ def _owner_lock(storage, workspace_id):
     return True
 
 
+def _lock_opening_root(storage, event):
+    if event.root_id is not None:
+        storage.execute(select(Event.id).where(Event.workspace_id == event.workspace_id, Event.id == event.root_id)
+                        .with_for_update(read=True))
+
+
 def _message(storage, event, key):
     from shuffify.services.activity_email_message import render_activity_message
 
@@ -126,6 +132,7 @@ def reconcile_activity_email(*, limit=100):
             event.email_pending = False
             if not active:
                 continue
+            _lock_opening_root(storage, event)
             key = "activity-" + uuid4().hex
             result = _message(storage, event, key)
             if result is None:
@@ -167,9 +174,8 @@ def _deliver(claim):
         active = _owner_lock(storage, owner_id)
         event = storage.scalar(select(Event).where(Event.workspace_id == owner_id, Event.id == event_id)
                                .with_for_update(read=True))
-        if event is not None and event.root_id is not None:
-            storage.execute(select(Event.id).where(Event.workspace_id == owner_id, Event.id == event.root_id)
-                            .with_for_update(read=True))
+        if event is not None:
+            _lock_opening_root(storage, event)
         row = storage.scalar(select(Delivery).where(Delivery.id == delivery_id, Delivery.workspace_id == owner_id,
                                                     Delivery.event_id == event_id, Delivery.attempts == attempt,
                                                     Delivery.state == "unknown").with_for_update())

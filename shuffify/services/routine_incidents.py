@@ -29,6 +29,10 @@ def _transition(storage, root, source, action, *, at=None):
     if action == "corrected":
         from shuffify.services.activity_deliveries import cancel_deliveries
 
+        # Enrollment and submission hold the matching root for share. Wait for
+        # any definite provider refusal before canceling its newly retryable row.
+        storage.execute(select(Event.id).where(Event.workspace_id == root.workspace_id, Event.id == root.id)
+                        .with_for_update(key_share=True))
         openings = select(Event.id).where(Event.workspace_id == root.workspace_id,
                                           Event.root_id == root.id, Event.transition == "opened")
         cancel_deliveries(storage, root.workspace_id, event_ids=openings)

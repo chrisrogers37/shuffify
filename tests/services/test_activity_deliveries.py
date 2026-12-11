@@ -350,3 +350,133 @@ def test_inflight_acceptance_survives_an_optout_that_cancels_the_next_message(po
         assert [row.state for row in rows()] == ["accepted", "canceled"]
         assert sum(delivery.drain_activity_deliveries().values()) == 0
     assert len(submitted) == 1
+
+
+def two_busy_episodes(enrollment_limit=2):
+    schedule = make_schedule(db.session)
+    owner = db.session.get(Workspace, schedule.workspace_id)
+    enroll(owner, "routine_busy")
+    for day in (0, 1, 3, 4):
+        skip(db.session, schedule, day)
+    drain()
+    survivor, redundant = events(db.session, "opened")
+    assert delivery.reconcile_activity_email(limit=enrollment_limit) == enrollment_limit
+    assert [row.event_id for row in rows()] == [survivor.id, redundant.id][:enrollment_limit]
+    return schedule, survivor, redundant
+
+
+@pytest.mark.parametrize("before", ["pending", "retryable", "accepted", "unknown"])
+def test_late_busy_bridge_cancels_only_unsubmitted_redundant_opening(enabled, before):
+    schedule, survivor, redundant = two_busy_episodes()
+    assert delivery.drain_activity_deliveries(limit=1)["accepted"] == 1
+    if before != "pending":
+        enabled.reply = {"retryable": TransientEmailRefusal("rate limited"), "accepted": EmailAcceptance("smtp"),
+                         "unknown": TimeoutError()}[before]
+        assert delivery.drain_activity_deliveries(limit=1)[before] == 1
+    assert [row.state for row in rows()] == ["accepted", before]
+    submissions_before_bridge = list(enabled.messages)
+    bridge = skip(db.session, schedule, 2)
+    drain()
+    correction, = events(db.session, "corrected")
+    assert (correction.root_id, correction.execution_id) == (redundant.root_id, bridge.id)
+    expected = "canceled" if before in ("pending", "retryable") else before
+    assert [(row.event_id, row.state) for row in rows()] == [(survivor.id, "accepted"), (redundant.id, expected)]
+    assert delivery.reconcile_activity_email() == 0
+    assert not sum(delivery.drain_activity_deliveries().values())
+    assert enabled.messages == submissions_before_bridge
+
+
+def test_corrected_streak_member_keeps_supported_opening_eligible(enabled):
+    schedule = make_schedule(db.session)
+    owner = db.session.get(Workspace, schedule.workspace_id)
+    enroll(owner, "routine_busy")
+    for day in range(6):
+        skip(db.session, schedule, day)
+    drain()
+    survivor, = events(db.session, "opened")
+    assert delivery.reconcile_activity_email() == 1
+
+    admitted = finish(db.session, accepted(db.session, schedule, 2), "success")
+    drain()
+    correction, = events(db.session, "member_corrected")
+    assert (correction.root_id, correction.execution_id) == (survivor.root_id, admitted.id)
+    assert not events(db.session, "corrected")
+    first, second = events(db.session, "opened")
+    assert first.id == survivor.id
+    assert [(row.event_id, row.state) for row in rows()] == [(survivor.id, "pending")]
+    assert delivery.reconcile_activity_email() == 1
+    assert delivery.drain_activity_deliveries()["accepted"] == 2
+    assert [msg.delivery_id for msg in enabled.messages] == [row.delivery_key for row in rows()]
+    assert [row.event_id for row in rows()] == [survivor.id, second.id]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stage", ["enrollment", "inflight_refusal"])
+def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app, monkeypatch, stage):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from threading import Event as ThreadEvent
+
+    from sqlalchemy import text
+
+    from shuffify.models.db import Schedule
+
+    sink = Sink()
+    delivery_entered, release_delivery = ThreadEvent(), ThreadEvent()
+    correction_pid = Queue()
+    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink)
+    with postgres_app.app_context():
+        schedule, _, _ = two_busy_episodes(1 if stage == "enrollment" else 2)
+        schedule_id = schedule.id
+        assert delivery.drain_activity_deliveries(limit=1)["accepted"] == 1
+
+    def rendezvous():
+        delivery_entered.set()
+        assert release_delivery.wait(8)
+
+    if stage == "enrollment":
+        original = delivery._message
+
+        def after_consent(*args):
+            result = original(*args)
+            rendezvous()
+            return result
+
+        monkeypatch.setattr(delivery, "_message", after_consent)
+    else:
+        def refuse(message):
+            rendezvous()
+            raise TransientEmailRefusal("not accepted")
+
+        monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", refuse)
+
+    def enroll_or_send():
+        with postgres_app.app_context():
+            if stage == "enrollment":
+                return delivery.reconcile_activity_email()
+            return delivery.drain_activity_deliveries(limit=1)["retryable"]
+
+    def correct():
+        with postgres_app.app_context():
+            skip(db.session, db.session.get(Schedule, schedule_id), 2)
+            correction_pid.put(db.session.scalar(text("SELECT pg_backend_pid()")))
+            drain()
+
+    with ThreadPoolExecutor(max_workers=2) as pool, postgres_app.app_context():
+        sending = pool.submit(enroll_or_send)
+        assert delivery_entered.wait(5)
+        correcting = pool.submit(correct)
+        try:
+            pid = correction_pid.get(timeout=5)
+            deadline = time.monotonic() + 5
+            with db.engine.connect() as observer:
+                while not observer.scalar(text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}):
+                    assert time.monotonic() < deadline, "projection never reached the locked opening"
+                    time.sleep(0.01)
+        finally:
+            release_delivery.set()
+        assert sending.result(timeout=5) == 1
+        correcting.result(timeout=5)
+        assert [row.state for row in rows()] == ["accepted", "canceled"]
