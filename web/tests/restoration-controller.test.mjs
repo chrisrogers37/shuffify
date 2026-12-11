@@ -61,6 +61,56 @@ test("lost admission retains the exact body/key without inventing a child or aut
   assert.deepEqual(posts(value)[0].body, posts(value)[1].body);
 });
 
+for (const acceptedBeforeLoss of [false, true]) {
+  test(`grant replacement leaves a lost restoration behind and ${acceptedBeforeLoss ? "honors the server's existing admission" : "allows fresh admission"}`, async () => {
+    let submissions = 0;
+    const value = await setup((call) => {
+      if (!call.path.endsWith("/restore")) return null;
+      if (++submissions === 1) throw Error("response lost");
+      return acceptedBeforeLoss
+        ? error("restoration_attempt_unresolved", 409, { operation_id: 8 })
+        : null;
+    });
+    const { getRestorationWorkspace } = await import("../src/operations/restoration/controller.ts");
+    const workspace = () => getRestorationWorkspace(value.api, value.session, "owner");
+    const old = workspace().get(7);
+    await old.loadReview();
+    await old.confirm();
+    const original = old.getSnapshot().attempts[0];
+    assert.equal(old.getSnapshot().phase, "unknown");
+
+    const replacementGrant = "e".repeat(64);
+    await value.switchGrant(replacementGrant);
+    const fresh = workspace().get(7);
+    assert.notEqual(fresh, old);
+    assert.equal(fresh.admissions, old.admissions);
+    assert.deepEqual(fresh.getSnapshot().attempts, []);
+    await old.retryExact();
+    await assert.rejects(
+      fresh.admissions.retry(original.key, "owner", undefined, replacementGrant),
+      /Your restoration session changed/,
+    );
+    assert.equal(posts(value).length, 1);
+    await fresh.loadReview();
+    assert.equal(fresh.getSnapshot().phase, "ready");
+    await fresh.confirm();
+    await flush();
+
+    assert.equal(posts(value).length, 2);
+    assert.notEqual(posts(value)[1].key, original.key);
+    const retained = old.admissions.getSnapshot().get(original.key);
+    assert.equal(retained.status, "unknown");
+    assert.equal(retained.restoration.resolved, false);
+    if (acceptedBeforeLoss) {
+      assert.equal(fresh.getSnapshot().phase, "refused");
+      assert.equal(fresh.getSnapshot().relatedChildId, 8);
+    } else {
+      assert.equal(fresh.getSnapshot().phase, "resolved");
+      assert.equal(fresh.getSnapshot().child.id, 8);
+    }
+  });
+}
+
 for (const fault of ["server", "malformed", "wrong_kind", "wrong_targets"]) {
   test(`${fault} admission stays unknown and never observes an unproved child`, async () => {
     const value = await setup((call) => {

@@ -33,7 +33,7 @@ export interface AdmissionRequest {
   readonly label: string;
   /** Local authority for retrying a starter manual run. */
   readonly starterSessionScope?: string;
-  /** Scope of the browser view that admitted this routine. */
+  /** Checked browser scope that owns this admission. */
   readonly browserScope?: string;
   readonly resources: readonly AdmissionResource[];
   readonly path: string;
@@ -131,6 +131,10 @@ const held = (a: Admission) =>
   !a.acknowledgedOrphan &&
   a.status !== "settled" &&
   ((!!a.restoration && !a.restoration.resolved) || a.status !== "refused");
+function sharesBrowserScope(a: Admission, browserScope?: string): boolean {
+  const scope = a.request.browserScope ?? a.request.starterSessionScope;
+  return !browserScope || !scope || scope === browserScope;
+}
 function conflictsWith(a: Admission, resources: readonly AdmissionResource[]): boolean {
   return resources.some((r) =>
     a.request.resources.some((c) =>
@@ -300,10 +304,9 @@ export function createAdmissionRegistry(
     browserScope?: string,
   ): Admission | null {
     for (const [key, a] of snapshot) {
-      const scope = a.request.browserScope ?? a.request.starterSessionScope;
       if (
         key !== exceptKey &&
-        (!browserScope || !scope || scope === browserScope) &&
+        sharesBrowserScope(a, browserScope) &&
         held(a) &&
         conflictsWith(a, resources)
       )
@@ -569,7 +572,7 @@ export function createAdmissionRegistry(
     );
     for (const id of parent.targets) resources.set(`playlist:${id}`, "write");
     for (const a of snapshot.values()) {
-      if (!held(a)) continue;
+      if (!held(a) || !sharesBrowserScope(a, request.browserScope)) continue;
       const related =
         relatedParent(a, parent) || unstartedParentSource(a, parent);
       const prior = a.restoration?.parentId === parent.id;
@@ -603,6 +606,7 @@ export function createAdmissionRegistry(
     for (const a of snapshot.values()) {
       if (
         !held(a) ||
+        !sharesBrowserScope(a, request.browserScope) ||
         relatedParent(a, parent) ||
         unstartedParentSource(a, parent) ||
         a.restoration?.parentId === parent.id
@@ -628,6 +632,7 @@ export function createAdmissionRegistry(
     key: string,
     evidence: { readonly child: Operation; readonly parent: Operation },
     confirmedActor: string | null,
+    confirmedBrowserScope?: string,
   ) {
     const a = snapshot.get(key),
       { child, parent } = evidence;
@@ -637,6 +642,7 @@ export function createAdmissionRegistry(
     if (
       confirmedActor !== actor ||
       !a?.restoration ||
+      (a.request.browserScope !== undefined && a.request.browserScope !== confirmedBrowserScope) ||
       a.restoration.resolved ||
       a.relation !== "original" ||
       a.operationId !== child.id ||
@@ -657,6 +663,7 @@ export function createAdmissionRegistry(
     for (const other of snapshot.values()) {
       if (
         !held(other) ||
+        !sharesBrowserScope(other, a.request.browserScope) ||
         other.request.key === key ||
         other.restoration?.parentId !== parent.id
       )
@@ -677,9 +684,10 @@ export function createAdmissionRegistry(
     const values: [string, Admission][] = [];
     for (const [k, other] of snapshot)
       if (
-        relatedParent(other, parent) ||
-        unstartedParentSource(other, parent) ||
-        other.restoration?.parentId === parent.id
+        sharesBrowserScope(other, a.request.browserScope) &&
+        (relatedParent(other, parent) ||
+          unstartedParentSource(other, parent) ||
+          other.restoration?.parentId === parent.id)
       )
         values.push([
           k,
@@ -1080,6 +1088,7 @@ export function createAdmissionRegistry(
       key: string,
       confirmedActor: string | null,
       confirmedStarterSessionScope?: string,
+      confirmedBrowserScope?: string,
     ) {
       if (confirmedActor !== actor) throw new MissingCsrfTokenError();
       const a = snapshot.get(key);
@@ -1087,6 +1096,12 @@ export function createAdmissionRegistry(
         throw new TypeError(
           "Only an unknown original admission can be retried explicitly.",
         );
+      if (
+        a.restoration &&
+        a.request.browserScope !== undefined &&
+        a.request.browserScope !== confirmedBrowserScope
+      )
+        throw new Error("Your restoration session changed. Open a fresh review.");
       if (
         a.request.starterSessionScope !== undefined &&
         a.request.starterSessionScope !== confirmedStarterSessionScope

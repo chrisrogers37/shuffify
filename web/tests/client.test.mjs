@@ -258,7 +258,8 @@ test("401 notifies shared session owner without replaying unsafe request", async
   assert.equal(wire.requests.length, 1);
 });
 
-const signedInWith = (csrf_token) => response({ ...signedIn, csrf_token });
+const signedInWith = (csrf_token, scope = signedIn.setup.spotify_grant_scope) =>
+  response({ ...signedIn, csrf_token, setup: { ...signedIn.setup, spotify_grant_scope: scope } });
 const sent = (wire) =>
   wire.requests.map(({ input, init }) => [
     init.method,
@@ -483,6 +484,12 @@ test("a CSRF rejection code on a status other than 400 is reported unchanged, wi
 for (const [outcome, sessionRead, states] of [
   ["finds the session ended", response(signedOut), ["signed-out"]],
   [
+    "finds a replacement login or grant for the same actor and workspace",
+    signedInWith("fresh-csrf", "c".repeat(64)),
+    ["fresh-csrf"],
+  ],
+  ["loses the previously confirmed grant", signedInWith("fresh-csrf", null), ["fresh-csrf"]],
+  [
     "fails",
     () => {
       throw new TypeError("connection lost");
@@ -516,6 +523,60 @@ for (const [outcome, sessionRead, states] of [
     assert.deepEqual(seen, states);
   });
 }
+
+for (const [name, staleScope, freshScope, retry] of [
+  ["renews with legacy session responses", undefined, undefined, true],
+  ["keeps the original refusal after a grant replacement", "b".repeat(64), "c".repeat(64), false],
+]) {
+  test(`a standalone client ${name}`, async () => {
+    const sessionReply = (csrf_token, spotify_grant_scope) =>
+      response({ ...signedIn, csrf_token, setup: { ...signedIn.setup, spotify_grant_scope } });
+    const wire = scriptedTransport([
+      sessionReply("stale-csrf", staleScope),
+      response(csrfRejected, 400),
+      sessionReply("fresh-csrf", freshScope),
+      ...(retry ? [response({ success: true })] : []),
+    ]);
+    let session;
+    const client = createApiClient({
+      transport: wire.transport,
+      getCsrfToken: () => session?.csrf_token,
+      refreshCsrfToken: async () => {
+        session = await client.getSession();
+        return session.csrf_token;
+      },
+    });
+    session = await client.getSession();
+
+    const write = client.request("/api/settings", { method: "POST", json: {} });
+    if (retry) {
+      assert.equal((await write).status, "completed");
+    } else {
+      await assert.rejects(write, { status: 400, error: csrfRejected });
+    }
+    assert.deepEqual(sent(wire), [
+      ["GET", "/api/session", null, null],
+      ["POST", "/api/settings", "stale-csrf", "{}"],
+      ["GET", "/api/session", null, null],
+      ...(retry ? [["POST", "/api/settings", "fresh-csrf", "{}"]] : []),
+    ]);
+  });
+}
+
+test("a standalone client without session reads can still use its own CSRF renewal", async () => {
+  const wire = scriptedTransport([response(csrfRejected, 400), response({ success: true })]);
+  const client = createApiClient({
+    transport: wire.transport,
+    getCsrfToken: () => "stale-csrf",
+    refreshCsrfToken: async () => "fresh-csrf",
+  });
+
+  assert.equal((await client.request("/api/settings", { method: "POST", json: {} })).status, "completed");
+  assert.deepEqual(sent(wire), [
+    ["POST", "/api/settings", "stale-csrf", "{}"],
+    ["POST", "/api/settings", "fresh-csrf", "{}"],
+  ]);
+});
 
 test("409 exposes the busy operation and never replays admission", async () => {
   const wire = scriptedTransport([

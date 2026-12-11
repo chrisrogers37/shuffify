@@ -93,7 +93,9 @@ def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, d
     assert third and third not in {first, second}
 
 
-@pytest.mark.parametrize("path", ["/api/activity", "/api/activity?execution_id", "/api/routines"])
+@pytest.mark.parametrize("path", [
+    "/api/activity", "/api/activity?execution_id", "/api/routines", "/api/inbox", "/api/account/status",
+])
 def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, path):
     context_api.get_user_playlists.return_value = []
     old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
@@ -114,6 +116,7 @@ def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context
     else:
         assert response.status_code == 409 and response.json["error_code"] == "session_changed"
         assert "executions" not in response.json and "routines" not in response.json
+        assert "destinations" not in response.json and "user_id" not in response.json
     current_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
     current = auth_client.get(path, headers={"X-Spotify-Grant-Scope": current_scope})
     assert current.status_code == 200

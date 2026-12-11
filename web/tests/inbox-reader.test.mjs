@@ -55,9 +55,9 @@ async function opened() {
     "/api/account/status": () => Response.json(account),
   };
   const calls = [];
-  const { inbox, session } = createServices(async (path) => {
+  const { inbox, session } = createServices(async (path, init) => {
     calls.push(path);
-    return replies[path]();
+    return replies[path](init);
   });
   await session.load();
   await inbox.read();
@@ -85,6 +85,42 @@ test("stale data needs one matching status with effective account access", async
   assert.match(inbox.getSnapshot().error, /does not have access/);
   replies["/api/account/status"] = () => Response.json(account);
   await inbox.read();
+  assert.equal(inbox.getSnapshot().data, null);
+});
+
+test("a new grant for the same workspace clears cached finds before Inbox reentry", async () => {
+  const { inbox, calls, replies, session } = await opened();
+  inbox.leave();
+  const replacement = "c".repeat(64);
+  replies["/api/session"] = () => Response.json({
+    ...signedIn,
+    setup: { ...signedIn.setup, spotify_grant_scope: replacement },
+  });
+  await session.revalidateOrThrow();
+  replies["/api/inbox"] = (init) => {
+    assert.equal(new Headers(init.headers).get("X-Spotify-Grant-Scope"), replacement);
+    return failure(503);
+  };
+  await inbox.read();
+  assert.deepEqual(calls, ["/api/session", "/api/inbox"]);
+  assert.equal(inbox.getSnapshot().data, null);
+});
+
+test("fallback status must accept the grant that populated the Inbox cache", async () => {
+  const { inbox, calls, replies } = await opened();
+  replies["/api/inbox"] = () => failure(503);
+  replies["/api/account/status"] = (init) => {
+    assert.equal(new Headers(init.headers).get("X-Spotify-Grant-Scope"), signedIn.setup.spotify_grant_scope);
+    return Response.json({
+      success: false, category: "error", error_code: "session_changed", message: "Workspace access changed.",
+    }, { status: 409 });
+  };
+  replies["/api/session"] = () => Response.json({
+    ...signedIn,
+    setup: { ...signedIn.setup, spotify_grant_scope: "c".repeat(64) },
+  });
+  await inbox.read();
+  assert.deepEqual(calls, ["/api/inbox", "/api/account/status", "/api/session"]);
   assert.equal(inbox.getSnapshot().data, null);
 });
 

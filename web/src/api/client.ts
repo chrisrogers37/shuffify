@@ -28,6 +28,8 @@ export type { Transport } from "./transport.ts";
 export interface ApiClientOptions {
   transport?: Transport;
   getCsrfToken?: () => string | null | undefined;
+  /** The session the owner has published, or null while no session is confirmed. */
+  getConfirmedSession?: () => SessionContext | null;
   /** A new token once the server has refused the one sent; null or undefined when there is none. */
   refreshCsrfToken?: () => Promise<string | null | undefined>;
   onUnauthorized?: () => void;
@@ -229,10 +231,27 @@ function assertSession(value: unknown): asserts value is SessionContext {
   }
 }
 
+function writeSession(session: SessionContext | null) {
+  return session?.signed_in
+    ? {
+        identity: JSON.stringify([
+          session.user.id,
+          session.workspace.id,
+          session.setup.spotify_grant_scope ?? null,
+        ]),
+        csrfToken: session.csrf_token,
+      }
+    : null;
+}
+
 export function createApiClient(options: ApiClientOptions = {}) {
   const transport = options.transport ?? fetchTransport;
   let sessionRead = 0;
-  let lastSession: { identity: string; csrfToken: string } | null | undefined;
+  // Standalone clients can track sessions they read directly.
+  let lastSession: ReturnType<typeof writeSession> | undefined;
+  const currentWriteSession = () =>
+    options.getConfirmedSession ? writeSession(options.getConfirmedSession()) : lastSession;
+
   function request<T>(
     path: string,
     init: ApiRequestInit = {},
@@ -246,7 +265,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     csrfToken?: string,
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
-    const sessionBeforeSend = lastSession;
+    const sessionBeforeSend = currentWriteSession();
     const { json, allowBareDto, onUnauthorized = options.onUnauthorized, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
@@ -318,13 +337,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (response.status === 429) throw new RateLimitError(data, hint);
       if (csrfToken === undefined && isCsrfRejection(response.status, data)) {
         const renewed = await options.refreshCsrfToken?.();
-        // Another tab can replace the browser session during the request.
-        // Bind both tokens to their observed identities, even if session reads race.
-        const sameSession = sessionBeforeSend && lastSession &&
-          sessionBeforeSend.identity === lastSession.identity &&
+        const sessionAfterRenewal = currentWriteSession();
+        // Bind both tokens to the same login and grant when that scope is available.
+        const sameSession = sessionBeforeSend && sessionAfterRenewal &&
+          sessionBeforeSend.identity === sessionAfterRenewal.identity &&
           sessionBeforeSend.csrfToken === headers.get("X-CSRFToken") &&
-          lastSession.csrfToken === renewed;
-        const untrackedSession = sessionBeforeSend === undefined && lastSession === undefined;
+          sessionAfterRenewal.csrfToken === renewed;
+        const untrackedSession = sessionBeforeSend === undefined && sessionAfterRenewal === undefined;
         if (renewed && (sameSession || untrackedSession))
           return send<T>(path, init, renewed);
       }
@@ -380,10 +399,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     }
     assertSession(data);
     init.signal?.throwIfAborted();
-    if (generation === sessionRead) {
-      lastSession = data.signed_in
-        ? { identity: JSON.stringify([data.user.id, data.workspace.id]), csrfToken: data.csrf_token }
-        : null;
+    if (!options.getConfirmedSession && generation === sessionRead) {
+      lastSession = writeSession(data);
     }
     return data;
   }
