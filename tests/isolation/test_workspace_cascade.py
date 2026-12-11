@@ -81,13 +81,20 @@ def exercise_cascade(connection):
         storage.flush()
         kept_id, deleted_id = kept.id, deleted.id
 
+        before = {}
+        for name in sorted(WORKSPACE_TABLES):
+            owners = db.metadata.tables[name].c.workspace_id
+            counts = dict(storage.execute(sa.select(owners, sa.func.count()).group_by(owners)).all())
+            assert set(counts) == {kept_id, deleted_id}, name
+            before[name] = counts[kept_id]
+
         storage.execute(sa.delete(Workspace).where(Workspace.id == deleted_id))
         storage.expire_all()
 
         for name in sorted(WORKSPACE_TABLES):
             table = db.metadata.tables[name]
             owners = storage.scalars(sa.select(table.c.workspace_id)).all()
-            assert owners == [kept_id], name
+            assert owners == [kept_id] * before[name], name
         assert storage.scalar(sa.select(sa.func.count()).select_from(SpotifyConnection)) == 0
         assert storage.scalars(sa.select(LoginHistory.user_id)).all() == [person.id]
         assert storage.scalars(sa.select(User.id)).all() == [person.id]
