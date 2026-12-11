@@ -7,6 +7,8 @@ from shuffify.error_handlers import format_validation_error
 from shuffify.routes import (
     api_bp,
     context_preflight,
+    get_db_workspace,
+    json_error,
     json_reply,
     no_store,
     require_auth_and_db,
@@ -83,3 +85,20 @@ def routine_state(schedule_id, api=None, workspace=None):
     if error:
         return json_reply(error)
     return json_reply(RoutineActivationService.set_state(api, workspace, schedule_id, body))
+
+
+@api_bp.get("/playlist/<playlist_id>/routines/activation-receipt")
+@no_store
+def routine_activation_receipt(playlist_id):
+    """Read the original acceptance from local storage without Spotify preflight."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    key = request.args.get("request_key", "")
+    if not 1 <= len(key) <= 128 or len(playlist_id) > 255:
+        return json_error("Use the original activation request key and playlist.", 400)
+    return json_reply(RoutineActivationService.lookup_receipt(workspace, playlist_id, key))

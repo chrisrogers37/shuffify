@@ -37,6 +37,11 @@ _BATCH_SIZE = 100
 _READ_PAGE_SIZE = 50
 
 
+def _owner_id(playlist):
+    owner = playlist.get("owner")
+    return owner.get("id") if isinstance(owner, dict) else None
+
+
 class IncompletePlaylistRead(Exception):
     """The response cannot establish one complete, consistent track order."""
 
@@ -255,21 +260,23 @@ class WorkshopCommitService:
             self._log_failure("read", playlist_id, error)
             return None, self._read_failed()
 
-    def read_complete(self, playlist_id: str, user_spotify_id: str) -> ObservedPlaylist:
+    def read_complete(self, playlist_id: str, user_spotify_id: str, *, require_owner=False) -> ObservedPlaylist:
         """Read and authorize a complete fresh order, without acquiring a lock.
 
         Source finalizers need this reader without nesting the nonreentrant
         target lock. This method does not promise coordination with writers.
         Exceptions preserve whether observation or authorization failed.
         """
-        return self._read_current(playlist_id, user_spotify_id)
+        return self._read_current(playlist_id, user_spotify_id, require_owner=require_owner)
 
-    def _read_current(self, playlist_id: str, user_spotify_id: str) -> ObservedPlaylist:
+    def _read_current(self, playlist_id: str, user_spotify_id: str, *, require_owner=False) -> ObservedPlaylist:
         before = self.playlists.validate_user_can_edit(
             playlist_id,
             user_spotify_id,
             skip_cache=True,
         )
+        if require_owner and _owner_id(before) != user_spotify_id:
+            raise PlaylistAccessError("Choose a playlist you own.")
         tracks, total, offset = [], None, 0
         while True:
             page = self.api.get_playlist_items_raw(
@@ -314,6 +321,8 @@ class WorkshopCommitService:
         after = self.api.get_playlist(playlist_id, skip_cache=True)
         if not isinstance(after, dict):
             raise IncompletePlaylistRead()
+        if require_owner and _owner_id(after) != user_spotify_id:
+            raise PlaylistAccessError("Choose a playlist you own.")
         # A stable count alone misses order-only changes between pages. Fail
         # closed when Spotify omits the revision needed to bracket this read.
         snapshot_id = before.get("snapshot_id")

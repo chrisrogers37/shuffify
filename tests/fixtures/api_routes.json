@@ -323,6 +323,13 @@
     "endpoint": "api.routine_activate"
   },
   {
+    "path": "/api/playlist/<playlist_id>/routines/activation-receipt",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.routine_activation_receipt"
+  },
+  {
     "path": "/api/playlist/<playlist_id>/routines/context",
     "methods": [
       "GET"
@@ -405,6 +412,20 @@
       "PUT"
     ],
     "endpoint": "api.routine_state"
+  },
+  {
+    "path": "/api/routines/starter/eligibility",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.routine_starter_eligibility"
+  },
+  {
+    "path": "/api/routines/starter/visit",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.routine_starter_visit"
   },
   {
     "path": "/api/schedules/<int:schedule_id>",

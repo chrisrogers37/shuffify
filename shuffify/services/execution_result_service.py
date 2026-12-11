@@ -10,6 +10,7 @@ from copy import deepcopy
 from shuffify.enums import JOB_STEPS, JobType
 
 SCHEDULE_SKIP_REASONS = {
+    "app_broken": "The Spotify connection could not run this routine.",
     "busy": "Another operation was using this playlist until the retry window ended.",
     "misfire": "The scheduler missed the time window for this run.",
     "fire_conflict": "A different operation already occupied this scheduled time.",

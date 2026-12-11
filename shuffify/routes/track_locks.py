@@ -14,6 +14,7 @@ from shuffify.enums import ActivityType
 from shuffify.routes import (
     api_bp,
     json_error,
+    json_reply,
     json_success,
     log_activity,
     require_auth_and_db,
@@ -23,6 +24,8 @@ from shuffify.schemas.track_lock_requests import (
     TrackLockBulkUnlockRequest,
     TrackLockToggleRequest,
 )
+from shuffify.services.api_response import busy_error
+from shuffify.services.playlist_lock import PlaylistBusyError
 from shuffify.services.track_lock_service import (
     TrackLockError,
     TrackLockService,
@@ -119,6 +122,8 @@ def toggle_track_lock(
             lock=result,
         )
 
+    except PlaylistBusyError:
+        return json_reply(busy_error())
     except TrackLockError as e:
         logger.error(
             "Failed to toggle lock: %s", e
@@ -163,6 +168,8 @@ def unlock_all_tracks(playlist_id, api=None, workspace=None, body=None):
             count=count,
         )
 
+    except PlaylistBusyError:
+        return json_reply(busy_error())
     except TrackLockError as e:
         logger.error(
             "Failed to bulk unlock: %s", e

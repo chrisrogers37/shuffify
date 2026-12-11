@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Set
 from shuffify.enums import LockTier
 from shuffify.models.db import TrackLock, db
 from shuffify.services.base import safe_commit
+from shuffify.services.playlist_lock import locked_commit_target
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ class TrackLockService:
         )
 
     @staticmethod
+    @locked_commit_target("playlist_id")
     def toggle_lock(
         workspace_id: int,
         playlist_id: str,
@@ -126,6 +128,7 @@ class TrackLockService:
         return lock.to_dict()
 
     @staticmethod
+    @locked_commit_target("playlist_id")
     def unlock(
         workspace_id: int,
         playlist_id: str,
@@ -149,6 +152,7 @@ class TrackLockService:
         return count > 0
 
     @staticmethod
+    @locked_commit_target("playlist_id")
     def bulk_unlock(
         workspace_id: int,
         playlist_id: str,

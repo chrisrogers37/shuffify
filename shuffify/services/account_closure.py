@@ -39,7 +39,7 @@ _SIGN_IN_LOCK = 0x5368756666696679
 _SPOTIFY_HISTORY = {
     "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log",
     "pending_raid_tracks", "track_locks", "routine_activation_receipts",
-    "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources",
+    "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
 
 
@@ -304,6 +304,7 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     storage.execute(update(Schedule).where(Schedule.workspace_id == workspace_id).values(
         is_enabled=False, last_run_at=None, last_status=None, last_error=None,
         target_playlist_id="", target_playlist_name=None, source_playlist_ids=[], algorithm_params={},
+        starter_policy_version=None, starter_first_due_at=None,
         updated_at=Schedule.updated_at,
     ))
     settings = storage.scalar(select(WorkspaceSettings).where(WorkspaceSettings.workspace_id == workspace_id))
