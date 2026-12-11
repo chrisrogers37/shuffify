@@ -208,6 +208,7 @@ def test_rolled_back_capture_and_projector_crash_can_resume_once(schedule, monke
     assert opening.execution_id == first.id
 
 
+@pytest.mark.integration
 def test_postgres_concurrent_projectors_consume_repository_finish_once(postgres_repository):
     repo = postgres_repository
     with Session(repo.engine) as storage:
@@ -271,7 +272,7 @@ def test_terminal_projection_masks_stale_detail_after_worker_downgrade():
 
 
 @pytest.mark.parametrize("outcome", ["busy", "unchanged", "unverified"])
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
 def test_late_bridge_supersedes_redundant_opening_and_preserves_evidence(db_app, backend, outcome, request):
     repo = request.getfixturevalue("postgres_repository") if backend == "postgres" else None
     with db_app.app_context(), Session(repo.engine if repo else db.engine) as storage:
@@ -323,7 +324,7 @@ def test_late_earlier_unknown_joins_existing_opening(schedule):
     assert not events(db.session, "corrected")
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
 @pytest.mark.parametrize("outcome", ["busy", "unchanged", "unverified"])
 @pytest.mark.parametrize("days", [(0, 1, 2, 3, 4, 5), (0, 1, 4, 5, 3, 2), (4, 5, 3, 2, 1, 0)])
 def test_late_success_splits_published_streak_and_replay_preserves_its_history(backend, outcome, days, db_app, request):
@@ -373,7 +374,7 @@ def test_late_success_splits_published_streak_and_replay_preserves_its_history(b
         assert history() == after
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
 def test_reclassified_repeat_rejoins_then_splits_again_without_resending_old_openings(backend, db_app, request):
     repo = request.getfixturevalue("postgres_repository") if backend == "postgres" else None
     with db_app.app_context(), Session(repo.engine if repo else db.engine) as storage:
