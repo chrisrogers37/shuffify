@@ -1,0 +1,227 @@
+"""Owner Activity mail choices, account boundaries and prospective consent."""
+
+from datetime import timedelta
+
+import pytest
+
+from shuffify.models.activity_email import ActivityEmailPreference as Preference
+from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
+from shuffify.models.db import AccountClosure, WorkspaceSettings, db
+from shuffify.services import account_closure as closure
+from shuffify.services import activity_email as consent
+from shuffify.services.user_service import UserService
+from tests.routes.test_spotify_app import postgres_app as postgres_app
+from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.services.test_account_closure import controls as controls
+from tests.services.test_user_service import identity
+from tests.workspaces import make_workspace, session_values, workspace_of
+
+PATH = "/api/activity/email"
+PARTIAL = "routine_partial"
+
+
+def choose(client, ws_id, action, **fields):
+    return client.post(PATH, json={"workspace_id": ws_id, "action": action, **fields})
+
+
+def issue(client, ws_id, sink, address):
+    response = choose(client, ws_id, "replace", address=address)
+    assert response.status_code == 200
+    assert response.json["pending"] == address
+    assert sink[-1].recipient == address
+    link = next(line for line in sink[-1].body.splitlines() if line.startswith("https://"))
+    return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
+
+
+@pytest.fixture
+def sink(db_app, monkeypatch):
+    messages = []
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", messages.append)
+    monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    return messages
+
+
+def test_legacy_preference_and_other_types_do_not_enroll(auth_client, db_app):
+    ws = workspace_of("user123")
+    db.session.get(WorkspaceSettings, ws.id).notifications_enabled = True
+    db.session.commit()
+    response = auth_client.get(PATH)
+    assert response.cache_control.no_store
+    assert not response.json["available"]
+    assert response.json["types"] and not any(t["enabled"] for t in response.json["types"])
+    assert choose(auth_client, ws.id, "replace", address="outside@example.test").status_code == 503
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    assert choose(auth_client, ws.id, "preference", type=["wrong"], enabled=True).status_code == 400
+    now = closure.utcnow()
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, now) is None
+    UserService.sign_in_with_google(identity(ws.user.google_sub, email="owner@example.test"))
+    assert auth_client.get(PATH).json["recipient"] == "owner@example.test"
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, now) is None
+    current = closure.utcnow()
+    snap = consent.eligible_recipient(db.session, ws.id, PARTIAL, current)
+    assert snap.address == "owner@example.test"
+    assert consent.eligible_recipient(db.session, ws.id, "shuffle", current) is None
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=False).status_code == 200
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, current) is None
+    new = consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow())
+    assert new.preference_version == snap.preference_version + 2
+
+
+def test_current_sign_in_claim_fences_address_and_verification_cycles(auth_client):
+    ws = workspace_of("user123")
+
+    def sign(address, verified):
+        UserService.sign_in_with_google(identity(ws.user.google_sub, email=address, email_verified=verified))
+
+    sign("owner@example.test", True)
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    first_event = closure.utcnow()
+    original = consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event)
+    for address, verified in [(None, False), ("new@example.test", False), ("new@example.test", True)]:
+        sign(address, verified)
+        assert auth_client.get(PATH).json["recipient"] == (address if verified else None)
+        assert consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event) is None
+    sign("owner@example.test", True)
+    new = consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow())
+    assert new.recipient_version > original.recipient_version
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event) is None
+
+
+def test_recipient_replacement_pauses_and_cannot_cross_owner_or_replay(auth_client, db_app, sink, shuffify_logs):
+    ws = workspace_of("user123")
+    other = make_workspace("second-owner")
+    db.session.commit()
+    UserService.sign_in_with_google(identity(ws.user.google_sub, email="signed-in@example.test"))
+    choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True)
+    first = issue(auth_client, ws.id, sink, "first@example.test")
+    token = issue(auth_client, ws.id, sink, "second@example.test")
+    event_while_paused = closure.utcnow()
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, event_while_paused) is None
+    assert choose(auth_client, ws.id, "confirm", token=first).status_code == 400
+    with db_app.test_client() as foreign:
+        with foreign.session_transaction() as session:
+            session.update(session_values(other))
+        assert foreign.get(PATH).json["pending"] is None
+        assert choose(foreign, ws.id, "confirm", token=token).status_code == 409
+        assert choose(foreign, other.id, "confirm", token=token).status_code == 400
+    row = db.session.get(Recipient, ws.id)
+    assert token not in repr(row) and row.challenge_digest != token
+    # Read-only link previews (and query parameters supplied to GET) cannot confirm.
+    assert auth_client.get(PATH, query_string={"action": "confirm"}).json["pending"] == "second@example.test"
+    assert choose(auth_client, ws.id, "confirm", token=token).json["recipient"] == "second@example.test"
+    assert row.pending is row.challenge_digest is row.expires_at is None
+    assert choose(auth_client, ws.id, "confirm", token=token).status_code == 400
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, event_while_paused) is None
+    active = closure.utcnow()
+    snap = consent.eligible_recipient(db.session, ws.id, PARTIAL, active)
+    assert snap.address == "second@example.test"
+    cancelled = issue(auth_client, ws.id, sink, "third@example.test")
+    assert choose(auth_client, ws.id, "cancel").json["recipient"] == snap.address
+    assert choose(auth_client, ws.id, "confirm", token=cancelled).status_code == 400
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, active) is None
+    assert choose(auth_client, ws.id, "use_sign_in").json["recipient"] == "signed-in@example.test"
+    assert all(s not in shuffify_logs.text for s in (first, token, cancelled, "second@example.test"))
+    assert token not in repr(sink[1]) and snap.address not in repr(sink[1]) and snap.address not in repr(snap)
+
+
+def test_challenge_is_bounded_and_expiry_does_not_resume_mail(auth_client, sink, monkeypatch):
+    ws = workspace_of("user123")
+    now = closure.utcnow()
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    for _ in range(consent.MAX_ISSUANCE):
+        token = issue(auth_client, ws.id, sink, "recipient@example.test")
+    assert len(sink) == consent.MAX_ISSUANCE
+    assert choose(auth_client, ws.id, "replace", address="another@example.test").status_code == 429
+    now += consent.CHALLENGE_TTL
+    assert choose(auth_client, ws.id, "confirm", token=token).status_code == 400
+    assert auth_client.get(PATH).json["pending"] == "recipient@example.test"
+    choose(auth_client, ws.id, "cancel")
+    assert choose(auth_client, ws.id, "replace", address="another@example.test").status_code == 429
+    now += consent.ISSUANCE_WINDOW
+    assert issue(auth_client, ws.id, sink, "another@example.test") != token
+
+
+def test_uncertain_verification_preserves_pause(auth_client, db_app, sink, monkeypatch, shuffify_logs):
+    ws = workspace_of("user123")
+
+    def uncertain(message):
+        sink.append(message)
+        raise TimeoutError(message.recipient)
+
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", uncertain)
+    assert choose(auth_client, ws.id, "replace", address="pending@example.test").status_code == 503
+    assert auth_client.get(PATH).json["pending"] == "pending@example.test"
+    assert choose(auth_client, ws.id, "cancel").json["pending"] is None
+    assert len(sink) == 1 and "pending@example.test" not in shuffify_logs.text
+
+
+def test_csrf_and_signed_out_owners_cannot_change_settings(auth_client, db_app, sink, monkeypatch):
+    ws = workspace_of("user123")
+    assert db_app.test_client().get(PATH).status_code == 401
+    before = issue(auth_client, ws.id, sink, "pending@example.test")
+    monkeypatch.setitem(db_app.config, "WTF_CSRF_ENABLED", True)
+    assert choose(auth_client, ws.id, "confirm", token=before).status_code == 400
+    assert auth_client.get(PATH).json["pending"] == "pending@example.test"
+    csrf = auth_client.get("/api/session").json["csrf_token"]
+    response = auth_client.post(PATH, json={"workspace_id": ws.id, "action": "confirm", "token": before},
+                                headers={"X-CSRFToken": csrf})
+    assert response.json["recipient"] == "pending@example.test"
+
+
+@pytest.mark.parametrize("restore_first", [False, True])
+def test_closure_fences_then_erases_only_its_enrollment(auth_client, sink, controls, monkeypatch, restore_first):
+    ws = workspace_of("user123")
+    ws_id, user_id = ws.id, ws.user_id
+    other = make_workspace("other")
+    other_id = other.id
+    now = closure.utcnow()
+    monkeypatch.setattr(closure, "utcnow", lambda: now)
+    consent.set_preference(db.session, other_id, PARTIAL, True, now)
+    choose(auth_client, ws_id, "preference", type=PARTIAL, enabled=True)
+    token = issue(auth_client, ws_id, sink, "confirmed@example.test")
+    choose(auth_client, ws_id, "confirm", token=token)
+    old = consent.eligible_recipient(db.session, ws_id, PARTIAL, now + timedelta(seconds=1))
+    pending = issue(auth_client, ws_id, sink, "pending@example.test")
+    now += timedelta(seconds=2)
+    assert auth_client.post("/api/account/close").status_code == 200
+    row = db.session.get(Recipient, ws_id)
+    assert row.version > old.recipient_version and row.alternate is row.pending is row.challenge_digest is None
+    assert choose(auth_client, ws_id, "confirm", token=pending).status_code == 401
+    assert consent.eligible_recipient(db.session, ws_id, PARTIAL, now) is None
+    assert closure.maintain_page(db.session, limit=1)["settled"] == 1
+    if restore_first:
+        assert auth_client.post("/api/account/restore").status_code == 200
+        assert not any(t["enabled"] for t in auth_client.get(PATH).json["types"])
+        assert choose(auth_client, ws_id, "confirm", token=pending).status_code == 400
+        assert consent.eligible_recipient(db.session, ws_id, PARTIAL, now) is None
+    else:
+        now = db.session.get(AccountClosure, user_id).purge_at
+        assert closure.maintain_page(db.session, limit=1)["purged"] == 1
+        assert db.session.get(Recipient, ws_id) is None
+        assert db.session.get(Preference, (ws_id, PARTIAL)) is None
+    assert db.session.get(Preference, (other_id, PARTIAL)).enabled
+
+
+@pytest.mark.integration
+def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatch):
+    from tests.services.operations.test_repository import race
+
+    sink = []
+    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink.append)
+    with postgres_app.app_context():
+        ws = make_workspace()
+        ws_id, identity_values = ws.id, session_values(ws)
+        db.session.commit()
+
+    def signed_client():
+        client = postgres_app.test_client()
+        with client.session_transaction() as sess:
+            sess.update(identity_values)
+        return client
+
+    token = issue(signed_client(), ws_id, sink, "confirmed@example.test")
+    results = race(lambda _: choose(signed_client(), ws_id, "confirm", token=token).status_code)
+    assert sorted(results) == [200, 400]
+    assert len(sink) == 1

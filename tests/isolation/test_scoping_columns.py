@@ -10,6 +10,8 @@ WORKSPACE_TABLES = {
     "workspace_controls",
     "workspace_feed_events",
     "routine_slot_facts",
+    "activity_email_recipients",
+    "activity_email_preferences",
     "spotify_grant_erasures",
     "workshop_sessions",
     "upstream_sources",

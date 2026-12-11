@@ -17,7 +17,7 @@ const disconnectHelp =
 const disconnectWords =
   "This immediately withdraws Spotify access and stops new work. A change already sent to Spotify may still happen. Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Reconnecting does not bring them back. Your playlists stay in Spotify.";
 const closeWords =
-  "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.";
+  "This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. Once raccoon.fm records the outcome of outstanding work, it deletes what it keeps about your playlists: snapshots, activity, favorites, hidden playlists, custom order, workshop sessions, track locks, sources, collected tracks, raid and archive playlist links, and the playlists, options and run history of your routines. Activity email is turned off and queued emails are canceled. An email already submitted may arrive. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/account/status", (route) =>
@@ -1022,4 +1022,40 @@ test("operator confirms a previous API write after reading the current waitlist 
   const row = page.getByRole("listitem").filter({ hasText: "listener@example.test" });
   await row.getByRole("button", { name: "Admit", exact: true }).click();
   await expect(page.getByText("The invitation email is queued.")).toBeVisible();
+});
+
+test("Activity settings confirm a link only after the owner acts and save each type separately", async ({ page }) => {
+  const token = "a".repeat(43);
+  const writes: Record<string, unknown>[] = [];
+  const context = { ...signedIn, activity_email_settings_enabled: true };
+  let state = {
+    workspace_id: context.workspace.id, available: true, recipient: "owner@example.invalid",
+    alternate: false, pending: "next@example.invalid" as string | null,
+    types: [{ value: "routine_partial", label: "Routine partly completed", enabled: false }],
+  };
+  await page.route("**/api/session", route => route.fulfill({ json: context }));
+  await page.route("**/api/settings", route => route.fulfill({ json: initial }));
+  await page.route("**/api/activity/email", async route => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      expect(route.request().headers()["x-csrftoken"]).toBe(context.csrf_token);
+      writes.push(body);
+      if (body.action === "confirm") state = { ...state, recipient: state.pending!, alternate: true, pending: null };
+      else if (body.action === "preference") state = { ...state, types: [{ ...state.types[0]!, enabled: body.enabled }] };
+    }
+    await route.fulfill({ json: state });
+  });
+  await page.goto("/settings#verify-activity-email=" + token);
+  await expect(page.getByLabel("Verification code")).toHaveValue(token);
+  expect(new URL(page.url()).hash).toBe("");
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: "Confirm address" }).click();
+  await expect(page.getByText(/Verified alternate address/)).toContainText("next@example.invalid");
+  await page.getByText("Activity types (0 selected)").click();
+  await page.getByRole("checkbox", { name: "Routine partly completed" }).click();
+  await expect(page.getByRole("checkbox", { name: "Routine partly completed" })).toBeChecked();
+  expect(writes).toEqual([
+    { workspace_id: context.workspace.id, action: "confirm", token },
+    { workspace_id: context.workspace.id, action: "preference", type: "routine_partial", enabled: true },
+  ]);
 });

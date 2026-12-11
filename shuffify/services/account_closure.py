@@ -154,6 +154,9 @@ def request_close(storage, user_id, epoch):
         storage.add(lifecycle)
     lifecycle.requested_at = lifecycle.changed_at = now
     lifecycle.session_epoch = new_epoch()
+    from shuffify.services.activity_email import close_enrollment
+
+    close_enrollment(storage, user_id, now)
     user.is_active = False
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(_workspaces(user_id)))
     _delete_deferred_fires(storage, schedules)

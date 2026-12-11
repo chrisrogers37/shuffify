@@ -115,6 +115,7 @@ class User(db.Model):
     # the person by it, never by the email address.
     google_sub = db.Column(db.String(255), nullable=False)
     # Whether Google has verified `email`.
+    activity_email_claim_current = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     email_verified = db.Column(
         db.Boolean, nullable=False, default=False, server_default=db.false()
     )

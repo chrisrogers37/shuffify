@@ -42,6 +42,14 @@
     "endpoint": "api.activity_context"
   },
   {
+    "path": "/api/activity/email",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "endpoint": "api.activity_email_settings"
+  },
+  {
     "path": "/api/activity/feed",
     "methods": [
       "GET"

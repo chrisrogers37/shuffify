@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
+from shuffify.models.activity_email import ActivityEmailPreference, ActivityEmailRecipient
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -42,6 +43,9 @@ def owned_rows(workspace_id):
     routine = Schedule(workspace_id=workspace_id, job_type="shuffle", target_playlist_id="p1")
     return [
         WorkspaceSettings(workspace_id=workspace_id),
+        ActivityEmailRecipient(workspace_id=workspace_id, version=1, effective_at=NOW, issuance_count=0),
+        ActivityEmailPreference(workspace_id=workspace_id, activity_type="routine_partial", version=1,
+                                effective_at=NOW, enabled=True),
         WorkspaceControl(workspace_id=workspace_id, generation=1, state="disconnected", changed_at=NOW),
         SpotifyGrantErasure(workspace_id=workspace_id, generation=1, observed_at=NOW),
         WorkshopSession(workspace_id=workspace_id, playlist_id="p1", session_name="Saved", track_uris_json="[]"),

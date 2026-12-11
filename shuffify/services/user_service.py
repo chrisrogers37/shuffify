@@ -278,6 +278,7 @@ class UserService:
             profile_image_url=identity.picture,
             email=identity.email,
             email_verified=identity.email_verified,
+            activity_email_claim_current=bool(identity.email and identity.email_verified),
             last_login_at=now,
             login_count=1,
         )
@@ -332,9 +333,14 @@ class UserService:
             person.display_name = identity.name
         if identity.picture is not None:
             person.profile_image_url = identity.picture
+        from shuffify.services.activity_email import invalidate_sign_in_recipient, verified_sign_in
+        previous_recipient = verified_sign_in(person)
+        person.activity_email_claim_current = bool(identity.email and identity.email_verified)
         if identity.email is not None:
             person.email = identity.email
             person.email_verified = identity.email_verified
+        if previous_recipient != verified_sign_in(person):
+            invalidate_sign_in_recipient(db.session, person.id, now)
         person.last_login_at = now
         person.login_count = (person.login_count or 0) + 1
         person.updated_at = now
