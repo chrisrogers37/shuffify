@@ -1,6 +1,6 @@
-import type { ApiClient } from "../../api/client";
-import { ProtocolError } from "../../api/errors";
-import { record } from "../../api/guards";
+import type { ApiClient } from "../../api/client.ts";
+import { ProtocolError } from "../../api/errors.ts";
+import { record } from "../../api/guards.ts";
 
 export type AccountStatus = {
   state: "active" | "closing" | "closed" | "purge_due";
@@ -40,8 +40,8 @@ function parseStatus(value: unknown): AccountStatus {
   };
 }
 
-export async function readAccount(api: ApiClient, signal?: AbortSignal) {
-  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}) });
+export async function readAccount(api: ApiClient, signal?: AbortSignal, onUnauthorized?: () => void) {
+  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}), ...(onUnauthorized ? { onUnauthorized } : {}) });
   if (response.status !== "completed") throw new ProtocolError("The account status is unavailable.");
   return parseStatus(response.data);
 }

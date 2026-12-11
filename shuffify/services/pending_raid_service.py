@@ -5,15 +5,58 @@ Staged tracks live in the database until the user promotes (adds to
 Spotify) or dismisses them from the workshop Track Inbox.
 """
 
-import logging
 from datetime import datetime, timezone
 from typing import List
 
+from sqlalchemy import func, select
+
 from shuffify.enums import PendingRaidStatus
-from shuffify.models.db import PendingRaidTrack
+from shuffify.models.db import PendingRaidTrack, RaidPlaylistLink, db
 from shuffify.services.base import safe_commit
 
-logger = logging.getLogger(__name__)
+INBOX_PAGE_SIZE = 20
+INBOX_PREVIEW_SIZE = 3
+
+
+def _pending_query(workspace_id, *columns):
+    return select(*columns).where(
+        PendingRaidTrack.workspace_id == workspace_id,
+        PendingRaidTrack.status == PendingRaidStatus.PENDING,
+    )
+
+
+def inbox_summary_query(workspace_id: int, after: str | None = None):
+    """Select at most three preview rows for each destination on this page."""
+    track = PendingRaidTrack
+    target = track.target_playlist_id
+    targets = _pending_query(workspace_id, target)
+    if after is not None:
+        targets = targets.where(target > after)
+    candidates = targets.distinct().order_by(target).limit(INBOX_PAGE_SIZE + 1).subquery("candidates")
+
+    # Carry the lookahead flag into the page, leaving the extra target out of ranking.
+    page = select(
+        candidates.c.target_playlist_id,
+        (func.count().over() > INBOX_PAGE_SIZE).label("has_more"),
+    ).order_by(candidates.c.target_playlist_id).limit(INBOX_PAGE_SIZE).subquery("page")
+    ranked = _pending_query(
+        workspace_id, track.id, target, page.c.has_more,
+        func.count().over(partition_by=target).label("pending_count"),
+        func.row_number().over(
+            partition_by=target, order_by=(track.created_at.desc(), track.id.desc()),
+        ).label("preview_rank"),
+    ).join(page, page.c.target_playlist_id == target).subquery("ranked")
+
+    # Read display metadata only for the selected preview IDs. A missing link is valid.
+    link = RaidPlaylistLink
+    return select(
+        ranked.c.target_playlist_id, ranked.c.pending_count, ranked.c.has_more, link.target_playlist_name,
+        track.id, track.track_name, track.track_artists, track.source_name, track.source_playlist_id, track.created_at,
+    ).select_from(ranked).join(
+        track, (track.workspace_id == workspace_id) & (track.id == ranked.c.id),
+    ).outerjoin(
+        link, (link.workspace_id == workspace_id) & (link.target_playlist_id == ranked.c.target_playlist_id),
+    ).where(ranked.c.preview_rank <= INBOX_PREVIEW_SIZE).order_by(ranked.c.target_playlist_id, ranked.c.preview_rank)
 
 
 class PendingRaidSelectionError(ValueError):
@@ -29,15 +72,36 @@ class PendingRaidService:
         target_playlist_id: str,
     ) -> List[PendingRaidTrack]:
         """List all pending tracks for a playlist."""
-        return (
-            PendingRaidTrack.query.filter_by(
-                workspace_id=workspace_id,
-                target_playlist_id=target_playlist_id,
-                status=PendingRaidStatus.PENDING,
-            )
-            .order_by(PendingRaidTrack.created_at.desc())
-            .all()
-        )
+        statement = _pending_query(workspace_id, PendingRaidTrack).where(
+            PendingRaidTrack.target_playlist_id == target_playlist_id,
+        ).order_by(PendingRaidTrack.created_at.desc())
+        return db.session.scalars(statement).all()
+
+    @staticmethod
+    def inbox_summary(workspace_id: int, after: str | None = None):
+        """Read destination counts and newest previews in one database snapshot."""
+        destinations = {}
+        next_cursor = None
+        for row in db.session.execute(inbox_summary_query(workspace_id, after)):
+            target = row.target_playlist_id
+            if target not in destinations:
+                destinations[target] = {
+                    "target_playlist_id": target,
+                    "target_playlist_name": (row.target_playlist_name or "").strip() or target,
+                    "pending_count": row.pending_count,
+                    "tracks": [],
+                }
+                if row.has_more:
+                    next_cursor = target
+            destinations[target]["tracks"].append({
+                "id": row.id,
+                "track_name": row.track_name,
+                "track_artists": (row.track_artists or "").strip() or None,
+                "source_name": (row.source_name or "").strip() or None,
+                "source_playlist_id": row.source_playlist_id,
+                "created_at": row.created_at.isoformat(),
+            })
+        return {"destinations": list(destinations.values()), "next_cursor": next_cursor}
 
     @staticmethod
     def get_for_finalize(workspace_id, target_playlist_id, track_ids):

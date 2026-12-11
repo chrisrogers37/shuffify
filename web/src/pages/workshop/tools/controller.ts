@@ -222,7 +222,7 @@ export function createToolsController(
   }
   async function initialize() {
     initialized = true;
-    lockClaim();
+    if (state.locks.phase === "idle") lockClaim();
     await core.load();
     configure();
     if (lockPending) await lockPending;

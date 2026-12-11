@@ -36,6 +36,8 @@ export interface ApiRequestInit extends Omit<
   RequestInit,
   "credentials" | "redirect" | "mode"
 > {
+  /** A scoped reader can revalidate in place and present its own access error. */
+  onUnauthorized?: () => void;
   /** JSON serialization is explicit; FormData and other native bodies are left intact. */
   json?: unknown;
   /** Accept a 200 DTO without the success envelope; the caller validates its fields. */
@@ -225,6 +227,7 @@ function assertSession(value: unknown): asserts value is SessionContext {
 
 export function createApiClient(options: ApiClientOptions = {}) {
   const transport = options.transport ?? fetchTransport;
+  let sessionRead = 0;
   let lastSession: { identity: string; csrfToken: string } | null | undefined;
   function request<T>(
     path: string,
@@ -240,7 +243,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
     const sessionBeforeSend = lastSession;
-    const { json, allowBareDto, ...fetchInit } = init;
+    const { json, allowBareDto, onUnauthorized = options.onUnauthorized, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -277,7 +280,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         );
       throw new NetworkError(method, error);
     }
-    if (response.status === 401) options.onUnauthorized?.();
+    if (response.status === 401) onUnauthorized?.();
     let data: unknown;
     try {
       data = await response.json();
@@ -287,7 +290,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
           init.signal.reason ??
           new DOMException("Observation aborted.", "AbortError")
         );
-      if (!(error instanceof SyntaxError))
+      // Even an interrupted access-denial body cannot authorize stored details.
+      if (!(error instanceof SyntaxError) && response.status !== 401 && response.status !== 403)
         throw new NetworkError(method, error);
       throw new ProtocolError(
         "The server returned an empty or invalid JSON response.",
@@ -369,6 +373,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function getSession(
     init: Pick<ApiRequestInit, "signal"> = {},
   ): Promise<SessionContext> {
+    const generation = ++sessionRead;
     const result = await request<unknown>("/api/session", init);
     if (result.status !== "completed")
       throw new ProtocolError("Session reads cannot accept operations.", 202);
@@ -378,12 +383,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       data.setup.spotify_app_pending = false;
     }
     assertSession(data);
-    lastSession = data.signed_in
-      ? {
-          identity: JSON.stringify([data.user.id, data.workspace.id]),
-          csrfToken: data.csrf_token,
-        }
-      : null;
+    if (generation === sessionRead) {
+      lastSession = data.signed_in
+        ? { identity: JSON.stringify([data.user.id, data.workspace.id]), csrfToken: data.csrf_token }
+        : null;
+    }
     return data;
   }
   async function getOperation(

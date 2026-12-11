@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -48,9 +49,9 @@ export function NavigationGuard({ children }: { children: ReactNode }) {
       pending.current = false;
     }
   }, [confirm]);
+  // Back can run before React Router receives a callback from the next render.
   const blocked = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      dirty &&
       blockers.current.size > 0 &&
       currentLocation.pathname !== nextLocation.pathname,
   );
@@ -156,7 +157,7 @@ export function useNavigationBlocker(
   decide?: () => Promise<boolean>,
 ) {
   const register = useContext(Context);
-  useEffect(() => {
+  useLayoutEffect(() => {
     register(id, active ? message : null, decide);
     return () => register(id, null);
   }, [register, id, active, message, decide]);

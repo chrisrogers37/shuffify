@@ -211,12 +211,26 @@ export function createSourcesController(
         if (state.pair.phase === "idle") void loadPair();
       });
   });
-  async function initialize() {
+  async function initialize({ inboxHandoff = false } = {}) {
     if (!booted) {
       booted = true;
       bootClaim();
     }
-    await c.load();
+    if (inboxHandoff) {
+      // Even during a retry delay an older read must not restore cached rows.
+      reading.set("pending", (reading.get("pending") ?? 0) + 1);
+      update({
+        pending: cooling()
+          ? {
+              phase: "error",
+              value: [],
+              error: "Wait before refreshing pending tracks.",
+              retryUntil: state.retryUntil,
+            }
+          : initial([]),
+      });
+    }
+    await c.load({ recheckAccess: inboxHandoff });
     if (active()) await Promise.all([loadPair(), loadStatus(), loadPending()]);
   }
   const heldPending = () =>

@@ -4,7 +4,7 @@ import { createApiClient } from "../src/api/client.ts";
 import { createSessionStore } from "../src/auth/session-store.ts";
 import { createWorkshopController } from "../src/pages/workshop/core/controller.ts";
 import { createSourcesController } from "../src/pages/workshop/sources/controller.ts";
-import { context, signed, json, uri } from "./workshop-data.mjs";
+import { context, signed, json, operation, uri } from "./workshop-data.mjs";
 const pending = (id = 7) => ({
   id,
   target_playlist_id: "target",
@@ -113,6 +113,91 @@ test("staging exact pending IDs is local and discard returns rows without a prom
   assert.deepEqual(h.t.snapshot(), []);
   assert.equal(h.t.visiblePending().length, 1);
   assert.equal(h.calls.filter((x) => x.init.method === "POST").length, 0);
+});
+test("inbox handoff refreshes a retained controller without replacing its draft or staged IDs", async () => {
+  const first = [pending(7), { ...pending(8), track_uri: uri(4) }];
+  let respond = () => json({ success: true, tracks: first });
+  const h = await harness((path) => path.endsWith("/pending-raids") ? respond() : null);
+  await h.t.initialize();
+  assert.equal(h.t.stagePending([7]), true);
+  assert.equal(h.c.moveOccurrence(h.c.getSnapshot().working[1].key, 1), true);
+  const draft = h.c.getSnapshot().working;
+  const staging = h.t.snapshot();
+
+  const delayed = Promise.withResolvers();
+  respond = () => delayed.promise;
+  const handoff = h.t.initialize({ inboxHandoff: true });
+  await tick();
+  assert.deepEqual(h.t.visiblePending(), []);
+  assert.equal(h.t.stagePending([8]), false);
+
+  delayed.resolve(json({ success: true, tracks: [pending(7), { ...pending(9), track_uri: uri(5) }] }));
+  await handoff;
+  assert.deepEqual(h.t.visiblePending().map((row) => row.id), [9]);
+  assert.equal(h.t.stagePending([7]), false);
+  assert.deepEqual(h.c.getSnapshot().working, draft);
+  assert.deepEqual(h.t.snapshot(), staging);
+  assert.equal(h.calls.filter((x) => x.path.endsWith("/pending-raids")).length, 2);
+  assert.equal(h.calls.filter((x) => x.init.method === "POST").length, 0);
+});
+test("a retained destination must still be accessible before reading its inbox", async () => {
+  let accessible = true;
+  const h = await harness((path) =>
+    !accessible && path === "/api/workshop/target" ? json({
+      success: false, category: "error", error_code: "not_found",
+      message: "That playlist is unavailable.",
+    }, 404) : null,
+  );
+  await h.t.initialize();
+  assert.equal(h.t.stagePending([7]), true);
+  const draft = h.c.getSnapshot().working;
+
+  accessible = false;
+  await h.t.initialize({ inboxHandoff: true });
+  assert.equal(h.c.getSnapshot().phase, "error");
+  assert.equal(h.c.getSnapshot().error.status, 404);
+  assert.deepEqual(h.t.visiblePending(), []);
+  assert.equal(h.calls.filter((x) => x.path.endsWith("/pending-raids")).length, 1);
+  assert.deepEqual(h.c.getSnapshot().working, draft);
+
+  accessible = true;
+  await h.c.load();
+  assert.equal(h.c.getSnapshot().phase, "ready");
+  assert.deepEqual(h.c.getSnapshot().working, draft);
+  assert.deepEqual(h.t.snapshot()[0].pending_rows.map((row) => row.id), [7]);
+});
+test("handoff after a confirmed dismissal supersedes a pending read started before the write", async () => {
+  const delayed = Promise.withResolvers();
+  let respond = () => json({ success: true, tracks: [pending()] });
+  const dismissed = {
+    ...operation(305, "succeeded", {
+      success: true, database_status: "complete", source_status: "not_required",
+      dismissed_ids: [7], dismissed_count: 1,
+    }),
+    kind: "pending_dismiss",
+  };
+  const h = await harness((path) => {
+    if (path.endsWith("/pending-raids")) return respond();
+    if (path.endsWith("/dismiss")) {
+      return json({ success: true, operation_id: 305, operation: dismissed }, 202, {
+        Location: "/api/operations/305",
+      });
+    }
+  }, operationStore());
+  await h.t.initialize();
+
+  respond = () => delayed.promise;
+  const oldRead = h.t.loadPending();
+  await h.t.dismiss([7]);
+  assert.equal(h.t.getSnapshot().actions[0].phase, "complete");
+  respond = () => json({ success: true, tracks: [pending(9)] });
+  await h.t.initialize({ inboxHandoff: true });
+  delayed.resolve(json({ success: true, tracks: [pending()] }));
+  await oldRead;
+
+  assert.equal(h.calls.filter((x) => x.path.endsWith("/pending-raids")).length, 3);
+  assert.deepEqual(h.t.getSnapshot().pending.value.map((row) => row.id), [9]);
+  assert.equal(h.t.getSnapshot().actions[0].operationId, 305);
 });
 test("dismissal cannot stage rows while an unknown admission is retained; no automatic replay", async () => {
   const h = await harness((path) =>

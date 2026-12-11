@@ -49,6 +49,13 @@
     "endpoint": "api.withdrawal_activity_context"
   },
   {
+    "path": "/api/inbox",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.workspace_inbox"
+  },
+  {
     "path": "/api/library",
     "methods": [
       "GET"

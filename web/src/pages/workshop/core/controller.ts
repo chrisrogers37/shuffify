@@ -247,9 +247,9 @@ export function createWorkshopController(
     source?.discard();
     refreshStaging();
   }
-  async function load() {
+  async function load({ recheckAccess = false } = {}) {
     if (loading) return loading;
-    if (state.phase === "ready") return;
+    if (state.phase === "ready" && !recheckAccess) return;
     update({ phase: "loading", error: null });
     loading = (async () => {
       try {
@@ -257,11 +257,12 @@ export function createWorkshopController(
           throw Error("Confirm your session before loading this Workshop.");
         const context = await client.context();
         if (!authenticated()) throw Error("The signed-in account changed.");
-        const rows = occurrences(context.tracks);
+        // A retained Workshop owns its baseline, draft and receipts across entry
+        // checks, including a retry after access was temporarily unavailable.
+        const rows = state.context ? null : occurrences(context.tracks);
         update({
           context,
-          baseline: rows,
-          working: rows,
+          ...(rows && { baseline: rows, working: rows }),
           phase: "ready",
           error: null,
         });

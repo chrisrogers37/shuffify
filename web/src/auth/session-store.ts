@@ -9,6 +9,7 @@ export function createSessionStore(
   let state: SessionState = { status: "pending" };
   let pending: Promise<void> | undefined;
   let revalidating: Promise<SessionContext | null> | undefined;
+  let generation = 0;
   const listeners = new Set<() => void>();
   const update = (value: SessionState) => {
     state = value;
@@ -32,6 +33,24 @@ export function createSessionStore(
       });
     return pending;
   };
+  function revalidate(): Promise<SessionContext | null> {
+    if (pending)
+      return pending.then(() => {
+        if (state.status === "error") throw state.error;
+        return state.status === "ready" ? state.session : null;
+      });
+    const started = generation;
+    revalidating ??= fetchSession()
+      .then((session) => {
+        if (started !== generation) return null;
+        update({ status: "ready", session });
+        return session;
+      })
+      .finally(() => {
+        if (started === generation) revalidating = undefined;
+      });
+    return revalidating;
+  }
   return {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => {
@@ -42,24 +61,15 @@ export function createSessionStore(
     },
     load,
     refresh: () => {
+      generation++;
+      revalidating = undefined;
       update({ status: "pending" });
       return load();
     },
-    /** Reads the session again while the current snapshot stays in place; null when the read fails. */
-    revalidate: () => {
-      revalidating ??= fetchSession()
-        .then(
-          (session) => {
-            update({ status: "ready", session });
-            return session;
-          },
-          () => null,
-        )
-        .finally(() => {
-          revalidating = undefined;
-        });
-      return revalidating;
-    },
+    // Existing callers use null for an unavailable session. Readers observing
+    // Retry-After need the original HTTP error from the same shared request.
+    revalidate: () => revalidate().catch(() => null),
+    revalidateOrThrow: revalidate,
     consumeNotice: () => {
       if (state.status === "ready" && state.session.notice)
         update({

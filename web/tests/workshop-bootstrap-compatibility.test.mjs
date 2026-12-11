@@ -30,6 +30,8 @@ test("independent bootstrap holds defer lock installation without fabricating a 
   assert.equal(t.getSnapshot().locks.phase, "ready");
   assert.equal(c.permission("draft").allowed, true);
   assert.equal(c.getSnapshot().notice, "");
+  await t.initialize();
+  assert.equal(c.permission("draft").allowed, true);
   const releaseUser = c.claim({
     owner: "other-user-action",
     resource: "tracks:target",

@@ -73,6 +73,7 @@ export function WorkshopPage({
     { confirm } = useConfirm(),
     announce = useAnnouncer(),
     heading = useRef<HTMLHeadingElement>(null),
+    toolsButton = useRef<HTMLButtonElement>(null),
     reviewOpener = useRef<HTMLElement | null>(null),
     decision = useDraftDecision(),
     notice = useRef(""),
@@ -168,7 +169,7 @@ export function WorkshopPage({
   };
   function openTool(
     id: ToolId,
-    trigger: HTMLElement,
+    trigger: HTMLElement | null = toolsButton.current,
     mode: "push" | "replace" = "replace",
   ) {
     const tool = tools.find((t) => t.id === id);
@@ -317,6 +318,7 @@ export function WorkshopPage({
                         )}
                       </nav>
                       <Button
+                        ref={toolsButton}
                         variant="secondary"
                         onClick={(e) => openTools(e.currentTarget)}
                       >
