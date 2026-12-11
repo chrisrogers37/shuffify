@@ -1,22 +1,34 @@
-import { AuthGuard, useSession } from "../auth/SessionProvider";
-import { useProofReadAuthority } from "../auth/useProofReadAuthority";
+import { AuthGuard } from "../auth/SessionProvider";
+import { ProofScopeContext, useProofReadAuthority } from "../auth/useProofReadAuthority";
 import { AppShell } from "../shell/Shell";
-import { Workspace } from "../components/tasks/TaskPanel";
+import { TaskProvider, Workspace } from "../components/tasks/TaskPanel";
+import { State } from "../components/ui/States";
+import { Button } from "../components/ui/controls";
 import { ActivityPage } from "../pages/activity/ActivityPage";
 import { WithdrawalActivity } from "../pages/activity/WithdrawalActivity";
 
 function ActivityRoute() {
-  const snapshot = useSession();
   const authority = useProofReadAuthority();
-  if (snapshot.status !== "ready" || !snapshot.session.signed_in)
-    return <AuthGuard>{null}</AuthGuard>;
-  const { user, workspace, setup } = snapshot.session;
-  const identity = JSON.stringify([user.id, workspace.id]);
-  if (!setup.spotify_connected) return <WithdrawalActivity key={identity} />;
+  const { session, signal, owner } = authority;
+  if (session && !session.signed_in) return <AuthGuard>{null}</AuthGuard>;
+  if (session?.signed_in && !session.setup.spotify_connected) return <WithdrawalActivity />;
+  if (!owner) return (
+    <div className="sh-container">
+      <h1 className="sh-heading" tabIndex={-1}>Activity</h1>
+      {authority.failed ? (
+        <State kind="error" title="Activity access could not be checked"
+          action={<Button onClick={authority.recheck}>Try again</Button>} />
+      ) : <State kind="loading" title="Checking Activity access…" />}
+    </div>
+  );
   return (
-    <Workspace key={identity} hideTasks={!authority.signal}>
-      <ActivityPage authority={authority} />
-    </Workspace>
+    <ProofScopeContext value={owner.grant ?? owner.key}>
+      <TaskProvider key={owner.key} respondToEscape={!!signal}>
+        <Workspace hideTasks={!signal}>
+          <ActivityPage authority={authority} actor={owner.actor} />
+        </Workspace>
+      </TaskProvider>
+    </ProofScopeContext>
   );
 }
 

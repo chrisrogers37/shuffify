@@ -3,6 +3,7 @@
 import logging
 import re
 from datetime import datetime
+from hmac import compare_digest
 
 from flask import jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
@@ -50,6 +51,7 @@ from shuffify.services.routine_starter_eligibility import (
     STARTER_SURFACES,
     record_starter_visit,
     starter_available,
+    starter_browser_scope,
     starter_eligibility,
     starter_grant,
     starter_session_state,
@@ -84,7 +86,23 @@ def _previous_login(workspace):
     return workspace.user.last_login_at
 
 
+def _spotify_grant_scope(workspace):
+    login_id = getattr(session, "sid", None)
+    if login_id and workspace.user.is_active and usable_connection(workspace) is not None:
+        return starter_browser_scope(workspace, starter_grant(workspace), login_id)
+    return None
+
+
+def _proof_read_scope_changed(workspace):
+    scope = request.headers.get("X-Spotify-Grant-Scope")
+    if scope is None:
+        return False
+    current = _spotify_grant_scope(workspace)
+    return current is None or not re.fullmatch(r"[a-f0-9]{64}", scope) or not compare_digest(scope, current)
+
+
 @api_bp.route("/session")
+@no_store
 def session_context():
     """Read who is signed in, their workspace and its setup, and consume one authored notice.
 
@@ -113,6 +131,7 @@ def session_context():
             "spotify_app": status,
             "spotify_app_pending": pending,
             "spotify_connected": usable_connection(workspace) is not None,
+            "spotify_grant_scope": _spotify_grant_scope(workspace),
             "routine_starter_enabled": starter_offer_enabled(),
             "redirect_url": spotify_redirect_url(),
             "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
@@ -154,8 +173,12 @@ def activity_context():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please log in first.", 401)
+    scope_changed = _proof_read_scope_changed(workspace)
     if "execution_id" in request.args:
-        return json_success("Activity run loaded.", execution=_selected_activity_run(workspace))
+        execution = None if scope_changed else _selected_activity_run(workspace)
+        return json_success("Activity run loaded.", execution=execution)
+    if scope_changed:
+        return json_error_response("Workspace access changed. Reload this page.", 409, error_code="session_changed")
     stats = DashboardService.get_quick_stats(workspace.id)
     if not can_show_spotify_history(workspace):
         return json_success("Activity loaded.", stats=stats, activities=[], executions=[])
@@ -213,11 +236,14 @@ def library_context(api=None, workspace=None):
 
 
 @api_bp.route("/routines")
+@no_store
 @require_auth_and_db
 def routines_context(api=None, workspace=None):
     """Read full routine rows and the editable playlist names used by their forms."""
     from shuffify.services.routine_starter_progress import starter_card_progress
 
+    if _proof_read_scope_changed(workspace):
+        return json_error_response("Workspace access changed. Reload this page.", 409, error_code="session_changed")
     schedules = SchedulerService.get_workspace_schedules(workspace.id)
     rows = schedule_payloads(schedules)
     playlists = [{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()]

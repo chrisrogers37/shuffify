@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
-from shuffify.models.db import JobExecution, RoutineStarterVisit
+from shuffify.models.db import JobExecution, PlaylistSnapshot, RoutineStarterVisit
 from shuffify.services.operations.retention import RETENTION_DAYS, cleanup_page
 from shuffify.services.routine_starter_report import starter_cohort_report
 from tests.e2e.conftest import APP, App, pid
@@ -150,6 +150,10 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
             )
             assert "runtime" in run.journal
             compact_at = run.completed_at + timedelta(days=RETENTION_DAYS, seconds=1)
+            snapshot_ids = storage.scalars(
+                select(PlaylistSnapshot.id).where(PlaylistSnapshot.job_execution_id == execution_id)
+            ).all()
+            assert snapshot_ids
             for offset in range(2, 23):
                 later = run.completed_at + timedelta(seconds=offset)
                 storage.add(JobExecution(
@@ -158,6 +162,10 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
                 ))
         recent = alice.ok("GET", "/activity")["executions"]
         assert len(recent) == 20 and execution_id not in {row["id"] for row in recent}
+        # The normal sweep preserves a journal while a saved snapshot still references it.
+        assert cleanup_page(engine, after_id=execution_id - 1, now=compact_at)["compacted"] == 0
+        for snapshot_id in snapshot_ids:
+            alice.ok("DELETE", f"/snapshots/{snapshot_id}")
         sweep = cleanup_page(engine, after_id=execution_id - 1, now=compact_at)
         assert sweep["compacted"] == 1
         with Session(engine) as storage:
@@ -170,5 +178,6 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
         assert detached["id"] == execution_id and detached["schedule_id"] is None
         assert detached["schedule_name"] == "Long Haul" and detached["starter_outcome"] == "verified"
         assert starter_cohort_report(engine, as_of=as_of) == report
+        assert len(_writes(fake)) == 3
     finally:
         engine.dispose()

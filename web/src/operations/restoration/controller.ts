@@ -356,6 +356,7 @@ export function getRestorationWorkspace(
   api: ApiClient,
   session: SessionStore,
   actor: string,
+  grant: string | null = null,
 ) {
   if (!actor.trim()) throw new TypeError("An original actor is required.");
   let actors = workspaces.get(api);
@@ -363,10 +364,11 @@ export function getRestorationWorkspace(
     actors = new Map();
     workspaces.set(api, actors);
   }
-  let workspace = actors.get(actor);
+  const key = grant ? JSON.stringify([actor, grant]) : actor;
+  let workspace = actors.get(key);
   if (!workspace) {
     workspace = createWorkspace(api, session, actor);
-    actors.set(actor, workspace);
+    actors.set(key, workspace);
   }
   return workspace;
 }

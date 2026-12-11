@@ -71,6 +71,41 @@ async function setup(
   return { calls, unexpected };
 }
 const card = (page: Page, id: number) => page.locator(`#routine-${id}`);
+test("a replacement grant for the same account discards an open routine review", async ({ page, context }) => {
+  const backend = createRoutinesFixtures("routines-happy");
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const replacement = (await request.allHeaders()).cookie?.includes("proof_grant=replacement");
+    if (url.pathname === "/api/session") return route.fulfill({
+      json: replacement ? { ...session, setup: { ...session.setup, spotify_grant_scope: "e".repeat(64) } } : session,
+    });
+    const response = await backend(url.pathname + url.search, request.method());
+    if (!response) return route.abort();
+    const json = await response.json();
+    if (url.pathname.endsWith("/run-context"))
+      json.context.resources[0].resource_name = replacement ? "New grant review playlist" : "Previous grant review playlist";
+    if (url.pathname === "/api/routines") {
+      expect(request.headers()["x-spotify-grant-scope"])
+        .toBe(replacement ? "e".repeat(64) : session.setup.spotify_grant_scope);
+      json.routines[0].schedule.target_playlist_name = replacement ? "Refreshed grant routine" : "Original grant routine";
+    }
+    return route.fulfill({ status: response.status, json });
+  });
+  await page.goto("/routines");
+  await card(page, 1).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect(page.getByText(/Previous grant review playlist/u)).toBeVisible();
+  await proofVisibility(page, "hidden");
+  await expect(page.getByText(/Previous grant review playlist/u)).not.toBeVisible();
+  await context.addCookies([{ name: "proof_grant", value: "replacement", url: page.url() }]);
+  await proofVisibility(page, "visible");
+  await expect(card(page, 1)).toContainText("Refreshed grant routine");
+  await expect(page.locator(".sh-task-panel:not(.sh-panel-modal)")).toHaveCount(0);
+  await expect(page.getByText(/Previous grant review playlist/u)).toHaveCount(0);
+  await card(page, 1).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect(page.getByText(/New grant review playlist/u)).toBeVisible();
+});
+
 test("scheduled proof revalidates on return, keeps filters and drops withdrawn names on a cached restore", async ({
   page, context,
 }) => {

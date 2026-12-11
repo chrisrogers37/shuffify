@@ -39,7 +39,11 @@ async function activateStarter(
     const body = request.postData();
     const headers = request.headers();
     if (path === "/api/session") return route.fulfill({
-      json: { ...session, setup: { ...session.setup, routine_starter_enabled: true } },
+      json: {
+        ...session, setup: {
+          ...session.setup, routine_starter_enabled: true, spotify_grant_scope: authority.scope,
+        },
+      },
     });
     if (method !== "GET")
       writes.push({ method, path, body, key: headers["idempotency-key"] ?? null });
@@ -168,12 +172,9 @@ test("a replacement starter scope cannot retry a run the server never received",
 
   state.authority.scope = "c".repeat(64);
   await page.getByRole("link", { name: "View exact routine", exact: true }).click();
-  await page.locator("#routine-1")
-    .getByRole("button", { name: "Check run request", exact: true }).click();
-  const panel = page.locator(".sh-task-panel:visible");
-  await panel.getByRole("button", { name: "Check the same run request", exact: true }).click();
-  await expect(panel.getByText("Your starter session changed. The original run request could not be checked."))
-    .toBeVisible();
+  const card = page.locator("#routine-1");
+  await expect(card.getByRole("button", { name: "Shuffle now", exact: true })).toBeEnabled();
+  await expect(card.getByRole("button", { name: "Check run request", exact: true })).toHaveCount(0);
   expect(state.reviews).toEqual([contextPath]);
   expect(state.writes.slice(writesBeforeRun)).toEqual([original]);
   expect(state.operations).toEqual([]);

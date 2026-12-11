@@ -33,6 +33,8 @@ export interface AdmissionRequest {
   readonly label: string;
   /** Local authority for retrying a starter manual run. */
   readonly starterSessionScope?: string;
+  /** Scope of the browser view that admitted this routine. */
+  readonly browserScope?: string;
   readonly resources: readonly AdmissionResource[];
   readonly path: string;
   readonly body:
@@ -295,14 +297,18 @@ export function createAdmissionRegistry(
   function conflict(
     resources: readonly AdmissionResource[],
     exceptKey?: string,
+    browserScope?: string,
   ): Admission | null {
-    for (const [key, a] of snapshot)
+    for (const [key, a] of snapshot) {
+      const scope = a.request.browserScope ?? a.request.starterSessionScope;
       if (
         key !== exceptKey &&
+        (!browserScope || !scope || scope === browserScope) &&
         held(a) &&
         conflictsWith(a, resources)
       )
         return a;
+    }
     return null;
   }
   function withKnownResources(a: Admission, operation: Operation): Admission {
@@ -1059,7 +1065,7 @@ export function createAdmissionRegistry(
         );
       const existing = snapshot.get(request.key);
       if (existing && held(existing)) throw new AdmissionBlockedError(existing);
-      const other = conflict(request.resources);
+      const other = conflict(request.resources, undefined, request.browserScope);
       if (other) throw new AdmissionBlockedError(other);
       const admission: Admission = {
         request: frozen(request),

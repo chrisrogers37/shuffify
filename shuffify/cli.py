@@ -93,10 +93,12 @@ def register_cli(app: Flask) -> None:
         from sqlalchemy.exc import SQLAlchemyError
 
         from shuffify.models.db import db
-        from shuffify.services.routine_starter_report import starter_cohort_report
+        from shuffify.services.routine_starter_report import StarterCohortChanged, starter_cohort_report
 
         try:
             result = starter_cohort_report(db.engine, as_of=as_of)
+        except StarterCohortChanged as error:
+            raise click.ClickException(str(error)) from None
         except SQLAlchemyError:
             raise click.ClickException("Starter cohort database read failed") from None
         click.echo(json.dumps(result))

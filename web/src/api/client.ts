@@ -20,7 +20,7 @@ import {
   RateLimitError,
   UnauthorizedError,
 } from "./errors.ts";
-import { count as isCount, id as isId, record as isRecord } from "./guards.ts";
+import { count as isCount, digest, id as isId, record as isRecord } from "./guards.ts";
 import { fetchTransport } from "./transport.ts";
 import type { Transport } from "./transport.ts";
 export type { Transport } from "./transport.ts";
@@ -190,6 +190,8 @@ function assertSession(value: unknown): asserts value is SessionContext {
       typeof value.setup.spotify_app !== "string" ||
       !appStatuses.has(value.setup.spotify_app) ||
       typeof value.setup.spotify_connected !== "boolean" ||
+      (value.setup.spotify_grant_scope !== undefined && value.setup.spotify_grant_scope !== null &&
+        !digest(value.setup.spotify_grant_scope)) ||
       (value.setup.routine_starter_enabled !== undefined &&
         typeof value.setup.routine_starter_enabled !== "boolean") ||
       typeof value.setup.spotify_app_pending !== "boolean" ||
@@ -406,3 +408,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   return { request, getSession, getOperation };
 }
 export type ApiClient = ReturnType<typeof createApiClient>;
+
+export function spotifyGrantHeaders(scope?: string): HeadersInit {
+  return scope ? { "X-Spotify-Grant-Scope": scope } : {};
+}

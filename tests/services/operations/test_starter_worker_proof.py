@@ -9,18 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from harness.fake_spotify import spotify_id
-from shuffify.models.db import RoutineStarterVisit, Schedule, SpotifyGrantErasure, TrackLock, Workspace, db
+from shuffify.models.db import JobExecution, RoutineStarterVisit, Schedule, SpotifyGrantErasure, TrackLock, db
 from shuffify.services.account_closure import maintain_page
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
-from shuffify.services.operations.commands.routine_capture import capture_schedule
 from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.operations.starter_proof import durable_starter_readback, durable_starter_rollback
-from shuffify.services.routine_starter_eligibility import starter_grant
-from shuffify.services.routine_starter_progress import starter_card_progress
 from shuffify.services.routine_starter_report import starter_cohort_report
-from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
+from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
+from shuffify.services.scheduled_admission import GRACE_SECONDS, build_cadence
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.services.workspace_control import withdraw_workspace
 from shuffify.shuffle_algorithms import basic
@@ -41,8 +39,9 @@ APPEND = "POST /playlists/{playlist_id}/items"
 
 
 @pytest.fixture
-def started(postgres_app, fake_spotify, monkeypatch):
-    postgres_app.config["ROUTINE_STARTER_ENABLED"] = True
+def started(postgres_app, fake_spotify, monkeypatch, request):
+    postgres_app.config.update(ROUTINE_STARTER_ENABLED=True, WORKER_CONTROL_URL="")
+    requested_due_age = getattr(request, "param", timedelta())
     store = fake_spotify.config["STORE"]
     owner = add_workspace()
     target = spotify_id("playlist", "alice-morning-mix")
@@ -57,7 +56,7 @@ def started(postgres_app, fake_spotify, monkeypatch):
     after = list(reversed(unlocked))
     after.insert(pin, before[pin])
 
-    due = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    due = (datetime.now(timezone.utc) - requested_due_age).replace(second=0, microsecond=0)
     created = due - timedelta(hours=1)
     eligible_at = created - timedelta(minutes=1)
     repository = OperationRepository(db.engine)
@@ -99,19 +98,33 @@ def started(postgres_app, fake_spotify, monkeypatch):
         storage.flush()
         schedule_id, cadence = schedule.id, build_cadence(schedule).fingerprint
 
+    client = postgres_app.test_client()
+    with postgres_app.app_context(), client.session_transaction() as session:
+        session.update(owner.session)
+
+    def api_request(method, path, *, status=200, **kwargs):
+        # Each request releases its SQL transaction before worker execution or report reads.
+        with postgres_app.app_context():
+            response = client.open(path, method=method, **kwargs)
+            body = response.get_json()
+            assert response.status_code == status, body
+            return body
+
+    def fire(*, observed_at=due):
+        return process_scheduled_fire(
+            repository,
+            schedule_id,
+            cadence,
+            due,
+            clock=lambda: observed_at,
+            is_leader=lambda: True,
+            default_timezone="UTC",
+        )
+
     def accept(*, manual=False):
         if manual:
-            with Session(repository.engine) as storage:
-                command = capture_schedule(storage, owner.workspace, schedule_id)
-                payload = {"version": 1, "command": command.model_dump(mode="json")}
-            return repository.enqueue(
-                kind="schedule_run",
-                workspace_id=owner.workspace,
-                schedule_id=schedule_id,
-                targets=command.reserved_targets,
-                payload=payload,
-            ).id
-        result = admit_scheduled(repository, schedule_id, cadence, due)
+            return api_request("POST", f"/api/schedules/{schedule_id}/run", status=202, json={})["operation_id"]
+        result = fire()
         assert result.state == "admitted", result
         return result.operation_id
 
@@ -127,7 +140,9 @@ def started(postgres_app, fake_spotify, monkeypatch):
 
     return SimpleNamespace(
         accept=accept,
+        api_request=api_request,
         build=build,
+        fire=fire,
         repository=repository,
         store=store,
         playlist=playlist,
@@ -140,8 +155,7 @@ def started(postgres_app, fake_spotify, monkeypatch):
         workspace_id=owner.workspace,
         schedule_id=schedule_id,
         eligible_at=eligible_at,
-        web_app=postgres_app,
-        session=owner.session,
+        due=due,
     )
 
 
@@ -153,49 +167,85 @@ def assert_outcome(case, execution_id, expected, *, count=None):
     return row
 
 
+def assert_zero_conversions(case, *rows):
+    as_of = case.eligible_at + timedelta(days=14)
+    assert all(case.eligible_at <= row.completed_at < as_of for row in rows)
+    report = starter_cohort_report(case.repository.engine, as_of=as_of)
+    assert report["eligible_workspaces"] == 1
+    assert report["verified_workspaces"] == 0
+    assert report["mean_elapsed_seconds"] is None
+
+
+def read_starter_card(case):
+    body = case.api_request("GET", "/api/routines", query_string={"routine_id": case.schedule_id})
+    (routine,) = (row for row in body["routines"] if row["schedule_id"] == case.schedule_id)
+    return routine["starter_progress"]
+
+
+def assert_exact_activity(case, row, *, outcome):
+    activity = case.api_request("GET", "/api/activity", query_string={"execution_id": row.id})["execution"]
+    assert activity["id"] == row.id
+    assert activity["triggered_by"] == ("manual" if outcome is None else "scheduler")
+    assert activity["status"] == row.status
+    if outcome is None:
+        assert "starter_outcome" not in activity and "starter_outcome_version" not in activity
+    else:
+        assert activity["starter_outcome_version"] == 1
+        assert activity["starter_outcome"] == outcome
+        assert activity["starter_changed_positions"] is None
+    return activity
+
+
 def assert_nonverified_consumers(case, row, *, outcome, card_state):
     """Every consumer sees the committed run under the same retained grant."""
-    as_of = case.eligible_at + timedelta(days=14)
-    assert case.eligible_at <= row.completed_at < as_of
-    engine = case.repository.engine
-    result = starter_cohort_report(engine, as_of=as_of)
-    assert result["eligible_workspaces"] == 1
-    assert result["verified_workspaces"] == 0
-    assert result["mean_elapsed_seconds"] is None
+    assert_zero_conversions(case, row)
+    assert read_starter_card(case) == {
+        "state": card_state,
+        "execution_id": None if outcome is None else row.id,
+        "changed_positions": None,
+    }
+    assert_exact_activity(case, row, outcome=outcome)
 
-    manual = outcome is None
-    with Session(engine) as storage:
-        schedule = storage.get(Schedule, case.schedule_id)
-        workspace = storage.get(Workspace, case.workspace_id)
-        card = starter_card_progress(
-            storage,
-            case.workspace_id,
-            [schedule],
-            {case.schedule_id: {"starter_timing": {"state": "future"}}},
-            grant=starter_grant(workspace),
-        )
-        assert card[case.schedule_id] == {
-            "state": card_state,
-            "execution_id": None if manual else row.id,
-            "changed_positions": None,
-        }
 
-    with case.web_app.app_context():
-        client = case.web_app.test_client()
-        with client.session_transaction() as session:
-            session.update(case.session)
-        response = client.get("/api/activity", query_string={"execution_id": row.id})
-        assert response.status_code == 200, response.get_json()
-        selected = response.get_json()["execution"]
-        assert selected["id"] == row.id
-        assert selected["triggered_by"] == ("manual" if manual else "scheduler")
-        assert selected["status"] == row.status
-        if manual:
-            assert "starter_outcome" not in selected and "starter_outcome_version" not in selected
-        else:
-            assert selected["starter_outcome_version"] == 1
-            assert selected["starter_outcome"] == outcome
-            assert selected["starter_changed_positions"] is None
+@pytest.mark.parametrize("started", [timedelta(seconds=GRACE_SECONDS + 60)], indirect=True)
+def test_terminal_scheduled_skip_stays_on_card_after_manual_success(started):
+    observed_at = datetime.now(timezone.utc)
+    result = started.fire(observed_at=observed_at)
+    assert (result.state, result.code, result.operation_id) == ("skipped", "misfire", None)
+    with Session(started.repository.engine) as storage:
+        skip_id = storage.scalars(
+            select(JobExecution.id).where(
+                JobExecution.workspace_id == started.workspace_id,
+                JobExecution.schedule_id == started.schedule_id,
+            )
+        ).one()
+    skipped = assert_outcome(started, skip_id, "skipped")
+    assert skipped.status == "skipped" and skipped.kind is None
+    assert skipped.started_at == started.due
+    assert skipped.completed_at == observed_at
+    assert started.writes() == []
+
+    expected_card = {"state": "skipped", "execution_id": skip_id, "changed_positions": None}
+    assert read_starter_card(started) == expected_card
+    exact_skip = assert_exact_activity(started, skipped, outcome="skipped")
+    assert exact_skip["scheduled_skip"] == {
+        "scheduled_for": started.due.isoformat(),
+        "reason": "The scheduler missed the time window for this run.",
+    }
+
+    manual_id = started.accept(manual=True)
+    assert manual_id != skip_id
+    assert started.build().run_once(manual_id)
+    manual = started.repository.get(manual_id)
+    assert manual.state == "succeeded" and manual.completed_at > skipped.completed_at
+    assert manual.starter_incarnation is manual.starter_outcome_version is manual.starter_outcome is None
+    assert started.playlist.uris == started.after and started.writes() == [PUT, APPEND]
+
+    assert read_starter_card(started) == expected_card
+    assert assert_exact_activity(started, skipped, outcome="skipped") == exact_skip
+    exact_manual = assert_exact_activity(started, manual, outcome=None)
+    assert "scheduled_skip" not in exact_manual
+    assert_zero_conversions(started, skipped, manual)
 
 
 def test_real_worker_proves_complete_acknowledged_order_with_duplicates_and_pin(started):
@@ -333,7 +383,7 @@ def test_unchanged_or_manual_execution_cannot_qualify(started, monkeypatch, manu
     if manual:
         assert row.starter_incarnation is row.starter_outcome_version is row.starter_outcome is None
         assert started.writes() == [PUT, APPEND]
-        assert_nonverified_consumers(started, row, outcome=None, card_state="waiting")
+        assert_nonverified_consumers(started, row, outcome=None, card_state="pending")
     else:
         assert_outcome(started, operation_id, "unchanged")
         assert started.writes() == []

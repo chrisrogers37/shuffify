@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useLocation } from "react-router";
 import { Announcer } from "../a11y/Announcer";
 import { ConfirmProvider } from "../components/tasks/ConfirmDialog";
 import { TaskProvider } from "../components/tasks/TaskPanel";
@@ -12,12 +13,13 @@ export function Providers({
   services: Services;
   children: ReactNode;
 }) {
+  const path = useLocation().pathname.replace(/\/$/u, "").toLowerCase();
   return (
     <Announcer>
       <SessionProvider services={services}>
         <ConfirmProvider>
           <NavigationGuard>
-            <TaskProvider>{children}</TaskProvider>
+            <TaskProvider respondToEscape={path !== "/activity" && path !== "/routines"}>{children}</TaskProvider>
           </NavigationGuard>
         </ConfirmProvider>
       </SessionProvider>

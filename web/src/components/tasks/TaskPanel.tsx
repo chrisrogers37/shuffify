@@ -40,7 +40,10 @@ function workspaceMediaQuery() {
     throw Error("The shared workspace breakpoint token is missing.");
   return `(width < ${breakpoint})`;
 }
-export function TaskProvider({ children }: { children: ReactNode }) {
+export function TaskProvider({ children, respondToEscape = true }: {
+  children: ReactNode;
+  respondToEscape?: boolean;
+}) {
   const [stack, setStack] = useState<Entry[]>([]),
     entries = useRef<Entry[]>([]),
     gate = useRef(createTransitionGate()),
@@ -107,6 +110,7 @@ export function TaskProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", change);
   }, []);
   useEffect(() => {
+    if (!respondToEscape) return;
     const escape = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
@@ -121,7 +125,7 @@ export function TaskProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [closeTask, modalOpen]);
+  }, [closeTask, modalOpen, respondToEscape]);
   const active = stack.at(-1);
   return (
     <Context value={{ openTask, closeTask, active: !!active, narrow, stack }}>

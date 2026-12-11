@@ -68,11 +68,15 @@ export const connectNoticeCodes = [
   'spotify_account_in_use_elsewhere', 'app_in_use_elsewhere', 'authentication_failed',
 ] as const;
 export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
+/** @pattern ^[0-9a-f]{64}$ */
+export type SpotifyGrantScope = string;
 export interface WorkspaceSetup {
   spotify_app: SpotifyAppStatus;
   // Whether the workspace's Spotify connection can act: an account connected,
   // its refresh token stored, and not broken.
   spotify_connected: boolean;
+  /** Signed browser binding to this login and retained Spotify grant. */
+  spotify_grant_scope?: SpotifyGrantScope | null;
   routine_starter_enabled?: boolean;
   // This session has an app awaiting a successful connect.
   spotify_app_pending: boolean;

@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
 import type { Operation } from "../../api/contracts";
 import { useServices, useSession } from "../../auth/SessionProvider";
+import { ProofScopeContext } from "../../auth/useProofReadAuthority";
 import { Button } from "../ui/controls";
 import { useTasks } from "../tasks/TaskPanel";
 import { getAdmissionRegistry } from "../../operations/admissions";
@@ -11,7 +12,12 @@ import { RestorationPanel } from "./RestorationPanel";
 function useOpenRestoration(actor: string) {
   const { api, session } = useServices(),
     tasks = useTasks();
-  const workspace = getRestorationWorkspace(api, session, actor);
+  const snapshot = useSession();
+  const scope = useContext(ProofScopeContext) ??
+    (snapshot.status === "ready" && snapshot.session.signed_in && snapshot.session.user.id === actor
+      ? snapshot.session.setup.spotify_grant_scope ?? null
+      : null);
+  const workspace = getRestorationWorkspace(api, session, actor, scope);
   const controllers = useSyncExternalStore(
     workspace.subscribe,
     workspace.getSnapshot,

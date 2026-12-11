@@ -130,7 +130,7 @@ def test_forge_starter_proof_index_plans(postgres_repository):
             assert matches["starter-19"] == (None, None)
             assert all(first is None for first, _ in list(matches.values())[1:])
 
-        report = _scan_cohorts(connection, as_of=AS_OF)
+        report, _ = _scan_cohorts(connection, as_of=AS_OF)
         assert report["eligible_workspaces"] == 10000
         assert report["verified_workspaces"] == 999
         assert report["mean_elapsed_seconds"] == pytest.approx((998 * 3600 + 1209600 - 0.000001) / 999)
@@ -165,3 +165,13 @@ def test_forge_starter_proof_index_plans(postgres_repository):
         page = _explain(connection, "first page before the withdrawn workspace is scrubbed",
                         _cohort_page_statement("postgresql", AS_OF, after=None, limit=500))
         _check_ordered_probe(page, "ix_job_executions_starter_cohort", loops=499)
+
+        validation = _explain(connection, "authority-only validation page", _cohort_page_statement(
+            "postgresql", AS_OF, after=None, limit=500, include_proof=False,
+        ))
+        assert validation["Actual Rows"] == 500
+        assert all(node.get("Relation Name") != "job_executions" for node in _walk(validation))
+        visit_scan, = [
+            node for node in _walk(validation) if node.get("Index Name") == "ix_routine_starter_visits_eligible"
+        ]
+        assert (visit_scan["Actual Loops"], visit_scan["Actual Rows"]) == (1, 500)

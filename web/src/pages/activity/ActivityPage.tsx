@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import type { ActivityContext, ActivityExecution } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
-import { useServices, useSession } from "../../auth/SessionProvider";
+import { useServices } from "../../auth/SessionProvider";
 import type { useProofReadAuthority } from "../../auth/useProofReadAuthority";
 import {
   HistoricalOperationRestoration,
@@ -123,8 +123,9 @@ function ActivityRun({
   );
 }
 
-function SelectedActivityRun({ selection, actor, signal }: {
+function SelectedActivityRun({ selection, actor, signal, grant }: {
   selection: string; actor: string; signal: AbortSignal | null;
+  grant: string;
 }) {
   const { api } = useServices();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -137,7 +138,7 @@ function SelectedActivityRun({ selection, actor, signal }: {
   useEffect(() => {
     if (!signal) return;
     let active = true;
-    void loadActivityRun(api, selection, signal).then(
+    void loadActivityRun(api, selection, signal, grant).then(
       (run) => {
         if (active && !signal.aborted) setRead({ scope: signal, attempt, result: run });
       },
@@ -146,7 +147,7 @@ function SelectedActivityRun({ selection, actor, signal }: {
       },
     );
     return () => { active = false; };
-  }, [api, attempt, selection, signal]);
+  }, [api, attempt, grant, selection, signal]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, []);
@@ -178,18 +179,17 @@ function SelectedActivityRun({ selection, actor, signal }: {
   );
 }
 
-export function ActivityPage({ authority }: { authority: ReturnType<typeof useProofReadAuthority> }) {
+export function ActivityPage({ authority, actor }: {
+  authority: ReturnType<typeof useProofReadAuthority>;
+  actor: string;
+}) {
   const { api } = useServices(),
-    session = useSession(),
-    actor =
-      session.status === "ready" && session.session.signed_in
-        ? session.session.user.id
-        : "",
     announce = useAnnouncer(),
     identity = useId(),
     location = useLocation();
   const selection = activityRunSelection(location.search);
-  const { signal } = authority;
+  const { signal, reject } = authority;
+  const grant = authority.owner?.grant;
   const [feed, setFeed] = useState<{
       scope: AbortSignal; attempt: number; context?: ActivityContext; error?: string;
     }>(),
@@ -200,22 +200,36 @@ export function ActivityPage({ authority }: { authority: ReturnType<typeof usePr
     [expanded, setExpanded] = useState(new Set<number>()),
     [retryUntil, setRetryUntil] = useState(0),
     [now, setNow] = useState(Date.now);
-  const errorRef = useRef<HTMLDivElement>(null),
+  const heading = useRef<HTMLHeadingElement>(null),
+    errorRef = useRef<HTMLDivElement>(null),
     focusedHash = useRef(""),
     sequence = useRef(0);
   const currentFeed = signal && feed?.scope === signal && feed.attempt === attempt ? feed : null;
   const context = currentFeed?.context ?? null;
   const error = currentFeed?.error ?? "";
+  useEffect(() => {
+    if (selection === null) heading.current?.focus({ preventScroll: true });
+  }, []); // Exact runs focus their own heading.
   const seconds = Math.max(0, Math.ceil((retryUntil - now) / 1000));
   useEffect(() => {
     if (!signal) return;
     let active = true;
-    void loadActivity(api, signal).then(
+    void loadActivity(api, signal, grant).then(
       (value) => {
-        if (active && !signal.aborted) setFeed({ scope: signal, attempt, context: value });
+        if (active && !signal.aborted) {
+          const context = grant !== undefined ? value : {
+            ...value,
+            executions: value.executions.filter((run) => !run.starter_timezone && !run.starter_outcome),
+          };
+          setFeed({ scope: signal, attempt, context });
+        }
       },
       (problem) => {
         if (active && !signal.aborted) {
+          if (problem instanceof ApiRequestError && problem.error.error_code === "session_changed") {
+            reject();
+            return;
+          }
           setFeed({
             scope: signal, attempt,
             error: problem instanceof ApiRequestError
@@ -228,7 +242,7 @@ export function ActivityPage({ authority }: { authority: ReturnType<typeof usePr
       },
     );
     return () => { active = false; };
-  }, [api, attempt, signal]);
+  }, [api, attempt, grant, reject, signal]);
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
@@ -307,7 +321,7 @@ export function ActivityPage({ authority }: { authority: ReturnType<typeof usePr
     <div className="sh-activity-page">
       {context && <RetainedRestorationTasks />}
       <header className="sh-container sh-activity-header">
-        <h1 className="sh-heading" tabIndex={-1}>
+        <h1 className="sh-heading" tabIndex={-1} ref={heading}>
           Activity
         </h1>
         <p className="sh-detail sh-text-muted">
@@ -315,7 +329,8 @@ export function ActivityPage({ authority }: { authority: ReturnType<typeof usePr
         </p>
       </header>
       {selection !== null && (
-        <SelectedActivityRun key={selection} selection={selection} actor={actor} signal={signal} />
+        grant !== undefined ? <SelectedActivityRun key={selection} selection={selection} actor={actor} signal={signal} grant={grant} />
+          : <p className="sh-container" role="status">This run is unavailable.</p>
       )}
       {authority.failed ? (
         <div className="sh-container" role="alert">

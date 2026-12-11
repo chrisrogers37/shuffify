@@ -1,4 +1,5 @@
 import type { ApiClient, ApiResult } from "../../api/client.ts";
+import { spotifyGrantHeaders } from "../../api/client.ts";
 import type { JsonRecord, RoutinesContext } from "../../api/contracts.ts";
 import { ProtocolError } from "../../api/errors.ts";
 import { digest, record } from "../../api/guards.ts";
@@ -20,7 +21,7 @@ import type {
   SetupChange,
   SetupReview,
 } from "./model.ts";
-export function createRoutineClient(api: ApiClient) {
+export function createRoutineClient(api: ApiClient, grant?: string) {
   async function completed<T>(
     path: string,
     init: Parameters<ApiClient["request"]>[1] = {},
@@ -37,7 +38,7 @@ export function createRoutineClient(api: ApiClient) {
     list: async (routineId: number | null = null, signal?: AbortSignal) =>
       parseRoutines(await completed<RoutinesContext>(
         routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
-        { signal: signal ?? null },
+        { signal: signal ?? null, headers: spotifyGrantHeaders(grant) },
       )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(

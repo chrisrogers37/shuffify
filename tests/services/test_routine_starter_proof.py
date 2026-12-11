@@ -6,11 +6,11 @@ from datetime import datetime, timedelta, timezone
 from threading import Event
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, false, text
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import JobExecution, RoutineStarterVisit, db
-from shuffify.services import account_closure, signed_digest
+from shuffify.services import account_closure, routine_starter_report, signed_digest
 from shuffify.services.routine_starter_eligibility import (
     VISIT_PURPOSE,
     _visit_binding,
@@ -199,7 +199,7 @@ def test_closure_hides_mature_cohort_at_request_and_erases_with_workspace(starte
 
 
 @pytest.mark.integration
-def test_report_uses_one_snapshot_across_withdrawal_and_closure(postgres_app):
+def test_report_revalidates_after_withdrawal_and_closure_between_pages(postgres_app):
     with postgres_app.app_context():
         first = make_workspace("snapshot-withdrawal")
         second = make_workspace("snapshot-closure")
@@ -212,21 +212,23 @@ def test_report_uses_one_snapshot_across_withdrawal_and_closure(postgres_app):
         engine = db.engine
 
     first_page_read, resume = Event(), Event()
-    reader_transaction = []
+    report_pages = []
 
-    def pause_after_first_page(connection, cursor, statement, *_):
-        if first_page_read.is_set() or "AS cohort_page" not in statement:
+    def observe_report_page(connection, cursor, statement, *_):
+        if "AS cohort_page" not in statement:
             return
+        phase = "proof" if "job_executions" in statement else "authority"
         with cursor.connection.cursor() as details:
             details.execute(
                 "SELECT pg_backend_pid(), current_setting('transaction_isolation'), "
-                "current_setting('transaction_read_only')"
+                "current_setting('transaction_read_only'), pg_current_snapshot()::text"
             )
-            reader_transaction.append(details.fetchone())
-        first_page_read.set()
-        assert resume.wait(10), "report did not resume after the lifecycle transaction"
+            report_pages.append((phase, *details.fetchone()))
+        if len(report_pages) == 1:
+            first_page_read.set()
+            assert resume.wait(10), "report did not resume after the lifecycle transaction"
 
-    event.listen(engine, "after_cursor_execute", pause_after_first_page)
+    event.listen(engine, "after_cursor_execute", observe_report_page)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             result = pool.submit(starter_cohort_report, engine, as_of=MATURE, page_size=1)
@@ -234,7 +236,7 @@ def test_report_uses_one_snapshot_across_withdrawal_and_closure(postgres_app):
                 assert first_page_read.wait(10), "report did not reach its first page"
                 with Session(engine) as writer, writer.begin():
                     writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
-                    reader_pid, isolation, read_only = reader_transaction[0]
+                    reader_pid = report_pages[0][1]
                     assert reader_pid != writer_pid
                     # These transitions commit together. A two-workspace report
                     # could not correspond to either side of the commit.
@@ -242,13 +244,37 @@ def test_report_uses_one_snapshot_across_withdrawal_and_closure(postgres_app):
                     account_closure.request_close(writer, second_user, None)
             finally:
                 resume.set()
-            before_commit = result.result(timeout=10)
+            published = result.result(timeout=10)
     finally:
-        event.remove(engine, "after_cursor_execute", pause_after_first_page)
+        event.remove(engine, "after_cursor_execute", observe_report_page)
 
-    assert (before_commit["eligible_workspaces"], before_commit["verified_workspaces"]) == (3, 3)
-    assert before_commit["mean_elapsed_seconds"] == pytest.approx(7 / 3)
-    assert (isolation, read_only) == ("repeatable read", "on")
-    after_commit = starter_cohort_report(engine, as_of=MATURE, page_size=1)
-    assert (after_commit["eligible_workspaces"], after_commit["verified_workspaces"]) == (1, 1)
-    assert after_commit["mean_elapsed_seconds"] == 4
+    assert (published["eligible_workspaces"], published["verified_workspaces"]) == (1, 1)
+    assert published["mean_elapsed_seconds"] == 4
+    assert [page[0] for page in report_pages] == (["proof"] * 4 + ["authority"] * 4) * 2
+    assert {page[2:4] for page in report_pages} == {("repeatable read", "on")}
+    for start in range(0, len(report_pages), 4):
+        assert len({page[4] for page in report_pages[start:start + 4]}) == 1
+    assert report_pages[0][4] != report_pages[4][4]
+
+
+def test_cli_withholds_aggregate_when_membership_keeps_changing(db_app, monkeypatch):
+    workspace = make_workspace("unstable-membership")
+    _visit(workspace)
+    db.session.commit()
+
+    build_page = routine_starter_report._cohort_page_statement
+    validations = 0
+
+    def changed_membership(*args, include_proof, **kwargs):
+        nonlocal validations
+        page = build_page(*args, include_proof=include_proof, **kwargs)
+        if include_proof:
+            return page
+        validations += 1
+        return page.where(false())
+
+    monkeypatch.setattr(routine_starter_report, "_cohort_page_statement", changed_membership)
+    result = db_app.test_cli_runner().invoke(args=["report-starter-cohort", "--as-of", MATURE.isoformat()])
+    assert validations == 2
+    assert result.exit_code == 1
+    assert result.output == "Error: Starter cohort membership changed while the report was running.\n"
