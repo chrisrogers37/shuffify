@@ -36,7 +36,7 @@ class ActivityEmailDelivery(db.Model):
     activity_type = db.Column(db.String(50), nullable=False)
     recipient_version = db.Column(db.Integer, nullable=False)
     preference_version = db.Column(db.Integer, nullable=False)
-    delivery_key = db.Column(db.String(64), nullable=False, unique=True)
+    delivery_key = db.Column(db.String(64), nullable=False)
     request_hash = db.Column(db.String(64), nullable=False)
     state = db.Column(db.String(12), nullable=False)
     attempts = db.Column(db.Integer, nullable=False)
@@ -48,6 +48,7 @@ class ActivityEmailDelivery(db.Model):
     provider_receipt = db.Column(db.String(128))
 
     __table_args__ = (
+        db.UniqueConstraint("delivery_key", name="uq_activity_email_delivery_key"),
         db.UniqueConstraint("workspace_id", "event_id", name="uq_activity_email_event"),
         db.ForeignKeyConstraint(["workspace_id", "event_id"], ["workspace_feed_events.workspace_id",
                                 "workspace_feed_events.id"], name="fk_activity_email_own_event", ondelete="CASCADE"),

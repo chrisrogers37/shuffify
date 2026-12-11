@@ -50,8 +50,8 @@ def account_maintenance(app):
             stop.wait(TICK_SECONDS)
 
     def deliver_email():
-        from shuffify.services.activity_email import drain_verification_emails
         from shuffify.services.activity_deliveries import drain_activity_deliveries
+        from shuffify.services.activity_email import drain_verification_emails
         from shuffify.services.incident_email import drain_incident_alerts
         from shuffify.services.invitations import dispatch
 
