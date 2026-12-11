@@ -31,11 +31,11 @@ async function mockStarter(
 
 for (const outcome of ["accepted", "unavailable", "rejected"] as const) {
   test(`an expired offscreen offer refreshes once when exposed (${outcome})`, async ({ page }) => {
-    await page.addInitScript(() => {
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = 'a[href="/routines/starter?from=routines"] { display: inline-flex; margin-top: 200vh; }';
-        document.head.append(style);
+    await page.route("**/assets/*.css", async (route) => {
+      const original = await route.fetch();
+      await route.fulfill({
+        response: original,
+        body: `${await original.text()}\na[href="/routines/starter?from=routines"] { display: inline-flex; margin-top: 200vh; }`,
       });
     });
 
