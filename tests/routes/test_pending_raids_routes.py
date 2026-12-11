@@ -254,7 +254,7 @@ def test_inbox_binds_success_to_session_and_never_writes_or_calls_spotify(raid_t
 
     event.listen(db.engine, "before_cursor_execute", assert_read_only)
     try:
-        with patch("shuffify.services.AuthService.get_authenticated_api") as spotify_auth, patch(
+        with patch("shuffify.services.AuthService.get_authenticated_api", autospec=True) as spotify_auth, patch(
             "requests.sessions.Session.send"
         ) as transport:
             response = client.get("/api/inbox", query_string={"workspace_id": other_id})
