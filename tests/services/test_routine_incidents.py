@@ -268,3 +268,56 @@ def test_terminal_projection_masks_stale_detail_after_worker_downgrade():
     assert "counts" not in detail["steps"][0]
     data["operation"]["resources"][0]["resource"] = "missing-from-old-summary"
     assert terminal_schedule_detail(19, data, {})["detail_status"] == "unavailable"
+
+
+@pytest.mark.parametrize("outcome", ["busy", "unchanged", "unverified"])
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_late_bridge_supersedes_redundant_opening_and_preserves_evidence(db_app, backend, outcome, request):
+    repo = request.getfixturevalue("postgres_repository") if backend == "postgres" else None
+    with db_app.app_context(), Session(repo.engine if repo else db.engine) as storage:
+        routine = make_schedule(storage)
+
+        def record(day):
+            item = skip(storage, routine, day) if outcome == "busy" else finish(
+                storage, accepted(storage, routine, day), outcome,
+            )
+            storage.commit()
+            drain_routine_incidents(storage)
+            return item
+
+        def identities():
+            return [(e.id, e.root_id, e.execution_id, e.transition) for e in storage.scalars(
+                select(Event).where(Event.source_kind == "routine_incident").order_by(Event.id)
+            )]
+
+        sources = [record(day) for day in (0, 1, 3, 4)]
+        first, second = events(storage, "opened")
+        stable = identities()
+        bridge = record(2)
+        assert [e.id for e in events(storage, "opened")] == [first.id, second.id]
+        correction, = events(storage, "corrected")
+        assert (correction.root_id, correction.execution_id) == (second.root_id, bridge.id)
+        assert storage.get(Event, first.root_id).state == "open"
+        assert storage.get(Event, second.root_id).state == "resolved"
+        assert set(stable) <= set(identities())
+        members = {execution for _, root, execution, action in identities()
+                   if root == first.root_id and action in ("support", "opened", "repeat")}
+        assert members == {item.id for item in [*sources, bridge]}
+        snapshot = identities()
+        for item in storage.scalars(select(Slot)):
+            item.pending = True
+        drain_routine_incidents(storage)
+        assert identities() == snapshot
+        record(5)
+        assert len(events(storage, "opened")) == 2 and len(events(storage, "corrected")) == 1
+
+
+def test_late_earlier_unknown_joins_existing_opening(schedule):
+    later = finish(db.session, accepted(db.session, schedule, 1), "unverified")
+    drain()
+    earlier = finish(db.session, accepted(db.session, schedule, 0), "unverified")
+    drain()
+    opening, = events(db.session, "opened")
+    repeat, = events(db.session, "repeat")
+    assert (opening.execution_id, repeat.root_id, repeat.execution_id) == (later.id, opening.root_id, earlier.id)
+    assert not events(db.session, "corrected")

@@ -92,14 +92,56 @@ def _episode(storage, source):
     ).order_by(Event.id).limit(1))
 
 
-def _pair(storage, current):
+def _add_member(storage, root, source, *, transition="repeat"):
+    present = storage.scalar(select(Event.id).where(
+        Event.workspace_id == root.workspace_id, Event.root_id == root.id, Event.execution_id == source.id,
+        Event.transition.in_(("opened", "support", "repeat")),
+    ).limit(1))
+    if present is None:
+        _transition(storage, root, source, transition)
+
+
+def _join_episodes(storage, roots, cause):
+    """Keep the first published opening when late evidence connects two episodes."""
+    by_id = {root.id: root for root in roots}
+    if len(by_id) < 2:
+        return next(iter(by_id.values()), None)
+    # A recorded run can predate a different run whose opening was already
+    # published. Prefer the original opening's identity, including in mail.
+    first = storage.scalar(select(Event.root_id).where(Event.workspace_id == cause.workspace_id,
+                                                       Event.root_id.in_(by_id), Event.transition == "opened")
+                           .order_by(Event.id).limit(1))
+    survivor = by_id.pop(first)
+    for other in by_id.values():
+        history = storage.execute(select(Event, Slot).join(Slot, Slot.id == Event.execution_id).where(
+            Event.workspace_id == cause.workspace_id, Slot.workspace_id == cause.workspace_id,
+            Event.root_id == other.id, Event.transition.in_(("opened", "support", "repeat", "held", "resolved")),
+        ).order_by(Event.id))
+        for event, member in history:
+            if event.transition in ("held", "resolved"):
+                _transition(storage, survivor, member, event.transition)
+                if event.transition == "resolved":
+                    survivor.state = "resolved"
+            else:
+                _add_member(storage, survivor, member)
+        _transition(storage, other, cause, "corrected")
+        other.state = "resolved"
+    return survivor
+
+
+def _same_streak(source, neighbor):
+    return (neighbor is not None and source.cadence is not None and
+            (neighbor.cadence, neighbor.outcome, neighbor.reason) == (source.cadence, source.outcome, source.reason))
+
+
+def _pair(storage, current, cause):
     if current.outcome not in THRESHOLDS:
         return
     previous = _previous(storage, current)
-    if (previous is None or previous.outcome != current.outcome or previous.reason != current.reason
-            or previous.cadence != current.cadence):
+    if not _same_streak(current, previous):
         return
-    root = _episode(storage, previous) or _episode(storage, current)
+    roots = [root for slot in (previous, current) if (root := _episode(storage, slot)) is not None]
+    root = _join_episodes(storage, roots, cause)
     if root is None:
         root = _open(storage, current)
         if root is None:
@@ -111,8 +153,9 @@ def _pair(storage, current):
         if success is not None:
             root.state = "resolved"
             _transition(storage, root, success, "resolved")
-    elif root.execution_id != current.id:
-        _transition(storage, root, current, "repeat")
+    else:
+        _add_member(storage, root, previous)
+        _add_member(storage, root, current)
 
 
 def _reconcile_openings(storage, source):
@@ -194,13 +237,21 @@ def _project(storage, source):
     if canonical is None or canonical.id != source.id:
         return
     _reconcile_openings(storage, source)
+    successor = _slot(storage, source, source.next_due)
     if source.outcome in ("partial", "unverified"):
-        previous = _previous(storage, source) if source.outcome == "unverified" else None
-        root = _episode(storage, previous) if previous and previous.outcome == "unverified" else None
-        if root is None or root.state != "open":
+        root = _episode(storage, source)
+        if source.outcome == "unverified" and (root is None or root.state == "open"):
+            roots = [root] if root is not None else []
+            for slot in (_previous(storage, source), successor):
+                if _same_streak(source, slot):
+                    related = _episode(storage, slot)
+                    if related is not None and related.state == "open":
+                        roots.append(related)
+            root = _join_episodes(storage, roots, source)
+        if root is None:
             root = _open(storage, source)
         else:
-            _transition(storage, root, source, "repeat")
+            _add_member(storage, root, source)
         if root:
             if source.outcome == "unverified" and source.recovery_execution_id is not None:
                 _resolve_restored(storage, root, source)
@@ -218,10 +269,9 @@ def _project(storage, source):
         )):
             root.state = "resolved"
             _transition(storage, root, source, "resolved")
-    _pair(storage, source)
-    successor = _slot(storage, source, source.next_due)
+    _pair(storage, source, source)
     if successor is not None:
-        _pair(storage, successor)
+        _pair(storage, successor, source)
 
 
 def drain_routine_incidents(storage=None, *, limit=100):

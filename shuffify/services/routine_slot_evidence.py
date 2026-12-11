@@ -30,8 +30,6 @@ def classify(run):
     final = _object(journal.get("result"))
     if run.completed_at is None or run.state not in {"succeeded", "failed", "rolled_back", "needs_attention"}:
         return "admitted", None
-    if run.status == "skipped" or final.get("skipped_reason") == "drip_disabled":
-        return "other", None
     operation = _object(final.get("operation"))
     detail = serialize_execution_detail(final.get("result_detail") if final else run.result_json)
     steps = detail["steps"] if detail.get("execution_id") == run.id and detail.get("run_state") != "running" else []
@@ -55,6 +53,10 @@ def classify(run):
         return "partial", None
     if any(f.get("status") == "restored" for f in resources):
         return "restored", None
+    # A closed Drip step can follow a committed Collect in a composite run.
+    # Only a gate with no preceding effects is an ordinary skip.
+    if run.status == "skipped" or final.get("skipped_reason") == "drip_disabled":
+        return "other", None
     code = final.get("error_code") or operation.get("error_code")
     # A stable producer reason plus settled zero-effect evidence. A failed
     # resource can retain verified progress; its unabridged fact carries the count.
