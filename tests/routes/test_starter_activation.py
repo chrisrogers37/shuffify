@@ -425,7 +425,7 @@ def test_manual_starter_replay_checks_grant_under_admission_lock(backend, reques
         # Replace the grant before letting the identical retry reach the queue.
         workspace.spotify_connection.credential_generation += 1
         db.session.commit()
-        with patch("shuffify.services.AuthService.get_authenticated_api") as authenticate:
+        with patch("shuffify.services.AuthService.get_authenticated_api", autospec=True) as authenticate:
             refused = client.post(url, headers=key, json=body)
             assert refused.status_code == 409, refused.json
             assert "starter session changed" in refused.json["message"]
