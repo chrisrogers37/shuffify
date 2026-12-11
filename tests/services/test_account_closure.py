@@ -144,6 +144,7 @@ def test_account_status_keeps_workspace_pause_independent_of_account_closure(app
     with browser.session_transaction() as sess:
         sess.update(values)
     assert browser.get("/api/account/status").json == {
+        "workspace_id": values["workspace_id"], "user_id": str(values["user_id"]),
         "success": True, "state": "active", "paused": True, "connected": True, "reconnect_ready": True,
         "requested_at": None, "settled_at": None, "purge_at": None,
     }

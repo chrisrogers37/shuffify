@@ -66,6 +66,7 @@ export const flush = async () => {
 export async function setup(behavior = () => null, options = {}) {
   const calls = [];
   let actor = "owner",
+    workspaceId = 1,
     resolved = false,
     key = 0;
   const api = createApiClient({
@@ -143,6 +144,7 @@ export async function setup(behavior = () => null, options = {}) {
   const session = createSessionStore(async () => ({
     ...signed,
     user: { ...signed.user, id: actor },
+    workspace: { ...signed.workspace, id: workspaceId },
   }));
   await session.load();
   const operations = createOperationStore(api, {
@@ -167,6 +169,10 @@ export async function setup(behavior = () => null, options = {}) {
     operations,
     admissions,
     calls,
+    switchWorkspace: async (id) => {
+      workspaceId = id;
+      await session.revalidate();
+    },
     setActor: (value) => {
       actor = value;
     },

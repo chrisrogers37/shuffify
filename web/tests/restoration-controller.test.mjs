@@ -348,3 +348,64 @@ test("later unrelated operation observations never undo a confirmed restoration 
   assert.equal(value.controller.getSnapshot().phase, "resolved");
   assert.equal(value.calls.length, count);
 });
+
+test("a late acceptance stays with the original workspace and resumes without another POST", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const value = await setup(async (call) => {
+    if (call.path.endsWith("/restore")) {
+      started.resolve();
+      await release.promise;
+    }
+  });
+  const { getRestorationWorkspace } = await import("../src/operations/restoration/controller.ts");
+  const workspace = () => getRestorationWorkspace(value.api, value.session, "owner");
+  const a = workspace();
+  const controller = a.get(7);
+  await controller.loadReview();
+  const comparison = controller.getSnapshot().context;
+  const send = controller.confirm();
+  await started.promise;
+  const request = controller.getSnapshot().attempts[0];
+  await value.switchWorkspace(2);
+  const b = workspace();
+  assert.deepEqual(b.getSnapshot(), []);
+  assert.deepEqual(a.getSnapshot(), []);
+  assert.equal(b.get(7).getSnapshot().context, null);
+  await controller.retryExact();
+  release.resolve();
+  await send;
+  assert.equal(controller.getSnapshot().child, null);
+  assert.equal(value.calls.some((call) => call.path === "/api/operations/8"), false);
+  await value.switchWorkspace(1);
+  assert.equal(workspace().get(7), controller);
+  await flush();
+  const restored = controller.getSnapshot();
+  assert.equal(restored.context, comparison);
+  assert.equal(restored.attempts[0].key, request.key);
+  assert.deepEqual(restored.attempts[0].body, request.body);
+  assert.equal(restored.child.id, 8);
+  assert.equal(restored.phase, "resolved");
+  assert.equal(posts(value).length, 1);
+});
+
+test("a comparison arriving after a workspace round trip requires a fresh read", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const value = await setup(async (call) => {
+    if (call.path.endsWith("/restore-context")) {
+      started.resolve();
+      await release.promise;
+    }
+  });
+  const read = value.controller.loadReview();
+  await started.promise;
+  await value.switchWorkspace(2);
+  await value.switchWorkspace(1);
+  release.resolve();
+  await read;
+  assert.equal(value.controller.getSnapshot().phase, "idle");
+  assert.equal(value.controller.getSnapshot().context, null);
+  await value.controller.loadReview();
+  assert.equal(value.controller.getSnapshot().phase, "ready");
+});

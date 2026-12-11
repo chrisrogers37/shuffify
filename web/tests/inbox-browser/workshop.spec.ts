@@ -1,0 +1,350 @@
+import {
+  activate,
+  deferred,
+  destination,
+  enterInbox,
+  evening,
+  expect,
+  fulfill,
+  error,
+  inboxPanel,
+  morning,
+  test,
+} from "./fixtures";
+import type { Page } from "@playwright/test";
+
+const heading = (page: Page, name: string) =>
+  page.getByRole("heading", { name, exact: true });
+const pendingReads = (calls: string[], id: string) =>
+  calls.filter((path) => path === `/api/playlist/${id}/pending-raids`).length;
+async function closeInbox(page: Page) {
+  await page.keyboard.press("Escape");
+  await expect(inboxPanel(page)).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Tools", exact: true }),
+  ).toBeFocused();
+}
+
+test("Library to Workshop by keyboard, routine promotion, remote dismissal and refreshed previews on return", async ({
+  page,
+  backend,
+}, info) => {
+  await page.goto("/library");
+  await enterInbox(page);
+  await expect(heading(page, evening)).toBeVisible();
+  await expect(heading(page, morning)).toBeVisible();
+  await expect(page.getByText("Older discovery", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText(/Unknown source/i)).toBeVisible();
+  await expect(page.getByText(/Artist unavailable/i)).toBeVisible();
+  const handoff = destination(page, evening);
+  await expect(handoff).toHaveText("Review in Workshop");
+  await expect(handoff).toHaveAttribute("href", "/workshop/target?tool=inbox");
+  await expect(page.getByText(/\b4 pending/i)).toBeVisible();
+  await expect(page.getByText(/\b2 pending/i)).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("populated-inbox.png"),
+    fullPage: true,
+  });
+
+  // External outcomes happen after the preview was read, before either Workshop opens.
+  backend.rows.find((row) => row.id === 14)!.status = "promoted";
+  backend.rows.find((row) => row.id === 24)!.status = "dismissed";
+  const release = deferred();
+  await page.route("**/api/playlist/target/pending-raids", async (route) => {
+    await release.promise;
+    await route.fallback();
+  });
+  const panel = inboxPanel(page);
+  try {
+    await expect(heading(page, "New finds")).toBeFocused();
+    // Follow the rendered tab order from the page heading to the destination.
+    for (
+      let i = 0;
+      i < 12 &&
+      !(await handoff.evaluate((el) => el === document.activeElement));
+      i++
+    ) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(handoff).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(
+      panel.getByRole("heading", { name: "Inbox", exact: true }),
+    ).toBeFocused();
+    await expect(panel.locator("[data-pending-id]")).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(
+    panel.getByRole("heading", { name: "Pending tracks (3)" }),
+  ).toBeVisible();
+  await expect(panel.getByText("Evening arrival", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    panel.getByText("Older discovery", { exact: true }),
+  ).toBeVisible();
+  expect(pendingReads(backend.calls, "target")).toBe(1);
+  await closeInbox(page);
+  await expect(
+    page
+      .getByRole("list", { name: "Draft tracks" })
+      .getByText("Evening arrival", { exact: true }),
+  ).toBeVisible();
+
+  await page.goBack();
+  await expect(heading(page, "New finds")).toBeFocused();
+  await expect(
+    page.getByText("Older discovery", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Evening arrival", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("Morning arrival", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText(/\b3 pending/i)).toBeVisible();
+  await expect(page.getByText(/\b1 pending/i)).toBeVisible();
+  await activate(destination(page, morning));
+  await expect(panel.getByText("First train", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Morning arrival", { exact: true })).toHaveCount(
+    0,
+  );
+  expect(pendingReads(backend.calls, "morning")).toBe(1);
+});
+
+test("same-target history handoff refreshes a surviving controller and preserves a staged row and an unsaved removal", async ({
+  page,
+  backend,
+  context,
+}) => {
+  await page.goto("/inbox");
+  await activate(destination(page, evening));
+  await expect(
+    inboxPanel(page).getByText("Evening arrival", { exact: true }),
+  ).toBeVisible();
+  await closeInbox(page);
+  await page.getByRole("link", { name: /Next: Morning Collection/ }).click();
+  await page
+    .getByRole("link", { name: /Previous: Evening Collection/ })
+    .click();
+  const tools = page.getByRole("button", { name: "Tools", exact: true });
+  await tools.click();
+  await page.getByRole("button", { name: "Inbox", exact: true }).click();
+  const panel = inboxPanel(page);
+  await panel
+    .locator('[data-pending-id="14"]')
+    .getByRole("button", { name: "Add to draft" })
+    .click();
+  await expect(panel.locator('[data-pending-id="14"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  const draft = page.getByRole("list", { name: "Draft tracks" });
+  await draft.getByRole("button", { name: /Actions for Night Drive/ }).click();
+  await draft.getByRole("button", { name: "Remove from draft" }).click();
+  await expect(draft.getByText("Night Drive", { exact: true })).toHaveCount(0);
+
+  const overview = await context.newPage();
+  await overview.goto("/inbox");
+  await expect(overview.getByText(/\b4 pending/i)).toBeVisible();
+  await expect(
+    overview.getByText("Evening arrival", { exact: true }),
+  ).toHaveCount(1);
+  await overview.close();
+
+  const before = pendingReads(backend.calls, "target");
+  backend.rows.find((row) => row.id === 13)!.status = "dismissed";
+  // Return directly from the plain target URL to its earlier handoff entry.
+  await page.evaluate(() => history.go(-2));
+  await expect(page).toHaveURL(/\/workshop\/target\?tool=inbox$/);
+  await expect(
+    panel.getByRole("heading", { name: "Pending tracks (2)" }),
+  ).toBeVisible();
+  await expect(panel.getByText(/1 pending IDs staged/)).toBeVisible();
+  await expect(
+    panel.locator('[data-pending-id="14"],[data-pending-id="13"]'),
+  ).toHaveCount(0);
+  expect(pendingReads(backend.calls, "target")).toBe(before + 1);
+  await closeInbox(page);
+  await expect(draft.getByText("Evening arrival", { exact: true })).toHaveCount(
+    1,
+  );
+  await expect(draft.getByText("Night Drive", { exact: true })).toHaveCount(0);
+});
+
+for (const timing of [
+  "immediately after editing",
+  "after row focus returns",
+] as const) {
+  test(`Back ${timing} lets the user cancel or discard the draft before opening the other Inbox`, async ({
+    page,
+    backend,
+  }) => {
+    await page.goto("/inbox");
+    await activate(destination(page, morning));
+    await expect(
+      inboxPanel(page).getByText("Morning arrival", { exact: true }),
+    ).toBeVisible();
+    await closeInbox(page);
+    await page
+      .getByRole("link", { name: /Previous: Evening Collection/ })
+      .click();
+    const draft = page.getByRole("list", { name: "Draft tracks" });
+    await draft
+      .getByRole("button", { name: /Actions for Night Drive/ })
+      .click();
+    const before = pendingReads(backend.calls, "morning");
+    await draft.getByRole("button", { name: "Remove from draft" }).click();
+    if (timing === "after row focus returns") {
+      await expect(
+        draft.getByRole("button", {
+          name: "Actions for First Light occurrence 2",
+        }),
+      ).toBeFocused();
+    }
+    await page.goBack({ waitUntil: "commit" });
+    const guard = page.getByRole("dialog", { name: "Keep your local draft?" });
+    await expect(guard.getByRole("button", { name: "Stay" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(guard).toHaveCount(0);
+    await expect(page).toHaveURL(/\/workshop\/target$/);
+    await expect(draft.getByText("Night Drive", { exact: true })).toHaveCount(
+      0,
+    );
+    expect(pendingReads(backend.calls, "morning")).toBe(before);
+
+    await page.goBack({ waitUntil: "commit" });
+    await guard.getByRole("button", { name: "Discard" }).click();
+    await expect(page).toHaveURL(/\/workshop\/morning\?tool=inbox$/);
+    const panel = inboxPanel(page);
+    await expect(
+      panel.getByText("Morning arrival", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      panel.getByText("Evening arrival", { exact: true }),
+    ).toHaveCount(0);
+    expect(pendingReads(backend.calls, "morning")).toBe(before + 1);
+    await closeInbox(page);
+    await page
+      .getByRole("link", { name: /Previous: Evening Collection/ })
+      .click();
+    await expect(draft.getByText("Night Drive", { exact: true })).toBeVisible();
+  });
+}
+
+test("an unavailable target identifies the failed destination and leaves the previous tool closed", async ({
+  page,
+  backend,
+}) => {
+  await page.goto("/inbox");
+  await activate(destination(page, evening));
+  await expect(
+    inboxPanel(page).getByText("Evening arrival", { exact: true }),
+  ).toBeVisible();
+  await page.goBack();
+  await page.route("**/api/workshop/morning", (route) =>
+    fulfill(route, error(404, "Playlist unavailable.")),
+  );
+  await activate(destination(page, morning));
+  await expect(heading(page, "Playlist unavailable")).toBeVisible();
+  await expect(page.getByText(/requested playlist.*morning/i)).toBeVisible();
+  await expect(inboxPanel(page)).toHaveCount(0);
+  await expect(page.getByText("Evening arrival", { exact: true })).toHaveCount(
+    0,
+  );
+  await activate(page.getByRole("link", { name: /back to new finds/i }));
+  await expect(destination(page, morning)).toBeVisible();
+  expect(pendingReads(backend.calls, "morning")).toBe(0);
+});
+
+test("unknown and duplicate tool intents keep Workshop in its normal view", async ({
+  page,
+  backend,
+}) => {
+  for (const query of ["tool=other", "tool=inbox&tool=inbox"]) {
+    await page.goto("/workshop/target?" + query);
+    await expect(heading(page, evening)).toBeVisible();
+    await expect
+      .poll(() => pendingReads(backend.calls, "target"))
+      .toBe(query === "tool=other" ? 1 : 2);
+    await expect(inboxPanel(page)).toHaveCount(0);
+  }
+});
+
+test("a previously visited playlist that becomes inaccessible cannot reopen cached tracks", async ({
+  page,
+  backend,
+}) => {
+  await page.goto("/inbox");
+  await activate(destination(page, evening));
+  await expect(
+    inboxPanel(page).getByText("Evening arrival", { exact: true }),
+  ).toBeVisible();
+  await page.goBack();
+  const handoff = destination(page, evening);
+  await expect(handoff).toBeVisible();
+  const readsBefore = backend.calls.filter(
+    (path) => path === "/api/workshop/target",
+  ).length;
+  const refused: string[] = [];
+  await page.route(
+    /\/api\/(workshop\/target(?:\/.*)?|playlist\/target\/.*)$/,
+    async (route) => {
+      refused.push(new URL(route.request().url()).pathname);
+      await fulfill(
+        route,
+        error(403, "Access to this destination was revoked."),
+      );
+    },
+  );
+  await activate(handoff);
+  await expect(page.getByText(/requested playlist.*target/i)).toBeVisible();
+  await expect(inboxPanel(page)).toHaveCount(0);
+  for (const detail of [evening, "Evening arrival", "Night Drive"]) {
+    await expect(page.getByText(detail, { exact: true })).toHaveCount(0);
+  }
+  await activate(page.getByRole("link", { name: /back to new finds/i }));
+  await expect(destination(page, morning)).toBeVisible();
+  expect(readsBefore).toBeGreaterThan(0);
+  expect(refused).toContain("/api/workshop/target");
+});
+
+test("visiting a destination preserves an unrelated pending Library review", async ({
+  page,
+  backend,
+}) => {
+  await page.goto("/inbox");
+  await expect(destination(page, evening)).toBeVisible();
+  await activate(page.getByRole("link", { name: "Back to Library" }));
+  const row = page.locator('[data-playlist-id="alice-mix"]');
+  await row.locator(">details>summary").click();
+  await row
+    .getByRole("button", { name: "Shuffle now Evening rotation", exact: true })
+    .click();
+  const review = page.getByRole("region", {
+    name: "Playlist action",
+    exact: true,
+  });
+  await expect(
+    review.getByRole("button", { name: "Run shuffle", exact: true }),
+  ).toBeVisible();
+  await page.goBack();
+  await activate(destination(page, evening));
+  await expect(
+    inboxPanel(page).getByText("Evening arrival", { exact: true }),
+  ).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await closeInbox(page);
+  await page.goBack();
+  await activate(page.getByRole("link", { name: "Back to Library" }));
+  await expect(page).toHaveURL(/\/library$/);
+  await expect(review).toContainText("Evening rotation");
+  await expect(
+    review.getByRole("button", { name: "Run shuffle", exact: true }),
+  ).toBeEnabled();
+  expect(
+    backend.calls.filter((path) => path.endsWith("/live-context")),
+  ).toHaveLength(1);
+});
