@@ -518,7 +518,9 @@ start_app() {
   stop_proc app
   log "starting the API on ${API_URL}"
   require_netguard "${py}"
-  harness_cmd "${py}" -- "${py}" -m gunicorn --worker-class gthread \
+  # Match the deployed process split. The API can enqueue a challenge without transport credentials.
+  harness_cmd "${py}" EMAIL_TRANSPORT_BACKEND=disabled EMAIL_FROM= EMAIL_SMTP_HOST= EMAIL_SMTP_PORT= -- \
+    "${py}" -m gunicorn --worker-class gthread \
     --workers 1 --threads 8 --timeout 30 --bind "127.0.0.1:${API_PORT}" run:app
   # The schema check runs here for real: MIGRATE_ON_STARTUP is off, so the
   # app refuses to start unless migrate() left the schema at head.

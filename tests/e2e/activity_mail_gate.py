@@ -239,7 +239,6 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property, hold_slot):
         engine.dispose()
 
 
-
 def test_activity_opt_in_mail_gate_alternate_uses_worker_transport(alice, fake, record_property):
     HarnessConfig.assert_safe()
     state = Path(__file__).resolve().parents[2] / ".harness"

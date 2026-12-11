@@ -9,6 +9,10 @@ from socketserver import StreamRequestHandler, ThreadingTCPServer
 from threading import Thread
 
 
+class _MailServer(ThreadingTCPServer):
+    allow_reuse_address = True
+
+
 class _Receiver(StreamRequestHandler):
     def handle(self):
         sink = self.server
@@ -63,7 +67,7 @@ def create_local_identity(tmp_path):
 def listen_mail(cert, key, *, port=0):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
-    with ThreadingTCPServer(("127.0.0.1", port), _Receiver) as sink:
+    with _MailServer(("127.0.0.1", port), _Receiver) as sink:
         sink.socket = tls.wrap_socket(sink.socket, server_side=True)
         sink.messages, sink.submissions, sink.behavior = [], 0, "accept"
         sink.config = dict(EMAIL_TRANSPORT_BACKEND="smtp", EMAIL_FROM="activity@example.test",
