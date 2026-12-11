@@ -8,6 +8,7 @@ import type {
   ExecutionStep,
   JsonValue,
   JobExecution,
+  QuickStats,
   JobType,
   TriggeredBy,
 } from "../../api/contracts.ts";
@@ -306,56 +307,65 @@ function detail(v: unknown): boolean {
       ),
   );
 }
+export function isQuickStats(value: unknown): value is QuickStats {
+  return (
+    record(value) &&
+    [
+      "total_shuffles",
+      "total_scheduled_runs",
+      "total_snapshots",
+      "active_schedule_count",
+    ].every((key) => count(value[key]))
+  );
+}
+export function isActivity(event: unknown): event is Activity {
+  return (
+    record(event) &&
+    id(event.id) &&
+    text(event.activity_type) &&
+    text(event.description) &&
+    nullableText(event.playlist_id) &&
+    nullableText(event.playlist_name) &&
+    (event.metadata === null ||
+      (record(event.metadata) && json(event.metadata))) &&
+    nullableText(event.created_at) &&
+    origin(event.triggered_by)
+  );
+}
+export function isActivityExecution(run: unknown): run is ActivityExecution {
+  return (
+    record(run) &&
+    id(run.id) &&
+    (run.schedule_id === null || id(run.schedule_id)) &&
+    nullableText(run.started_at) &&
+    nullableText(run.completed_at) &&
+    text(run.status) &&
+    (run.tracks_added === null || count(run.tracks_added)) &&
+    (run.tracks_total === null || count(run.tracks_total)) &&
+    nullableText(run.error_message) &&
+    (run.scheduled_skip === undefined ||
+      (record(run.scheduled_skip) &&
+        text(run.scheduled_skip.reason) &&
+        text(run.scheduled_skip.scheduled_for))) &&
+    nullableText(run.schedule_name) &&
+    (run.job_type === "unknown" || choice(run.job_type, operations)) &&
+    origin(run.triggered_by) &&
+    detail(run.result_detail)
+  );
+}
 export function parseActivityContext(value: unknown): ActivityContext {
   if (
     !record(value) ||
     value.success !== true ||
     (value.message !== undefined && !text(value.message)) ||
     (value.category !== undefined && value.category !== "success") ||
-    !record(value.stats) ||
-    ![
-      "total_shuffles",
-      "total_scheduled_runs",
-      "total_snapshots",
-      "active_schedule_count",
-    ].every((key) =>
-      count(value.stats && record(value.stats) ? value.stats[key] : undefined),
-    ) ||
+    !isQuickStats(value.stats) ||
     !Array.isArray(value.activities) ||
     value.activities.length > 100 ||
-    !value.activities.every(
-      (event) =>
-        record(event) &&
-        id(event.id) &&
-        text(event.activity_type) &&
-        text(event.description) &&
-        nullableText(event.playlist_id) &&
-        nullableText(event.playlist_name) &&
-        (event.metadata === null ||
-          (record(event.metadata) && json(event.metadata))) &&
-        nullableText(event.created_at) &&
-        origin(event.triggered_by),
-    ) ||
+    !value.activities.every(isActivity) ||
     !Array.isArray(value.executions) ||
     value.executions.length > 20 ||
-    !value.executions.every(
-      (run) =>
-        record(run) &&
-        id(run.id) &&
-        (run.schedule_id === null || id(run.schedule_id)) &&
-        nullableText(run.started_at) &&
-        nullableText(run.completed_at) &&
-        text(run.status) &&
-        (run.tracks_added === null || count(run.tracks_added)) &&
-        (run.tracks_total === null || count(run.tracks_total)) &&
-        nullableText(run.error_message) &&
-        (run.scheduled_skip === undefined ||
-          (record(run.scheduled_skip) && text(run.scheduled_skip.reason) && text(run.scheduled_skip.scheduled_for))) &&
-        nullableText(run.schedule_name) &&
-        (run.job_type === "unknown" || choice(run.job_type, operations)) &&
-        origin(run.triggered_by) &&
-        detail(run.result_detail),
-    )
+    !value.executions.every(isActivityExecution)
   )
     throw new ProtocolError(
       "The activity response is incomplete or exceeds its history bounds.",

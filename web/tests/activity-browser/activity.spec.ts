@@ -1,5 +1,8 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { fixtureEntries, fixtureFeed } from "../../src/fixtures/activity-feed";
+import { parseActivityContext } from "../../src/pages/activity/model";
+import type { FeedEntry } from "../../src/api/contracts";
 import initial from "../../fixtures/activity/initial.json" with { type: "json" };
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
 import signedOut from "../../fixtures/valid/session-signed-out.json" with { type: "json" };
@@ -11,6 +14,8 @@ const error = (message: string, extra: object = {}) => ({
   ...extra,
 });
 async function setup(page: Page, value: unknown = initial, hash = "") {
+  const context = parseActivityContext(value);
+  const entries = fixtureEntries(context);
   let reads = 0;
   const unexpected: string[] = [];
   await page.route("**/api/**", (route) => {
@@ -20,9 +25,11 @@ async function setup(page: Page, value: unknown = initial, hash = "") {
   await page.route("**/api/session", (route) =>
     route.fulfill({ json: signedIn }),
   );
-  await page.route("**/api/activity", (route) => {
+  await page.route("**/api/activity/feed**", (route) => {
     reads++;
-    return route.fulfill({ json: value });
+    return route.fulfill({
+      json: fixtureFeed(route.request().url(), entries, context),
+    });
   });
   await page.goto(`/activity${hash}`);
   return {
@@ -68,34 +75,29 @@ test("stat tiles, bounded lists, title, labels and responsive targets match auth
   expect(state.reads).toBe(1);
   expect(state.unexpected).toEqual([]);
 });
-test("operation and outcome filters use only loaded exact results and announce counts", async ({
+test("activity type and attention filters read server-side and keep keyboard focus", async ({
   page,
 }) => {
-  const state = await setup(page);
-  const outcome = page.getByRole("combobox", {
-    name: "Show runs",
-    exact: true,
-  });
-  await outcome.selectOption("partial");
-  await expect(page.locator(".sh-activity-run:visible")).toHaveCount(1);
-  await expect(page.locator("#activity-run-count")).toHaveText(
-    "1 of 7 loaded runs shown",
-  );
-  await page
-    .getByRole("combobox", { name: "Operation", exact: true })
-    .selectOption("rotate");
+  const requests = await setup(page);
+  const type = page.getByLabel("Activity type");
+  const totals = page.getByRole("group", { name: "Activity totals" });
+  await expect(totals).toBeVisible();
+  await type.selectOption("shuffle");
+  await expect(totals).toHaveCount(0);
+  await expect(page.locator(".sh-activity-event")).toHaveCount(1);
+  await expect(page.locator(".sh-activity-run")).toHaveCount(0);
+  const status = page.getByLabel("Attention status");
+  await status.focus();
+  await page.keyboard.press("n");
+  await page.keyboard.press("Enter");
   await expect(
-    page.getByText("No loaded runs match this filter.", { exact: true }),
+    page.getByText("No activity matches these filters."),
   ).toBeVisible();
-  await expect(outcome).toBeEnabled();
-  await outcome.selectOption("unknown");
-  await expect(page.locator(".sh-activity-run:visible")).toHaveCount(1);
-  await expect(page.locator("#run-3")).toBeVisible();
-  expect(state.reads).toBe(1);
-  expect(state.unexpected).toEqual([]);
-  await expect(page.locator('[aria-live="polite"]')).toContainText(
-    "1 loaded runs shown.",
-  );
+  await expect(status).toBeFocused();
+  expect(requests.reads).toBe(3);
+  await status.selectOption("");
+  await type.selectOption("");
+  await expect(totals).toBeVisible();
 });
 test("keyboard detail expand/collapse preserves focus and shows exact facts without invented counts", async ({
   page,
@@ -191,41 +193,23 @@ test("legacy and identity-mismatched detail stay unavailable without raw error o
   await expect(page.locator("#run-5")).toContainText(
     "Run failed; rollback reported",
   );
-  await expect(page.locator("#run-5")).toContainText("Time unavailable");
   await expect(page.locator("#run-6")).toContainText("Origin unavailable");
 });
-test("top-level event origin drives manual filter and safe operation labels; null never guessed from metadata", async ({
+test("event cards preserve explicit origin and escape playlist destinations", async ({
   page,
 }) => {
-  const state = await setup(page);
-  const filter = page.getByRole("combobox", {
-    name: "Show events",
-    exact: true,
-  });
-  await filter.selectOption("manual");
-  await expect(page.locator(".sh-activity-event:visible")).toHaveCount(1);
-  await expect(page.locator("#event-1")).toContainText(
+  await setup(page);
+  const event = page.locator("#event-1");
+  await expect(event).toContainText(
     "Manual Collect then add to playlist: Alice mix",
   );
-  await expect(page.locator("#event-3")).not.toBeVisible();
-  const playlist = await page
-    .locator("#event-1")
-    .getByRole("link", { name: "Alice mix", exact: true })
-    .boundingBox();
-  const origin = await page
-    .locator("#event-1")
-    .getByText("Manual action", { exact: true })
-    .boundingBox();
-  expect(playlist).not.toBeNull();
-  expect(origin).not.toBeNull();
-  expect(origin!.y).toBeGreaterThanOrEqual(playlist!.y + playlist!.height);
-  await filter.selectOption("type:manual");
-  await expect(page.locator("#event-3")).toBeVisible();
+  await expect(event).toContainText("Manual action");
   await expect(page.locator("#event-3")).toContainText("Origin unavailable");
   await expect(
-    page.locator("#event-3").getByText("Manual action", { exact: true }),
-  ).toHaveCount(0);
-  expect(state.reads).toBe(1);
+    page
+      .locator("#event-2")
+      .getByRole("link", { name: "Bob mix", exact: true }),
+  ).toHaveAttribute("href", "/workshop/bob-mix");
 });
 test("direct run fragment opens precise details, focuses exact run and keeps safe destination links", async ({
   page,
@@ -238,14 +222,7 @@ test("direct run fragment opens precise details, focuses exact run and keeps saf
       .locator("#run-3")
       .getByRole("link", { name: "Bob archive", exact: true }),
   ).toHaveAttribute("href", "/routines?routine_id=3&view=history");
-  await expect(
-    page
-      .locator("#event-2")
-      .getByRole("link", { name: "Bob mix", exact: true }),
-  ).toHaveAttribute("href", "/workshop/bob-mix");
-  await expect(
-    page.locator("#run-5").getByRole("link", { name: /routine history/i }),
-  ).toHaveCount(0);
+  await expect(page.locator(".sh-activity-row")).toHaveCount(1);
 });
 test("empty histories show genuine empty states with zero stat tiles and usable filters", async ({
   page,
@@ -262,14 +239,11 @@ test("empty histories show genuine empty states with zero stat tiles and usable 
     activities: [],
   });
   await expect(
-    page.getByText("No routine runs yet.", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("No app activity yet.", { exact: true }),
+    page.getByText("No activity yet.", { exact: true }),
   ).toBeVisible();
   await expect(page.getByText(/No loaded.*match/)).toHaveCount(0);
   await expect(
-    page.getByRole("combobox", { name: "Show runs", exact: true }),
+    page.getByRole("combobox", { name: "Activity type", exact: true }),
   ).toBeEnabled();
 });
 test("read failure retries explicitly, keeps honest state, and never submits writes", async ({
@@ -280,12 +254,18 @@ test("read failure retries explicitly, keeps honest state, and never submits wri
   );
   let reads = 0;
   const methods: string[] = [];
-  await page.route("**/api/activity", (route) => {
+  await page.route("**/api/activity/feed", (route) => {
     methods.push(route.request().method());
     return route.fulfill(
       ++reads === 1
         ? { status: 503, json: error("Activity is temporarily unavailable.") }
-        : { json: initial },
+        : {
+            json: fixtureFeed(
+              route.request().url(),
+              fixtureEntries(parseActivityContext(initial)),
+              parseActivityContext(initial),
+            ),
+          },
     );
   });
   await page.goto("/activity");
@@ -304,7 +284,7 @@ test("rate limit preserves full read hint and requires manual retry", async ({
     route.fulfill({ json: signedIn }),
   );
   let reads = 0;
-  await page.route("**/api/activity", (route) =>
+  await page.route("**/api/activity/feed", (route) =>
     route.fulfill(
       ++reads === 1
         ? {
@@ -312,7 +292,13 @@ test("rate limit preserves full read hint and requires manual retry", async ({
             headers: { "Retry-After": "1" },
             json: error("Wait before loading activity.", { retry_after: 2 }),
           }
-        : { json: initial },
+        : {
+            json: fixtureFeed(
+              route.request().url(),
+              fixtureEntries(parseActivityContext(initial)),
+              parseActivityContext(initial),
+            ),
+          },
     ),
   );
   await page.goto("/activity");
@@ -337,7 +323,7 @@ test("authentication loss hides all protected records and renders native reconne
   await page.route("**/api/session", (route) =>
     route.fulfill({ json: signed ? signedIn : signedOut }),
   );
-  await page.route("**/api/activity", (route) => {
+  await page.route("**/api/activity/feed", (route) => {
     signed = false;
     return route.fulfill({ status: 401, json: error("Your session ended.") });
   });
@@ -353,37 +339,18 @@ test("authentication loss hides all protected records and renders native reconne
     "get",
   );
 });
-test("malformed bounded context fails visibly instead of silently showing a repaired history", async ({
-  page,
-}) => {
-  await setup(page, {
-    ...initial,
-    executions: Array(21).fill(initial.executions[0]),
-  });
+test("an invalid feed response fails visibly", async ({ page }) => {
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: signedIn }),
+  );
+  await page.route("**/api/activity/feed", (route) =>
+    route.fulfill({ json: initial }),
+  );
+  await page.goto("/activity");
   await expect(
     page.getByRole("heading", { name: "Activity could not be loaded" }),
   ).toBeVisible();
-  await expect(page.locator(".sh-activity-run")).toHaveCount(0);
-});
-
-test("filtering out a focused run returns focus to its filter and retains expansion when shown again", async ({
-  page,
-}) => {
-  await setup(page);
-  const summary = page.locator("#run-2 summary");
-  await summary.focus();
-  await page.keyboard.press("Enter");
-  await page
-    .getByRole("combobox", { name: "Show runs", exact: true })
-    .selectOption("complete");
-  await expect(
-    page.getByRole("combobox", { name: "Show runs", exact: true }),
-  ).toBeFocused();
-  await expect(page.locator("#run-2")).not.toBeVisible();
-  await page
-    .getByRole("combobox", { name: "Show runs", exact: true })
-    .selectOption("all");
-  await expect(page.locator("#run-2 details")).toHaveAttribute("open", "");
+  await expect(page.locator(".sh-activity-row")).toHaveCount(0);
 });
 test("same exact-run link opens collapsed details again and keeps a stable share target", async ({
   page,
@@ -399,16 +366,418 @@ test("same exact-run link opens collapsed details again and keeps a stable share
   await expect(page.locator("#run-3")).toBeFocused();
 });
 
-test("shows the reason a scheduled fire expired while busy", async ({ page }) => {
+test("shows the reason a scheduled fire expired while busy", async ({
+  page,
+}) => {
   const run = {
     ...initial.executions[0],
     status: "skipped",
     result_detail: { detail_status: "unavailable", version: null, steps: null },
     scheduled_skip: {
       scheduled_for: "2026-11-24T13:00:00+00:00",
-      reason: "Another operation was using this playlist until the retry window ended.",
+      reason:
+        "Another operation was using this playlist until the retry window ended.",
     },
   };
   await setup(page, { ...initial, executions: [run] });
-  await expect(page.getByText(run.scheduled_skip.reason, { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(run.scheduled_skip.reason, { exact: true }),
+  ).toBeVisible();
+});
+const monday: FeedEntry = {
+  id: 98,
+  type: "routine_partial",
+  state: "open",
+  title: "Part of a routine completed",
+  description: "Review the verified changes.",
+  href: "/settings",
+  occurred_at: "2026-12-07T09:00:00Z",
+  run: null,
+  activity: null,
+  history: [
+    {
+      occurred_at: "2026-12-07T09:00:00Z",
+      description: "The routine needs review.",
+    },
+  ],
+};
+
+test("a linked incident beyond the first page reads its current state and history without scanning pages", async ({
+  page,
+}) => {
+  const context = parseActivityContext(initial),
+    entries = [...fixtureEntries(context), monday];
+  const paths: string[] = [];
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: signedIn }),
+  );
+  await page.route("**/api/activity/feed**", (route) => {
+    paths.push(new URL(route.request().url()).pathname);
+    return route.fulfill({
+      json: fixtureFeed(route.request().url(), entries, context, 2),
+    });
+  });
+  await page.goto("/activity#entry-98");
+  await expect(page.locator("#entry-98")).toBeFocused();
+  await expect(page.locator("#entry-98")).toContainText("Needs attention");
+  await expect(
+    page.getByRole("region", { name: "Activity history" }),
+  ).toContainText(monday.history[0]!.description);
+  expect(paths).toEqual(["/api/activity/feed/98"]);
+  await page.getByRole("link", { name: "Back to activity" }).click();
+  await expect(page.locator(".sh-activity-row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Load older activity" }).click();
+  await expect(page.locator(".sh-activity-row")).toHaveCount(4);
+  await page.getByLabel("Attention status").selectOption("open");
+  await expect(page.locator(".sh-activity-row")).toHaveCount(1);
+  await page.getByRole("link", { name: "Link to activity" }).click();
+  await expect(page).toHaveURL(/#entry-98$/);
+});
+
+test("owner changes discard protected rows before the next page is appended", async ({
+  page,
+}) => {
+  let switched = false;
+  await page.route("**/api/session", (route) =>
+    route.fulfill({
+      json: switched
+        ? {
+            ...signedIn,
+            user: { ...signedIn.user, id: "second" },
+            workspace: { id: 2, name: "Second workspace" },
+          }
+        : signedIn,
+    }),
+  );
+  await page.route("**/api/activity/feed**", (route) => {
+    const older = new URL(route.request().url()).searchParams.has("cursor");
+    if (older) switched = true;
+    return route.fulfill({
+      json: {
+        success: true,
+        show_spotify_history: true,
+        grant_generation: 1,
+        workspace_id: switched ? 2 : 1,
+        types: [],
+        entries: switched ? [] : [monday],
+        next_cursor: switched ? null : "cursor",
+      },
+    });
+  });
+  await page.goto("/activity");
+  await expect(page.getByText(monday.title)).toBeVisible();
+  await page.getByRole("button", { name: "Load older activity" }).click();
+  await expect(page.getByText("No activity yet.")).toBeVisible();
+  await expect(page.getByText(monday.title)).toHaveCount(0);
+  await page.route("**/api/activity/feed/98", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        workspace_id: 2,
+        show_spotify_history: true,
+        grant_generation: 1,
+        entry: null,
+      },
+    }),
+  );
+  await page.goto("/activity#entry-98");
+  await expect(page.getByText("This activity is unavailable.")).toBeVisible();
+  await expect(page.getByText(monday.title)).toHaveCount(0);
+});
+
+test("broken Spotify grants can open safe local repair facts", async ({
+  page,
+}) => {
+  await page.route("**/api/session", (route) =>
+    route.fulfill({
+      json: {
+        ...signedIn,
+        setup: {
+          ...signedIn.setup,
+          spotify_connected: false,
+          spotify_app: "broken",
+          broken_reason: "access_revoked",
+        },
+      },
+    }),
+  );
+  await page.route("**/api/activity/withdrawal", (route) =>
+    route.fulfill({ json: { success: true, withdrawal_status: "none" } }),
+  );
+  await page.route("**/api/activity/feed/98", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        workspace_id: 1,
+        show_spotify_history: false,
+        grant_generation: 0,
+        entry: {
+          ...monday,
+          type: "connection_paused",
+          title: "Spotify connection paused",
+          description: "Reconnect Spotify.",
+          history: [],
+        },
+      },
+    }),
+  );
+  await page.goto("/activity#entry-98");
+  await expect(page.getByText("Spotify connection paused")).toBeVisible();
+  await expect(
+    page.locator("#entry-98").getByRole("link", { name: "Open Settings" }),
+  ).toHaveAttribute("href", "/settings");
+  await expect(page.locator(".sh-activity-run")).toHaveCount(0);
+});
+
+test("sign-in consent preserves the exact local activity target", async ({
+  page,
+}) => {
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: signedOut }),
+  );
+  await page.goto("/activity#entry-98");
+  const form = page.locator('form[action="/login"]');
+  await expect(form.getByRole("checkbox")).toBeVisible();
+  await expect(form.locator("[name=next]")).toHaveValue("/activity#entry-98");
+});
+
+test("a grant change during paging removes previously visible Spotify data", async ({
+  page,
+}) => {
+  let revoked = false;
+  const source = parseActivityContext(initial);
+  await page.route("**/api/session", (route) =>
+    route.fulfill({
+      json: {
+        ...signedIn,
+        setup: { ...signedIn.setup, spotify_connected: !revoked },
+      },
+    }),
+  );
+  await page.route("**/api/activity/withdrawal", (route) =>
+    route.fulfill({ json: { success: true, withdrawal_status: "pending" } }),
+  );
+  await page.route("**/api/activity/feed**", (route) => {
+    if (new URL(route.request().url()).searchParams.has("cursor"))
+      revoked = true;
+    return route.fulfill({
+      json: revoked
+        ? {
+            success: true,
+            workspace_id: 1,
+            show_spotify_history: false,
+            grant_generation: 0,
+            types: [],
+            entries: [],
+            next_cursor: null,
+          }
+        : fixtureFeed(route.request().url(), fixtureEntries(source), source, 1),
+    });
+  });
+  await page.goto("/activity");
+  await expect(page.locator(".sh-activity-run")).toHaveCount(1);
+  await page.getByRole("button", { name: "Load older activity" }).click();
+  await expect(page.getByText("No activity yet.")).toBeVisible();
+  await expect(page.locator(".sh-activity-run")).toHaveCount(0);
+  await expect(
+    page.getByRole("group", { name: "Activity totals" }),
+  ).toHaveCount(0);
+});
+
+test("a denied second page drops previously loaded rows and totals before retry", async ({
+  page,
+}) => {
+  const context = parseActivityContext(initial);
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: signedIn }),
+  );
+  await page.route("**/api/activity/feed**", (route) => {
+    if (new URL(route.request().url()).searchParams.has("cursor")) {
+      return route.fulfill({
+        status: 409,
+        json: error("Workspace access changed. Reload Activity."),
+      });
+    }
+    return route.fulfill({
+      json: fixtureFeed(
+        route.request().url(),
+        fixtureEntries(context),
+        context,
+        1,
+      ),
+    });
+  });
+  await page.goto("/activity");
+  await page.getByRole("button", { name: "Load older activity" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Activity could not be loaded" }),
+  ).toBeVisible();
+  await expect(page.locator(".sh-activity-row")).toHaveCount(0);
+  await expect(
+    page.getByRole("group", { name: "Activity totals" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator(".sh-activity-row")).toHaveCount(1);
+});
+
+test("returning to Activity under another owner discards an open operation drawer", async ({
+  page,
+}) => {
+  const context = parseActivityContext(initial);
+  let switched = false;
+  await page.route("**/api/session", (route) =>
+    route.fulfill({
+      json: switched
+        ? {
+            ...signedIn,
+            user: { ...signedIn.user, id: "second" },
+            workspace: { id: 2, name: "Second workspace" },
+          }
+        : signedIn,
+    }),
+  );
+  await page.route("**/api/activity/feed", (route) =>
+    route.fulfill({
+      json: switched
+        ? {
+            success: true,
+            workspace_id: 2,
+            grant_generation: 1,
+            show_spotify_history: true,
+            entries: [],
+            next_cursor: null,
+            types: [],
+          }
+        : fixtureFeed(route.request().url(), fixtureEntries(context), context),
+    }),
+  );
+  await page.route("**/api/operations/**", (route) =>
+    route.fulfill({ status: 404, json: error("Operation unavailable.") }),
+  );
+  await page.goto("/activity");
+  await page
+    .getByRole("button", { name: "View operation #1", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Restore operation #1", exact: true }),
+  ).toBeVisible();
+  switched = true;
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    ),
+  );
+  await expect(page.getByText("No activity yet.")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Restore operation #1", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("a recorded manual Undo links only to its guarded operation review", async ({
+  page,
+}) => {
+  const source = parseActivityContext(initial);
+  const undo: FeedEntry = {
+    id: 99,
+    operation_id: 44,
+    run: null,
+    activity: null,
+    type: "undo",
+    state: null,
+    title: "Undo",
+    description: "The change was completed.",
+    occurred_at: monday.occurred_at,
+    href: null,
+    history: [],
+  };
+  const calls: string[] = [];
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: signedIn }),
+  );
+  await page.route("**/api/activity/feed**", (route) =>
+    route.fulfill({ json: fixtureFeed(route.request().url(), [undo], source) }),
+  );
+  await page.route("**/api/operations/**", (route) => {
+    calls.push(route.request().method());
+    return route.fulfill({
+      status: 404,
+      json: error("Operation unavailable."),
+    });
+  });
+  await page.goto("/activity#run-44");
+  await expect(
+    page.getByRole("heading", { name: "Undo", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Run details", { exact: true })).toHaveCount(0);
+  const review = page.getByRole("button", { name: "View operation #44" });
+  await expect(review).toHaveCount(1);
+  expect(calls).toEqual([]);
+  await review.click();
+  await expect(
+    page.getByRole("heading", { name: "Restore operation #44", exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => calls.length).toBeGreaterThan(0);
+  expect(calls.every((method) => method === "GET")).toBe(true);
+});
+
+for (const capability of ["absent", "disabled"] as const) {
+  test(`the ${capability} capability keeps existing Activity and run bookmarks`, async ({
+    page,
+  }) => {
+    const { activity_feed_enabled, ...oldSession } = signedIn;
+    const session =
+      capability === "absent"
+        ? oldSession
+        : { ...oldSession, activity_feed_enabled: false };
+    const reads: string[] = [];
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      reads.push(path);
+      if (path === "/api/session") return route.fulfill({ json: session });
+      if (path === "/api/activity") return route.fulfill({ json: initial });
+      return route.abort();
+    });
+    await page.goto("/activity#run-2");
+    await expect(
+      page.getByRole("heading", { name: "Recent routine runs" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "App activity" }),
+    ).toBeVisible();
+    await expect(page.locator("#run-2")).toBeFocused();
+    await expect(page.locator("#run-2 details")).toHaveAttribute("open", "");
+    expect(reads).toEqual(["/api/session", "/api/activity"]);
+  });
+}
+
+test("the disabled feed keeps the standalone withdrawal and account recovery view", async ({
+  page,
+}) => {
+  const session = {
+    ...signedIn,
+    activity_feed_enabled: false,
+    setup: { ...signedIn.setup, spotify_connected: false },
+  };
+  const reads: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    reads.push(path);
+    if (path === "/api/session") return route.fulfill({ json: session });
+    if (path === "/api/activity/withdrawal")
+      return route.fulfill({
+        json: { success: true, withdrawal_status: "outcome_unknown" },
+      });
+    return route.abort();
+  });
+  await page.goto("/activity");
+  await expect(
+    page.getByRole("heading", { name: "Activity", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Outcome unknown" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Back to Settings" }),
+  ).toHaveAttribute("href", "/settings");
+  expect(reads).toEqual(["/api/session", "/api/activity/withdrawal"]);
 });

@@ -871,6 +871,7 @@ class JobExecution(db.Model):
             "ix_job_executions_blocking_targets", db.cast(targets, JSONB), postgresql_using="gin",
             postgresql_where=kind.is_not(None) & state.in_(("queued", "running", "compensating", "needs_attention")),
         ).ddl_if(dialect="postgresql"),
+        {"sqlite_autoincrement": True},
     )
 
     def to_dict(self) -> Dict[str, Any]:

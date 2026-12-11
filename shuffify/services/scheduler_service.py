@@ -9,9 +9,10 @@ import logging
 from contextlib import ExitStack, contextmanager
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from shuffify.enums import ScheduleType
+from shuffify.models.activity_feed import WorkspaceFeedEvent, delete_feed_sources
 from shuffify.models.db import DeferredScheduleFire, JobExecution, PlaylistSnapshot, Schedule, db
 from shuffify.services.base import commit_failure, get_owned_entity, public_error, safe_commit
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
@@ -233,16 +234,23 @@ class SchedulerService:
                 # Saved playlists outlive the execution history. Clear only links
                 # to this schedule's executions before deleting those rows.
                 execution_ids = db.select(JobExecution.id).where(
-                    JobExecution.schedule_id == schedule_id, JobExecution.kind.is_(None),
+                    JobExecution.schedule_id == schedule_id, JobExecution.workspace_id == workspace_id,
+                    JobExecution.kind.is_(None),
                 )
+                if db.session.get_bind().dialect.name == "sqlite":
+                    # SQLite dev databases can have foreign keys disabled; a bulk
+                    # delete also bypasses ORM callbacks. Expire both links and history.
+                    feed = WorkspaceFeedEvent.__table__
+                    owned = (feed.c.workspace_id == workspace_id) & feed.c.execution_id.in_(execution_ids)
+                    delete_feed_sources(db.session.connection(), workspace_id, owned)
                 PlaylistSnapshot.query.filter(
                     PlaylistSnapshot.job_execution_id.in_(execution_ids)
                 ).update({PlaylistSnapshot.job_execution_id: None}, synchronize_session="fetch")
                 JobExecution.query.filter_by(schedule_id=schedule_id).filter(
-                    JobExecution.kind.is_not(None),
+                    or_(JobExecution.kind.is_not(None), JobExecution.workspace_id != workspace_id),
                 ).update({JobExecution.schedule_id: None}, synchronize_session="fetch")
                 JobExecution.query.filter_by(schedule_id=schedule_id).filter(
-                    JobExecution.kind.is_(None),
+                    JobExecution.kind.is_(None), JobExecution.workspace_id == workspace_id,
                 ).delete(synchronize_session="fetch")
                 db.session.delete(schedule)
                 # Bulk UPDATE/DELETE execute immediately, so the transaction guard
@@ -273,7 +281,7 @@ class SchedulerService:
 
         executions = (
             JobExecution.query.filter_by(
-                schedule_id=schedule_id
+                schedule_id=schedule_id, workspace_id=workspace_id
             )
             .order_by(JobExecution.started_at.desc())
             .limit(limit)
@@ -307,7 +315,7 @@ class SchedulerService:
                     order_by=(JobExecution.started_at.desc(), JobExecution.id.desc()),
                 ).label("position"),
             )
-            .where(JobExecution.schedule_id.in_(schedule_ids))
+            .where(JobExecution.schedule_id.in_(schedule_ids), JobExecution.workspace_id == workspace_id)
             .subquery()
         )
         rows = db.session.scalars(

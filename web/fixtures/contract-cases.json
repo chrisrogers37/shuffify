@@ -3429,5 +3429,17 @@
         ]
       }
     }
+  },
+  {
+    "name": "activity-feed-page",
+    "schema": "activity-feed-page",
+    "valid": true,
+    "fixture": "valid/activity-feed-page.json"
+  },
+  {
+    "name": "activity-feed-detail",
+    "schema": "activity-feed-detail",
+    "valid": true,
+    "fixture": "valid/activity-feed-detail.json"
   }
 ]

@@ -1,3 +1,5 @@
+import { fixtureEntries, fixtureFeed } from "../../src/fixtures/activity-feed";
+import { parseActivityContext } from "../../src/pages/activity/model";
 import { checks } from "./checks";
 import type {
   OperationRestoreContext,
@@ -68,7 +70,10 @@ async function start(
       key: request.headers()["idempotency-key"] ?? null,
     });
     if (path === "/api/session") return route.fulfill({ json: signedIn });
-    if (path === "/api/activity") return route.fulfill({ json: context });
+    if (path.startsWith("/api/activity/feed")) {
+      const source = parseActivityContext(context);
+      return route.fulfill({ json: fixtureFeed(request.url(), fixtureEntries(source), source) });
+    }
     if (path === "/api/library") return route.fulfill({ json: library });
     if (path === "/api/operations/7")
       return route.fulfill({

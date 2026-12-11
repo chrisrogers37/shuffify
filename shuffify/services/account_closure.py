@@ -37,7 +37,7 @@ SESSION_EPOCH_KEY = "account_epoch"
 _SIGN_IN_LOCK = 0x5368756666696679
 # Deleting these histories leaves the workspace, preferences and disabled definitions.
 _SPOTIFY_HISTORY = {
-    "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log",
+    "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log", "workspace_feed_events",
     "pending_raid_tracks", "track_locks", "routine_activation_receipts",
     "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
@@ -200,6 +200,20 @@ def _delete_page(storage, table, criterion, limit):
     return storage.execute(delete(table).where(table.c.id.in_(ids))).rowcount
 
 
+def _delete_feed_page(storage, table, workspace_id, limit):
+    # Children of an erased opening share its retention, including locally authored
+    # review transitions. Drain them first so the root FK cannot delete an unbounded
+    # episode in one page. Standalone local repair evidence survives withdrawal.
+    owned = table.c.workspace_id == workspace_id
+    sensitive = or_(table.c.local_only.is_(False), table.c.activity_id.is_not(None), table.c.execution_id.is_not(None))
+    roots = select(table.c.id).where(owned, table.c.root_id.is_(None), sensitive)
+    children = owned & table.c.root_id.is_not(None) & or_(sensitive, table.c.root_id.in_(roots))
+    deleted = _delete_page(storage, table, children, limit)
+    if deleted < limit:
+        deleted += _delete_page(storage, table, owned & table.c.root_id.is_(None) & sensitive, limit - deleted)
+    return deleted
+
+
 def grant_erasure_complete(storage, workspace_id, generation):
     record = storage.get(SpotifyGrantErasure, (workspace_id, generation), populate_existing=True)
     return bool(record and record.erased_at is not None)
@@ -263,7 +277,9 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     user = lock_account(storage, user_id)
     if user is None or storage.get(Workspace, workspace_id) is None:
         return None
-    lock_workspace_inventory(workspace_id, session=storage)
+    # Block new workspace FK references across this bounded scrub (including children
+    # appended to an incident after draining its history). No external I/O holds this lock.
+    storage.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
     control = controls.read_control(storage, workspace_id)
     withdrawn_at = control.changed_at
     connection = storage.scalar(select(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id))
@@ -296,7 +312,10 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     for table in reversed(db.metadata.sorted_tables):
         if table.name not in _SPOTIFY_HISTORY:
             continue
-        remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
+        if table.name == "workspace_feed_events":
+            remaining -= _delete_feed_page(storage, table, workspace_id, remaining)
+        else:
+            remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
         if remaining == 0:
             return pending
     schedules = select(Schedule.id).where(Schedule.workspace_id == workspace_id)

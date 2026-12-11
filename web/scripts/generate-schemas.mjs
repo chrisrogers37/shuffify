@@ -9,6 +9,8 @@ export const schemaTypes = Object.freeze({
   'settings-context': 'SettingsContext',
   'settings-update-request': 'SettingsUpdateRequest',
   'activity-context': 'ActivityContext',
+  'activity-feed-page': 'ActivityFeedPage',
+  'activity-feed-detail': 'ActivityFeedDetail',
   'library-context': 'LibraryContext',
   'routines-context': 'RoutinesContext',
   'workshop-context': 'WorkshopContext',

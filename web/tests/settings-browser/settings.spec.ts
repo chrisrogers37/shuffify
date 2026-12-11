@@ -908,6 +908,9 @@ test("a Google-only owner can check a local unknown outcome without Spotify acti
   await page.route("**/api/account/status", (route) => route.fulfill({
     json: { ...activeAccount, connected: false, reconnect_ready: false },
   }));
+  await page.route("**/api/activity/feed", (route) => route.fulfill({
+    json: { success: true, workspace_id: 1, show_spotify_history: false, grant_generation: 0, entries: [], next_cursor: null, types: [] },
+  }));
   await page.route("**/api/activity/withdrawal", (route) => {
     expect(route.request().method()).toBe("GET");
     return route.fulfill({ json: { success: true, withdrawal_status: status } });

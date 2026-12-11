@@ -1,0 +1,82 @@
+"""Owner Activity reads use the current login even when Spotify is unavailable."""
+
+from functools import wraps
+
+from flask import current_app, request
+from sqlalchemy import select
+
+from shuffify.enums import ConnectionStatus
+from shuffify.models.db import SpotifyConnection, User, Workspace, db
+from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.routes import api_bp, get_db_workspace, json_error, json_success, no_store
+from shuffify.services import DashboardService, activity_feed
+
+
+def _access(workspace_id):
+    row = db.session.execute(
+        select(SpotifyConnection.status, SpotifyConnection.control_generation, WorkspaceControl.state)
+        .select_from(Workspace).join(User, Workspace.user_id == User.id)
+        .outerjoin(SpotifyConnection, SpotifyConnection.workspace_id == Workspace.id)
+        .outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id)
+        .where(Workspace.id == workspace_id, User.is_active.is_(True))
+    ).one_or_none()
+    if row is None:
+        return None
+    return {
+        "workspace_id": workspace_id,
+        "show_spotify_history": row.status == ConnectionStatus.OK and row.state not in ("withdrawn", "disconnected"),
+        "grant_generation": row.control_generation or 0,
+    }
+
+
+def _feed_reader(view):
+    @wraps(view)
+    def read(**params):
+        from shuffify import is_db_available
+
+        if not current_app.config["ACTIVITY_FEED_ENABLED"]:
+            return json_error("Activity feed unavailable.", 404)
+        if not is_db_available():
+            return json_error("Database is unavailable.", 503)
+        workspace = get_db_workspace(allow_paused=True)
+        if workspace is None:
+            return json_error("Please log in first.", 401)
+        access = _access(workspace.id)
+        if access is None:
+            return json_error("Activity is unavailable for this account.", 403)
+        payload = view(workspace.id, access["show_spotify_history"], **params)
+        if not isinstance(payload, dict):
+            return payload
+        if access != _access(workspace.id):
+            return json_error("Workspace access changed. Reload Activity.", 409)
+        return json_success("Activity loaded.", **access, **payload)
+
+    return no_store(read)
+
+
+@api_bp.get("/activity/feed")
+@_feed_reader
+def owner_feed(workspace_id, show_spotify):
+    try:
+        page = activity_feed.list_entries(
+            db.session, workspace_id, show_spotify=show_spotify, activity_type=request.args.get("type"),
+            state=request.args.get("state"), cursor=request.args.get("cursor"),
+            limit=int(request.args.get("limit", 25)),
+        )
+    except ValueError:
+        return json_error("Choose a valid Activity filter or page.", 400)
+    if show_spotify and not any(request.args.get(key) for key in ("type", "state", "cursor")):
+        page["stats"] = DashboardService.get_quick_stats(workspace_id)
+    return page
+
+
+@api_bp.get("/activity/feed/<int:entry_id>")
+@api_bp.get("/activity/feed/run/<int:run_id>")
+@_feed_reader
+def owner_feed_entry(workspace_id, show_spotify, entry_id=None, run_id=None):
+    entry = None
+    if 0 < (entry_id or run_id or 0) <= 2_147_483_647:
+        entry = activity_feed.lookup_entry(
+            db.session, workspace_id, show_spotify=show_spotify, entry_id=entry_id, run_id=run_id,
+        )
+    return {"entry": entry}
