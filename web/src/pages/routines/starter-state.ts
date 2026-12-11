@@ -13,6 +13,7 @@ export const weekdays = [
   ["fri", "Friday"],
   ["sat", "Saturday"],
 ] as const;
+const validZones = new Set<string>();
 type Weekday = (typeof weekdays)[number][0];
 export type StarterSchedule = {
   kind: "daily" | "weekly";
@@ -57,8 +58,10 @@ export function validStarterSchedule(value: unknown): value is StarterSchedule {
     !/^[A-Za-z][A-Za-z_0-9+-]*(\/[A-Za-z_0-9+-]+)*$/u.test(value.timezone)
   )
     return false;
+  if (validZones.has(value.timezone)) return true;
   try {
     new Intl.DateTimeFormat(undefined, { timeZone: value.timezone });
+    validZones.add(value.timezone);
     return true;
   } catch {
     return false;

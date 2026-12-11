@@ -3,15 +3,18 @@ import { Link } from "react-router";
 import type { ApiClient } from "../../api/client";
 import { ApiRequestError, NetworkError, retryDeadline } from "../../api/errors";
 import { useServices, useSession } from "../../auth/SessionProvider";
-import { readStarterEligibility, recordStarterVisit } from "./starter-client";
+import {
+  readStarterEligibility,
+  recordStarterVisit,
+  type StarterAssertion,
+  type StarterSurface,
+} from "./starter-client";
 
-type Surface = "library" | "routines";
-type Assertion = Parameters<typeof recordStarterVisit>[2];
-type Offer = { actor: string; assertion: Assertion };
+type Offer = { actor: string; assertion: StarterAssertion };
 const reported = new WeakMap<ApiClient, WeakSet<object>>();
 const backoff = [1200, 3000, 8000];
 
-function report(api: ApiClient, surface: Surface, assertion: Assertion) {
+function report(api: ApiClient, surface: StarterSurface, assertion: StarterAssertion) {
   let assertions = reported.get(api);
   if (!assertions) {
     assertions = new WeakSet();
@@ -35,7 +38,7 @@ function report(api: ApiClient, surface: Surface, assertion: Assertion) {
   submit(0);
 }
 
-function VisibleOffer({ surface, assertion }: { surface: Surface; assertion: Assertion }) {
+function VisibleOffer({ surface, assertion }: { surface: StarterSurface; assertion: StarterAssertion }) {
   const { api } = useServices();
   const link = useRef<HTMLAnchorElement>(null);
 
@@ -71,7 +74,7 @@ function VisibleOffer({ surface, assertion }: { surface: Surface; assertion: Ass
   );
 }
 
-export function StarterOffer({ surface, fallback }: { surface: Surface; fallback: ReactNode }) {
+export function StarterOffer({ surface, fallback }: { surface: StarterSurface; fallback: ReactNode }) {
   const { api } = useServices();
   const session = useSession();
   const actor = session.status === "ready" && session.session.signed_in && session.session.setup.spotify_connected
