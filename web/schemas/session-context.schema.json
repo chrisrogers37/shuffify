@@ -207,6 +207,9 @@
         "spotify_connected": {
           "type": "boolean"
         },
+        "routine_starter_enabled": {
+          "type": "boolean"
+        },
         "spotify_app_pending": {
           "type": "boolean"
         },

@@ -55,6 +55,7 @@ from shuffify.services.routine_starter_eligibility import (
 )
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
+from shuffify.services.starter_policy import starter_offer_enabled
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
@@ -110,6 +111,7 @@ def session_context():
             "spotify_app": status,
             "spotify_app_pending": pending,
             "spotify_connected": usable_connection(workspace) is not None,
+            "routine_starter_enabled": starter_offer_enabled(),
             "redirect_url": spotify_redirect_url(),
             "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
             "broken_reason": connection.broken_reason if status == "broken" else None,

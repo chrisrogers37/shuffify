@@ -26,7 +26,9 @@ async function setup(
       raw = request.postData(),
       path = url.pathname + url.search;
     if (url.pathname === "/api/session")
-      return route.fulfill({ json: session });
+      return route.fulfill({ json: scenario.startsWith("starter-")
+        ? { ...session, setup: { ...session.setup, routine_starter_enabled: true } }
+        : session });
     calls.push({
       path,
       method,

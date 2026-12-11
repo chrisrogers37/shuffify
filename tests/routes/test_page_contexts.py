@@ -68,6 +68,7 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
     assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
     assert response.json["setup"] == {
         "spotify_app": "ok", "spotify_app_pending": False, "spotify_connected": True,
+        "routine_starter_enabled": False,
         "redirect_url": None, "connect_notice": None,
         "broken_reason": None, "enabled_schedule_count": 0,
     }

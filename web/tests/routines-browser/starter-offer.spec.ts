@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import session from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import { createLibraryFixtures } from "../../src/fixtures/library";
 import { createRoutinesFixtures } from "../../src/fixtures/routines";
 
 const eligibility = "/api/routines/starter/eligibility?surface=routines";
@@ -15,19 +16,41 @@ const expired = {
 async function mockStarter(
   page: Page,
   handlers: { eligibility?: (route: Route) => Promise<void>; visit: (route: Route) => Promise<void> },
+  enabled = true,
 ) {
   const backend = createRoutinesFixtures("starter-journey");
+  const library = createLibraryFixtures("starter-journey");
   await page.route("**/api/**", async (route) => {
     const { pathname, search } = new URL(route.request().url());
     const path = pathname + search;
-    if (pathname === "/api/session") return route.fulfill({ json: session });
+    if (pathname === "/api/session") return route.fulfill({
+      json: { ...session, setup: { ...session.setup, routine_starter_enabled: enabled } },
+    });
     if (path === eligibility && handlers.eligibility) return handlers.eligibility(route);
     if (path === visit) return handlers.visit(route);
-    const response = await backend(path, route.request().method());
+    const method = route.request().method();
+    const response = await backend(path, method) ?? await library(path, method);
     if (!response) return route.abort();
     return route.fulfill({ status: response.status, json: await response.json() });
   });
 }
+
+test("the disabled rollout does not start eligibility requests from either offer surface", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/routines/starter/eligibility") {
+      requests.push(request.url());
+    }
+  });
+  await mockStarter(page, { visit: (route) => route.abort() }, false);
+  await page.goto("/library");
+  const fallback = page.locator(".sh-library-intro").getByRole("link", { name: "routines", exact: true });
+  await expect(fallback).toBeVisible();
+  await fallback.click();
+  await expect(page.getByText("Choose a playlist to create your first routine.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: offerName, exact: true })).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
 
 for (const outcome of ["accepted", "unavailable", "rejected"] as const) {
   test(`an expired offscreen offer refreshes once when exposed (${outcome})`, async ({ page }) => {

@@ -38,7 +38,9 @@ async function activateStarter(
     const method = request.method();
     const body = request.postData();
     const headers = request.headers();
-    if (path === "/api/session") return route.fulfill({ json: session });
+    if (path === "/api/session") return route.fulfill({
+      json: { ...session, setup: { ...session.setup, routine_starter_enabled: true } },
+    });
     if (method !== "GET")
       writes.push({ method, path, body, key: headers["idempotency-key"] ?? null });
     if (method === "POST" && path === runPath && dropRun) {

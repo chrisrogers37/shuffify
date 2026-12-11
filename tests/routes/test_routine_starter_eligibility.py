@@ -206,6 +206,13 @@ def test_refreshed_offer_scope_matches_only_the_current_login(auth_client, db_ap
     assert original["scope"] != refreshed["scope"]
 
 
+def test_session_reports_the_combined_offer_gate_without_spotify_reads(auth_client, db_app, enabled, provider):
+    assert auth_client.get("/api/session").json["setup"]["routine_starter_enabled"] is True
+    db_app.config["SCHEDULER_ENABLED"] = False
+    assert auth_client.get("/api/session").json["setup"]["routine_starter_enabled"] is False
+    provider[1].assert_not_called()
+
+
 def test_unavailable_spotify_read_is_distinct_from_no_candidates(auth_client, enabled, provider):
     api, _ = provider
     api.get_user_playlists.side_effect = SpotifyRateLimitError("try later", retry_after=10)

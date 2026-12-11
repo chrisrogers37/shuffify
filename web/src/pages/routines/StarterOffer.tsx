@@ -145,7 +145,8 @@ function VisibleOffer({ surface, assertion, scope, dismiss }: {
 export function StarterOffer({ surface, fallback }: { surface: StarterSurface; fallback: ReactNode }) {
   const { api } = useServices();
   const session = useSession();
-  const actor = session.status === "ready" && session.session.signed_in && session.session.setup.spotify_connected
+  const actor = session.status === "ready" && session.session.signed_in &&
+      session.session.setup.spotify_connected && session.session.setup.routine_starter_enabled === true
     ? JSON.stringify([session.session.user.id, session.session.workspace.id])
     : "";
   const [offer, setOffer] = useState<Offer | null>(null);
