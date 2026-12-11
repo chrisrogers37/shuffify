@@ -1,5 +1,7 @@
 """Select what a Routines card can say about its first scheduled shuffle."""
 
+from datetime import datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.exc import NoResultFound
 
@@ -67,15 +69,19 @@ def starter_card_progress(storage, workspace_id, schedules, registrations, *, gr
     results = {}
     for row in cards:
         first, latest = runs.get(keys[row.id], (None, None))
-        due = deferred.get(row.id)
+        timing = registrations[row.id].get("starter_timing") or {}
+        latest_slot = (latest.scheduled_for or latest.started_at) if latest else None
+        due = [deferred.get(row.id)]
+        if timing.get("state") == "due" and timing.get("scheduled_for"):
+            # The scheduling facade only forwards timezone-aware registration instants.
+            due.append(datetime.fromisoformat(timing["scheduled_for"]))
         if first is not None:
             results[row.id] = _progress("verified", first)
-        elif due is not None and (latest is None or due > (latest.scheduled_for or latest.started_at)):
-            results[row.id] = _progress("delayed")
+        elif any(slot is not None and (latest_slot is None or slot > latest_slot) for slot in due):
+            results[row.id] = _progress("delayed", latest)
         elif latest is not None:
             results[row.id] = _progress(_from_execution(latest), latest)
         else:
-            timing = registrations[row.id].get("starter_timing") or {}
             state = {"future": "waiting", "due": "delayed", "missed": "delayed"}.get(timing.get("state"), "pending")
             results[row.id] = _progress(state)
     return results

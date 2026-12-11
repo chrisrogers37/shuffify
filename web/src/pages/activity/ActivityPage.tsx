@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router";
 import type { ActivityContext, ActivityExecution } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
 import { useServices, useSession } from "../../auth/SessionProvider";
+import type { useProofReadAuthority } from "../../auth/useProofReadAuthority";
 import {
   HistoricalOperationRestoration,
   RetainedRestorationTasks,
@@ -122,29 +123,35 @@ function ActivityRun({
   );
 }
 
-function SelectedActivityRun({ selection, actor }: { selection: string; actor: string }) {
+function SelectedActivityRun({ selection, actor, signal }: {
+  selection: string; actor: string; signal: AbortSignal | null;
+}) {
   const { api } = useServices();
   const heading = useRef<HTMLHeadingElement>(null);
-  const [result, setResult] = useState<ActivityExecution | "error" | null | undefined>(),
+  const [read, setRead] = useState<{
+      scope: AbortSignal; attempt: number; result: ActivityExecution | "error" | null;
+    }>(),
     [attempt, setAttempt] = useState(0),
     [expanded, setExpanded] = useState(true);
+  const result = signal && read?.scope === signal && read.attempt === attempt ? read.result : undefined;
   useEffect(() => {
-    const controller = new AbortController();
-    void loadActivityRun(api, selection, controller.signal).then(
+    if (!signal) return;
+    let active = true;
+    void loadActivityRun(api, selection, signal).then(
       (run) => {
-        if (!controller.signal.aborted) setResult(run);
+        if (active && !signal.aborted) setRead({ scope: signal, attempt, result: run });
       },
       () => {
-        if (!controller.signal.aborted) setResult("error");
+        if (active && !signal.aborted) setRead({ scope: signal, attempt, result: "error" });
       },
     );
-    return () => controller.abort();
-  }, [api, attempt, selection]);
+    return () => { active = false; };
+  }, [api, attempt, selection, signal]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, []);
   return (
-    <section className="sh-container sh-activity-section" aria-labelledby="selected-run-heading">
+    <section className="sh-container sh-activity-section sh-activity-selected" aria-labelledby="selected-run-heading">
       <div className="sh-activity-panel">
         <div className="sh-activity-panel-heading">
           <h2 className="sh-routine-title" id="selected-run-heading" ref={heading} tabIndex={-1}>
@@ -157,7 +164,6 @@ function SelectedActivityRun({ selection, actor }: { selection: string; actor: s
           <div className="sh-activity-empty">
             <p role="alert">The selected run could not be loaded.</p>
             <Button variant="secondary" onClick={() => {
-              setResult(undefined);
               setAttempt((previous) => previous + 1);
               heading.current?.focus({ preventScroll: true });
             }}>Try loading the selected run again</Button>
@@ -172,7 +178,7 @@ function SelectedActivityRun({ selection, actor }: { selection: string; actor: s
   );
 }
 
-export function ActivityPage() {
+export function ActivityPage({ authority }: { authority: ReturnType<typeof useProofReadAuthority> }) {
   const { api } = useServices(),
     session = useSession(),
     actor =
@@ -183,9 +189,10 @@ export function ActivityPage() {
     identity = useId(),
     location = useLocation();
   const selection = activityRunSelection(location.search);
-  const [context, setContext] = useState<ActivityContext | null>(null),
-    [error, setError] = useState(""),
-    [loading, setLoading] = useState(true),
+  const { signal } = authority;
+  const [feed, setFeed] = useState<{
+      scope: AbortSignal; attempt: number; context?: ActivityContext; error?: string;
+    }>(),
     [attempt, setAttempt] = useState(0),
     [operation, setOperation] = useState("all"),
     [category, setCategory] = useState("all"),
@@ -193,43 +200,35 @@ export function ActivityPage() {
     [expanded, setExpanded] = useState(new Set<number>()),
     [retryUntil, setRetryUntil] = useState(0),
     [now, setNow] = useState(Date.now);
-  const read = useRef<{
-      attempt: number;
-      promise: Promise<ActivityContext>;
-    } | null>(null),
-    errorRef = useRef<HTMLDivElement>(null),
+  const errorRef = useRef<HTMLDivElement>(null),
+    focusedHash = useRef(""),
     sequence = useRef(0);
+  const currentFeed = signal && feed?.scope === signal && feed.attempt === attempt ? feed : null;
+  const context = currentFeed?.context ?? null;
+  const error = currentFeed?.error ?? "";
   const seconds = Math.max(0, Math.ceil((retryUntil - now) / 1000));
   useEffect(() => {
+    if (!signal) return;
     let active = true;
-    setLoading(true);
-    setError("");
-    if (read.current?.attempt !== attempt)
-      read.current = { attempt, promise: loadActivity(api) };
-    void read.current.promise.then(
+    void loadActivity(api, signal).then(
       (value) => {
-        if (active) {
-          setContext(value);
-          setLoading(false);
-        }
+        if (active && !signal.aborted) setFeed({ scope: signal, attempt, context: value });
       },
       (problem) => {
-        if (active) {
-          setError(
-            problem instanceof ApiRequestError
+        if (active && !signal.aborted) {
+          setFeed({
+            scope: signal, attempt,
+            error: problem instanceof ApiRequestError
               ? problem.message
               : "The activity response could not be loaded. Please try again.",
-          );
+          });
           const until = retryDeadline(problem, Date.now());
           if (until !== null) setRetryUntil(until);
-          setLoading(false);
         }
       },
     );
-    return () => {
-      active = false;
-    };
-  }, [api, attempt]);
+    return () => { active = false; };
+  }, [api, attempt, signal]);
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
@@ -244,11 +243,16 @@ export function ActivityPage() {
     return () => clearInterval(timer);
   }, [retryUntil]);
   useEffect(() => {
-    if (selection !== null) return;
+    if (selection !== null || !location.hash) {
+      focusedHash.current = "";
+      return;
+    }
+    if (focusedHash.current === location.hash) return;
     const match = /^#run-([1-9]\d*)$/u.exec(location.hash),
       id = match ? Number(match[1]) : null;
     if (id === null || !context?.executions.some((run) => run.id === id))
       return;
+    focusedHash.current = location.hash;
     setOperation("all");
     setCategory("all");
     setExpanded((previous) => new Set([...previous, id]));
@@ -301,7 +305,7 @@ export function ActivityPage() {
   }
   return (
     <div className="sh-activity-page">
-      <RetainedRestorationTasks />
+      {context && <RetainedRestorationTasks />}
       <header className="sh-container sh-activity-header">
         <h1 className="sh-heading" tabIndex={-1}>
           Activity
@@ -311,9 +315,14 @@ export function ActivityPage() {
         </p>
       </header>
       {selection !== null && (
-        <SelectedActivityRun key={selection} selection={selection} actor={actor} />
+        <SelectedActivityRun key={selection} selection={selection} actor={actor} signal={signal} />
       )}
-      {loading ? (
+      {authority.failed ? (
+        <div className="sh-container" role="alert">
+          <State kind="error" title="Activity access could not be checked"
+            action={<Button onClick={authority.recheck}>Try again</Button>} />
+        </div>
+      ) : !currentFeed ? (
         <div className="sh-container">
           <State kind="loading" title="Loading activity…" />
         </div>

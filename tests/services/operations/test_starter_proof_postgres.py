@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from shuffify.services.routine_starter_proof_queries import _starter_executions_statement, select_starter_executions
-from shuffify.services.routine_starter_report import _cohort_page_statement, starter_cohort_report
+from shuffify.services.routine_starter_report import _cohort_page_statement, _scan_cohorts
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 
 ELIGIBLE = datetime(2026, 2, 28, 23, 59, 59, 999999, tzinfo=timezone.utc)
@@ -130,10 +130,10 @@ def test_forge_starter_proof_index_plans(postgres_repository):
             assert matches["starter-19"] == (None, None)
             assert all(first is None for first, _ in list(matches.values())[1:])
 
-            report = starter_cohort_report(storage, as_of=AS_OF)
-            assert report["eligible_workspaces"] == 10000
-            assert report["verified_workspaces"] == 999
-            assert report["mean_elapsed_seconds"] == pytest.approx((998 * 3600 + 1209600 - 0.000001) / 999)
+        report = _scan_cohorts(connection, as_of=AS_OF)
+        assert report["eligible_workspaces"] == 10000
+        assert report["verified_workspaces"] == 999
+        assert report["mean_elapsed_seconds"] == pytest.approx((998 * 3600 + 1209600 - 0.000001) / 999)
 
         _check_card_batch(connection, "10 card keys with sparse verified history", keys)
         # These earlier qualifying rows force a workspace-only index to walk

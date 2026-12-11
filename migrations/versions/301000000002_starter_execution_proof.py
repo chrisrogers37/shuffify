@@ -16,7 +16,14 @@ VERIFIED = sa.text(
 STAMPED = sa.text("starter_incarnation IS NOT NULL")
 
 
+def _bound_postgresql_ddl():
+    if op.get_context().dialect.name == "postgresql":
+        op.execute("SET LOCAL lock_timeout = '1s'")
+        op.execute("SET LOCAL statement_timeout = '3s'")
+
+
 def upgrade():
+    _bound_postgresql_ddl()
     op.add_column("job_executions", sa.Column("starter_incarnation", sa.String(80), nullable=True))
     op.add_column("job_executions", sa.Column("starter_outcome_version", sa.Integer(), nullable=True))
     op.add_column("job_executions", sa.Column("starter_outcome", sa.String(24), nullable=True))
@@ -39,6 +46,7 @@ def upgrade():
 
 
 def downgrade():
+    _bound_postgresql_ddl()
     op.drop_index("ix_routine_starter_visits_eligible", table_name="routine_starter_visits")
     for suffix in ("latest", "cohort", "first"):
         op.drop_index(f"ix_job_executions_starter_{suffix}", table_name="job_executions")

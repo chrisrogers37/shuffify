@@ -131,7 +131,7 @@ export function TaskProvider({ children }: { children: ReactNode }) {
     </Context>
   );
 }
-export function Workspace({ children }: { children: ReactNode }) {
+export function Workspace({ children, hideTasks = false }: { children: ReactNode; hideTasks?: boolean }) {
   const tasks = useTasks();
   const { open: modalOpen } = useConfirm();
   const active = tasks.stack.at(-1);
@@ -153,12 +153,12 @@ export function Workspace({ children }: { children: ReactNode }) {
   }, [active, tasks.narrow]);
   return (
     <div
-      className={`sh-workspace ${tasks.active ? "sh-workspace-panel-open" : ""} ${tasks.narrow ? "sh-panel-narrow" : ""}`}
+      className={`sh-workspace ${!hideTasks && tasks.active ? "sh-workspace-panel-open" : ""} ${tasks.narrow ? "sh-panel-narrow" : ""}`}
     >
       <div
         data-panel-primary
-        hidden={tasks.narrow && tasks.active}
-        inert={tasks.narrow && tasks.active}
+        hidden={!hideTasks && tasks.narrow && tasks.active}
+        inert={!hideTasks && tasks.narrow && tasks.active}
       >
         {children}
       </div>
@@ -168,8 +168,8 @@ export function Workspace({ children }: { children: ReactNode }) {
           <section
             key={task.id}
             className="sh-task-panel"
-            hidden={!selected}
-            inert={!selected || modalOpen}
+            hidden={hideTasks || !selected}
+            inert={hideTasks || !selected || modalOpen}
             aria-labelledby={`task-${task.id}-title`}
           >
             <div className="sh-panel-header">

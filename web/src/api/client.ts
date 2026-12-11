@@ -371,7 +371,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function getSession(
     init: Pick<ApiRequestInit, "signal"> = {},
   ): Promise<SessionContext> {
-    const result = await request<unknown>("/api/session", init);
+    const result = await request<unknown>("/api/session", { cache: "no-store", ...init });
     if (result.status !== "completed")
       throw new ProtocolError("Session reads cannot accept operations.", 202);
     const data = result.data;
@@ -380,6 +380,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       data.setup.spotify_app_pending = false;
     }
     assertSession(data);
+    init.signal?.throwIfAborted();
     lastSession = data.signed_in
       ? {
           identity: JSON.stringify([data.user.id, data.workspace.id]),

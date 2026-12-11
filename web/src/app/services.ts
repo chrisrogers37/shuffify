@@ -20,6 +20,6 @@ export function createServices(transport?: Transport): Services {
       void services.session.refresh();
     },
   });
-  services = { api, session: createSessionStore(() => api.getSession()) };
+  services = { api, session: createSessionStore((signal) => api.getSession({ signal: signal ?? null })) };
   return services;
 }

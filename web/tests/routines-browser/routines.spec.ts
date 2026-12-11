@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { createRoutinesFixtures } from "../../src/fixtures/routines";
 import seed from "../../fixtures/routines/initial.json" with { type: "json" };
 import session from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import { deferred, proofVisibility, withdrawalTab } from "../proof-visibility";
 async function setup(
   page: Page,
   path = "/routines",
@@ -70,6 +71,65 @@ async function setup(
   return { calls, unexpected };
 }
 const card = (page: Page, id: number) => page.locator(`#routine-${id}`);
+test("scheduled proof revalidates on return, keeps filters and drops withdrawn names on a cached restore", async ({
+  page, context,
+}) => {
+  let withdrawn = false, lists = 0, checkedWithdrawal = false;
+  const withdraw = await withdrawalTab(context, () => { withdrawn = true; });
+  const returning = deferred();
+  const checking = deferred();
+  const backend = createRoutinesFixtures("starter-proof");
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/session") {
+      if (withdrawn) {
+        checkedWithdrawal = true;
+        await checking.promise;
+        return route.fulfill({ json: { ...session, setup: { ...session.setup, spotify_connected: false } } });
+      }
+      return route.fulfill({ json: session });
+    }
+    const response = await backend(url.pathname + url.search, route.request().method());
+    if (!response) return route.abort();
+    const data = await response.json();
+    if (url.pathname === "/api/routines") {
+      lists++;
+      if (lists === 2) await returning.promise;
+      data.routines[1].schedule.target_playlist_name = lists === 1 ? "Private routine" : "Refreshed routine";
+      data.routines[1].starter_progress = { state: "delayed", execution_id: 35, changed_positions: null };
+    }
+    await route.fulfill({ status: response.status, json: data });
+  });
+  try {
+    await page.goto("/routines");
+    const filter = page.getByLabel("State", { exact: true });
+    await filter.selectOption("paused");
+    await expect(card(page, 2)).toContainText("Private routine");
+    await expect(card(page, 2).getByRole("link", { name: "View last recorded run #35" }))
+      .toHaveAttribute("href", "/activity?execution_id=35");
+    await proofVisibility(page, "hidden");
+    await expect(page.getByText("Private routine", { exact: true })).toHaveCount(0);
+    await proofVisibility(page, "visible");
+    await expect.poll(() => lists).toBe(2);
+    await expect(page.getByText("Private routine", { exact: true })).toHaveCount(0);
+    returning.resolve();
+    await expect(card(page, 2)).toContainText("Refreshed routine");
+    await expect(filter).toHaveValue("paused");
+
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await withdraw();
+    await proofVisibility(page, "visible", true);
+    await expect.poll(() => checkedWithdrawal).toBe(true);
+    await expect(page.getByText("Refreshed routine", { exact: true })).toHaveCount(0);
+    checking.resolve();
+    await expect(page.getByRole("heading", { name: "Connect Spotify" })).toBeVisible();
+    await expect(page.getByText(/Private routine|Refreshed routine/u)).toHaveCount(0);
+    expect(lists).toBe(2);
+  } finally {
+    returning.resolve();
+    checking.resolve();
+  }
+});
 test("exact cards, local filters, deep links and desired state retain identity", async ({
   page,
 }) => {

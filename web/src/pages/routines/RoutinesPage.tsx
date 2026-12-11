@@ -4,6 +4,7 @@ import {
 } from "../../operations/admissions";
 import type { Admission } from "../../operations/admissions";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import type {
 } from "../../api/contracts";
 import { formatNextRun, legacyTimingNote, timingLine } from "./timingDisplay";
 import { useServices, useSession } from "../../auth/SessionProvider";
+import { useProofReadAuthority } from "../../auth/useProofReadAuthority";
 import { useAnnouncer } from "../../a11y/Announcer";
 import { Button, Select } from "../../components/ui/controls";
 import { State } from "../../components/ui/States";
@@ -313,6 +315,8 @@ export function RoutinesPage() {
     { confirm } = useConfirm(),
     announce = useAnnouncer(),
     location = useLocation();
+  const authority = useProofReadAuthority();
+  const { signal } = authority;
   const preferredRoutine = useMemo(() => {
     try {
       return listDeepLink(location.search, location.hash);
@@ -322,25 +326,29 @@ export function RoutinesPage() {
     }
   }, [location.search, location.hash]);
   const loadedActor = useRef(actor);
-  const [context, setContext] = useState<RoutinesContext | null>(null),
-    [error, setError] = useState(""),
+  const [read, setRead] = useState<{ scope: AbortSignal; context: RoutinesContext }>(),
+    [problem, setProblem] = useState<{ scope: AbortSignal; message: string }>(),
     [playlist, setPlaylist] = useState(""),
     [kind, setKind] = useState(""),
     [state, setState] = useState(""),
     [createTarget, setCreateTarget] = useState(""),
     [pending, setPending] = useState(new Set<number>()),
-    [histories, setHistories] = useState<Record<number, JobExecution[] | null>>(
-      {},
-    ),
+    [historyPage, setHistoryPage] = useState<{
+      scope: AbortSignal; rows: Record<number, JobExecution[] | null>;
+    }>(),
     [openHistory, setOpenHistory] = useState(new Set<number>()),
-    [latest, setLatest] = useState<Record<string, unknown>>({});
-  const read = useRef<{
-      client: typeof client;
-      routineId: number | null;
-      promise: Promise<RoutinesContext>;
+    [latestRead, setLatestRead] = useState<{ scope: AbortSignal; results: Record<string, unknown> }>();
+  const listRequest = useRef<symbol | null>(null),
+    historyRequests = useRef<{
+      scope: AbortSignal;
+      ids: Set<number>;
     } | null>(null),
     inflight = useRef(new Set<number>()),
     heading = useRef<HTMLHeadingElement>(null);
+  const context = signal && read?.scope === signal ? read.context : null;
+  const error = signal && problem?.scope === signal ? problem.message : "";
+  const histories = signal && historyPage?.scope === signal ? historyPage.rows : {};
+  const latest = signal && latestRead?.scope === signal ? latestRead.results : {};
   const unknownRuns = [...claims.values()].filter(
     (claim) => claim.status === "unknown" && isRoutineRun(claim),
   );
@@ -350,53 +358,54 @@ export function RoutinesPage() {
     "A run request is unconfirmed. Its original request and result are retained only in this document. Leave this page?",
   );
   async function refresh() {
-    try {
-      const value = await client.list(preferredRoutine);
-      setContext(value);
-      setCreateTarget((old) => old || value.playlists[0]?.id || "");
-      setHistories({});
-      setOpenHistory(new Set());
-      setError("");
-    } catch (problem) {
-      setError(
-        problem instanceof Error
-          ? problem.message
-          : "Routines could not be loaded.",
-      );
+    if (!signal || signal.aborted) {
+      authority.recheck();
+      return;
     }
+    setHistoryPage(undefined);
+    historyRequests.current = null;
+    setOpenHistory(new Set());
+    setProblem(undefined);
+    await readList(signal);
   }
-  useEffect(() => {
-    let active = true;
-    if (read.current?.client !== client || read.current.routineId !== preferredRoutine)
-      read.current = { client, routineId: preferredRoutine, promise: client.list(preferredRoutine) };
-    void read.current.promise.then(
+  const readList = useCallback(async (scope: AbortSignal) => {
+    const request = Symbol();
+    listRequest.current = request;
+    const isCurrent = () => listRequest.current === request && !scope.aborted;
+    await client.list(preferredRoutine, scope).then(
       (value) => {
-        if (active) {
-          setContext(value);
-          setCreateTarget((old) => old || value.playlists[0]?.id || "");
-          setError("");
+        if (isCurrent()) {
+          setRead({ scope, context: value });
+          setCreateTarget((old) => value.playlists.some((item) => item.id === old) ? old : value.playlists[0]?.id ?? "");
+          setProblem(undefined);
         }
       },
       (problem) => {
-        if (active) setError(problem.message);
+        if (isCurrent()) setProblem({ scope, message: problem.message });
       },
     );
-    void client.latest().then(
+  }, [client, preferredRoutine]);
+  useEffect(() => {
+    if (!signal) return;
+    let active = true;
+    void readList(signal);
+    void client.latest(signal).then(
       (reply) => {
-        if (active) setLatest(reply.results);
+        if (active && !signal.aborted) setLatestRead({ scope: signal, results: reply.results });
       },
       () => {},
     );
     return () => {
       active = false;
+      listRequest.current = null;
     };
-  }, [client, preferredRoutine]);
+  }, [client, readList, signal]);
   useEffect(() => {
     document.title = "Routines · raccoon.fm";
     heading.current?.focus();
   }, []);
   useEffect(() => {
-    if (!context) return;
+    if (!context || !signal) return;
     try {
       const wanted = listDeepLink(location.search, location.hash);
       if (!wanted) return;
@@ -404,21 +413,35 @@ export function RoutinesPage() {
         (value) => value.schedule_id === wanted,
       );
       if (!row) {
-        setError("This exact routine is unavailable.");
+        setProblem({ scope: signal, message: "This exact routine is unavailable." });
         return;
       }
       document.getElementById(`routine-${wanted}-title`)?.focus();
       if (new URLSearchParams(location.search).get("view") === "history") {
         setOpenHistory((old) => new Set([...old, wanted]));
-        void client.history(wanted).then(
-          (values) => setHistories((old) => ({ ...old, [wanted]: values })),
-          () => setHistories((old) => ({ ...old, [wanted]: null })),
-        );
       }
     } catch (problem) {
-      setError((problem as Error).message);
+      setProblem({ scope: signal, message: (problem as Error).message });
     }
-  }, [client, context, location.hash, location.search]);
+  }, [context, location.hash, location.search, signal]);
+  useEffect(() => {
+    if (!signal || !context) return;
+    if (historyRequests.current?.scope !== signal)
+      historyRequests.current = { scope: signal, ids: new Set() };
+    const requests = historyRequests.current;
+    for (const id of openHistory) {
+      if (requests.ids.has(id) || !context.routines.some((row) => row.schedule_id === id)) continue;
+      requests.ids.add(id);
+      function save(rows: JobExecution[] | null) {
+        if (requests.scope.aborted || historyRequests.current !== requests) return;
+        setHistoryPage((old) => ({
+          scope: requests.scope,
+          rows: { ...(old?.scope === requests.scope ? old.rows : {}), [id]: rows },
+        }));
+      }
+      void client.history(id, signal).then(save, () => save(null));
+    }
+  }, [client, context, openHistory, signal]);
   const rows =
     context?.routines.filter(
       (row) =>
@@ -434,7 +457,7 @@ export function RoutinesPage() {
       );
   }, [playlist, kind, state, context, rows.length, announce]);
   async function stateAction(row: RoutineRow) {
-    if (inflight.current.has(row.schedule_id)) return;
+    if (!signal || signal.aborted || inflight.current.has(row.schedule_id)) return;
     inflight.current.add(row.schedule_id);
     setPending(new Set(inflight.current));
     try {
@@ -443,19 +466,24 @@ export function RoutinesPage() {
         !row.schedule.is_enabled,
         row.schedule_revision,
       );
+      if (signal.aborted) return;
       if (changed.schedule_id !== row.schedule_id)
         throw Error("The response names a different routine.");
       const proofList = row.starter_progress && !changed.starter_progress
-        ? await client.list(row.schedule_id).catch(() => null)
+        ? await client.list(row.schedule_id, signal).catch(() => null)
         : null;
+      if (signal.aborted) return;
       const updated = proofList?.routines.find((item) => item.schedule_id === row.schedule_id) ?? changed;
-      setContext((old) =>
-        old
+      setRead((old) =>
+        old?.scope === signal
           ? {
               ...old,
-              routines: old.routines.map((item) =>
-                item.schedule_id === row.schedule_id ? updated : item,
-              ),
+              context: {
+                ...old.context,
+                routines: old.context.routines.map((item) =>
+                  item.schedule_id === row.schedule_id ? updated : item,
+                ),
+              },
             }
           : old,
       );
@@ -464,11 +492,9 @@ export function RoutinesPage() {
         crypto.randomUUID(),
       );
     } catch (problem) {
-      setError(
-        problem instanceof Error
-          ? problem.message
-          : "The state change could not be confirmed. Reload routines.",
-      );
+      if (signal.aborted) return;
+      setProblem({ scope: signal, message: problem instanceof Error
+        ? problem.message : "The state change could not be confirmed. Reload routines." });
     } finally {
       inflight.current.delete(row.schedule_id);
       setPending(new Set(inflight.current));
@@ -476,6 +502,7 @@ export function RoutinesPage() {
   }
   async function remove(row: RoutineRow) {
     if (
+      !signal || signal.aborted ||
       inflight.current.has(row.schedule_id) ||
       !(await confirm({
         title: `Delete routine #${row.schedule_id}?`,
@@ -486,47 +513,43 @@ export function RoutinesPage() {
       }))
     )
       return;
+    if (signal.aborted) return;
     inflight.current.add(row.schedule_id);
     setPending(new Set(inflight.current));
     try {
       await client.remove(row.schedule_id);
-      setContext((old) =>
-        old
+      if (signal.aborted) return;
+      setRead((old) =>
+        old?.scope === signal
           ? {
               ...old,
-              routines: old.routines.filter(
-                (item) => item.schedule_id !== row.schedule_id,
-              ),
+              context: {
+                ...old.context,
+                routines: old.context.routines.filter(
+                  (item) => item.schedule_id !== row.schedule_id,
+                ),
+              },
             }
           : old,
       );
       heading.current?.focus();
       announce(`Routine #${row.schedule_id} deleted.`, crypto.randomUUID());
     } catch (problem) {
-      setError(
-        problem instanceof Error
-          ? problem.message
-          : "Deletion could not be confirmed. Reload routines.",
-      );
+      if (signal.aborted) return;
+      setProblem({ scope: signal, message: problem instanceof Error
+        ? problem.message : "Deletion could not be confirmed. Reload routines." });
     } finally {
       inflight.current.delete(row.schedule_id);
       setPending(new Set(inflight.current));
     }
   }
-  async function history(row: RoutineRow) {
+  function history(row: RoutineRow) {
     const id = row.schedule_id;
     setOpenHistory((old) => {
       const value = new Set(old);
       value.has(id) ? value.delete(id) : value.add(id);
       return value;
     });
-    if (histories[id] !== undefined) return;
-    try {
-      const values = await client.history(id);
-      setHistories((old) => ({ ...old, [id]: values }));
-    } catch {
-      setHistories((old) => ({ ...old, [id]: null }));
-    }
   }
   if (actor !== loadedActor.current)
     return (
@@ -546,18 +569,23 @@ export function RoutinesPage() {
             Exact routines. Shared playlist settings. Every run accounted for.
           </p>
         </div>
-        <Button variant="secondary" onClick={() => void refresh()}>
+        <Button variant="secondary" onClick={refresh}>
           Reload routines
         </Button>
       </header>
-      <Workspace>
-        <RetainedRestorationTasks />
-        {error && (
+      <Workspace hideTasks={!context}>
+        {context && <RetainedRestorationTasks />}
+        {authority.failed && (
+          <State kind="error" title="Routines access could not be checked">
+            Reload routines to try again.
+          </State>
+        )}
+        {signal && error && (
           <State kind="error" title="Routines need attention">
             {error}
           </State>
         )}
-        {!context && !error ? (
+        {!context && !authority.failed && (!signal || !error) ? (
           <State kind="loading" title="Loading routines" />
         ) : (
           context && (
@@ -756,7 +784,7 @@ export function RoutinesPage() {
                           {starterStatus(starterProgress.state, starterProgress.changed_positions)}
                           {starterProgress.execution_id !== null && (
                             <>{" "}<Link className="sh-routine-proof-link" to={activityRunHref(starterProgress.execution_id)}>
-                              View scheduled run #{starterProgress.execution_id}
+                              {starterProgress.state === "delayed" ? "View last recorded run" : "View scheduled run"} #{starterProgress.execution_id}
                             </Link></>
                           )}
                         </p>

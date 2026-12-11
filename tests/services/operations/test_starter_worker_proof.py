@@ -5,17 +5,21 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from harness.fake_spotify import spotify_id
-from shuffify.models.db import Schedule, TrackLock, db
+from shuffify.models.db import RoutineStarterVisit, Schedule, SpotifyGrantErasure, TrackLock, Workspace, db
 from shuffify.services.account_closure import maintain_page
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.commands.routine_capture import capture_schedule
 from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
-from shuffify.services.operations.starter_proof import durable_starter_readback
+from shuffify.services.operations.starter_proof import durable_starter_readback, durable_starter_rollback
+from shuffify.services.routine_starter_eligibility import starter_grant
+from shuffify.services.routine_starter_progress import starter_card_progress
+from shuffify.services.routine_starter_report import starter_cohort_report
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.services.workspace_control import withdraw_workspace
@@ -48,13 +52,14 @@ def started(postgres_app, fake_spotify, monkeypatch):
     store.replace(playlist, before, "alice")
     # Control only the random draw. Exercise BasicShuffle and its pin handling.
     monkeypatch.setattr(basic, "random", SimpleNamespace(shuffle=list.reverse))
-    pin = 2
+    pin = 0
     unlocked = before[:pin] + before[pin + 1 :]
     after = list(reversed(unlocked))
     after.insert(pin, before[pin])
 
     due = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     created = due - timedelta(hours=1)
+    eligible_at = created - timedelta(minutes=1)
     repository = OperationRepository(db.engine)
     with Session(repository.engine, expire_on_commit=False) as storage, storage.begin():
         schedule = Schedule(
@@ -75,6 +80,13 @@ def started(postgres_app, fake_spotify, monkeypatch):
         storage.add_all(
             [
                 schedule,
+                RoutineStarterVisit(
+                    workspace_id=owner.workspace,
+                    eligible_at=eligible_at,
+                    surface="library",
+                    credential_generation=owner.binding["credential_generation"],
+                    control_generation=owner.binding.get("control_generation", 0),
+                ),
                 TrackLock(
                     workspace_id=owner.workspace,
                     spotify_playlist_id=target,
@@ -126,6 +138,10 @@ def started(postgres_app, fake_spotify, monkeypatch):
         writes=writes,
         withdraw=withdraw,
         workspace_id=owner.workspace,
+        schedule_id=schedule_id,
+        eligible_at=eligible_at,
+        web_app=postgres_app,
+        session=owner.session,
     )
 
 
@@ -135,6 +151,51 @@ def assert_outcome(case, execution_id, expected, *, count=None):
     assert row.starter_outcome == expected
     assert row.starter_changed_positions == count
     return row
+
+
+def assert_nonverified_consumers(case, row, *, outcome, card_state):
+    """Every consumer sees the committed run under the same retained grant."""
+    as_of = case.eligible_at + timedelta(days=14)
+    assert case.eligible_at <= row.completed_at < as_of
+    engine = case.repository.engine
+    result = starter_cohort_report(engine, as_of=as_of)
+    assert result["eligible_workspaces"] == 1
+    assert result["verified_workspaces"] == 0
+    assert result["mean_elapsed_seconds"] is None
+
+    manual = outcome is None
+    with Session(engine) as storage:
+        schedule = storage.get(Schedule, case.schedule_id)
+        workspace = storage.get(Workspace, case.workspace_id)
+        card = starter_card_progress(
+            storage,
+            case.workspace_id,
+            [schedule],
+            {case.schedule_id: {"starter_timing": {"state": "future"}}},
+            grant=starter_grant(workspace),
+        )
+        assert card[case.schedule_id] == {
+            "state": card_state,
+            "execution_id": None if manual else row.id,
+            "changed_positions": None,
+        }
+
+    with case.web_app.app_context():
+        client = case.web_app.test_client()
+        with client.session_transaction() as session:
+            session.update(case.session)
+        response = client.get("/api/activity", query_string={"execution_id": row.id})
+        assert response.status_code == 200, response.get_json()
+        selected = response.get_json()["execution"]
+        assert selected["id"] == row.id
+        assert selected["triggered_by"] == ("manual" if manual else "scheduler")
+        assert selected["status"] == row.status
+        if manual:
+            assert "starter_outcome" not in selected and "starter_outcome_version" not in selected
+        else:
+            assert selected["starter_outcome_version"] == 1
+            assert selected["starter_outcome"] == outcome
+            assert selected["starter_changed_positions"] is None
 
 
 def test_real_worker_proves_complete_acknowledged_order_with_duplicates_and_pin(started):
@@ -149,7 +210,17 @@ def test_real_worker_proves_complete_acknowledged_order_with_duplicates_and_pin(
     assert [batch["direct_ack"] for batch in plan["batches"]] == [True, True]
     assert plan["batches"][-1]["snapshot_id"] == started.playlist.snapshot_id
     assert started.playlist.uris == started.after
-    assert started.playlist.uris[started.pin] == started.before[started.pin]
+    pinned_uri = started.before[started.pin]
+    assert started.playlist.uris[started.pin] == pinned_uri
+    assert started.playlist.uris.count(pinned_uri) == 2
+    with Session(started.repository.engine) as storage:
+        (lock,) = storage.scalars(
+            select(TrackLock).where(
+                TrackLock.workspace_id == started.workspace_id,
+                TrackLock.spotify_playlist_id == started.playlist.id,
+            )
+        )
+        assert (lock.track_uri, lock.position) == (pinned_uri, started.pin)
     assert Counter(started.playlist.uris) == Counter(started.before)
     assert started.writes() == [PUT, APPEND]
 
@@ -193,6 +264,8 @@ def test_restart_never_replays_acknowledged_or_inferred_batch(started, monkeypat
     assert started.writes() == ([PUT] if track_count == 5 else [PUT, APPEND])
     assert sorted(started.playlist.uris) == sorted(before_uris)
     assert started.playlist.uris != before_uris
+    if lost_reply:
+        assert_nonverified_consumers(started, row, outcome="uncertain", card_state="uncertain")
 
 
 @pytest.mark.parametrize("case", ["matching_foreign", "previous_snapshot", "partial", "persistent_partial"])
@@ -238,7 +311,9 @@ def test_terminal_readback_requires_exact_final_acknowledged_snapshot(started, m
             patch.setattr(DurableJournal, "verify_terminal", changed_at_verify)
             patch.setattr(OperationRuntime, "read_resource", observe)
             assert started.build().run_once(operation_id)
-        assert assert_outcome(started, operation_id, "uncertain").state == "needs_attention"
+        row = assert_outcome(started, operation_id, "uncertain")
+        assert row.state == "needs_attention"
+        assert_nonverified_consumers(started, row, outcome="uncertain", card_state="uncertain")
     else:
         make_due(started, operation_id)
         assert started.build().run_once(operation_id)
@@ -258,35 +333,55 @@ def test_unchanged_or_manual_execution_cannot_qualify(started, monkeypatch, manu
     if manual:
         assert row.starter_incarnation is row.starter_outcome_version is row.starter_outcome is None
         assert started.writes() == [PUT, APPEND]
+        assert_nonverified_consumers(started, row, outcome=None, card_state="waiting")
     else:
         assert_outcome(started, operation_id, "unchanged")
         assert started.writes() == []
+        assert_nonverified_consumers(started, row, outcome="unchanged", card_state="unchanged")
 
 
-@pytest.mark.parametrize("restored", [False, True])
-def test_partial_write_and_confirmed_rollback_cannot_qualify(started, monkeypatch, restored):
-    if restored:
-        dispatch = OperationRuntime.dispatch
+def reject_forward_append(monkeypatch):
+    dispatch = OperationRuntime.dispatch
 
-        def reject_forward_append(runtime, method, path, body):
-            if method == "POST" and runtime.journal.doc["phase"] == "forward":
-                raise SpotifyWriteRejectedError("Rejected append")
-            return dispatch(runtime, method, path, body)
+    def reject(runtime, method, path, body):
+        if method == "POST" and runtime.journal.doc["phase"] == "forward":
+            raise SpotifyWriteRejectedError("Rejected append")
+        return dispatch(runtime, method, path, body)
 
-        monkeypatch.setattr(OperationRuntime, "dispatch", reject_forward_append)
-    else:
+    monkeypatch.setattr(OperationRuntime, "dispatch", reject)
+
+
+@pytest.mark.parametrize("case", ["app_broken", "externally_edited", "rolled_back"])
+def test_partial_write_and_confirmed_rollback_cannot_qualify(started, monkeypatch, case):
+    if case == "app_broken":
         started.app.config["FAULTS"].arm({"operation": APPEND, "kind": "user_not_allowed"})
+    else:
+        reject_forward_append(monkeypatch)
+    if case == "externally_edited":
+        original = DurableJournal.compensate
+
+        def external_edit_before_compensation(journal):
+            assert started.playlist.uris == started.after[:100]
+            started.store.replace(started.playlist, started.playlist.uris, "alice")
+            return original(journal)
+
+        monkeypatch.setattr(DurableJournal, "compensate", external_edit_before_compensation)
+
     operation_id = started.accept()
     assert started.build().run_once(operation_id)
-    if restored:
+    if case == "rolled_back":
         row = assert_outcome(started, operation_id, "rolled_back")
         assert row.state == "rolled_back"
         assert started.playlist.uris == started.before
         assert started.writes() == [PUT, PUT, APPEND]
+        assert_nonverified_consumers(started, row, outcome="rolled_back", card_state="failed")
     else:
         row = assert_outcome(started, operation_id, "uncertain")
         assert row.state == "needs_attention"
         assert started.playlist.uris == started.after[:100]
+        if case == "externally_edited":
+            assert started.writes() == [PUT]
+            assert_nonverified_consumers(started, row, outcome="uncertain", card_state="uncertain")
 
 
 @pytest.mark.parametrize("boundary", ["before_proof", "after_proof", "restart_after_proof"])
@@ -378,3 +473,90 @@ def test_withdrawal_at_finish_rejects_a_durable_but_unattributed_success(started
     assert row.journal["result"]["error_code"] == "spotify_access_ended"
     assert provider_calls == [len(started.store.calls)]
     assert started.writes() == [PUT, APPEND]
+
+
+@pytest.mark.parametrize("boundary", ["finish_after_withdrawal", "restart_after_withdrawal", "active_restart"])
+def test_verified_rollback_can_settle_locally_after_finalization(started, monkeypatch, boundary):
+    reject_forward_append(monkeypatch)
+    operation_id = started.accept()
+    finish = started.repository.finish
+    provider_calls = []
+
+    def at_finish(lease, state, **kwargs):
+        if state == "rolled_back":
+            row = started.repository.get(operation_id)
+            assert row.journal["runtime"]["terminal_finalization"]["done"]
+            assert row.journal["status"] == "rolled_back"
+            assert durable_starter_rollback(row.journal)
+            assert row.starter_outcome_version is None
+            assert started.playlist.uris == started.before
+            assert started.writes() == [PUT, PUT, APPEND]
+            provider_calls.append(list(started.store.calls))
+            if boundary != "active_restart":
+                started.withdraw()
+            if boundary != "finish_after_withdrawal":
+                raise ProcessStopped()
+        return finish(lease, state, **kwargs)
+
+    worker = started.build()
+    with monkeypatch.context() as patch:
+        patch.setattr(started.repository, "finish", at_finish)
+        if boundary == "finish_after_withdrawal":
+            assert worker.run_once(operation_id)
+        else:
+            with pytest.raises(ProcessStopped):
+                worker.run_once(operation_id)
+
+    if boundary != "finish_after_withdrawal":
+        make_due(started, operation_id)
+        worker = started.build()
+        worker.api_factory = lambda _: pytest.fail("Settling a durable rollback must stay local")
+        assert worker.run_once(operation_id)
+
+    row = assert_outcome(started, operation_id, "rolled_back")
+    assert row.state == "rolled_back" and row.status == "failed_rolled_back"
+    assert durable_starter_readback(row.journal) is None
+    if boundary == "active_restart":
+        started.withdraw()
+    with Session(started.repository.engine) as storage:
+        assert read_withdrawal_status(storage, started.workspace_id) == "none"
+        for _ in range(10):
+            maintain_page(storage, limit=1)
+            receipt = storage.scalar(
+                select(SpotifyGrantErasure).where(
+                    SpotifyGrantErasure.workspace_id == started.workspace_id,
+                    SpotifyGrantErasure.local_erased_at.is_not(None),
+                )
+            )
+            if receipt is not None:
+                break
+        assert receipt is not None and receipt.outcome_unknown is False
+        assert started.repository.get(operation_id) is None
+        assert read_withdrawal_status(storage, started.workspace_id) == "none"
+    assert provider_calls == [started.store.calls]
+
+
+def test_withdrawal_before_rollback_receipt_preserves_uncertainty(started, monkeypatch):
+    reject_forward_append(monkeypatch)
+    operation_id = started.accept()
+    persist = OperationRuntime.save_starter_terminal
+    provider_calls = []
+
+    def withdraw_before_receipt(runtime, terminal):
+        assert terminal["state"] == "rolled_back"
+        assert started.playlist.uris == started.before
+        provider_calls.append(list(started.store.calls))
+        started.withdraw()
+        return persist(runtime, terminal)
+
+    monkeypatch.setattr(OperationRuntime, "save_starter_terminal", withdraw_before_receipt)
+    assert started.build().run_once(operation_id)
+
+    row = assert_outcome(started, operation_id, "uncertain")
+    assert row.state == "needs_attention"
+    assert row.journal["result"]["error_code"] == "spotify_access_ended"
+    assert not durable_starter_rollback(row.journal)
+    with Session(started.repository.engine) as storage:
+        assert read_withdrawal_status(storage, started.workspace_id) == "outcome_unknown"
+    assert provider_calls == [started.store.calls]
+    assert started.writes() == [PUT, PUT, APPEND]

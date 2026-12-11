@@ -11,6 +11,7 @@ from sqlalchemy.pool import NullPool
 
 from config import HarnessConfig
 from shuffify.models.db import JobExecution, RoutineStarterVisit
+from shuffify.services.operations.retention import RETENTION_DAYS, cleanup_page
 from shuffify.services.routine_starter_report import starter_cohort_report
 from tests.e2e.conftest import APP, App, pid
 from tests.e2e.test_pages import Visit
@@ -30,6 +31,25 @@ PLAYLIST_WRITES = {
 
 def _writes(fake):
     return [call["operation"] for call in fake.calls() if call["operation"] in PLAYLIST_WRITES]
+
+
+def _open_verified_activity(browser, cookies, schedule_id, execution_id):
+    returned = Visit(browser, "desktop")
+    try:
+        returned.context.add_cookies(cookies)
+        page = returned.page
+        page.goto(f"{APP}/routines?routine_id={schedule_id}")
+        link = page.locator(f"#routine-{schedule_id}").locator(f'a[href="/activity?execution_id={execution_id}"]')
+        with page.expect_response(lambda reply: f"/api/activity?execution_id={execution_id}" in reply.url) as detail:
+            link.click()
+        expect(page).to_have_url(f"{APP}/activity?execution_id={execution_id}")
+        execution = detail.value.json()["execution"]
+        assert execution["id"] == execution_id
+        assert execution["starter_outcome"] == "verified"
+        expect(page.locator(f"#selected-run-{execution_id}")).to_contain_text("Scheduled run")
+        assert returned.problems == []
+    finally:
+        returned.close()
 
 
 def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(browser, fake):
@@ -102,22 +122,7 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
         "POST /playlists/{playlist_id}/items",
     ]
 
-    returned = Visit(browser, "desktop")
-    try:
-        returned.context.add_cookies(cookies)
-        page = returned.page
-        page.goto(f"{APP}/routines?routine_id={schedule_id}")
-        link = page.locator(f"#routine-{schedule_id}").locator(f'a[href="/activity?execution_id={execution_id}"]')
-        with page.expect_response(lambda reply: f"/api/activity?execution_id={execution_id}" in reply.url) as detail:
-            link.click()
-        expect(page).to_have_url(f"{APP}/activity?execution_id={execution_id}")
-        execution = detail.value.json()["execution"]
-        assert execution["id"] == execution_id
-        assert execution["starter_outcome"] == "verified"
-        expect(page.locator(f"#selected-run-{execution_id}")).to_contain_text("Scheduled run")
-        assert returned.problems == []
-    finally:
-        returned.close()
+    _open_verified_activity(browser, cookies, schedule_id, execution_id)
     assert len(_writes(fake)) == 3
 
     bob = App("bob", fake.display_name("bob"))
@@ -127,7 +132,7 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
 
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
-        with Session(engine) as storage:
+        with Session(engine) as storage, storage.begin():
             run = storage.get(JobExecution, execution_id)
             alice_visit = storage.scalar(
                 select(RoutineStarterVisit).where(RoutineStarterVisit.workspace_id == run.workspace_id)
@@ -135,17 +140,35 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
             latest_visit = storage.scalar(
                 select(RoutineStarterVisit.eligible_at).order_by(RoutineStarterVisit.eligible_at.desc()).limit(1)
             )
-            report = starter_cohort_report(storage, as_of=latest_visit + timedelta(days=14))
+            as_of = latest_visit + timedelta(days=14)
+            report = starter_cohort_report(engine, as_of=as_of)
             assert run.scheduled_for == first_due
             assert report["eligible_workspaces"] == 2
             assert report["verified_workspaces"] == 1
             assert report["mean_elapsed_seconds"] == pytest.approx(
                 (run.completed_at - alice_visit.eligible_at).total_seconds()
             )
+            assert "runtime" in run.journal
+            compact_at = run.completed_at + timedelta(days=RETENTION_DAYS, seconds=1)
+            for offset in range(2, 23):
+                later = run.completed_at + timedelta(seconds=offset)
+                storage.add(JobExecution(
+                    workspace_id=run.workspace_id, schedule_id=schedule_id, started_at=later,
+                    completed_at=later, status="success", result_json={"metadata": {"triggered_by": "manual"}},
+                ))
+        recent = alice.ok("GET", "/activity")["executions"]
+        assert len(recent) == 20 and execution_id not in {row["id"] for row in recent}
+        sweep = cleanup_page(engine, after_id=execution_id - 1, now=compact_at)
+        assert sweep["compacted"] == 1
+        with Session(engine) as storage:
+            compacted = storage.get(JobExecution, execution_id)
+            assert "runtime" not in compacted.journal and compacted.starter_outcome == "verified"
+        _open_verified_activity(browser, cookies, schedule_id, execution_id)
+
+        alice.ok("DELETE", f"/schedules/{schedule_id}")
+        detached = alice.ok("GET", f"/activity?execution_id={execution_id}")["execution"]
+        assert detached["id"] == execution_id and detached["schedule_id"] is None
+        assert detached["schedule_name"] == "Long Haul" and detached["starter_outcome"] == "verified"
+        assert starter_cohort_report(engine, as_of=as_of) == report
     finally:
         engine.dispose()
-
-    alice.ok("DELETE", f"/schedules/{schedule_id}")
-    detached = alice.ok("GET", f"/activity?execution_id={execution_id}")["execution"]
-    assert detached["id"] == execution_id and detached["schedule_id"] is None
-    assert detached["schedule_name"] == "Long Haul" and detached["starter_outcome"] == "verified"

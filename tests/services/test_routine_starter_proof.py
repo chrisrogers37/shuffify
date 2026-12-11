@@ -1,9 +1,13 @@
 """Exact starter lookup and the retained UTC cohort contract."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Event
 
 import pytest
+from sqlalchemy import event, text
+from sqlalchemy.orm import Session
 
 from shuffify.models.db import JobExecution, RoutineStarterVisit, db
 from shuffify.services import account_closure, signed_digest
@@ -117,8 +121,8 @@ def test_report_counts_once_across_incarnations_and_checks_exact_utc_bounds(star
         "as_of": MATURE.isoformat(), "window_days": 14, "eligible_workspaces": 3, "verified_workspaces": 2,
         "mean_elapsed_seconds": (last - VISIT).total_seconds() / 2,
     }
-    assert starter_cohort_report(db.session, as_of=eastern, page_size=1) == expected
-    assert starter_cohort_report(db.session, as_of=MATURE, page_size=2) == expected
+    assert starter_cohort_report(db.engine, as_of=eastern, page_size=1) == expected
+    assert starter_cohort_report(db.engine, as_of=MATURE, page_size=2) == expected
     runner = starter_app.test_cli_runner()
     result = runner.invoke(args=["report-starter-cohort", "--as-of", eastern.isoformat()])
     assert result.exit_code == 0, result.output
@@ -135,14 +139,14 @@ def test_grant_withdrawal_excludes_retained_rows_through_scrub_and_reconnect(sta
     owner_id, other_visit_id = owner.id, other_visit.id
     visit_id, proof_id = retired_visit.id, retired_proof.id
     db.session.commit()
-    assert starter_cohort_report(db.session, as_of=MATURE)["verified_workspaces"] == 1
+    assert starter_cohort_report(db.engine, as_of=MATURE)["verified_workspaces"] == 1
 
     withdraw_workspace(db.session, owner_id)
     db.session.commit()
     assert db.session.get(RoutineStarterVisit, visit_id) is not None
     assert db.session.get(JobExecution, proof_id) is not None
     for retained_rows in (2, 1, 0):
-        report = starter_cohort_report(db.session, as_of=MATURE, page_size=1)
+        report = starter_cohort_report(db.engine, as_of=MATURE, page_size=1)
         assert (report["eligible_workspaces"], report["verified_workspaces"]) == (1, 0)
         assert sum(db.session.get(model, key) is not None for model, key in (
             (RoutineStarterVisit, visit_id), (JobExecution, proof_id),
@@ -167,7 +171,7 @@ def test_grant_withdrawal_excludes_retained_rows_through_scrub_and_reconnect(sta
     assert new_visit.eligible_at.isoformat() == observation["eligible_at"]
     assert new_visit.eligible_at > VISIT
     assert new_visit.control_generation == grant[2] > disconnected.generation
-    after_reconnect = starter_cohort_report(db.session, as_of=new_visit.eligible_at + timedelta(days=14))
+    after_reconnect = starter_cohort_report(db.engine, as_of=new_visit.eligible_at + timedelta(days=14))
     assert (after_reconnect["eligible_workspaces"], after_reconnect["verified_workspaces"]) == (2, 0)
 
 
@@ -181,14 +185,70 @@ def test_closure_hides_mature_cohort_at_request_and_erases_with_workspace(starte
     owner = make_workspace("starter-closure")
     user_id, visit_id, proof_id = owner.user_id, _visit(owner).id, _run(owner).id
     db.session.commit()
-    assert starter_cohort_report(db.session, as_of=now)["verified_workspaces"] == 1
+    assert starter_cohort_report(db.engine, as_of=now)["verified_workspaces"] == 1
 
     account_closure.request_close(db.session, user_id, None)
     db.session.commit()
-    assert starter_cohort_report(db.session, as_of=now)["eligible_workspaces"] == 0
+    assert starter_cohort_report(db.engine, as_of=now)["eligible_workspaces"] == 0
     assert account_closure.maintain_page(db.session)["settled"] == 1
     assert db.session.get(RoutineStarterVisit, visit_id) is not None
     now += account_closure.GRACE_PERIOD
     assert account_closure.maintain_page(db.session)["purged"] == 1
     assert db.session.get(RoutineStarterVisit, visit_id) is None
     assert db.session.get(JobExecution, proof_id) is None
+
+
+@pytest.mark.integration
+def test_report_uses_one_snapshot_across_withdrawal_and_closure(postgres_app):
+    with postgres_app.app_context():
+        first = make_workspace("snapshot-withdrawal")
+        second = make_workspace("snapshot-closure")
+        third = make_workspace("snapshot-retained")
+        for workspace, seconds in ((first, 1), (second, 2), (third, 4)):
+            _visit(workspace)
+            _run(workspace, VISIT + timedelta(seconds=seconds))
+        first_workspace, second_user = first.id, second.user_id
+        db.session.commit()
+        engine = db.engine
+
+    first_page_read, resume = Event(), Event()
+    reader_transaction = []
+
+    def pause_after_first_page(connection, cursor, statement, *_):
+        if first_page_read.is_set() or "AS cohort_page" not in statement:
+            return
+        with cursor.connection.cursor() as details:
+            details.execute(
+                "SELECT pg_backend_pid(), current_setting('transaction_isolation'), "
+                "current_setting('transaction_read_only')"
+            )
+            reader_transaction.append(details.fetchone())
+        first_page_read.set()
+        assert resume.wait(10), "report did not resume after the lifecycle transaction"
+
+    event.listen(engine, "after_cursor_execute", pause_after_first_page)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(starter_cohort_report, engine, as_of=MATURE, page_size=1)
+            try:
+                assert first_page_read.wait(10), "report did not reach its first page"
+                with Session(engine) as writer, writer.begin():
+                    writer_pid = writer.scalar(text("SELECT pg_backend_pid()"))
+                    reader_pid, isolation, read_only = reader_transaction[0]
+                    assert reader_pid != writer_pid
+                    # These transitions commit together. A two-workspace report
+                    # could not correspond to either side of the commit.
+                    withdraw_workspace(writer, first_workspace)
+                    account_closure.request_close(writer, second_user, None)
+            finally:
+                resume.set()
+            before_commit = result.result(timeout=10)
+    finally:
+        event.remove(engine, "after_cursor_execute", pause_after_first_page)
+
+    assert (before_commit["eligible_workspaces"], before_commit["verified_workspaces"]) == (3, 3)
+    assert before_commit["mean_elapsed_seconds"] == pytest.approx(7 / 3)
+    assert (isolation, read_only) == ("repeatable read", "on")
+    after_commit = starter_cohort_report(engine, as_of=MATURE, page_size=1)
+    assert (after_commit["eligible_workspaces"], after_commit["verified_workspaces"]) == (1, 1)
+    assert after_commit["mean_elapsed_seconds"] == 4

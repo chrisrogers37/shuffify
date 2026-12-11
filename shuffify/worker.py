@@ -22,7 +22,8 @@ from shuffify.services.operations.journal import NeedsAttention, OperationAborte
 from shuffify.services.operations.repository import LeaseLost, OperationRepository, ParkedWorkspace
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
 from shuffify.services.operations.starter_proof import (
-    durable_starter_readback,
+    durable_starter_rollback,
+    has_durable_starter_terminal,
     is_scheduled_starter,
     starter_readback_candidate,
 )
@@ -347,7 +348,7 @@ class OperationWorker:
         document = row.journal or {}
         terminal = document.get("runtime", {}).get("terminal_finalization")
         if (terminal is not None and terminal.get("done")
-                and (not is_scheduled_starter(row) or durable_starter_readback(document) is not None)):
+                and (not is_scheduled_starter(row) or has_durable_starter_terminal(document, terminal["state"]))):
             state, result = terminal["state"], terminal["result"]
         elif self._has_dispatched(document):
             state = "needs_attention"
@@ -558,13 +559,14 @@ class OperationWorker:
         try:
             state, result = terminal["state"], terminal["result"]
             starter_target = starter_changed = None
-            if state == "succeeded" and is_scheduled_starter(runtime.operation):
+            if state in {"succeeded", "rolled_back"} and is_scheduled_starter(runtime.operation):
                 document = runtime.get_journal()
-                if durable_starter_readback(document) is not None:
+                if has_durable_starter_terminal(document, state):
                     self._finish(lease, runtime, state, result=result)
                     return
-                candidate = starter_readback_candidate(runtime.operation, document)
-                starter_target, starter_changed = candidate or (None, None)
+                if state == "succeeded":
+                    candidate = starter_readback_candidate(runtime.operation, document)
+                    starter_target, starter_changed = candidate or (None, None)
             try:
                 recovered = (runtime.journal.verify_terminal() if starter_target is None
                              else runtime.journal.verify_terminal(final_snapshot_resource=starter_target))
@@ -649,16 +651,26 @@ class OperationWorker:
             runtime.save_starter_terminal(terminal, starter_changed_positions)
             return
         document = runtime.get_journal()
+        if (done and state == "rolled_back" and is_scheduled_starter(runtime.operation)
+                and document.get("phase") == "compensating" and document.get("status") == "rolled_back"):
+            runtime.save_starter_terminal(terminal)
+            return
         document.setdefault("runtime", {})["terminal_finalization"] = terminal
         # Do not use forward Runtime.local_step/control: failed and aborted
         # journals still require their independent, DB-only terminal receipts.
         self.repository.checkpoint(runtime.lease, document)
 
     def _finalize(self, runtime, state, result, *, starter_changed_positions=None):
-        marker = runtime.get_journal().get("runtime", {}).get("terminal_finalization")
+        document = runtime.get_journal()
+        marker = document.get("runtime", {}).get("terminal_finalization")
         if marker is not None and marker["state"] == state:
             result = self._json_result(marker["result"])
             if marker["done"]:
+                if (state == "rolled_back" and is_scheduled_starter(runtime.operation)
+                        and not durable_starter_rollback(document)):
+                    # A recovered terminal marker from older code gains the
+                    # receipt after fresh reconciliation, under the current grant.
+                    self._save_terminal(runtime, state, result, done=True)
                 return state, result
         else:
             self._save_terminal(runtime, state, result, done=False)

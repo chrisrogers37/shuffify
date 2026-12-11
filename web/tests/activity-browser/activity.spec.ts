@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import initial from "../../fixtures/activity/initial.json" with { type: "json" };
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
 import signedOut from "../../fixtures/valid/session-signed-out.json" with { type: "json" };
+import { deferred, proofVisibility, withdrawalTab } from "../proof-visibility";
 const error = (message: string, extra: object = {}) => ({
   success: false,
   error_code: "activity_error",
@@ -352,6 +353,116 @@ test("authentication loss hides all protected records and renders native reconne
     "method",
     "get",
   );
+});
+test("withdrawal in another tab clears the exact result and feed across visibility and a cached restore", async ({
+  page, context,
+}) => {
+  let withdrawn = false;
+  const withdraw = await withdrawalTab(context, () => { withdrawn = true; });
+  const releaseOld = deferred();
+  const releaseSession = deferred();
+  let holdProof = false, oldReads = 0, oldReplies = 0, checkingWithdrawal = false;
+  const scheduled = {
+    ...initial.executions[5], id: 34, schedule_id: null, job_type: "shuffle",
+    triggered_by: "scheduler", schedule_name: "Private selected playlist",
+    starter_timezone: "America/New_York", starter_outcome_version: 1,
+    starter_outcome: "verified", starter_changed_positions: 4,
+  };
+  const feed = { ...initial, executions: [{ ...scheduled, id: 33, schedule_name: "Private feed playlist" }] };
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/session") {
+      if (withdrawn) {
+        checkingWithdrawal = true;
+        await releaseSession.promise;
+        return route.fulfill({ json: { ...signedIn, setup: { ...signedIn.setup, spotify_connected: false } } });
+      }
+      return route.fulfill({ json: signedIn });
+    }
+    if (url.pathname === "/api/activity/withdrawal")
+      return route.fulfill({ json: { success: true, withdrawal_status: "pending" } });
+    expect(url.pathname).toBe("/api/activity");
+    if (holdProof) {
+      oldReads++;
+      await releaseOld.promise;
+    }
+    const json = url.searchParams.has("execution_id") ? { success: true, execution: scheduled } : feed;
+    await route.fulfill({ json }).catch(() => {}); // This response may arrive after its request was canceled.
+    if (holdProof) oldReplies++;
+  });
+  try {
+    await page.goto("/activity?execution_id=34");
+    const privateNames = page.getByText(/Private (selected|feed) playlist/u);
+    await expect(privateNames).toHaveCount(2);
+    await expect(page.locator(".sh-activity-selected")).toContainText("Scheduled shuffle verified");
+    await proofVisibility(page, "hidden");
+    await expect(privateNames).toHaveCount(0);
+
+    holdProof = true;
+    await proofVisibility(page, "visible");
+    await expect.poll(() => oldReads).toBe(2);
+    await expect(privateNames).toHaveCount(0);
+
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await withdraw();
+    await proofVisibility(page, "visible", true);
+    await expect.poll(() => checkingWithdrawal).toBe(true);
+    releaseOld.resolve();
+    await expect.poll(() => oldReplies).toBe(2);
+    await expect(privateNames).toHaveCount(0);
+    releaseSession.resolve();
+    await expect(page.getByText("This run is unavailable.", { exact: true })).toBeVisible();
+    await expect(privateNames).toHaveCount(0);
+    expect(oldReads).toBe(2);
+  } finally {
+    releaseOld.resolve();
+    releaseSession.resolve();
+  }
+});
+test("ordinary Activity and Routines navigation lets superseded reads finish", async ({ page }) => {
+  const feedStarted = deferred();
+  const listStarted = deferred();
+  const finishFeed = deferred();
+  const finishList = deferred();
+  const failures: string[] = [];
+  page.on("requestfailed", (request) => failures.push(request.url()));
+  await page.route("**/api/session", (route) => route.fulfill({ json: signedIn }));
+  await page.route("**/api/activity", async (route) => {
+    feedStarted.resolve();
+    await finishFeed.promise;
+    return route.fulfill({ json: initial });
+  });
+  await page.route("**/api/routines", async (route) => {
+    listStarted.resolve();
+    await finishList.promise;
+    return route.fulfill({ json: { success: true, routines: [], playlists: [] } });
+  });
+  await page.route("**/api/schedules/latest-results", (route) =>
+    route.fulfill({ json: { success: true, results: {} } }));
+  async function open(name: string) {
+    const menu = page.locator(".sh-app-menu summary");
+    if (await menu.isVisible()) await menu.click();
+    await page.getByRole("link", { name, exact: true }).click();
+  }
+  try {
+    await page.goto("/activity");
+    await feedStarted.promise;
+    await open("Routines");
+    await listStarted.promise;
+    const oldFeed = page.waitForResponse("**/api/activity");
+    finishFeed.resolve();
+    expect((await oldFeed).ok()).toBe(true);
+    await expect(page.getByRole("heading", { name: "Activity", exact: true })).toHaveCount(0);
+    await open("Activity");
+    const oldList = page.waitForResponse("**/api/routines");
+    finishList.resolve();
+    expect((await oldList).ok()).toBe(true);
+    await expect(page.locator(".sh-activity-run")).toHaveCount(7);
+    expect(failures).toEqual([]);
+  } finally {
+    finishFeed.resolve();
+    finishList.resolve();
+  }
 });
 test("malformed bounded context fails visibly instead of silently showing a repaired history", async ({
   page,

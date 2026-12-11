@@ -744,6 +744,7 @@ class OperationRepository:
             journal = deepcopy(row.journal or {})
             from shuffify.services.operations.starter_proof import (
                 durable_starter_readback,
+                durable_starter_rollback,
                 is_scheduled_starter,
                 starter_grant_current,
                 starter_outcome,
@@ -753,9 +754,10 @@ class OperationRepository:
             if is_scheduled_starter(row):
                 facts = result or {}
                 changed = durable_starter_readback(journal) if state == "succeeded" else None
+                restored = state == "rolled_back" and durable_starter_rollback(journal)
                 # A verified terminal receipt already won the withdrawal lock.
                 # Otherwise, let the worker settle a revoked run without Spotify I/O.
-                if changed is None and facts.get("error_code") != "spotify_access_ended":
+                if changed is None and not restored and facts.get("error_code") != "spotify_access_ended":
                     if not starter_grant_current(session, row):
                         raise SpotifyDispatchBlocked()
                     row, now = self._leased_row(session, lease)

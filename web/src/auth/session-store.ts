@@ -4,7 +4,7 @@ export type SessionState =
   | { status: "ready"; session: SessionContext }
   | { status: "error"; error: Error };
 export function createSessionStore(
-  fetchSession: () => Promise<SessionContext>,
+  fetchSession: (signal?: AbortSignal) => Promise<SessionContext>,
 ) {
   let state: SessionState = { status: "pending" };
   let pending: Promise<void> | undefined;
@@ -46,18 +46,21 @@ export function createSessionStore(
       return load();
     },
     /** Reads the session again while the current snapshot stays in place; null when the read fails. */
-    revalidate: () => {
-      revalidating ??= fetchSession()
+    revalidate: (signal?: AbortSignal, isCurrent = () => true) => {
+      // A view returning to the foreground needs a read started after it returned.
+      const reread = () => fetchSession(signal)
         .then(
           (session) => {
+            if (signal?.aborted || !isCurrent()) return null;
             update({ status: "ready", session });
             return session;
           },
           () => null,
-        )
-        .finally(() => {
-          revalidating = undefined;
-        });
+        );
+      if (signal) return reread();
+      revalidating ??= reread().finally(() => {
+        revalidating = undefined;
+      });
       return revalidating;
     },
     consumeNotice: () => {

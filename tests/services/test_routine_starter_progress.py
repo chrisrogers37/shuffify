@@ -22,8 +22,8 @@ def make_starter(workspace):
     return schedule
 
 
-def read_progress(workspace, rows, *, preferred_id=None, grant=None):
-    registrations = {row.id: {"starter_timing": {"state": "future"}} for row in rows}
+def read_progress(workspace, rows, *, preferred_id=None, grant=None, timing=None):
+    registrations = {row.id: {"starter_timing": timing or {"state": "future"}} for row in rows}
     return starter_card_progress(
         db.session, workspace.id, rows, registrations,
         grant=starter_grant(workspace) if grant is None else grant, preferred_id=preferred_id,
@@ -53,13 +53,20 @@ def test_first_card_compares_skips_deferred_and_manual_runs(db_app):
     assert read_progress(workspace, [schedule])[schedule.id] == {
         "state": "skipped", "execution_id": skipped.id, "changed_positions": None,
     }
+    due = {"state": "due", "scheduled_for": (first_slot + timedelta(days=1)).isoformat()}
+    assert read_progress(workspace, [schedule], timing=due)[schedule.id] == {
+        "state": "delayed", "execution_id": skipped.id, "changed_positions": None,
+    }
+    assert read_progress(workspace, [schedule], timing={
+        "state": "due", "scheduled_for": first_slot.isoformat(),
+    })[schedule.id]["state"] == "skipped"
     db.session.add(DeferredScheduleFire(
         schedule_id=schedule.id, scheduled_for=first_slot + timedelta(days=2),
         cadence="deferred", blocking_operation_id=manual.id,
     ))
     db.session.commit()
     assert read_progress(workspace, [schedule])[schedule.id] == {
-        "state": "delayed", "execution_id": None, "changed_positions": None,
+        "state": "delayed", "execution_id": skipped.id, "changed_positions": None,
     }
 
     proof = JobExecution(

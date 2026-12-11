@@ -98,6 +98,8 @@ def test_starter_proof_migration_preserves_legacy_history(postgres_url):
 
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
+                assert conn.exec_driver_sql("SHOW lock_timeout").scalar_one() == "1s"
+                assert conn.exec_driver_sql("SHOW statement_timeout").scalar_one() == "3s"
                 conn.exec_driver_sql(
                     "INSERT INTO job_executions (id, workspace_id, status, started_at) VALUES (2, 7, 'queued', now())"
                 )
@@ -118,7 +120,11 @@ def test_starter_proof_migration_preserves_legacy_history(postgres_url):
                 assert "(eligible_at, id)" in indexes["ix_routine_starter_visits_eligible"]
                 assert conn.exec_driver_sql("SELECT id FROM routine_starter_visits").scalar_one() == 5
 
+                conn.exec_driver_sql("SET LOCAL lock_timeout = '0'")
+                conn.exec_driver_sql("SET LOCAL statement_timeout = '0'")
                 migration.downgrade()
+                assert conn.exec_driver_sql("SHOW lock_timeout").scalar_one() == "1s"
+                assert conn.exec_driver_sql("SHOW statement_timeout").scalar_one() == "3s"
                 assert {col["name"] for col in sa.inspect(conn).get_columns("job_executions", schema=schema)} == {
                     "id", "workspace_id", "status", "started_at", "scheduled_for", "completed_at",
                 }

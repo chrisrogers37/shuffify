@@ -34,9 +34,10 @@ export function createRoutineClient(api: ApiClient) {
   }
   const base = (target: string) => "/api" + playlistPath(target);
   return {
-    list: async (routineId: number | null = null) =>
+    list: async (routineId: number | null = null, signal?: AbortSignal) =>
       parseRoutines(await completed<RoutinesContext>(
         routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
+        { signal: signal ?? null },
       )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(
@@ -55,11 +56,12 @@ export function createRoutineClient(api: ApiClient) {
       ),
     remove: (id: number) =>
       completed(`/api/schedules/${id}`, { method: "DELETE" }),
-    history: async (id: number) =>
-      parseHistory(await completed(`/api/schedules/${id}/history`)),
-    latest: () =>
+    history: async (id: number, signal?: AbortSignal) =>
+      parseHistory(await completed(`/api/schedules/${id}/history`, { signal: signal ?? null })),
+    latest: (signal?: AbortSignal) =>
       completed<{ success: true; results: Record<string, unknown> }>(
         "/api/schedules/latest-results",
+        { signal: signal ?? null },
       ),
     runReview: async (id: number): Promise<RunReview> => {
       const value = await completed<{ success: true; context: RunReview }>(

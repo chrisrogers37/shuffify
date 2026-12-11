@@ -62,20 +62,30 @@ def _cohort_page_statement(dialect, as_of, *, after, limit):
     ).outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == page.c.workspace_id).order_by(eligible_at, page.c.id)
 
 
-def starter_cohort_report(storage, *, as_of=None, page_size=MAX_COHORT_PAGE):
-    """Use one UTC cutoff and return only counts and mean elapsed seconds."""
+def starter_cohort_report(engine, *, as_of=None, page_size=MAX_COHORT_PAGE):
+    """Read every page from one database snapshot and return only aggregates."""
     if not 1 <= page_size <= MAX_COHORT_PAGE:
         raise ValueError("The starter report page size must be between 1 and 500")
     as_of = as_of if as_of is not None else datetime.now(timezone.utc)
     if as_of.utcoffset() is None:
         raise ValueError("The starter report as-of timestamp must include a timezone")
     as_of = as_of.astimezone(timezone.utc)
-    dialect = storage.get_bind().dialect.name
+    with engine.connect() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.execution_options(isolation_level="REPEATABLE READ", postgresql_readonly=True)
+        elif connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+            # SQLite's legacy transaction mode does not begin a transaction on SELECT.
+            connection.exec_driver_sql("BEGIN")
+        return _scan_cohorts(connection, as_of=as_of, page_size=page_size)
+
+
+def _scan_cohorts(connection, *, as_of, page_size=MAX_COHORT_PAGE):
+    dialect = connection.dialect.name
     eligible = verified = 0
     elapsed = timedelta()
     after = None
     while True:
-        rows = storage.execute(_cohort_page_statement(dialect, as_of, after=after, limit=page_size)).all()
+        rows = connection.execute(_cohort_page_statement(dialect, as_of, after=after, limit=page_size)).all()
         for visit_id, eligible_at, retained, completed_at in rows:
             after = eligible_at, visit_id
             if not retained:

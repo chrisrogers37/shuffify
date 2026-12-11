@@ -457,8 +457,8 @@ export async function loadActivityRun(
     throw new ProtocolError("Activity reads cannot accept operations.", 202);
   return parseActivityRunContext(result.data, executionId).execution;
 }
-export async function loadActivity(api: ApiClient): Promise<ActivityContext> {
-  const result = await api.request<unknown>("/api/activity");
+export async function loadActivity(api: ApiClient, signal?: AbortSignal): Promise<ActivityContext> {
+  const result = await api.request<unknown>("/api/activity", { cache: "no-store", signal: signal ?? null });
   if (result.status !== "completed")
     throw new ProtocolError("Activity reads cannot accept operations.", 202);
   return parseActivityContext(result.data);

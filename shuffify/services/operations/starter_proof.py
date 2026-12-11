@@ -11,6 +11,7 @@ from shuffify.services.operations.planner import content, plan
 from shuffify.services.workspace_control import lock_claim_control
 
 STARTER_TERMINAL_STEP = "starter.terminal.v1"
+STARTER_ROLLBACK_STEP = "starter.rollback.v1"
 
 
 def is_scheduled_starter(operation):
@@ -142,6 +143,23 @@ def durable_starter_readback(document):
     if terminal.get("state") == "succeeded" and terminal.get("done") is True and type(count) is int and count >= 0:
         return count
     return None
+
+
+def durable_starter_rollback(document):
+    """Confirm the terminal receipt for a restored playlist under the captured grant."""
+    runtime = document.get("runtime", {})
+    terminal = runtime.get("terminal_finalization", {})
+    return (
+        terminal.get("state") == "rolled_back"
+        and terminal.get("done") is True
+        and runtime.get("local_steps", {}).get(STARTER_ROLLBACK_STEP) is True
+    )
+
+
+def has_durable_starter_terminal(document, state):
+    if state == "succeeded":
+        return durable_starter_readback(document) is not None
+    return state == "rolled_back" and durable_starter_rollback(document)
 
 
 def starter_outcome(state, result, document, changed_positions):

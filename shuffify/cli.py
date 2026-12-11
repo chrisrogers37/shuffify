@@ -96,7 +96,7 @@ def register_cli(app: Flask) -> None:
         from shuffify.services.routine_starter_report import starter_cohort_report
 
         try:
-            result = starter_cohort_report(db.session, as_of=as_of)
+            result = starter_cohort_report(db.engine, as_of=as_of)
         except SQLAlchemyError:
             raise click.ClickException("Starter cohort database read failed") from None
         click.echo(json.dumps(result))

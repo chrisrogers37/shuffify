@@ -2734,6 +2734,7 @@
     gap: var(--sh-space-3);
   }
   .sh-activity-section { margin-top: var(--sh-space-8); }
+  .sh-activity-selected { margin-bottom: var(--sh-space-6); }
   .sh-activity-panel-heading {
     display: flex;
     flex-wrap: wrap;
