@@ -1033,7 +1033,8 @@ test("leaving the starter during its session read does not cancel the request or
   await page.getByRole("link", { name: "Back to Routines" }).click();
   finishRead();
   expect((await completed).ok()).toBe(true);
-  await expect(page.getByRole("heading", { name: "Routines" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Schedule your first shuffle" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Choose a playlist" })).toHaveCount(0);
   expect(failures).toEqual([]);
 });
