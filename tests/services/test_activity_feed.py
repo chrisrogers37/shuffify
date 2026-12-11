@@ -413,6 +413,7 @@ def test_unproven_operation_origin_is_unknown(owner, receipt):
     assert page(owner, origin="manual")["entries"] == []
 
 
+@pytest.mark.integration
 def test_postgres_origin_filter_uses_the_result_for_this_operation(postgres_repository):
     with Session(postgres_repository.engine) as storage, storage.begin():
         owner = make_workspace(session=storage)
