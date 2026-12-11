@@ -63,6 +63,7 @@ TRANSITIONS = {
     "reviewed": "Marked reviewed.",
     "resolved": "The issue was resolved.",
     "held": "A scheduled run was skipped because its playlist still needs review.",
+    "member_corrected": "Later evidence changed a repeat in this incident.",
     "corrected": "Later evidence corrected the scheduled outcome.",
     "repeat": "The issue was recorded again.",
     "support": "The previous scheduled slot recorded the same issue.",

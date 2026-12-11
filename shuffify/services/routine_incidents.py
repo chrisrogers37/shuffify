@@ -2,7 +2,8 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import aliased
 
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.activity_feed import insert_feed_event
@@ -78,18 +79,45 @@ def _previous(storage, source):
     return _slot(storage, source, due)
 
 
+def _connected(storage, opening, member):
+    """Immutable history is membership evidence only within the current canonical streak."""
+    if opening.id == member.id:
+        return True
+    if not _same_streak(member, opening):
+        return False
+    lower, upper = sorted((opening.due, member.due))
+    candidate = aliased(Slot)
+    canonical = select(candidate.id).where(
+        candidate.workspace_id == Slot.workspace_id, candidate.schedule_id == Slot.schedule_id,
+        candidate.due == Slot.due,
+    ).order_by(candidate.accepted.desc(), candidate.id).limit(1).correlate(Slot).scalar_subquery()
+    boundary = select(Slot.id).where(
+        *_scope(member), Slot.due.between(lower, upper),
+        or_(Slot.outcome != member.outcome, Slot.cadence.is_distinct_from(member.cadence),
+            Slot.reason.is_distinct_from(member.reason)),
+        Slot.id == canonical,
+    ).limit(1)
+    return storage.scalar(boundary) is None
+
+
 def _episode(storage, source):
-    """Find an already supported streak through its opening, first miss or repetition."""
+    """Keep historic links but attach new facts only across an uninterrupted streak."""
     children = select(Event.root_id).where(
         Event.workspace_id == source.workspace_id, Event.execution_id == source.id,
         Event.source_kind == "routine_incident", Event.transition.in_(("opened", "support", "repeat")),
     )
     corrected = select(Event.root_id).where(Event.workspace_id == source.workspace_id,
                                            Event.source_kind == "routine_incident", Event.transition == "corrected")
-    return storage.scalar(select(Event).where(
-        Event.id.in_(children), Event.workspace_id == source.workspace_id,
-        Event.type == TYPES[source.outcome], Event.id.not_in(corrected),
-    ).order_by(Event.id).limit(1))
+    child = aliased(Event)
+    settled_opening = select(child.id).where(
+        child.workspace_id == Event.workspace_id, child.root_id == Event.id, child.type == TYPES["unverified"],
+        child.transition == "resolved", child.execution_id == Event.execution_id,
+    ).exists()
+    candidates = select(Event, Slot).join(Slot, Slot.id == Event.execution_id).where(
+        Event.id.in_(children), Event.workspace_id == source.workspace_id, *_scope(source),
+        Event.type == TYPES[source.outcome], Event.id.not_in(corrected), ~settled_opening,
+    ).order_by(Event.id.desc())
+    return next((root for root, opening in storage.execute(candidates) if _connected(storage, opening, source)), None)
 
 
 def _add_member(storage, root, source, *, transition="repeat"):
@@ -169,7 +197,7 @@ def _reconcile_openings(storage, source):
     )):
         corrected = storage.scalar(select(Event.id).where(Event.workspace_id == source.workspace_id,
                                                          Event.root_id == root.id, Event.transition == "corrected"))
-        if corrected:
+        if corrected or (root.type == TYPES["unverified"] and root.state == "resolved"):
             continue
         original = storage.get(Slot, root.execution_id)
         if original is None:
@@ -181,29 +209,35 @@ def _reconcile_openings(storage, source):
             valid = previous and (previous.outcome, previous.reason, previous.cadence) == (
                 current.outcome, current.reason, current.cadence,
             )
+        members = select(Event.execution_id).where(
+            Event.workspace_id == root.workspace_id, Event.root_id == root.id,
+            Event.transition.in_(("opened", "support", "repeat")),
+        )
         if valid:
-            continue
-        if root.type == TYPES["unverified"]:
-            # Other unknown writes in a grouped episode remain unknown until
-            # their own canonical evidence settles.
-            if storage.scalar(select(Slot.id).where(
-                Slot.workspace_id == source.workspace_id, Slot.outcome == "unverified",
-                Slot.id.in_(select(Event.execution_id).where(Event.workspace_id == source.workspace_id,
-                                                            Event.root_id == root.id,
-                                                            Event.transition.in_(("opened", "repeat")))),
-            ).limit(1)):
+            # A replaced repeat can divide an otherwise legitimate episode.
+            # Reconsider the opposite side of the break without invalidating
+            # the original opening or its delivery receipt.
+            if _same_streak(current, source) or source.due == current.due:
                 continue
-        action = "resolved" if root.type == TYPES["unverified"] and source.outcome in (
-            "success", "restored", "partial", "unchanged",
-        ) else "corrected"
-        _transition(storage, root, source, action)
-        root.state = "resolved"
-        if root.type in (TYPES["busy"], TYPES["unchanged"]):
-            members = select(Event.execution_id).where(Event.workspace_id == root.workspace_id,
-                                                      Event.root_id == root.id,
-                                                      Event.transition.in_(("opened", "repeat")))
-            storage.execute(update(Slot).where(*_scope(source), Slot.id.in_(members),
-                                               Slot.due > source.due).values(pending=True))
+            if not _transition(storage, root, source, "member_corrected"):
+                # The same source can rejoin, then divide the streak again. Its
+                # old history entry remains valid; rebuild only unassigned facts.
+                neighbor = (_slot(storage, source, source.next_due) if current.due < source.due
+                            else _previous(storage, source))
+                if not _same_streak(current, neighbor) or _episode(storage, neighbor) is not None:
+                    continue
+            displaced = Slot.due > source.due if current.due < source.due else Slot.due < source.due
+            replay = select(Slot.id).where(*_scope(source), Slot.id.in_(members), displaced)
+        else:
+            action = "resolved" if root.type == TYPES["unverified"] and source.outcome in (
+                "success", "restored", "partial", "unchanged",
+            ) else "corrected"
+            if not _transition(storage, root, source, action):
+                continue
+            root.state = "resolved"
+            replay = select(Slot.id).where(*_scope(source), Slot.id.in_(members), Slot.id != source.id)
+        if root.type in (TYPES["busy"], TYPES["unchanged"], TYPES["unverified"]):
+            storage.execute(update(Slot).where(Slot.id.in_(replay)).values(pending=True))
 
 
 def _held(storage, source):
@@ -289,7 +323,7 @@ def drain_routine_incidents(storage=None, *, limit=100):
         ):
             continue
         sources = storage.scalars(select(Slot).where(Slot.workspace_id == owner, Slot.pending.is_(True))
-                                  .order_by(Slot.id).limit(limit).with_for_update()).all()
+                                  .order_by(Slot.due, Slot.id).limit(limit).with_for_update()).all()
         for source in sources:
             _project(storage, source)
             source.pending = False

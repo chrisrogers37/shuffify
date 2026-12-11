@@ -321,3 +321,100 @@ def test_late_earlier_unknown_joins_existing_opening(schedule):
     repeat, = events(db.session, "repeat")
     assert (opening.execution_id, repeat.root_id, repeat.execution_id) == (later.id, opening.root_id, earlier.id)
     assert not events(db.session, "corrected")
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("outcome", ["busy", "unchanged", "unverified"])
+@pytest.mark.parametrize("days", [(0, 1, 2, 3, 4, 5), (0, 1, 4, 5, 3, 2), (4, 5, 3, 2, 1, 0)])
+def test_late_success_splits_published_streak_and_replay_preserves_its_history(backend, outcome, days, db_app, request):
+    repo = request.getfixturevalue("postgres_repository") if backend == "postgres" else None
+    with db_app.app_context(), Session(repo.engine if repo else db.engine) as storage:
+        routine = make_schedule(storage)
+        source_by_day = {}
+
+        def settle():
+            for _ in range(20):
+                if not drain_routine_incidents(storage, limit=2):
+                    return
+            pytest.fail("Routine projection kept requeuing settled evidence")
+
+        def history():
+            return [(e.id, e.root_id, e.execution_id, e.transition) for e in storage.scalars(
+                select(Event).where(Event.source_kind == "routine_incident").order_by(Event.id)
+            )]
+
+        for day in days:
+            source_by_day[day] = (skip(storage, routine, day) if outcome == "busy" else
+                                  finish(storage, accepted(storage, routine, day), outcome))
+            settle()
+        original_history = history()
+        prior_open = storage.scalars(select(Event).where(Event.root_id.is_(None), Event.state == "open")).one()
+        old_id, old_stamp = prior_open.id, prior_open.occurred_at
+        replacement = accepted(storage, routine, 2) if outcome == "busy" else source_by_day[2]
+        finish(storage, replacement, "success")
+        settle()
+        opened = events(storage, "opened")
+        active = [item for event in opened if (item := storage.get(Event, event.root_id)).state == "open"]
+        # The left side contains verified recovery for threshold incidents; a
+        # success on day 2 never verifies either neighboring unknown write.
+        expected_active = 2 if outcome == "unverified" else 1
+        assert len(active) == expected_active
+        assert any(storage.get(Slot, row.execution_id).due >= MON + 3 * DAY for row in active)
+        assert storage.get(Event, old_id).occurred_at == old_stamp
+        assert set(original_history) <= set(history())
+        assert len(opened) == sum(action == "opened" for _, _, _, action in original_history) + 1
+        assert storage.scalar(select(Event.id).where(Event.root_id == old_id, Event.transition == "corrected")) is None
+        member_correction, = [event for event in events(storage, "member_corrected") if event.root_id == old_id]
+        assert member_correction.execution_id == replacement.id
+        after = history()
+        for row in storage.scalars(select(Slot)):
+            row.pending = True
+        settle()
+        assert history() == after
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_reclassified_repeat_rejoins_then_splits_again_without_resending_old_openings(backend, db_app, request):
+    repo = request.getfixturevalue("postgres_repository") if backend == "postgres" else None
+    with db_app.app_context(), Session(repo.engine if repo else db.engine) as storage:
+        routine = make_schedule(storage)
+        runs = [finish(storage, accepted(storage, routine, day), "unchanged") for day in range(6)]
+
+        def settle():
+            for _ in range(12):
+                if not drain_routine_incidents(storage):
+                    return
+            pytest.fail("A split kept requeuing the same correction")
+
+        settle()
+        first, = events(storage, "opened")
+        for reason in ("second_error", "write_rejected", "second_error"):
+            finish(storage, runs[2], "unchanged", reason=reason)
+            settle()
+            active = storage.scalars(select(Event).where(Event.root_id.is_(None), Event.state == "open")).all()
+            assert {row.execution_id for row in active} == (
+                {runs[1].id} if reason == "write_rejected" else {runs[1].id, runs[4].id}
+            )
+        openings = events(storage, "opened")
+        assert len(openings) == 3 and openings[0].id == first.id
+        assert [row.root_id for row in events(storage, "corrected")] == [openings[1].root_id]
+        count = len(events(storage, "member_corrected"))
+        for row in storage.scalars(select(Slot)):
+            row.pending = True
+        settle()
+        assert len(events(storage, "opened")) == 3 and len(events(storage, "member_corrected")) == count
+
+
+def test_settled_first_unknown_does_not_orphan_remaining_unknowns(schedule):
+    runs = [finish(db.session, accepted(db.session, schedule, day), "unverified") for day in range(3)]
+    drain()
+    original, = events(db.session, "opened")
+    finish(db.session, runs[0], "success")
+    drain()
+    before, after = events(db.session, "opened")
+    assert original.id == before.id
+    assert db.session.get(Event, original.root_id).state == "resolved"
+    assert db.session.get(Event, after.root_id).state == "open"
+    assert after.execution_id == runs[1].id
+    assert [row.execution_id for row in events(db.session, "repeat") if row.root_id == after.root_id] == [runs[2].id]
+    assert not events(db.session, "corrected")  # Verified recovery keeps the prior opening as history.
