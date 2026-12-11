@@ -408,3 +408,51 @@ test("a clean return to the same Workshop shows tracks promoted since the first 
   await expect(draft.getByText("Evening arrival", { exact: true })).toBeVisible();
   await expect(button(page, "Discard draft changes")).toBeDisabled();
 });
+
+test("Workshop context 401 waits for manual retry after the same session reconnects", async ({
+  page, backend,
+}) => {
+  await page.goto("/inbox");
+  const handoff = destination(page, evening);
+  await activate(handoff);
+  await expect(heading(page, "Pending tracks (4)")).toBeVisible();
+  await page.goBack();
+  await expect(handoff).toBeVisible();
+
+  let contexts = 0, refreshes = 0;
+  const releases = [deferred(), deferred()];
+  await page.route("**/api/workshop/target", route => {
+    contexts++;
+    return fulfill(route, error(401, "Workshop access denied."));
+  });
+  await page.route("**/api/session", async route => {
+    const release = releases[refreshes++];
+    if (!release) return fulfill(route, error(503, "Unexpected session refresh."));
+    await release.promise;
+    await fulfill(route, json(backend.session));
+  });
+
+  const retry = button(page, "Try again");
+  try {
+    await activate(handoff);
+    for (const [index, release] of releases.entries()) {
+      if (index > 0) await activate(retry);
+      await expect(heading(page, "Connecting your session…")).toBeVisible();
+      await expect(heading(page, evening)).toBeHidden();
+      await expect(page.getByRole("list", { name: "Draft tracks" })).toBeHidden();
+      await expect(page.getByRole("region", { name: "Inbox", exact: true })).toBeHidden();
+      await expect(retry).toBeHidden();
+      release.resolve();
+      await expect(page.getByText("Workshop access denied.", { exact: true })).toBeVisible();
+      await expect(retry).toBeEnabled();
+      expect(contexts).toBe(index + 1);
+      expect(refreshes).toBe(index + 1);
+    }
+    await page.unroute("**/api/session");
+    await activate(page.getByRole("link", { name: "Back to New finds" }));
+    await expect(handoff).toBeVisible();
+    expect(contexts).toBe(2);
+  } finally {
+    releases.forEach(release => release.resolve());
+  }
+});

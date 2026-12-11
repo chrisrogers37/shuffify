@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Fragment, useCallback, useEffect, useRef } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
 import { ApiRequestError } from "../../api/errors";
 import { useServices, useSession } from "../../auth/SessionProvider";
@@ -27,11 +27,19 @@ const noTools: readonly WorkshopTool[] = [];
 export function useWorkshopEntryController() {
   const { playlistId } = useParams(),
     { api, session: store } = useServices(),
-    session = useSession();
-  return playlistId && session.status === "ready" &&
+    session = useSession(),
+    last = useRef<WorkshopController | null>(null);
+  const controller = playlistId && session.status === "ready" &&
     session.session.signed_in && session.session.setup.spotify_connected
     ? getWorkshopController(api, store, session.session.user.id, playlistId)
     : null;
+  useLayoutEffect(() => {
+    if (session.status !== "pending") last.current = controller;
+  }, [session.status, controller]);
+  // AuthGuard hides the entry during refresh. Keep its bootstrap mounted for this target.
+  if (session.status === "pending" && last.current?.api === api &&
+      last.current.playlistId === playlistId) return last.current;
+  return controller;
 }
 export function WorkshopEntry({
   tools = noTools,

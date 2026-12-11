@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { Operation } from "../../api/contracts";
 import { useServices, useSession } from "../../auth/SessionProvider";
+import { confirmedWorkspace } from "../../auth/workspace";
 import { Button } from "../ui/controls";
 import { useTasks } from "../tasks/TaskPanel";
 import { getAdmissionRegistry } from "../../operations/admissions";
@@ -19,13 +20,15 @@ function useOpenRestoration(actor: string) {
   );
   const open = (id: number, trigger: HTMLElement) => {
     const controller = workspace.get(id);
+    if (!controller.inScope()) return;
+    const taskKey = `restoration-${actor}-${controller.workspaceId}-${id}`;
     void tasks.openTask(
       {
-        id: `restoration-${actor}-${id}`,
-        title: `Restore operation #${id}`,
+        id: taskKey,
+        title: "Operation restoration",
         trigger,
         fallback: document.querySelector("#main-content h1"),
-        scrollKey: `${actor}:restoration:${id}`,
+        scrollKey: taskKey,
         content: <RestorationPanel controller={controller} />,
       },
       "push",
@@ -42,15 +45,12 @@ interface OriginalProps {
 export function OperationRestoration(props: OriginalProps) {
   const session = useSession();
   return props.actor &&
-    session.status === "ready" &&
-    session.session.signed_in &&
-    session.session.user.id === props.actor ? (
+    confirmedWorkspace(session, props.actor) !== null ? (
     <OriginalRestoration {...props} />
   ) : null;
 }
 function OriginalRestoration({ operation, requestKey, actor }: OriginalProps) {
   const { api } = useServices(),
-    session = useSession(),
     { controllers, open } = useOpenRestoration(actor);
   const admissions = getAdmissionRegistry(api, actor);
   const claims = useSyncExternalStore(
@@ -63,9 +63,6 @@ function OriginalRestoration({ operation, requestKey, actor }: OriginalProps) {
     (controller) => controller.parentId === operation.id,
   );
   if (
-    session.status !== "ready" ||
-    !session.session.signed_in ||
-    session.session.user.id !== actor ||
     original?.relation !== "original" ||
     original.operationId !== operation.id ||
     operation.kind === "operation_restore"
@@ -102,9 +99,7 @@ export function HistoricalOperationRestoration({
   return actor &&
     Number.isSafeInteger(operationId) &&
     operationId > 0 &&
-    session.status === "ready" &&
-    session.session.signed_in &&
-    session.session.user.id === actor ? (
+    confirmedWorkspace(session, actor) !== null ? (
     <HistoryEntry operationId={operationId} actor={actor} />
   ) : null;
 }
@@ -156,6 +151,6 @@ function Retained({ actor }: { actor: string }) {
 export function RetainedRestorationTasks() {
   const session = useSession();
   return session.status === "ready" && session.session.signed_in ? (
-    <Retained key={session.session.user.id} actor={session.session.user.id} />
+    <Retained actor={session.session.user.id} />
   ) : null;
 }

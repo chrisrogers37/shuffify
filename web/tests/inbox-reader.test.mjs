@@ -64,7 +64,7 @@ async function opened() {
   assert.deepEqual(calls, ["/api/session", "/api/inbox"]);
   assert.deepEqual(inbox.getSnapshot().data, summary);
   calls.length = 0;
-  return { inbox, calls, replies };
+  return { inbox, calls, replies, session };
 }
 
 test("stale data needs one matching status with effective account access", async () => {
@@ -158,3 +158,45 @@ test("a refused summary revalidates once and never replays automatically", async
   assert.equal(inbox.getSnapshot().data, null);
   assert.match(inbox.getSnapshot().error, /does not have access/);
 });
+
+for (const reason of ["refused summary", "wrong workspace status"]) {
+  test(`rate-limited session revalidation after a ${reason} holds retry and reentry until the deadline`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+    const { inbox, calls, replies, session } = await opened();
+    const revalidating = Promise.withResolvers();
+    replies["/api/inbox"] = () => failure(reason === "refused summary" ? 403 : 503);
+    replies["/api/account/status"] = () => Response.json({ ...account, workspace_id: 99 });
+    replies["/api/session"] = () => {
+      revalidating.resolve();
+      const response = failure(429);
+      response.headers.set("Retry-After", "8");
+      return response;
+    };
+
+    const reading = inbox.read();
+    await revalidating.promise;
+    assert.equal(await session.revalidate(), null);
+    await reading;
+    assert.deepEqual(calls, reason === "refused summary"
+      ? ["/api/inbox", "/api/session"]
+      : ["/api/inbox", "/api/account/status", "/api/session"]);
+    assert.equal(inbox.getSnapshot().data, null);
+    assert.equal(inbox.getSnapshot().retryUntil, 9000);
+
+    calls.length = 0;
+    await inbox.read();
+    inbox.leave();
+    t.mock.timers.tick(7999);
+    await inbox.read();
+    assert.deepEqual(calls, []);
+    assert.equal(inbox.getSnapshot().data, null);
+    assert.equal(inbox.getSnapshot().retryUntil, 9000);
+
+    t.mock.timers.tick(1);
+    replies["/api/inbox"] = () => Response.json(summary);
+    await inbox.read();
+    assert.deepEqual(calls, ["/api/inbox"]);
+    assert.deepEqual(inbox.getSnapshot().data, summary);
+    assert.equal(inbox.getSnapshot().retryUntil, 0);
+  });
+}

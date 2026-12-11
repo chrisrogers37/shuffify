@@ -33,9 +33,12 @@ export function createSessionStore(
       });
     return pending;
   };
-  function revalidate(): Promise<SessionContext | null> {
+  function revalidateOrThrow(): Promise<SessionContext | null> {
     if (pending)
-      return pending.then(() => state.status === "ready" ? state.session : null);
+      return pending.then(() => {
+        if (state.status === "error") throw state.error;
+        return state.status === "ready" ? state.session : null;
+      });
     const started = generation;
     revalidating ??= fetchSession()
       .then((session) => {
@@ -43,7 +46,6 @@ export function createSessionStore(
         update({ status: "ready", session });
         return session;
       })
-      .catch(() => null)
       .finally(() => {
         if (started === generation) revalidating = undefined;
       });
@@ -64,7 +66,8 @@ export function createSessionStore(
       update({ status: "pending" });
       return load();
     },
-    revalidate,
+    revalidate: () => revalidateOrThrow().catch(() => null),
+    revalidateOrThrow,
     consumeNotice: () => {
       if (state.status === "ready" && state.session.notice)
         update({

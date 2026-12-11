@@ -12,6 +12,7 @@ import type { AdmissionRequest } from "../../../operations/admissions.ts";
 import type { ApiClient } from "../../../api/client.ts";
 import { terminalOperationStates } from "../../../api/contracts.ts";
 import type { WorkshopTrack } from "../../../api/contracts.ts";
+import { confirmedWorkspace } from "../../../auth/workspace.ts";
 import type { SessionStore } from "../../../auth/session-store.ts";
 import {
   ApiRequestError,
@@ -55,14 +56,6 @@ let reviewIssued = 0,
   observationIssued = 0;
 const asError = (e: unknown) =>
   e instanceof Error ? e : Error("This action could not be completed.");
-function currentWorkspace(session: SessionStore, actor: string) {
-  const s = session.getSnapshot();
-  return s.status === "ready" && s.session.signed_in &&
-    s.session.user.id === actor
-    ? s.session.workspace.id
-    : null;
-}
-
 export function createWorkshopController(
   api: ApiClient,
   session: SessionStore,
@@ -70,7 +63,7 @@ export function createWorkshopController(
   playlistId: string,
   options: { operations?: OperationStore; key?: () => string } = {},
 ) {
-  const workspaceId = currentWorkspace(session, actor),
+  const workspaceId = confirmedWorkspace(session.getSnapshot(), actor),
     client = createWorkshopClient(api, playlistId),
     operations = options.operations ?? getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, operations),
@@ -137,7 +130,7 @@ export function createWorkshopController(
     }
   }
   const authenticated = () =>
-    workspaceId !== null && currentWorkspace(session, actor) === workspaceId;
+    workspaceId !== null && confirmedWorkspace(session.getSnapshot(), actor) === workspaceId;
   const accessConfirmed = () => state.phase === "ready" && authenticated();
   const hasRetainedSourceWork = () =>
     !!state.sourceHandoff ||
@@ -1247,7 +1240,7 @@ export function getWorkshopController(
     cache = new Map();
     controllers.set(api, cache);
   }
-  const key = JSON.stringify([actor, currentWorkspace(session, actor), playlistId]);
+  const key = JSON.stringify([actor, confirmedWorkspace(session.getSnapshot(), actor), playlistId]);
   let c = cache.get(key);
   if (!c) {
     c = createWorkshopController(api, session, actor, playlistId);

@@ -95,8 +95,15 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
     const waitMessage = "Please wait before trying again.";
     const workspaceChanged = "The workspace changed. Check new finds again.";
     async function accessChanged(message: string) {
+      const scope = generation;
       forget();
-      await session.revalidate();
+      try {
+        await session.revalidateOrThrow();
+      } catch (error) {
+        // A wait applies across navigation within the same scope.
+        if (scope === generation)
+          accessRetry = Math.max(accessRetry, retryDeadline(error, Date.now()) ?? 0);
+      }
       failed(message);
     }
     async function stale(message: string) {

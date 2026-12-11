@@ -2,6 +2,7 @@ import type { ApiClient } from "../../api/client.ts";
 import { terminalOperationStates } from "../../api/contracts.ts";
 import type { JsonValue, Operation } from "../../api/contracts.ts";
 import { ApiRequestError, retryDeadline } from "../../api/errors.ts";
+import { confirmedWorkspace } from "../../auth/workspace.ts";
 import type { SessionStore } from "../../auth/session-store.ts";
 import { getAdmissionRegistry } from "../admissions.ts";
 import type { AdmissionRegistry, AdmissionRequest } from "../admissions.ts";
@@ -28,6 +29,7 @@ export function createRestorationController(
   actor: string,
   parentId: number,
   options: Options = {},
+  workspaceId = confirmedWorkspace(session.getSnapshot(), actor),
 ) {
   if (!actor.trim() || !Number.isSafeInteger(parentId) || parentId <= 0)
     throw new TypeError(
@@ -58,18 +60,15 @@ export function createRestorationController(
     listeners.forEach((listener) => listener());
   };
   const current = () => state.attempts.at(-1);
-  const confirmedActor = () => {
-    const value = session.getSnapshot();
-    return value.status === "ready" && value.session.signed_in
-      ? value.session.user.id
-      : null;
-  };
-  function authorize() {
-    if (confirmedActor() === actor) return true;
-    update({
-      error: "Confirm the original account before continuing this restoration.",
-    });
-    return false;
+  const inScope = () =>
+    workspaceId !== null &&
+    confirmedWorkspace(session.getSnapshot(), actor) === workspaceId;
+  let scopeRevision = 0;
+  let resumeAdmission: (() => void) | undefined;
+  // Keep an in-flight POST receipt with its review. Resume observation only in its workspace.
+  function finishAdmission(complete: () => void) {
+    if (inScope()) complete();
+    else resumeAdmission = complete;
   }
   function attempt(patch: Partial<RestorationAttempt>) {
     const latest = current();
@@ -111,7 +110,9 @@ export function createRestorationController(
     return child === null || child.state === "failed";
   }
   async function loadReview() {
-    if (!authorize() || !canReview() || Date.now() < state.retryUntil) return;
+    if (!inScope() || !canReview() || Date.now() < state.retryUntil) return;
+    const revision = scopeRevision;
+    const { phase, message, error } = state;
     reading = true;
     update({
       phase: "loading",
@@ -120,8 +121,9 @@ export function createRestorationController(
     });
     try {
       const parent = await api.getOperation(parentId);
+      if (revision !== scopeRevision) return;
       const context = await loadRestoreReview(api, parent);
-      if (!authorize()) return;
+      if (revision !== scopeRevision) return;
       update({
         parent: freeze(parent),
         context,
@@ -132,16 +134,18 @@ export function createRestorationController(
         message: "Nothing changes until you confirm this reviewed restoration.",
       });
     } catch (error) {
-      failure(error, "refused");
+      if (revision === scopeRevision) failure(error, "refused");
     } finally {
       reading = false;
+      if (revision !== scopeRevision && state.phase === "loading")
+        update({ phase, message, error });
     }
   }
   async function checkResolution() {
     const child = state.child,
       original = state.parent;
     if (
-      !authorize() ||
+      !inScope() ||
       resolving ||
       state.phase === "resolved" ||
       !child ||
@@ -149,13 +153,14 @@ export function createRestorationController(
       child.state !== "succeeded"
     )
       return;
+    const revision = scopeRevision;
     resolving = true;
     try {
       const [latestChild, parent] = await Promise.all([
         api.getOperation(child.id),
         api.getOperation(parentId),
       ]);
-      if (!authorize()) return;
+      if (revision !== scopeRevision) return;
       update({ child: freeze(latestChild) });
       attempt({ operation: latestChild });
       const latest = current();
@@ -176,22 +181,24 @@ export function createRestorationController(
           : "The restoration result does not confirm its original operation record. Keep these operation IDs for review.",
       });
     } catch (error) {
-      failure(error, "unavailable");
+      if (revision === scopeRevision) failure(error, "unavailable");
     } finally {
       resolving = false;
     }
   }
   function observeChild() {
     const child = state.child;
-    if (!authorize() || !child) return;
+    if (!inScope() || !child) return;
     if (child.state === "succeeded") {
       void checkResolution();
       return;
     }
-    operations.observe(child.id);
+    if (operations.getSnapshot().get(child.id)?.observation === "settled")
+      applyObservation();
+    else operations.observe(child.id);
   }
-  operations.subscribe(() => {
-    if (state.phase === "resolved") return;
+  function applyObservation() {
+    if (!inScope() || state.phase === "resolved") return;
     const latest = current();
     if (!latest?.operationId) return;
     const observed = operations.getSnapshot().get(latest.operationId);
@@ -225,9 +232,10 @@ export function createRestorationController(
     if (observed.observation === "unavailable") {
       failure(observed.error, "unavailable");
     }
-  });
+  }
+  operations.subscribe(applyObservation);
   async function send(retry: boolean) {
-    if (!authorize() || sending || Date.now() < state.retryUntil) return;
+    if (!inScope() || sending || Date.now() < state.retryUntil) return;
     const parent = state.parent,
       context = state.context;
     if (
@@ -278,27 +286,42 @@ export function createRestorationController(
           "The restoration response did not identify an accepted child.",
         );
       assertRestoreChild(reply.operation, parent, context);
-      attempt({ operationId: reply.operation.id, operation: reply.operation });
-      update({
-        child: freeze(reply.operation),
-        phase: "observing",
-        retryUntil: 0,
-        message: `Restoration #${reply.operation.id} was accepted for original operation #${parentId}.`,
+      const accepted = reply.operation;
+      finishAdmission(() => {
+        attempt({ operationId: accepted.id, operation: accepted });
+        update({
+          child: freeze(accepted),
+          phase: "observing",
+          retryUntil: 0,
+          message: `Restoration #${accepted.id} was accepted for original operation #${parentId}.`,
+        });
+        operations.accept(accepted);
       });
-      operations.accept(reply.operation);
     } catch (error) {
       const entry = admissions.getSnapshot().get(latest.key);
-      failure(
-        error,
-        entry?.status === "unknown" || retry ? "unknown" : "refused",
+      finishAdmission(() =>
+        failure(
+          error,
+          entry?.status === "unknown" || retry ? "unknown" : "refused",
+        ),
       );
     } finally {
       sending = false;
     }
   }
-  session.subscribe(() => listeners.forEach((listener) => listener()));
+  session.subscribe(() => {
+    if (!inScope()) scopeRevision++;
+    else if (resumeAdmission) {
+      const complete = resumeAdmission;
+      resumeAdmission = undefined;
+      complete();
+    }
+    listeners.forEach((listener) => listener());
+  });
   return {
     actor,
+    workspaceId,
+    inScope,
     parentId,
     operations,
     admissions,
@@ -320,10 +343,16 @@ export function createRestorationController(
 export type RestorationController = ReturnType<
   typeof createRestorationController
 >;
-function createWorkspace(api: ApiClient, session: SessionStore, actor: string) {
+function createWorkspace(
+  api: ApiClient,
+  session: SessionStore,
+  actor: string,
+  workspaceId: number | null,
+) {
   const parents = new Map<number, RestorationController>();
   const listeners = new Set<() => void>();
-  let snapshot: readonly RestorationController[] = [];
+  const empty: readonly RestorationController[] = [];
+  let snapshot = empty;
   const publish = () => {
     snapshot = [...parents.values()];
     listeners.forEach((listener) => listener());
@@ -332,14 +361,19 @@ function createWorkspace(api: ApiClient, session: SessionStore, actor: string) {
     get(parentId: number) {
       let controller = parents.get(parentId);
       if (!controller) {
-        controller = createRestorationController(api, session, actor, parentId);
+        controller = createRestorationController(
+          api, session, actor, parentId, {}, workspaceId,
+        );
         parents.set(parentId, controller);
         controller.subscribe(publish);
         publish();
       }
       return controller;
     },
-    getSnapshot: () => snapshot,
+    getSnapshot: () =>
+      workspaceId !== null && confirmedWorkspace(session.getSnapshot(), actor) === workspaceId
+        ? snapshot
+        : empty,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -358,15 +392,17 @@ export function getRestorationWorkspace(
   actor: string,
 ) {
   if (!actor.trim()) throw new TypeError("An original actor is required.");
-  let actors = workspaces.get(api);
-  if (!actors) {
-    actors = new Map();
-    workspaces.set(api, actors);
+  const workspaceId = confirmedWorkspace(session.getSnapshot(), actor);
+  const key = JSON.stringify([actor, workspaceId]);
+  let scopes = workspaces.get(api);
+  if (!scopes) {
+    scopes = new Map();
+    workspaces.set(api, scopes);
   }
-  let workspace = actors.get(actor);
+  let workspace = scopes.get(key);
   if (!workspace) {
-    workspace = createWorkspace(api, session, actor);
-    actors.set(actor, workspace);
+    workspace = createWorkspace(api, session, actor, workspaceId);
+    scopes.set(key, workspace);
   }
   return workspace;
 }
