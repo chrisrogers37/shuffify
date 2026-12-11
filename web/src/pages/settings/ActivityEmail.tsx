@@ -96,6 +96,7 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
         {!settings.available && <p role="status">Activity email delivery is currently unavailable.</p>}
         {settings.pending && <div>
           <p role="status">Activity email is paused while you confirm {settings.pending}.</p>
+          <p className="sh-field-help">If the code expires or the message doesn’t arrive, request a new verification email.</p>
           <form onSubmit={event => { event.preventDefault(); void change({ action: "confirm", token: code }); }}>
             <label>Verification code <Input required autoComplete="off" value={code}
               onChange={event => setCode(event.target.value.trim())} /></label>

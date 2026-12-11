@@ -25,9 +25,13 @@ def choose(client, ws_id, action, **fields):
 
 
 def issue(client, ws_id, sink, address):
+    previous = len(sink)
     response = choose(client, ws_id, "replace", address=address)
     assert response.status_code == 200
     assert response.json["pending"] == address
+    assert len(sink) == previous
+    with client.application.app_context():
+        assert consent.drain_verification_emails()["sent"] == 1
     assert sink[-1].recipient == address
     link = next(line for line in sink[-1].body.splitlines() if line.startswith("https://"))
     return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
@@ -150,7 +154,10 @@ def test_uncertain_verification_preserves_pause(auth_client, db_app, sink, monke
         raise TimeoutError(message.recipient)
 
     monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", uncertain)
-    assert choose(auth_client, ws.id, "replace", address="pending@example.test").status_code == 503
+    assert choose(auth_client, ws.id, "replace", address="pending@example.test").status_code == 200
+    assert sink == []
+    assert consent.drain_verification_emails()["unknown"] == 1
+    assert consent.drain_verification_emails() == {"sent": 0, "unknown": 0, "canceled": 0}
     assert auth_client.get(PATH).json["pending"] == "pending@example.test"
     assert choose(auth_client, ws.id, "cancel").json["pending"] is None
     assert len(sink) == 1 and "pending@example.test" not in shuffify_logs.text
@@ -221,7 +228,14 @@ def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatc
             sess.update(identity_values)
         return client
 
-    token = issue(signed_client(), ws_id, sink, "confirmed@example.test")
+    assert choose(signed_client(), ws_id, "replace", address="confirmed@example.test").status_code == 200
+
+    def drain(_):
+        with postgres_app.app_context():
+            return consent.drain_verification_emails()["sent"]
+
+    assert sorted(race(drain)) == [0, 1]
+    token = sink[0].body.split("#verify-activity-email=")[1].splitlines()[0]
     results = race(lambda _: choose(signed_client(), ws_id, "confirm", token=token).status_code)
     assert sorted(results) == [200, 400]
     assert len(sink) == 1
@@ -255,3 +269,90 @@ def test_restore_requires_current_verification_after_a_paused_sign_in(auth_clien
     assert auth_client.get(PATH).json["recipient"] == "current@example.test"
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before_verification) is None
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()).address == "current@example.test"
+
+
+def test_api_without_transport_queues_and_worker_delivers_only_latest_request(auth_client, db_app, monkeypatch):
+    ws = workspace_of("user123")
+    monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", "disabled")
+    assert auth_client.get(PATH).json["available"]
+    for address in ("first@example.test", "second@example.test"):
+        assert choose(auth_client, ws.id, "replace", address=address).json["pending"] == address
+    assert choose(auth_client, ws.id, "confirm", token="x" * 43).status_code == 400
+    assert db.session.get(Recipient, ws.id).challenge_digest is None
+    assert consent.drain_verification_emails()["sent"] == 0
+
+    # Only the worker has a configured mail adapter.
+    sink = []
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", sink.append)
+    assert consent.drain_verification_emails()["sent"] == 1
+    assert [message.recipient for message in sink] == ["second@example.test"]
+    assert consent.drain_verification_emails()["sent"] == 0
+
+
+@pytest.mark.parametrize("action", ["cancel", "replace", "close", "expire"])
+def test_worker_rechecks_claim_under_owner_lock_before_contact(auth_client, controls, sink, monkeypatch, action):
+    ws_id = workspace_of("user123").id
+    assert choose(auth_client, ws_id, "replace", address="before@example.test").status_code == 200
+    original = consent._submit_verification
+
+    def change_before_submit(*args):
+        if action == "cancel":
+            assert choose(auth_client, ws_id, "cancel").status_code == 200
+        elif action == "replace":
+            assert choose(auth_client, ws_id, "replace", address="next@example.test").status_code == 200
+        elif action == "close":
+            assert auth_client.post("/api/account/close").status_code == 200
+        else:
+            expired = closure.utcnow() + consent.CHALLENGE_TTL
+            monkeypatch.setattr(closure, "utcnow", lambda: expired)
+        return original(*args)
+
+    monkeypatch.setattr(consent, "_submit_verification", change_before_submit)
+    assert consent.drain_verification_emails() == {"sent": 0, "unknown": 0, "canceled": 1}
+    assert sink == []
+
+
+def test_expired_pending_confirmations_do_not_starve_other_owners(auth_client, sink):
+    now = closure.utcnow()
+    for index in range(6):
+        old = make_workspace(f"expired-{index}")
+        consent.request_replacement(db.session, old.id, "expired@example.test", now - consent.CHALLENGE_TTL)
+    db.session.commit()
+    ws = workspace_of("user123")
+    assert choose(auth_client, ws.id, "replace", address="current@example.test").status_code == 200
+    assert consent.drain_verification_emails(limit=1)["sent"] == 1
+    assert [message.recipient for message in sink] == ["current@example.test"]
+
+
+@pytest.mark.integration
+def test_worker_maintenance_sends_a_request_queued_by_an_api_without_transport(postgres_app, monkeypatch):
+    from threading import Event
+
+    from shuffify.services import account_maintenance
+
+    received = Event()
+    messages = []
+
+    def sink(message):
+        messages.append(message)
+        received.set()
+
+    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT_BACKEND", "disabled")
+    monkeypatch.setattr(account_maintenance, "advance", lambda *cursors: cursors)
+    client = postgres_app.test_client()
+    with postgres_app.app_context():
+        workspace = make_workspace()
+        workspace_id = workspace.id
+        with client.session_transaction() as sess:
+            sess.update(session_values(workspace))
+        db.session.commit()
+    assert choose(client, workspace_id, "replace", address="worker@example.test").status_code == 200
+    assert messages == []
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink)
+    with account_maintenance.account_maintenance(postgres_app):
+        assert received.wait(timeout=5)
+    assert [m.recipient for m in messages] == ["worker@example.test"]
+    token = messages[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    assert choose(client, workspace_id, "confirm", token=token).json["recipient"] == "worker@example.test"

@@ -10,6 +10,7 @@ class ActivityEmailRecipient(db.Model):
     effective_at = db.Column(UTCDateTime, nullable=False)
     alternate = db.Column(db.String(254))
     pending = db.Column(db.String(254))
+    # While pending, a missing digest queues the worker. A digest fences its one submission.
     challenge_digest = db.Column(db.String(64))
     expires_at = db.Column(UTCDateTime)
     issuance_started_at = db.Column(UTCDateTime)
