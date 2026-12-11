@@ -418,7 +418,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
       throw new ProtocolError("Operation reads cannot accept operations.", 202);
     return result.data.operation;
   }
-  return { request, getSession, getOperation };
+  function getConfirmedGrantScope(actor: string) {
+    const session = options.getConfirmedSession?.();
+    return session?.signed_in && session.user.id === actor && session.setup.spotify_connected
+      ? session.setup.spotify_grant_scope ?? undefined
+      : undefined;
+  }
+  return { request, getSession, getOperation, getConfirmedGrantScope };
 }
 export type ApiClient = ReturnType<typeof createApiClient>;
 

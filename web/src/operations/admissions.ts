@@ -131,8 +131,11 @@ const held = (a: Admission) =>
   !a.acknowledgedOrphan &&
   a.status !== "settled" &&
   ((!!a.restoration && !a.restoration.resolved) || a.status !== "refused");
+function browserScopeOf(request: Pick<AdmissionRequest, "browserScope" | "starterSessionScope">) {
+  return request.browserScope ?? request.starterSessionScope;
+}
 function sharesBrowserScope(a: Admission, browserScope?: string): boolean {
-  const scope = a.request.browserScope ?? a.request.starterSessionScope;
+  const scope = browserScopeOf(a.request);
   return !browserScope || !scope || scope === browserScope;
 }
 function conflictsWith(a: Admission, resources: readonly AdmissionResource[]): boolean {
@@ -298,15 +301,17 @@ export function createAdmissionRegistry(
     snapshot = new Map(snapshot).set(key, Object.freeze(value));
     listeners.forEach((fn) => fn());
   };
+  const conflictScope = (captured?: string) => captured ?? api.getConfirmedGrantScope?.(actor);
   function conflict(
     resources: readonly AdmissionResource[],
     exceptKey?: string,
     browserScope?: string,
   ): Admission | null {
+    const scope = conflictScope(browserScope);
     for (const [key, a] of snapshot) {
       if (
         key !== exceptKey &&
-        sharesBrowserScope(a, browserScope) &&
+        sharesBrowserScope(a, scope) &&
         held(a) &&
         conflictsWith(a, resources)
       )
@@ -567,12 +572,13 @@ export function createAdmissionRegistry(
       );
     const existing = snapshot.get(request.key);
     if (existing && held(existing)) throw new AdmissionBlockedError(existing);
+    const browserScope = conflictScope(browserScopeOf(request));
     const resources = new Map(
       request.resources.map((r) => [r.resource, r.access]),
     );
     for (const id of parent.targets) resources.set(`playlist:${id}`, "write");
     for (const a of snapshot.values()) {
-      if (!held(a) || !sharesBrowserScope(a, request.browserScope)) continue;
+      if (!held(a) || !sharesBrowserScope(a, browserScope)) continue;
       const related =
         relatedParent(a, parent) || unstartedParentSource(a, parent);
       const prior = a.restoration?.parentId === parent.id;
@@ -606,7 +612,7 @@ export function createAdmissionRegistry(
     for (const a of snapshot.values()) {
       if (
         !held(a) ||
-        !sharesBrowserScope(a, request.browserScope) ||
+        !sharesBrowserScope(a, browserScope) ||
         relatedParent(a, parent) ||
         unstartedParentSource(a, parent) ||
         a.restoration?.parentId === parent.id
@@ -660,10 +666,11 @@ export function createAdmissionRegistry(
       recovery.resolved_operation_id !== child.id
     )
       return false;
+    const browserScope = conflictScope(browserScopeOf(a.request));
     for (const other of snapshot.values()) {
       if (
         !held(other) ||
-        !sharesBrowserScope(other, a.request.browserScope) ||
+        !sharesBrowserScope(other, browserScope) ||
         other.request.key === key ||
         other.restoration?.parentId !== parent.id
       )
@@ -684,7 +691,7 @@ export function createAdmissionRegistry(
     const values: [string, Admission][] = [];
     for (const [k, other] of snapshot)
       if (
-        sharesBrowserScope(other, a.request.browserScope) &&
+        sharesBrowserScope(other, browserScope) &&
         (relatedParent(other, parent) ||
           unstartedParentSource(other, parent) ||
           other.restoration?.parentId === parent.id)
@@ -831,7 +838,7 @@ export function createAdmissionRegistry(
     for (const r of requests) {
       const existing = snapshot.get(r.key);
       if (existing && held(existing)) throw new AdmissionBlockedError(existing);
-      const other = conflict(r.resources);
+      const other = conflict(r.resources, undefined, browserScopeOf(r));
       if (other) throw new AdmissionBlockedError(other);
     }
     const values: [string, Admission][] = requests.map((r) => [
@@ -977,12 +984,14 @@ export function createAdmissionRegistry(
         },
       ]);
     }
+    const browserScope = conflictScope(browserScopeOf(replacement));
     for (const a of snapshot.values()) {
       const sameFamily =
         a.request.key === old.continuation.parentKey ||
         a.continuation?.parentKey === old.continuation.parentKey;
       if (
         !sameFamily &&
+        sharesBrowserScope(a, browserScope) &&
         held(a) &&
         conflictsWith(a, replacement.resources)
       )
@@ -1027,12 +1036,14 @@ export function createAdmissionRegistry(
           "Finish the earlier reviewed source task before this dependency.",
         );
     }
+    const browserScope = conflictScope(browserScopeOf(a.request));
     for (const other of snapshot.values()) {
       const sameFamily =
         other.request.key === a.continuation.parentKey ||
         other.continuation?.parentKey === a.continuation.parentKey;
       if (
         !sameFamily &&
+        sharesBrowserScope(other, browserScope) &&
         held(other) &&
         conflictsWith(other, a.request.resources)
       )
@@ -1073,7 +1084,7 @@ export function createAdmissionRegistry(
         );
       const existing = snapshot.get(request.key);
       if (existing && held(existing)) throw new AdmissionBlockedError(existing);
-      const other = conflict(request.resources, undefined, request.browserScope);
+      const other = conflict(request.resources, undefined, browserScopeOf(request));
       if (other) throw new AdmissionBlockedError(other);
       const admission: Admission = {
         request: frozen(request),

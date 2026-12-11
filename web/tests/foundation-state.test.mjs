@@ -88,6 +88,8 @@ test("a disposed proof read cannot replace managed CSRF provenance", async () =>
     return replies.shift();
   });
   await services.session.load();
+  assert.equal(services.api.getConfirmedGrantScope(session.user.id), session.setup.spotify_grant_scope);
+  assert.equal(services.api.getConfirmedGrantScope("another actor"), undefined);
 
   let mounted = true;
   const controller = new AbortController();
@@ -97,6 +99,7 @@ test("a disposed proof read cannot replace managed CSRF provenance", async () =>
   proofReply.resolve(response(ignored));
   assert.equal(await proof, null);
   assert.deepEqual(services.session.getSnapshot(), { status: "ready", session });
+  assert.equal(services.api.getConfirmedGrantScope(session.user.id), session.setup.spotify_grant_scope);
 
   const saved = await services.api.request("/api/settings", { method: "POST", json: {} });
   assert.deepEqual(saved, { status: "completed", data: { success: true, saved: true } });

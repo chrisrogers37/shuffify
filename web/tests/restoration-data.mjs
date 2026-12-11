@@ -71,6 +71,10 @@ export async function setup(behavior = () => null, options = {}) {
     key = 0;
   const api = createApiClient({
     getCsrfToken: () => "csrf",
+    getConfirmedSession: () => {
+      const snapshot = session.getSnapshot();
+      return snapshot.status === "ready" ? snapshot.session : null;
+    },
     transport: async (path, init) => {
       const call = {
         path,

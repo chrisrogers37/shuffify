@@ -1014,6 +1014,30 @@ test("the first offer enrolls before click, and lost activation reconciles by th
   expect(state.unexpected).toEqual([]);
 });
 
+test("leaving the starter during its session read does not cancel the request or publish its result", async ({ page }) => {
+  await setup(page, "/routines", "starter-journey");
+  let finishRead!: () => void;
+  let observeRead!: () => void;
+  const started = new Promise<void>((resolve) => { observeRead = resolve; });
+  const release = new Promise<void>((resolve) => { finishRead = resolve; });
+  const failures: string[] = [];
+  page.on("requestfailed", (request) => failures.push(request.url()));
+  await page.route("**/api/routines/starter/session", async (route) => {
+    observeRead();
+    await release;
+    await route.fallback();
+  });
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await started;
+  const completed = page.waitForResponse("**/api/routines/starter/session");
+  await page.getByRole("link", { name: "Back to Routines" }).click();
+  finishRead();
+  expect((await completed).ok()).toBe(true);
+  await expect(page.getByRole("heading", { name: "Routines" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Choose a playlist" })).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
+
 test("returning after a new login hides the old preview even if it was still loading", async ({
   context,
   page,

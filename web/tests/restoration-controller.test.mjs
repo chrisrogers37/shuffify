@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createWorkshopController } from "../src/pages/workshop/core/controller.ts";
+import { context as workshopContext, operation as workshopOperation } from "./workshop-data.mjs";
 import {
   setup,
   retainParent,
@@ -436,6 +438,57 @@ test("a late acceptance stays with the original workspace and resumes without an
   assert.deepEqual(restored.attempts[0].body, request.body);
   assert.equal(restored.child.id, 8);
   assert.equal(restored.phase, "resolved");
+  assert.equal(posts(value).length, 1);
+});
+
+test("a late restoration acceptance under a replaced grant does not block a fresh Workshop save", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let savedTracks;
+  const value = await setup(async (call) => {
+    if (call.path.endsWith("/restore")) {
+      started.resolve();
+      await release.promise;
+    }
+    if (call.path === "/api/workshop/target") return json(workshopContext());
+    if (call.path.includes("/source-context"))
+      return json({ success: true, target: { id: "target", name: "Evening Collection" }, raid: null, archive: null });
+    if (call.path === "/api/workshop/target/commit") {
+      savedTracks = call.body.track_uris;
+      return json({ success: true, operation_id: 2001, operation: workshopOperation() }, 202);
+    }
+    if (call.path === "/api/operations/2001") return json({ success: true, operation: workshopOperation(2001, "succeeded", {
+      success: true, target_status: "saved", saved_track_uris: savedTracks,
+    }) });
+    return null;
+  });
+  const { getRestorationController } = await import("../src/operations/restoration/controller.ts");
+  const restore = getRestorationController(value.api, value.session, "owner", 7);
+  const workshop = createWorkshopController(value.api, value.session, "owner", "target");
+  await workshop.load();
+  assert.equal(workshop.removeOccurrence(workshop.getSnapshot().working[0].key), true);
+  await restore.loadReview();
+  const send = restore.confirm();
+  await started.promise;
+  const original = restore.getSnapshot().attempts[0];
+  assert.equal(workshop.permission("review").allowed, false);
+  try {
+    await value.switchGrant("e".repeat(64));
+  } finally {
+    release.resolve();
+    await send;
+  }
+  assert.equal(restore.admissions.getSnapshot().get(original.key).status, "accepted");
+  assert.equal(restore.getSnapshot().child, null);
+  assert.equal(workshop.permission("review").allowed, true);
+  const reviewed = await workshop.prepareReview();
+  await workshop.submitReviewed(reviewed.id);
+  assert.equal(value.calls.filter((call) => call.path === "/api/workshop/target/commit").length, 1);
+
+  await value.switchGrant("b".repeat(64));
+  await flush();
+  assert.equal(restore.getSnapshot().attempts[0].key, original.key);
+  assert.equal(restore.getSnapshot().child.id, 8);
   assert.equal(posts(value).length, 1);
 });
 
