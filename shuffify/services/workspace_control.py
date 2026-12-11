@@ -155,6 +155,13 @@ def withdraw_workspace(storage, workspace_id, *, cause="local_withdrawal"):
     if current.state == "withdrawn":
         return current
     status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1, current=current)
+    from shuffify.models.activity_feed import WorkspaceFeedEvent
+    from shuffify.services.activity_deliveries import cancel_deliveries
+
+    sensitive = select(WorkspaceFeedEvent.id).where(
+        WorkspaceFeedEvent.workspace_id == workspace_id, WorkspaceFeedEvent.local_only.is_(False),
+    )
+    cancel_deliveries(storage, workspace_id, event_ids=sensitive)
     record_withdrawal(storage, workspace_id, current, status, cause)
     storage.execute(update(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id).values(
         client_id=None, encrypted_refresh_token=None, status=ConnectionStatus.UNCHECKED,

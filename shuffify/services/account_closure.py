@@ -39,6 +39,7 @@ _SIGN_IN_LOCK = 0x5368756666696679
 _SPOTIFY_HISTORY = {
     "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log", "workspace_feed_events",
     "pending_raid_tracks", "track_locks", "routine_activation_receipts", "routine_slot_facts",
+    "activity_email_deliveries",
     "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
 
@@ -319,7 +320,14 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     for table in reversed(db.metadata.sorted_tables):
         if table.name not in _SPOTIFY_HISTORY:
             continue
-        if table.name == "workspace_feed_events":
+        if table.name == "activity_email_deliveries":
+            feed = db.metadata.tables["workspace_feed_events"]
+            sensitive = select(feed.c.id).where(feed.c.workspace_id == workspace_id, or_(
+                feed.c.local_only.is_(False), feed.c.activity_id.is_not(None), feed.c.execution_id.is_not(None),
+            ))
+            remaining -= _delete_page(storage, table, and_(table.c.workspace_id == workspace_id,
+                                                          table.c.event_id.in_(sensitive)), remaining)
+        elif table.name == "workspace_feed_events":
             remaining -= _delete_feed_page(storage, table, workspace_id, remaining)
         else:
             remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)

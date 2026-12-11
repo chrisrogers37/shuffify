@@ -24,3 +24,34 @@ class ActivityEmailPreference(db.Model):
     enabled = db.Column(db.Boolean, nullable=False)
     version = db.Column(db.Integer, nullable=False)
     effective_at = db.Column(UTCDateTime, nullable=False)
+
+
+class ActivityEmailDelivery(db.Model):
+    """One address-free delivery record per scoped feed event for the email channel."""
+
+    __tablename__ = "activity_email_deliveries"
+    id = db.Column(db.Integer, primary_key=True)
+    workspace_id = db.Column(db.Integer, db.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    event_id = db.Column(db.Integer, nullable=False)
+    activity_type = db.Column(db.String(50), nullable=False)
+    recipient_version = db.Column(db.Integer, nullable=False)
+    preference_version = db.Column(db.Integer, nullable=False)
+    delivery_key = db.Column(db.String(64), nullable=False, unique=True)
+    request_hash = db.Column(db.String(64), nullable=False)
+    state = db.Column(db.String(12), nullable=False)
+    attempts = db.Column(db.Integer, nullable=False)
+    created_at = db.Column(UTCDateTime, nullable=False)
+    available_at = db.Column(UTCDateTime, nullable=False)
+    submitted_at = db.Column(UTCDateTime)
+    accepted_at = db.Column(UTCDateTime)
+    provider = db.Column(db.String(24))
+    provider_receipt = db.Column(db.String(128))
+
+    __table_args__ = (
+        db.UniqueConstraint("workspace_id", "event_id", name="uq_activity_email_event"),
+        db.ForeignKeyConstraint(["workspace_id", "event_id"], ["workspace_feed_events.workspace_id",
+                                "workspace_feed_events.id"], name="fk_activity_email_own_event", ondelete="CASCADE"),
+        db.CheckConstraint("state IN ('pending','retryable','unknown','accepted','canceled','refused')",
+                           name="ck_activity_email_state"),
+        db.Index("ix_activity_email_work", "state", "available_at", "id"),
+    )

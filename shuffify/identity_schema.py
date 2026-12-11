@@ -70,4 +70,13 @@ def startup_problem(connection, *, creates_tables):
             return f"The sign-in schema requires migration for Activity email verification. Run {UPGRADE_COMMAND}"
         target = "SQLite file" if sqlite else "PostgreSQL database"
         return f"This unstamped database lacks Activity email verification. {rebuild_guidance(target)}"
+    if creates_tables:
+        for table, marker in (("workspace_feed_events", "email_pending"), ("routine_slot_facts", "email_enabled")):
+            if schema.has_table(table, schema=namespace) and marker not in {
+                column["name"] for column in schema.get_columns(table, schema=namespace)
+            }:
+                if migration.get_current_heads():
+                    return f"The Activity email queue requires migration. Run {UPGRADE_COMMAND}"
+                target = "SQLite file" if sqlite else "PostgreSQL database"
+                return f"This unstamped database lacks Activity email queue markers. {rebuild_guidance(target)}"
     return None

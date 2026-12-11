@@ -6,7 +6,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
-from shuffify.models.activity_feed import insert_feed_event
+from shuffify.models.activity_feed import email_enabled, insert_feed_event
 from shuffify.models.db import JobExecution, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
 from shuffify.services.activity_feed import _event_rows
@@ -26,10 +26,17 @@ def _root(storage, workspace_id, execution_id):
 
 
 def _transition(storage, root, source, action, *, at=None):
+    if action == "corrected":
+        from shuffify.services.activity_deliveries import cancel_deliveries
+
+        openings = select(Event.id).where(Event.workspace_id == root.workspace_id,
+                                          Event.root_id == root.id, Event.transition == "opened")
+        cancel_deliveries(storage, root.workspace_id, event_ids=openings)
     return insert_feed_event(storage.connection(), workspace_id=root.workspace_id,
                              source_kind="routine_incident", source_id=f"{root.id}.{source.id}",
                              transition=action, type=root.type, occurred_at=at or source.observed_at,
-                             root_id=root.id, execution_id=source.id, historical=source.historical or root.historical)
+                             root_id=root.id, execution_id=source.id, historical=source.historical or root.historical,
+                             offer_email=source.email_enabled)
 
 
 def _open(storage, source):
@@ -303,6 +310,11 @@ def _project(storage, source):
         )):
             root.state = "resolved"
             _transition(storage, root, source, "resolved")
+    if source.accepted and source.outcome not in ("admitted", "partial", "unverified") and source.email_enabled:
+        root = _root(storage, source.workspace_id, source.id)
+        run = storage.get(JobExecution, source.id)
+        if root and not root.historical and root.state is None and run and run.status != "skipped" and email_enabled():
+            root.email_pending = True
     _pair(storage, source, source)
     if successor is not None:
         _pair(storage, successor, source)
