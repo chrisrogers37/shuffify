@@ -1,6 +1,7 @@
 import { createApiClient } from "../api/client.ts";
 import type { Transport } from "../api/transport";
 import { createSessionStore } from "../auth/session-store.ts";
+import { createInboxReader } from "../pages/inbox/reader.ts";
 import type { Services } from "../auth/SessionProvider";
 export function createServices(transport?: Transport): Services {
   let services: Services;
@@ -20,6 +21,7 @@ export function createServices(transport?: Transport): Services {
       void services.session.refresh();
     },
   });
-  services = { api, session: createSessionStore((signal) => api.getSession({ signal: signal ?? null })) };
+  const session = createSessionStore((signal) => api.getSession({ signal: signal ?? null }));
+  services = { api, session, inbox: createInboxReader(api, session) };
   return services;
 }

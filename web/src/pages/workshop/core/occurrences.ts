@@ -118,12 +118,19 @@ export function observedOccurrences(
   previous: readonly Occurrence[],
   tracks: readonly DeepReadonly<WorkshopTrack>[],
 ): Occurrence[] {
-  const rows = remap(
-    previous,
-    tracks.map((t) => t.uri),
-    tracks,
-  );
-  return rows.map((row, i) =>
-    freeze({ ...row, track: structuredClone(tracks[i]!) }),
-  );
+  if (!previous.length) return occurrences(tracks);
+  // Pop in original occurrence order while adopting the fresh observed metadata.
+  const keys = new Map<string, string[]>();
+  for (let i = previous.length - 1; i >= 0; i--) {
+    const { uri, key } = previous[i]!;
+    const matches = keys.get(uri);
+    if (matches) matches.push(key);
+    else keys.set(uri, [key]);
+  }
+  return tracks.map((track) => {
+    const key = keys.get(track.uri)?.pop();
+    return key
+      ? freeze({ key, uri: track.uri, track: structuredClone(track) })
+      : occurrence(track);
+  });
 }

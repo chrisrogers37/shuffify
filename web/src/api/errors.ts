@@ -2,14 +2,16 @@ import type { ApiError } from "./contracts.ts";
 
 export class ProtocolError extends Error {
   readonly status: number | null;
+  readonly retryAfterMs: number | null;
   constructor(
     message: string,
     status: number | null = null,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryAfterMs?: number | null },
   ) {
     super(message, options);
     this.name = "ProtocolError";
     this.status = status;
+    this.retryAfterMs = options?.retryAfterMs ?? null;
   }
 }
 
@@ -57,7 +59,7 @@ const rateLimitFallbackMs = 1000;
  * these two statuses only, so a hint on any other failure is ignored.
  */
 export function retryDeadline(error: unknown, now: number): number | null {
-  if (!(error instanceof ApiRequestError)) return null;
+  if (!(error instanceof ApiRequestError || error instanceof ProtocolError)) return null;
   if (error.status === 429)
     return now + (error.retryAfterMs ?? rateLimitFallbackMs);
   if (error.status === 503 && error.retryAfterMs !== null)

@@ -9,6 +9,7 @@ export function createSessionStore(
   let state: SessionState = { status: "pending" };
   let pending: Promise<void> | undefined;
   let revalidating: Promise<SessionContext | null> | undefined;
+  let generation = 0;
   const listeners = new Set<() => void>();
   const update = (value: SessionState) => {
     state = value;
@@ -32,6 +33,28 @@ export function createSessionStore(
       });
     return pending;
   };
+  function readSession(signal?: AbortSignal, isCurrent = () => true) {
+    const started = ++generation;
+    return fetchSession(signal).then((session) => {
+      if (started !== generation || signal?.aborted || !isCurrent()) return null;
+      update({ status: "ready", session });
+      return session;
+    });
+  }
+  function revalidateOrThrow(): Promise<SessionContext | null> {
+    if (pending)
+      return pending.then(() => {
+        if (state.status === "error") throw state.error;
+        return state.status === "ready" ? state.session : null;
+      });
+    if (!revalidating) {
+      const request = readSession().finally(() => {
+        if (revalidating === request) revalidating = undefined;
+      });
+      revalidating = request;
+    }
+    return revalidating;
+  }
   return {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => {
@@ -42,27 +65,24 @@ export function createSessionStore(
     },
     load,
     refresh: () => {
+      generation++;
+      revalidating = undefined;
       update({ status: "pending" });
       return load();
     },
-    /** Reads the session again while the current snapshot stays in place; null when the read fails. */
-    revalidate: (signal?: AbortSignal, isCurrent = () => true) => {
-      // A view returning to the foreground needs a read started after it returned.
-      const reread = () => fetchSession(signal)
-        .then(
-          (session) => {
-            if (signal?.aborted || !isCurrent()) return null;
-            update({ status: "ready", session });
-            return session;
-          },
-          () => null,
-        );
-      if (signal) return reread();
-      revalidating ??= reread().finally(() => {
+    /** A scoped caller needs a fresh read and may be gone before it finishes. */
+    revalidate: async (signal?: AbortSignal, isCurrent = () => true) => {
+      try {
+        if (!signal) return await revalidateOrThrow();
+        if (pending) await pending;
+        if (signal.aborted || !isCurrent()) return null;
         revalidating = undefined;
-      });
-      return revalidating;
+        return await readSession(signal, isCurrent);
+      } catch {
+        return null;
+      }
     },
+    revalidateOrThrow,
     consumeNotice: () => {
       if (state.status === "ready" && state.session.notice)
         update({

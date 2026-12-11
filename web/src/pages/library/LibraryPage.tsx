@@ -184,6 +184,7 @@ export function LibraryPage({
                 Your playlists
               </h1>
               <div className="sh-library-actions">
+                <Link className="sh-button-secondary" to="/inbox">New finds</Link>
                 <Button
                   variant="secondary"
                   busy={s.loading}

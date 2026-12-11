@@ -17,7 +17,7 @@ function StarterRoute() {
 
 function RoutinesRoute() {
   const authority = useProofReadAuthority();
-  const { session, signal, owner } = authority;
+  const { session, owner } = authority;
   if (session && (!session.signed_in || !session.setup.spotify_connected))
     return <AuthGuard>{null}</AuthGuard>;
   if (!owner) return (
@@ -31,7 +31,7 @@ function RoutinesRoute() {
   );
   return (
     <ProofScopeContext value={owner.grant ?? owner.key}>
-      <TaskProvider key={owner.key} respondToEscape={!!signal}>
+      <TaskProvider key={owner.key}>
         <RoutinesPage authority={authority} owner={owner} />
       </TaskProvider>
     </ProofScopeContext>

@@ -537,6 +537,19 @@ test("409 exposes the busy operation and never replays admission", async () => {
   assert.equal(wire.requests.length, 1);
 });
 
+test("an unreadable rate-limit or unavailable response retains its HTTP retry deadline", async () => {
+  for (const [status, body] of [[429, ""], [503, "<html>Unavailable</html>"]]) {
+    const client = createApiClient({
+      transport: async () => new Response(body, { status, headers: { "Retry-After": "120" } }),
+    });
+    await assert.rejects(client.request("/api/inbox"), (error) => {
+      assert.ok(error instanceof ProtocolError);
+      assert.equal(retryDeadline(error, 0), 120_000);
+      return true;
+    });
+  }
+});
+
 test("429 preserves the full largest retry hint without replaying a write", async () => {
   const wire = scriptedTransport([
     response(apiError("rate_limited", { retry_after: 90 }), 429, {

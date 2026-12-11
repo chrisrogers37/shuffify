@@ -40,10 +40,7 @@ function workspaceMediaQuery() {
     throw Error("The shared workspace breakpoint token is missing.");
   return `(width < ${breakpoint})`;
 }
-export function TaskProvider({ children, respondToEscape = true }: {
-  children: ReactNode;
-  respondToEscape?: boolean;
-}) {
+export function TaskProvider({ children }: { children: ReactNode }) {
   const [stack, setStack] = useState<Entry[]>([]),
     entries = useRef<Entry[]>([]),
     gate = useRef(createTransitionGate()),
@@ -53,7 +50,6 @@ export function TaskProvider({ children, respondToEscape = true }: {
       typeof window !== "undefined" &&
       matchMedia(workspaceMediaQuery()).matches,
   );
-  const { open: modalOpen } = useConfirm();
   const primaryScroll = useRef(0);
   const update = (value: Entry[]) => {
     entries.current = value;
@@ -109,26 +105,8 @@ export function TaskProvider({ children, respondToEscape = true }: {
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
-  useEffect(() => {
-    if (!respondToEscape) return;
-    const escape = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !event.defaultPrevented &&
-        entries.current.length &&
-        !modalOpen &&
-        !document.querySelector("dialog:modal")
-      ) {
-        event.preventDefault();
-        void closeTask("escape");
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [closeTask, modalOpen, respondToEscape]);
-  const active = stack.at(-1);
   return (
-    <Context value={{ openTask, closeTask, active: !!active, narrow, stack }}>
+    <Context value={{ openTask, closeTask, active: stack.length > 0, narrow, stack }}>
       {children}
       {/* The task layer is rendered by Workspace beside its primary content. */}
       <div hidden data-task-count={stack.length} />
@@ -141,6 +119,23 @@ export function Workspace({ children, hideTasks = false }: { children: ReactNode
   const active = tasks.stack.at(-1);
   const activeHeading = useRef<HTMLHeadingElement>(null),
     body = useRef<HTMLDivElement>(null);
+  const { closeTask } = tasks;
+  useEffect(() => {
+    if (!active || hideTasks || modalOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !activeHeading.current?.closest("[hidden],[inert]") &&
+        !document.querySelector("dialog:modal")
+      ) {
+        event.preventDefault();
+        void closeTask("escape");
+      }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [active, closeTask, hideTasks, modalOpen]);
   useLayoutEffect(() => {
     activeHeading.current?.focus({ preventScroll: true });
     if (active && body.current) body.current.scrollTop = active.scroll;

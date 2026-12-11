@@ -12,6 +12,7 @@ import type { AdmissionRequest } from "../../../operations/admissions.ts";
 import type { ApiClient } from "../../../api/client.ts";
 import { terminalOperationStates } from "../../../api/contracts.ts";
 import type { WorkshopTrack } from "../../../api/contracts.ts";
+import { confirmedWorkspace } from "../../../auth/workspace.ts";
 import type { SessionStore } from "../../../auth/session-store.ts";
 import {
   ApiRequestError,
@@ -39,7 +40,7 @@ import {
   summarize,
   uris,
 } from "./occurrences.ts";
-import { workshopPermission } from "./permissions.ts";
+import { receiptNeedsAttention, workshopPermission } from "./permissions.ts";
 import type {
   DeepReadonly,
   Occurrence,
@@ -62,7 +63,8 @@ export function createWorkshopController(
   playlistId: string,
   options: { operations?: OperationStore; key?: () => string } = {},
 ) {
-  const client = createWorkshopClient(api, playlistId),
+  const workspaceId = confirmedWorkspace(session.getSnapshot(), actor),
+    client = createWorkshopClient(api, playlistId),
     operations = options.operations ?? getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, operations),
     listeners = new Set<() => void>(),
@@ -96,7 +98,8 @@ export function createWorkshopController(
     draftsUnknown: false,
     draftsError: "",
   };
-  let loading: Promise<void> | null = null,
+  let loading: Promise<boolean> | null = null,
+    loadGeneration = 0,
     source: SourceCoordinator | null = null,
     sourceOff: (() => void) | null = null,
     draftTicket = 0;
@@ -126,12 +129,9 @@ export function createWorkshopController(
       }
     }
   }
-  const authenticated = () => {
-    const s = session.getSnapshot();
-    return (
-      s.status === "ready" && s.session.signed_in && s.session.user.id === actor
-    );
-  };
+  const authenticated = () =>
+    workspaceId !== null && confirmedWorkspace(session.getSnapshot(), actor) === workspaceId;
+  const accessConfirmed = () => state.phase === "ready" && authenticated();
   const hasRetainedSourceWork = () =>
     !!state.sourceHandoff ||
     !!state.sourceError ||
@@ -208,6 +208,12 @@ export function createWorkshopController(
         ? s.pending_rows.length > 0
         : s.track_uris.length > 0,
     );
+  const hasUnresolvedReceipt = () =>
+    state.receipt?.status === "submitting" ||
+    state.receipt?.status === "accepted" ||
+    receiptNeedsAttention(state.receipt);
+  const hasRetainedWork = () =>
+    hasDraft() || hasRetainedSourceWork() || hasUnresolvedReceipt();
   const changed = (rows: readonly Occurrence[]) =>
     update({
       working: [...rows],
@@ -247,28 +253,49 @@ export function createWorkshopController(
     source?.discard();
     refreshStaging();
   }
-  async function load() {
-    if (loading) return loading;
-    if (state.phase === "ready") return;
+  // Ordinary bootstrap callers share a read. Each inbox entry needs its own access check.
+  async function load({ recheckAccess = false } = {}) {
+    if (!recheckAccess && loading) return loading;
+    if (!recheckAccess && accessConfirmed()) return true;
+    if (state.phase === "error" && cooling()) return false;
+    const generation = ++loadGeneration;
+    if (!authenticated()) {
+      update({
+        phase: "error",
+        error: Error("Confirm your session before loading this Workshop."),
+      });
+      loading = null;
+      return false;
+    }
     update({ phase: "loading", error: null });
     loading = (async () => {
       try {
-        if (!authenticated())
-          throw Error("Confirm your session before loading this Workshop.");
         const context = await client.context();
-        if (!authenticated()) throw Error("The signed-in account changed.");
-        const rows = occurrences(context.tracks);
+        if (generation !== loadGeneration) return false;
+        if (!authenticated()) throw Error("The signed-in workspace changed.");
+        const rows = state.context && hasRetainedWork()
+          ? null
+          : observedOccurrences(state.working, context.tracks);
         update({
           context,
-          baseline: rows,
-          working: rows,
+          ...(rows && {
+            baseline: rows,
+            working: rows,
+            revision: state.revision + (state.context ? 1 : 0),
+            review: null,
+            observation: null,
+          }),
           phase: "ready",
           error: null,
+          retryUntil: cooling() ? state.retryUntil : 0,
         });
+        return true;
       } catch (e) {
-        update({ phase: "error", error: asError(e), retryUntil: retryHint(e) });
+        if (generation === loadGeneration)
+          update({ phase: "error", error: asError(e), retryUntil: retryHint(e) });
+        return false;
       } finally {
-        loading = null;
+        if (generation === loadGeneration) loading = null;
       }
     })();
     return loading;
@@ -644,7 +671,7 @@ export function createWorkshopController(
               .reserveReviewedContinuations(
                 request,
                 continuationRequests(playlistId, review.sourceReview),
-                authenticated() ? actor : null,
+                accessConfirmed() ? actor : null,
               )
               .submitTarget(authenticated() ? actor : null)
           : await admissions.submit(request, authenticated() ? actor : null);
@@ -725,7 +752,7 @@ export function createWorkshopController(
     if (
       !r ||
       r.status !== "unknown" ||
-      !authenticated() ||
+      !accessConfirmed() ||
       Date.now() < r.retryUntil
     )
       return false;
@@ -761,7 +788,7 @@ export function createWorkshopController(
     }
   }
   function retrySourceHandoff() {
-    if (!authenticated() || !state.sourceHandoff) return false;
+    if (!accessConfirmed() || !state.sourceHandoff) return false;
     const proof = state.sourceHandoff;
     const operation = operations
       .getSnapshot()
@@ -893,7 +920,7 @@ export function createWorkshopController(
           admissions.activateReviewedContinuations(
             receipt.review.key,
             op,
-            authenticated() ? actor : null,
+            accessConfirmed() ? actor : null,
           )
         )
           deliverSourceHandoff(proof);
@@ -907,7 +934,7 @@ export function createWorkshopController(
     });
   });
   async function checkCurrent() {
-    if (state.checking || !authenticated() || cooling()) return false;
+    if (state.checking || !accessConfirmed() || cooling()) return false;
     update({ checking: true, observation: null, notice: "" });
     try {
       const value = await client.current();
@@ -1149,6 +1176,11 @@ export function createWorkshopController(
     operations,
     actor,
     playlistId,
+    workspaceId,
+    identityKey: JSON.stringify([actor, workspaceId, playlistId]),
+    accessConfirmed,
+    hasRetainedWork,
+    hasUnresolvedReceipt,
     subscribe: (fn: () => void) => {
       listeners.add(fn);
       return () => {
@@ -1208,7 +1240,7 @@ export function getWorkshopController(
     cache = new Map();
     controllers.set(api, cache);
   }
-  const key = JSON.stringify([actor, playlistId]);
+  const key = JSON.stringify([actor, confirmedWorkspace(session.getSnapshot(), actor), playlistId]);
   let c = cache.get(key);
   if (!c) {
     c = createWorkshopController(api, session, actor, playlistId);

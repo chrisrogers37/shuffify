@@ -1,8 +1,11 @@
-import type { ApiClient } from "../../api/client";
-import { ProtocolError } from "../../api/errors";
-import { record } from "../../api/guards";
+import type { ApiClient } from "../../api/client.ts";
+import { ProtocolError } from "../../api/errors.ts";
+import { id, record } from "../../api/guards.ts";
 
 export type AccountStatus = {
+  // Older servers and account mutations can return an unscoped status.
+  workspace_id?: number;
+  user_id?: string;
   state: "active" | "closing" | "closed" | "purge_due";
   paused: boolean;
   connected: boolean;
@@ -30,6 +33,8 @@ function parseStatus(value: unknown): AccountStatus {
     throw new ProtocolError("The account status response is incomplete.");
   }
   return {
+    ...(typeof value.user_id === "string" ? { user_id: value.user_id } : {}),
+    ...(id(value.workspace_id) ? { workspace_id: value.workspace_id } : {}),
     state: value.state,
     paused: value.paused,
     connected: value.connected,
@@ -40,8 +45,8 @@ function parseStatus(value: unknown): AccountStatus {
   };
 }
 
-export async function readAccount(api: ApiClient, signal?: AbortSignal) {
-  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}) });
+export async function readAccount(api: ApiClient, signal?: AbortSignal, onUnauthorized?: () => void) {
+  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}), ...(onUnauthorized ? { onUnauthorized } : {}) });
   if (response.status !== "completed") throw new ProtocolError("The account status is unavailable.");
   return parseStatus(response.data);
 }

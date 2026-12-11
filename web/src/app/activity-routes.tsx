@@ -23,9 +23,9 @@ function ActivityRoute() {
   );
   return (
     <ProofScopeContext value={owner.grant ?? owner.key}>
-      <TaskProvider key={owner.key} respondToEscape={!!signal}>
+      <TaskProvider key={owner.grant ?? owner.key}>
         <Workspace hideTasks={!signal}>
-          <ActivityPage authority={authority} actor={owner.actor} />
+          <ActivityPage key={owner.key} authority={authority} actor={owner.actor} />
         </Workspace>
       </TaskProvider>
     </ProofScopeContext>

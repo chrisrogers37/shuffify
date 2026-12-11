@@ -29,6 +29,36 @@ test("session bootstrap is single flight and never consumes a notice twice", asy
   assert.equal(calls, 1);
 });
 
+test("a fresh proof read supersedes older revalidation and an abandoned read cannot publish", async () => {
+  const { createSessionStore } = await import("../src/auth/session-store.ts");
+  const { default: session } = await import("../fixtures/valid/session-signed-in.json", { with: { type: "json" } });
+  const reads = [];
+  const store = createSessionStore((signal) => new Promise((resolve) => reads.push({ signal, resolve })));
+  const initial = store.load();
+  reads.shift().resolve(session);
+  await initial;
+
+  const older = store.revalidateOrThrow();
+  assert.equal(store.revalidateOrThrow(), older);
+  const grant = new AbortController();
+  const fresh = store.revalidate(grant.signal);
+  const [olderRead, freshRead] = reads.splice(0);
+  assert.equal(freshRead.signal, grant.signal);
+  const replacement = { ...session, csrf_token: "replacement" };
+  freshRead.resolve(replacement);
+  assert.equal(await fresh, replacement);
+  olderRead.resolve(session);
+  assert.equal(await older, null);
+  assert.equal(store.getSnapshot().session, replacement);
+
+  let mounted = true;
+  const abandoned = store.revalidate(grant.signal, () => mounted);
+  mounted = false;
+  reads.shift().resolve(session);
+  assert.equal(await abandoned, null);
+  assert.equal(store.getSnapshot().session, replacement);
+});
+
 test("task transitions reject reentry while an asynchronous close guard is pending", async () => {
   const { createTransitionGate } =
     await import("../src/components/tasks/task-state.ts");
