@@ -100,3 +100,55 @@ def test_totals_require_a_matching_execution_and_schedule_owner(auth_client):
         session.clear()
         session.update(session_values(other))
     assert auth_client.get("/api/activity/feed").json["stats"]["total_scheduled_runs"] == 0
+
+
+def test_owner_review_is_idempotent_and_preserves_the_partial_playlist_hold(auth_client):
+    from datetime import datetime, timedelta, timezone
+
+    from shuffify.models.activity_feed import WorkspaceFeedEvent
+    from shuffify.services.routine_incidents import drain_routine_incidents
+
+    owner = workspace_of("user123")
+    other = make_workspace("second-owner")
+    due = datetime.now(timezone.utc)
+    schedule = Schedule(workspace_id=owner.id, job_type="shuffle", target_playlist_id="held",
+                        created_at=due - timedelta(days=2))
+    db.session.add(schedule)
+    db.session.flush()
+    operation = JobExecution(workspace_id=owner.id, schedule_id=schedule.id, scheduled_for=due,
+                             started_at=due, completed_at=due, kind="schedule_run", state="needs_attention",
+                             status="failed", targets=["held"], journal={"result": {"operation": {"resources": [
+                                 {"resource": "target", "status": "complete", "dispatched": True, "affected_count": 2}
+                             ]}}})
+    db.session.add(operation)
+    db.session.commit()
+    assert drain_routine_incidents() == 1
+    entry = auth_client.get("/api/activity/feed?state=open").json["entries"][0]
+    assert entry["type"] == "routine_partial"
+    url = f"/api/activity/feed/{entry['id']}/review"
+    for _ in range(2):
+        result = auth_client.post(url, json={"workspace_id": owner.id})
+        assert result.status_code == 200 and result.json["state"] == "reviewed"
+        assert result.cache_control.no_store
+    assert WorkspaceFeedEvent.query.filter_by(root_id=entry["id"], transition="reviewed").count() == 1
+    assert db.session.get(JobExecution, operation.id).state == "needs_attention"
+    assert auth_client.get(f"/api/activity/feed/{entry['id']}").json["entry"]["state"] == "reviewed"
+    assert auth_client.post(url, json={"workspace_id": other.id}).status_code == 404
+    owner.spotify_connection.status = "broken"
+    owner.spotify_connection.broken_reason = "access_revoked"
+    db.session.commit()
+    assert auth_client.post(url, json={"workspace_id": owner.id}).status_code == 404
+    with auth_client.session_transaction() as session:
+        session.clear()
+        session.update(session_values(other))
+    hidden = auth_client.post(url, json={"workspace_id": other.id})
+    missing = auth_client.post("/api/activity/feed/99999999/review", json={"workspace_id": other.id})
+    assert hidden.status_code == missing.status_code == 404
+    assert hidden.json == missing.json
+
+
+@pytest.mark.parametrize("token_state", ["missing", "expired"])
+def test_feed_review_requires_current_csrf(csrf_client, csrf_headers, token_state):
+    response = csrf_client.post("/api/activity/feed/42/review", json={"workspace_id": 1},
+                                headers=csrf_headers(token_state))
+    assert response.status_code == 400

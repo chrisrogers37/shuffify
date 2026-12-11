@@ -24,11 +24,13 @@ def _run_task(callback):
 
 def advance(closure_cursor=0, grant_cursor=0):
     from shuffify.services.account_closure import maintain_page
+    from shuffify.services.routine_incidents import drain_routine_incidents
 
     result = _run_task(lambda: maintain_page(
         db.session, after_id=closure_cursor, grant_after_id=grant_cursor, limit=25,
     ))
     _run_task(probe_one)
+    _run_task(drain_routine_incidents)
     if result is None:
         return closure_cursor, grant_cursor
     return result["next_after_id"] or 0, result["next_grant_after_id"] or 0

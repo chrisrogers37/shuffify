@@ -11,6 +11,7 @@ from shuffify.services.scheduled_admission import (
     AdmissionResult,
     AdmissionSkipped,
     admit_scheduled,
+    held_skip_for,
     history_skip_for,
     ineligible_fire,
     utc,
@@ -22,13 +23,14 @@ def _record_skip(storage, schedule, due, result, now):
     # keeps its own identity, and a later successful admission can still replay.
     already_recorded = storage.scalar(select(JobExecution.id).where(
         JobExecution.schedule_id == schedule.id, JobExecution.workspace_id == schedule.workspace_id,
-        history_skip_for(due),
+        held_skip_for(schedule, due) if result.code == "needs_attention" else history_skip_for(due),
     ).limit(1))
     if already_recorded is None:
         storage.add(JobExecution(
             workspace_id=schedule.workspace_id, schedule_id=schedule.id,
             started_at=due, completed_at=now, status="skipped",
             error_message=SCHEDULE_SKIP_REASONS[result.code], result_json={
+                "schedule_created_at": utc(schedule.created_at).isoformat(),
                 "schedule_skip_code": result.code, "blocking_operation_id": result.blocking_operation_id,
                 "metadata": {"triggered_by": "scheduler"},
             },

@@ -58,11 +58,14 @@ LOCAL_REPAIR = {
 }
 TRANSITIONS = {
     "opened": "Opened for review.",
+    "grant_ended": "Spotify access ended and routines were disabled.",
+    **{f"reason_{reason}": message for reason, (message, _) in LOCAL_REPAIR.items()},
     "reviewed": "Marked reviewed.",
     "resolved": "The issue was resolved.",
     "held": "A scheduled run was skipped because its playlist still needs review.",
     "corrected": "Later evidence corrected the scheduled outcome.",
     "repeat": "The issue was recorded again.",
+    "support": "The previous scheduled slot recorded the same issue.",
 }
 
 
@@ -100,7 +103,12 @@ def _event_rows(workspace_id, show_spotify):
         SpotifyConnection.status == ConnectionStatus.OK,
         or_(WorkspaceControl.state.is_(None), WorkspaceControl.state.not_in(("withdrawn", "disconnected"))),
     )
+    child = Event.__table__.alias("connection_transition")
+    grant_ended = select(child.c.id).where(
+        child.c.workspace_id == Event.workspace_id, child.c.root_id == Event.id, child.c.transition == "grant_ended",
+    ).exists()
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
+                       SpotifyConnection.broken_reason, grant_ended.label("grant_ended"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
                        history_visible.label("history_visible"), _recorded_origin().label("origin")).join(
         Workspace, Workspace.id == Event.workspace_id,
@@ -169,6 +177,19 @@ def _entry(row, show_spotify):
             reason if isinstance(reason, str) else None,
             ("Check the workspace’s Spotify connection.", "/setup/problem"),
         )
+    elif event.type == "connection_paused":
+        if event.state == "resolved":
+            value["description"] = "Spotify reconnected."
+            if row.grant_ended:
+                value["description"] += " Choose targets and enable the routines you want to resume."
+            value["href"] = "/routines"
+        else:
+            reason = "access_revoked" if row.grant_ended else row.broken_reason or event.source_id.rsplit(":", 1)[-1]
+            value["description"], value["href"] = LOCAL_REPAIR.get(reason, (
+                "Check the workspace’s Spotify connection.", "/setup/problem",
+            ))
+            if row.grant_ended:
+                value["description"] += " After reconnecting, choose targets and enable your routines."
     elif event.type == "grant_withdrawal":
         value["description"] = ("Spotify access ended before the last changes could be verified."
                                 if row.outcome_unknown else "Spotify access ended for this workspace.")
@@ -179,6 +200,12 @@ def _entry(row, show_spotify):
         value["description"] = run.get("scheduled_skip", {}).get("reason") or RUN_STATUS.get(
             run["status"], "Run status unavailable.",
         )
+        value["description"] = {
+            "routine_partial": "Some changes were verified before this run stopped. Review its recorded results.",
+            "routine_unverified": "Some dispatched playlist changes could not be verified. Review this operation.",
+            "routine_unchanged_failure": "Consecutive scheduled runs failed for the same reason without changes.",
+            "routine_busy": "Consecutive scheduled runs missed their retry window while the playlist was busy.",
+        }.get(event.type, value["description"])
         if run["schedule_id"] is not None:
             value["href"] = f"/routines?routine_id={run['schedule_id']}&view=history"
     elif show_spotify and row.JobExecution is not None:

@@ -80,3 +80,33 @@ def owner_feed_entry(workspace_id, show_spotify, entry_id=None, run_id=None):
             db.session, workspace_id, show_spotify=show_spotify, entry_id=entry_id, run_id=run_id,
         )
     return {"entry": entry}
+
+
+@api_bp.post("/activity/feed/<int:entry_id>/review")
+@no_store
+def review_feed_entry(entry_id):
+    """Record the owner's review without touching the operation journal or playlist hold."""
+    from shuffify import is_db_available
+    from shuffify.services.account_closure import lock_account
+    from shuffify.services.routine_incidents import review_partial
+    from shuffify.services.workspace_control import lock_control
+
+    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
+        return json_error("Activity feed unavailable.", 404)
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"workspace_id"} or type(body["workspace_id"]) is not int:
+        return json_error("Reload the activity before marking it reviewed.", 400)
+    if body["workspace_id"] != workspace.id or not 0 < entry_id <= 2_147_483_647:
+        return json_error("This activity is unavailable.", 404)
+    lock_account(db.session, workspace.user_id)
+    lock_control(db.session, workspace.id, shared=True)
+    access = _access(workspace.id)
+    if not access or not access["show_spotify_history"] or not review_partial(db.session, workspace.id, entry_id):
+        return json_error("This activity is unavailable.", 404)
+    db.session.commit()
+    return json_success("Marked reviewed.", workspace_id=workspace.id, entry_id=entry_id, state="reviewed")

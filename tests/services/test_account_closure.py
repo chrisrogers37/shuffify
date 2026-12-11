@@ -51,7 +51,7 @@ def controls(monkeypatch):
     states = {}
     controls = Mock(spec=workspace_control)
 
-    def withdraw(storage, workspace_id):
+    def withdraw(storage, workspace_id, *, cause="owner_disconnected"):
         previous = states.get(workspace_id)
         if previous is None or previous.state != "withdrawn":
             generation = previous.generation + 1 if previous else 1
@@ -281,7 +281,7 @@ def test_grant_purge_waits_for_withdrawal_and_cache_pages(app, monkeypatch, cont
         user, owner = workspace.user_id, workspace.id
         epoch = closure.request_close(db.session, user, None).session_epoch
         db.session.commit()
-        controls.withdraw_workspace.assert_called_once_with(db.session, owner)
+        controls.withdraw_workspace.assert_called_once_with(db.session, owner, cause="account_closed")
         assert closure.maintain_page(db.session)["pending"] == 1
         cache.purge_account_page.assert_not_called()
         controls.withdrawal_is_settled.return_value = True

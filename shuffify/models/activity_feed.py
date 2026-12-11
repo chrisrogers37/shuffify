@@ -163,6 +163,10 @@ def project_source(connection, row, *, historical):
         if values is None:
             return 0
         inserted = insert_feed_event(connection, **values, historical=historical)
+        if row.schedule_id is not None:
+            from shuffify.services.routine_slot_evidence import capture_slot
+
+            capture_slot(connection, row, historical=historical)
         if historical:
             _link_legacy_receipt(connection, row)
         return inserted
@@ -182,6 +186,22 @@ def _index_new_source(_mapper, connection, row):
     project_source(connection, row, historical=False)
 
 
+@event.listens_for(JobExecution, "after_update")
+def _capture_terminal(_mapper, connection, run):
+    from sqlalchemy import inspect
+
+    if run.kind == "operation_restore" and inspect(run).attrs.state.history.has_changes():
+        from shuffify.services.routine_slot_evidence import capture_verified_restoration
+
+        capture_verified_restoration(connection, run)
+    if (run.kind == "schedule_run" and run.scheduled_for is not None and run.completed_at is not None
+            and any(inspect(run).attrs[key].history.has_changes() for key in
+                    ("state", "completed_at", "result_json", "journal"))):
+        from shuffify.services.routine_slot_evidence import capture_slot
+
+        capture_slot(connection, run, historical=False)
+
+
 @event.listens_for(JobExecution, "before_delete")
 @event.listens_for(ActivityLog, "before_delete")
 def _expire_source(_mapper, connection, row):
@@ -190,6 +210,11 @@ def _expire_source(_mapper, connection, row):
     if connection.dialect.name != "sqlite":
         return
     table = WorkspaceFeedEvent.__table__
+    if isinstance(row, JobExecution):
+        from shuffify.models.routine_slot_fact import RoutineSlotFact
+
+        slots = RoutineSlotFact.__table__
+        connection.execute(slots.delete().where(slots.c.workspace_id == row.workspace_id, slots.c.id == row.id))
     if isinstance(row, ActivityLog):
         connection.execute(table.update().where(table.c.summary_activity_id == row.id).values(summary_activity_id=None))
     reference = table.c.execution_id if isinstance(row, JobExecution) else table.c.activity_id

@@ -14,6 +14,7 @@ from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.api_response import busy_error
 from shuffify.services.base import lock_not_available
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+from shuffify.services.connection_incidents import record_enabled_routine
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError, PlaylistService
@@ -713,8 +714,10 @@ class RoutineActivationService:
         except SpotifyError as error:
             return _prerequisite_failure(error)
         try:
-            check_routine_write(workspace.id, target_id, definition["schedule_type"], definition["schedule_value"],
-                                existing_id=schedule_id)
+            broken_grant = check_routine_write(
+                workspace.id, target_id, definition["schedule_type"], definition["schedule_value"],
+                existing_id=schedule_id,
+            )
             # Use one acceptance time after all provider reads and admission lock waits.
             if starter is not None:
                 _check_scope(workspace.id, scope)
@@ -760,6 +763,8 @@ class RoutineActivationService:
                     schedule.created_at = accepted_at
             db.session.add(schedule)
             db.session.flush()
+            if schedule.is_enabled:
+                record_enabled_routine(db.session, broken_grant)
             now = accepted_at if starter is not None else datetime.now(timezone.utc)
             receipt = RoutineActivationReceipt(
                 workspace_id=workspace.id, request_key=request["request_key"], payload_hash=payload_hash,
@@ -864,8 +869,10 @@ class RoutineActivationService:
                         api, workspace, target_id, state, schedule.job_type,
                         extra_source_ids=schedule.source_playlist_ids or [], editable_cache={},
                     )
-                    check_routine_write(workspace.id, target_id, schedule.schedule_type, schedule.schedule_value,
-                                        existing_id=schedule_id)
+                    broken_grant = check_routine_write(
+                        workspace.id, target_id, schedule.schedule_type, schedule.schedule_value,
+                        existing_id=schedule_id,
+                    )
                 except RoutinePolicyError as exc:
                     return _error(exc.code, exc.status, str(exc))
                 except DefinitionError as exc:
@@ -882,6 +889,8 @@ class RoutineActivationService:
                             raise SpotifyDispatchBlocked()
                         check_spotify_under_lock(db.session)
                     schedule.is_enabled = request["desired_enabled"]
+                    if schedule.is_enabled:
+                        record_enabled_routine(db.session, broken_grant)
                     ActivityLogService.log(
                         workspace_id=workspace.id, activity_type=ActivityType.SCHEDULE_TOGGLE,
                         description=f"{'Resumed' if schedule.is_enabled else 'Paused'} routine #{schedule.id}",

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, object_session
 from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus
 from shuffify.models.db import Schedule, SpotifyConnection, db
 from shuffify.services.activity_log_service import ActivityLogService
+from shuffify.services.connection_incidents import record_break, resolve_connection, routine_affected
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.workspace_control import lock_control, withdraw_workspace
 from shuffify.spotify.exceptions import (
@@ -79,6 +80,7 @@ class SpotifyConnectionHealth:
             # The caller's own changes flush at its commit, which handles
             # what the database refuses there; this update mustn't flush them.
             with session.no_autoflush:
+                resolve_connection(session, connection, now)
                 session.execute(
                     update(Schedule)
                     .where(
@@ -89,18 +91,24 @@ class SpotifyConnectionHealth:
                 )
 
     @staticmethod
-    def mark_locked_broken(storage, connection, reason: BrokenReason) -> bool:
+    def mark_locked_broken(storage, connection, reason: BrokenReason, control) -> bool:
         """Apply a refusal under the connection's row lock and return whether its reason changed."""
+        now = datetime.now(timezone.utc)
         if connection.broken_reason == reason:
+            if routine_affected(storage, connection.workspace_id, control):
+                record_break(storage, connection, reason, now)
             return False
+        activity_id = None
         connection.broken_reason = reason
         if connection.status != ConnectionStatus.BROKEN:
             connection.status = ConnectionStatus.BROKEN
-            connection.status_changed_at = datetime.now(timezone.utc)
-            ActivityLogService.log(
+            connection.status_changed_at = now
+            activity_id = ActivityLogService.log(
                 connection.workspace_id, ActivityType.SPOTIFY_APP_BROKEN, _DESCRIPTIONS[reason],
                 metadata={"reason": reason.value}, commit=False, session=storage,
-            )
+            ).id
+        if routine_affected(storage, connection.workspace_id, control):
+            record_break(storage, connection, reason, now, activity_id=activity_id)
         return True
 
     @staticmethod
@@ -139,9 +147,15 @@ class SpotifyConnectionHealth:
             current &= SpotifyConnection.control_generation == control_generation
         with Session(db.engine) as storage, storage.begin():
             bound_lock_wait(storage)
+            control = lock_control(storage, connection.workspace_id)
+            if control.blocks_spotify or (control_generation is not None and control_generation != control.generation):
+                return False
             if attempt_is_current is not None and not attempt_is_current(storage):
                 return False
-            row = storage.scalar(select(SpotifyConnection).where(current).with_for_update(key_share=True))
+            row = storage.scalar(select(SpotifyConnection).where(
+                current, SpotifyConnection.workspace_id == connection.workspace_id,
+                SpotifyConnection.control_generation == control.generation,
+            ).with_for_update(key_share=True))
             if row is None:
                 logger.warning(
                     "A Spotify refusal for workspace %s came from a client built before its credentials changed;"
@@ -149,7 +163,7 @@ class SpotifyConnectionHealth:
                     connection.workspace_id,
                 )
                 return False
-            SpotifyConnectionHealth.mark_locked_broken(storage, row, reason)
+            SpotifyConnectionHealth.mark_locked_broken(storage, row, reason, control)
         logger.warning(
             "The Spotify connection of workspace %s is broken: %s",
             connection.workspace_id,
@@ -176,14 +190,14 @@ class SpotifyConnectionHealth:
             reason = broken_reason_of(failure)
             if reason == BrokenReason.ACCESS_REVOKED:
                 with Session(db.engine) as storage, storage.begin():
-                    lock_control(storage, ref.workspace_id)
+                    control = lock_control(storage, ref.workspace_id)
                     current = storage.execute(select(
                         SpotifyConnection.credential_generation, SpotifyConnection.control_generation,
                     ).where(
                         SpotifyConnection.id == ref.id, SpotifyConnection.workspace_id == ref.workspace_id,
-                    )).one_or_none()
-                    if current == (generation, control_generation):
-                        withdraw_workspace(storage, ref.workspace_id)
+                    ).with_for_update(key_share=True)).one_or_none()
+                    if current == (generation, control_generation) and control.generation == control_generation:
+                        withdraw_workspace(storage, ref.workspace_id, cause="provider_revoked")
             elif reason is not None:
                 SpotifyConnectionHealth.mark_broken(ref, reason, generation, control_generation=control_generation)
 

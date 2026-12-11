@@ -56,6 +56,13 @@
     "endpoint": "api.owner_feed_entry"
   },
   {
+    "path": "/api/activity/feed/<int:entry_id>/review",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.review_feed_entry"
+  },
+  {
     "path": "/api/activity/feed/run/<int:run_id>",
     "methods": [
       "GET"

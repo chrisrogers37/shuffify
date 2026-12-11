@@ -578,3 +578,82 @@ def test_leadership_loss_during_history_flush_rolls_back_and_preserves_waiter(sc
         event.remove(repo.engine, "after_cursor_execute", on_insert)
     assert result.code == "leadership_lost" and DeferredScheduleFire.query.count() == 1
     assert JobExecution.query.filter_by(status="skipped").count() == 0
+
+
+def test_held_slot_is_final_after_review_and_worker_restart(schedule):
+    from shuffify.models.db import Schedule
+
+    prepare(schedule)
+    repo = OperationRepository()
+    monday = NOW - timedelta(days=1)
+    parent = attempt(repo, schedule, monday, monday)
+    lease = repo.claim(operation_id=parent.operation_id)
+    repo.checkpoint(lease, {"plans": [{"resource": "target", "batches": [{"last_http_status": 204}]}]})
+    repo.finish(lease, "needs_attention")
+    other = Schedule(workspace_id=schedule.workspace_id, job_type="shuffle", target_playlist_id="different",
+                     algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
+                     timezone="UTC", created_at=schedule.created_at, definition_changed_at=schedule.created_at)
+    db.session.add(other)
+    db.session.commit()
+    assert attempt(repo, schedule, NOW, NOW).code == "needs_attention"
+    assert attempt(repo, other, NOW, NOW).state == "admitted"
+    review = repo.attention_review(schedule.workspace_id, "target", "reviewed-snapshot")
+    assert repo.attention_review(schedule.workspace_id, "target", "reviewed-snapshot", confirmation=review)
+    restarted = OperationRepository()
+    assert attempt(restarted, schedule, NOW, NOW + timedelta(minutes=5)).code == "needs_attention"
+    assert JobExecution.query.filter_by(schedule_id=schedule.id, scheduled_for=NOW).count() == 0
+    assert JobExecution.query.filter_by(schedule_id=schedule.id, started_at=NOW, status="skipped").count() == 1
+    wednesday = NOW + timedelta(days=1)
+    accepted = attempt(restarted, schedule, wednesday, wednesday)
+    assert accepted.state == "admitted"
+    assert attempt(restarted, schedule, wednesday, wednesday).operation_id == accepted.operation_id
+
+
+@pytest.mark.parametrize(("stamp", "foreign", "expected"), [
+    (None, False, "skipped"), ("old incarnation", False, "admitted"), (None, True, "admitted"),
+])
+def test_held_disposition_uses_the_current_schedule_incarnation(schedule, stamp, foreign, expected):
+    from tests.workspaces import make_workspace
+
+    prepare(schedule)
+    workspace_id = make_workspace("independent-owner").id if foreign else schedule.workspace_id
+    evidence = {"schedule_skip_code": "needs_attention"}
+    if stamp is not None:
+        evidence["schedule_created_at"] = stamp
+    db.session.add(JobExecution(schedule_id=schedule.id, workspace_id=workspace_id, started_at=NOW,
+                                completed_at=NOW, status="skipped", result_json=evidence))
+    db.session.commit()
+    assert attempt(OperationRepository(), schedule, NOW, NOW).state == expected
+
+
+@pytest.mark.integration
+def test_concurrent_held_fires_share_disposition_after_playlist_release(postgres_repository, db_app):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.services.operations.test_worker_scheduler_postgres import make_schedule
+
+    repo = postgres_repository
+    schedule = make_schedule(repo)
+    with Session(repo.engine) as storage, storage.begin():
+        from shuffify.models.db import Schedule
+
+        storage.get(Schedule, schedule.id).definition_changed_at = schedule.created_at
+    monday = NOW - timedelta(days=1)
+    result = attempt(repo, schedule, monday, monday)
+    assert result.state == "admitted", result
+    lease = repo.claim(operation_id=result.operation_id)
+    repo.checkpoint(lease, {"plans": [{"resource": "target", "batches": [{"last_http_status": 204}]}]})
+    repo.finish(lease, "needs_attention")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fires = [pool.submit(attempt, repo, schedule, NOW, NOW) for _ in range(4)]
+        assert [fire.result(timeout=10).code for fire in fires] == ["needs_attention"] * 4
+    review = repo.attention_review(schedule.workspace_id, "target", "reviewed-snapshot")
+    assert repo.attention_review(schedule.workspace_id, "target", "reviewed-snapshot", confirmation=review)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        retries = [pool.submit(attempt, repo, schedule, NOW, NOW + timedelta(minutes=1)) for _ in range(4)]
+        assert [fire.result(timeout=10).code for fire in retries] == ["needs_attention"] * 4
+    with Session(repo.engine) as storage:
+        records = storage.execute(select(JobExecution.status, JobExecution.scheduled_for).where(
+            JobExecution.schedule_id == schedule.id, JobExecution.started_at == NOW,
+        )).all()
+        assert records == [("skipped", None)]

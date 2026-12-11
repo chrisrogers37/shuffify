@@ -155,6 +155,37 @@ def serialize_execution_detail(result_json):
     return result
 
 
+def terminal_schedule_detail(execution_id, result, journal):
+    """Apply final uncertainty to the bounded public detail, including worker downgrades."""
+    detail = serialize_execution_detail(result.get("result_detail"))
+    if detail.get("execution_id") != execution_id or detail.get("run_state") == "running":
+        return serialize_execution_detail(None)
+    operation = result.get("operation")
+    resources = operation.get("resources") if isinstance(operation, dict) else None
+    unknown = {r["resource"] for r in resources or [] if isinstance(r, dict) and isinstance(r.get("resource"), str)
+               and r.get("dispatched") is True and r.get("status") == "unknown"}
+    for key in ("plans", "compensation"):
+        for plan in journal.get(key) or []:
+            if (isinstance(plan, dict) and isinstance(plan.get("resource"), str)
+                    and any(isinstance(b, dict) and b.get("state") == "dispatched" for b in plan.get("batches", []))):
+                unknown.add(plan["resource"])
+    if unknown:
+        detail["outcome"] = "unknown"
+        matched = set()
+        for step in detail["steps"]:
+            for fact in step["resources"]:
+                if fact["resource"] in unknown:
+                    fact.update(status="unknown", dispatched=True)
+                    fact.pop("affected_count", None)
+                    step.pop("counts", None)
+                    step["status"] = "unknown"
+                    matched.add(fact["resource"])
+        if unknown != matched:
+            # A stale summary omits some dispatched resources entirely.
+            return serialize_execution_detail(None)
+    return detail
+
+
 def build_execution_detail(*, operation, execution_id, outcome, steps, resource_ids=None,
                            execution_record="complete", run_state="finished"):
     """Create storage JSON through the same allowlist used for reads."""
