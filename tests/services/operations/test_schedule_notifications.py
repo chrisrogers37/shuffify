@@ -16,19 +16,22 @@ from tests.services.operations.test_scheduled_admission import schedule as sched
 def test_each_schedule_column_is_classified_exactly_once():
     """A new Schedule column fails here until it is a definition column, an extra or bookkeeping."""
     # Outside the definition, though some field sets add them, such as id in the revision.
-    extras = ("id", "workspace_id", "is_enabled", "created_at")
-    # Bookkeeping never stamps a definition change or notifies the worker.
-    bookkeeping = (
-        "definition_changed_at", "last_run_at", "last_status", "last_error", "recovery_start_at", "updated_at",
+    extras = (
+        "id", "workspace_id", "is_enabled", "created_at",
+        "starter_policy_version", "starter_first_due_at", "definition_changed_at",
     )
+    # Bookkeeping never stamps a definition change or notifies the worker.
+    bookkeeping = ("last_run_at", "last_status", "last_error", "recovery_start_at", "updated_at")
     columns = [column.name for column in Schedule.__table__.columns]
     assert sorted(columns) == sorted((*DEFINITION_COLUMNS, *extras, *bookkeeping))
 
 
-def test_the_definition_fields_are_the_definition_columns_user_id_is_enabled_and_created_at():
-    """A change to any of these fields stamps a definition change and notifies the worker."""
+def test_definition_and_recovery_floor_changes_notify_the_worker():
     module = importlib.import_module("shuffify.services.schedule_notifications")
-    assert module._FIELDS == {*DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at"}
+    assert module._FIELDS == {
+        *DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at",
+        "starter_policy_version", "starter_first_due_at", "definition_changed_at",
+    }
 
 
 def test_orm_insert_update_delete_pokes_only_after_outer_commit(schedule, db_app, monkeypatch):
@@ -162,4 +165,29 @@ def test_bulk_bookkeeping_values_do_not_hide_parameterized_definition_changes(sc
     db.session.expire_all()
     assert not schedule.is_enabled
     assert schedule.definition_changed_at == NOW
+    assert sent == [True]
+
+
+@pytest.mark.parametrize("writer", ["orm", "statement", "bulk"])
+def test_starter_change_notifies_and_preserves_authoritative_floor(schedule, monkeypatch, writer):
+    module = importlib.import_module("shuffify.services.schedule_notifications")
+    sent = []
+    monkeypatch.setattr(module, "publish", lambda storage: sent.append(True))
+    monkeypatch.setattr(module, "now_utc", lambda: NOW + timedelta(seconds=1))
+    schedule_id = schedule.id
+    definition = {
+        "starter_policy_version": 1, "starter_first_due_at": NOW,
+        "definition_changed_at": NOW - timedelta(seconds=1),
+    }
+    with Session(db.engine) as storage, storage.begin():
+        if writer == "orm":
+            for field, value in definition.items():
+                setattr(storage.get(Schedule, schedule_id), field, value)
+        elif writer == "statement":
+            storage.execute(update(Schedule).where(Schedule.id == schedule_id).values(**definition))
+        else:
+            storage.execute(update(Schedule), [{"id": schedule_id, **definition}])
+    db.session.expire_all()
+    assert schedule.definition_changed_at == definition["definition_changed_at"]
+    assert schedule.starter_first_due_at == NOW
     assert sent == [True]

@@ -3,9 +3,10 @@
 import logging
 from datetime import datetime
 
-from flask import jsonify, session
+from flask import jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
 
+from shuffify.error_handlers import json_error_response
 from shuffify.models.db import db
 from shuffify.routes import (
     api_bp,
@@ -15,6 +16,7 @@ from shuffify.routes import (
     load_schedule_context,
     no_store,
     require_auth_and_db,
+    require_session_and_db,
     spotify_redirect_url,
     usable_connection,
 )
@@ -26,6 +28,7 @@ from shuffify.services import (
     PlaylistError,
     PlaylistService,
     ShuffleService,
+    SpotifyNotConnected,
     UserSettingsService,
 )
 from shuffify.services.auth_notice import CONNECT_NOTICE, auth_notice, connect_notice
@@ -40,12 +43,19 @@ from shuffify.services.page_context_service import (
 from shuffify.services.playlist_preference_service import PlaylistPreferenceService
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistNotFoundError
 from shuffify.services.routine_activation_service import ROUTINE_STATES, schedule_payloads
+from shuffify.services.routine_starter_eligibility import (
+    STARTER_SURFACES,
+    record_starter_visit,
+    starter_available,
+    starter_eligibility,
+    starter_grant,
+)
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
-from shuffify.spotify.exceptions import spotify_failure_of
+from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +193,65 @@ def routines_context(api=None, workspace=None):
                   for row in schedule_payloads(SchedulerService.get_workspace_schedules(workspace.id))],
         playlists=[{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()],
     )
+
+
+def _starter_unavailable():
+    return json_success("Starter eligibility is unavailable.", status="unavailable")
+
+
+def _starter_eligibility_input():
+    surface = request.args.get("surface")
+    if surface not in STARTER_SURFACES:
+        return None, json_error("Choose the Library or Routines starter surface.", 400)
+    workspace = get_db_workspace()
+    grant = starter_grant(workspace)
+    if not starter_available(db.session, workspace.id, grant, surface=surface):
+        return None, _starter_unavailable()
+    return (surface, grant), None
+
+
+def _starter_eligibility_preflight(message, status_code):
+    if status_code == 401 and get_db_workspace() is not None:
+        return _starter_unavailable()
+    return json_error_response(message, status_code, status="unavailable")
+
+
+@require_auth_and_db(on_preflight_error=_starter_eligibility_preflight, parse_body=_starter_eligibility_input)
+def _load_starter_eligibility(api=None, workspace=None, body=None):
+    surface, grant = body
+    return json_success("Starter eligibility loaded.", **starter_eligibility(api, workspace, surface, grant))
+
+
+@api_bp.get("/routines/starter/eligibility")
+@no_store
+def routine_starter_eligibility():
+    """Read offer eligibility without enrolling a prefetch or hidden offer."""
+    try:
+        return _load_starter_eligibility()
+    except (PlaylistError, SpotifyError, SpotifyNotConnected) as error:
+        response = make_response(_starter_unavailable())
+        if retry_after := getattr(error, "retry_after", None):
+            response.retry_after = retry_after
+        return response
+
+
+@api_bp.post("/routines/starter/visit")
+@no_store
+@require_session_and_db
+def routine_starter_visit(workspace=None):
+    """Record an eligible rendered offer using only the session and local storage."""
+    body = request.get_json(silent=True)
+    if (
+        not isinstance(body, dict) or set(body) != {"surface", "assertion"}
+        or body["surface"] not in STARTER_SURFACES or not isinstance(body["assertion"], dict)
+    ):
+        return json_error("Send the starter surface and eligibility assertion.", 400)
+    visit = record_starter_visit(workspace.id, starter_grant(workspace), body["surface"], body["assertion"])
+    if visit is None:
+        return json_error_response(
+            "Starter eligibility changed or expired. Check eligibility again.", 409, error_code="starter_ineligible",
+        )
+    return json_success("Starter visit recorded.", **visit)
 
 
 @api_bp.route("/workshop/<playlist_id>")

@@ -623,12 +623,44 @@
             "string",
             "null"
           ]
+        },
+        "starter_timing": {
+          "$ref": "#/definitions/StarterTiming"
         }
       },
       "required": [
         "status",
         "next_run_at",
         "effective_timezone"
+      ],
+      "additionalProperties": false
+    },
+    "StarterTiming": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "future",
+            "due",
+            "missed"
+          ]
+        },
+        "scheduled_for": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "scheduled_for"
       ],
       "additionalProperties": false
     },

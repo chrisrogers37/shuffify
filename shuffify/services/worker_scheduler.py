@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
+from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS
 from shuffify.services.operations.repository import ACTIVE_STATES, OperationRepository
 from shuffify.services.operations.wake import direct_engine
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
@@ -29,11 +31,16 @@ from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduled_admission import (
     GRACE_SECONDS,
     AdmissionResult,
+    Cadence,
+    StarterTrigger,
     build_cadence,
+    eligibility_floor,
     recoverable_fire,
     recovery_evidence,
+    starter_first_outcomes,
     utc,
 )
+from shuffify.services.starter_policy import starter_enabled
 from shuffify.services.worker_control import valid_ids
 
 logger = logging.getLogger(__name__)
@@ -102,6 +109,9 @@ class DurableAdmissionExecutor(BaseExecutor):
 
 
 def _trigger_identity(trigger):
+    if isinstance(trigger, StarterTrigger):
+        return {"timezone": str(trigger.timezone), "hour": trigger.hour, "minute": trigger.minute,
+                "weekday": trigger.weekday}
     if not isinstance(trigger, (IntervalTrigger, CronTrigger)):
         return None
     fields = {
@@ -113,6 +123,16 @@ def _trigger_identity(trigger):
     if isinstance(trigger, IntervalTrigger):
         return {**fields, "interval": trigger.interval.total_seconds()}
     return {**fields, "fields": [str(field) for field in trigger.fields]}
+
+
+@dataclass(frozen=True)
+class _ScheduleSpec:
+    revision: str
+    cadence: Cadence
+    next_fire: datetime
+    active_since: datetime | None
+    first_due: datetime | None = None
+    first_outcome: str | None = None
 
 
 class WorkerScheduler:
@@ -322,6 +342,8 @@ class WorkerScheduler:
         with self._state_lock:
             request, generation = self._requested, self._generation
         specs = {}
+        with self.app.app_context():
+            offer_enabled = starter_enabled()
         with Session(self.repository.engine) as storage:
             eligible = storage.execute(
                 select(Schedule, WorkspaceControl.changed_at)
@@ -331,21 +353,43 @@ class WorkerScheduler:
                     WorkspaceControl.state.is_(None) | (WorkspaceControl.state == "active"),
                 )
             ).all()
+            if not offer_enabled:
+                eligible = [(row, active_since) for row, active_since in eligible if row.starter_policy_version is None]
             pending = storage.execute(select(
                 DeferredScheduleFire.schedule_id, DeferredScheduleFire.cadence, DeferredScheduleFire.scheduled_for,
                 DeferredScheduleFire.blocking_operation_id,
             )).all()
-            fires, activations = recovery_evidence(storage, [row for row, _ in eligible])
+            pending_keys = {(schedule_id, due, cadence) for schedule_id, cadence, due, _ in pending}
+            schedules = [row for row, _ in eligible]
+            fires, activations = recovery_evidence(storage, schedules)
+            first_outcomes = starter_first_outcomes(storage, schedules)
             now = utc(self.clock())
             for schedule, active_since in eligible:
                 try:
                     cadence = build_cadence(schedule, self.timezone)
+                    activation_at = activations.get(schedule.id)
                     missed = recoverable_fire(
                         schedule, cadence, now, latest=fires.get(schedule.id),
-                        activation_at=activations.get(schedule.id), grace_seconds=GRACE_SECONDS,
-                        active_since=active_since,
+                        activation_at=activation_at, grace_seconds=GRACE_SECONDS, active_since=active_since,
                     )
-                    specs[schedule.id] = (schedule_revision(schedule), cadence, missed, active_since)
+                    cursor = now + timedelta(microseconds=1)
+                    first_due, first_outcome = None, None
+                    if isinstance(cadence.trigger, StarterTrigger):
+                        anchor = utc(schedule.starter_first_due_at)
+                        floor = eligibility_floor(schedule, activation_at)
+                        if active_since is not None:
+                            floor = max(floor, utc(active_since))
+                        cursor = max(cursor, floor, anchor + timedelta(microseconds=1))
+                        if anchor >= floor:
+                            first_due = anchor
+                            if schedule.id in first_outcomes:
+                                first_outcome = first_outcomes[schedule.id] or "admitted"
+                            elif (schedule.id, anchor, cadence.fingerprint) in pending_keys:
+                                first_outcome = "deferred"
+                    next_fire = missed or cadence.trigger.get_next_fire_time(None, cursor)
+                    specs[schedule.id] = _ScheduleSpec(
+                        schedule_revision(schedule), cadence, next_fire, active_since, first_due, first_outcome,
+                    )
                 except (ValueError, TypeError, ZoneInfoNotFoundError):
                     self._emit("invalid_schedules")
         if not self._probe(generation):
@@ -354,38 +398,54 @@ class WorkerScheduler:
         with self._state_lock:
             if generation != self._generation or self._stop.is_set():
                 return False
-            expected_ids = {f"schedule_{schedule_id}" for schedule_id in specs}
+            first_jobs = {
+                f"starter_{schedule_id}"
+                for schedule_id, spec in specs.items()
+                if spec.first_due is not None and spec.first_outcome is None
+            }
+            expected_ids = first_jobs | {f"schedule_{schedule_id}" for schedule_id in specs}
             for job in self._scheduler.get_jobs():
-                if job.id.startswith("schedule_") and job.id not in expected_ids:
+                if job.id.startswith(("schedule_", "starter_")) and job.id not in expected_ids:
                     self._scheduler.remove_job(job.id)
             installed = {}
-            for schedule_id, (revision, cadence, missed, active_since) in specs.items():
+            for schedule_id, spec in specs.items():
+                cadence = spec.cadence
                 job_id = f"schedule_{schedule_id}"
                 job = self._scheduler.get_job(job_id)
+                prior = self._installed.get(schedule_id, {})
                 args = (schedule_id, cadence.fingerprint, generation)
+                trigger_identity = _trigger_identity(cadence.trigger)
+                starter = isinstance(cadence.trigger, StarterTrigger)
                 if (
                     job is None
                     or tuple(job.args) != args
                     or job.next_run_time is None
-                    or self._installed.get(schedule_id, {}).get("active_since") != active_since
-                    or _trigger_identity(job.trigger) != _trigger_identity(cadence.trigger)
+                    or prior.get("active_since") != spec.active_since
+                    or (starter and prior.get("installed_revision") != spec.revision)
+                    or _trigger_identity(job.trigger) != trigger_identity
                 ):
-                    next_fire = missed or cadence.trigger.get_next_fire_time(
-                        None, utc(self.clock()) + timedelta(microseconds=1),
-                    )
                     self._scheduler.add_job(
-                        self._fire,
-                        trigger=cadence.trigger,
-                        id=job_id,
-                        args=args,
-                        replace_existing=True,
-                        next_run_time=next_fire,
+                        self._fire, trigger=cadence.trigger, id=job_id, args=args,
+                        replace_existing=True, next_run_time=spec.next_fire,
                     )
+                first_job_id = f"starter_{schedule_id}"
+                if first_job_id in first_jobs:
+                    first_job = self._scheduler.get_job(first_job_id)
+                    if first_job is None or tuple(first_job.args) != args:
+                        # A date job preserves the reviewed slot across long downtime
+                        # and independently of the recurring job's coalescing.
+                        self._scheduler.add_job(
+                            self._fire, "date", id=first_job_id, args=args, run_date=spec.first_due,
+                            replace_existing=True, next_run_time=spec.first_due,
+                        )
                 installed[schedule_id] = {
-                    "installed_revision": revision,
-                    "active_since": active_since,
+                    "installed_revision": spec.revision,
+                    "active_since": spec.active_since,
                     "cadence_fingerprint": cadence.fingerprint,
-                    "trigger_identity": _trigger_identity(cadence.trigger),
+                    "trigger_identity": trigger_identity,
+                    "starter": starter,
+                    "first_due": spec.first_due,
+                    "first_outcome": spec.first_outcome,
                 }
             for schedule_id, cadence_hash, due, blocker_id in pending:
                 self._schedule_retry(schedule_id, cadence_hash, generation, due, now, blocker_id)
@@ -506,11 +566,12 @@ class WorkerScheduler:
             expired = history_only or utc(self.clock()) - due > timedelta(seconds=GRACE_SECONDS)
             try:
                 admit = process_scheduled_fire if expired else self._admit
-                result = admit(
-                    self.repository, schedule_id, expected_cadence, due, default_timezone=self.timezone,
-                    is_leader=lambda: self._probe(generation), revalidate_due=True,
-                    clock=self.clock, retry=retry_due is not None and not history_only, history_only=expired,
-                )
+                with self.app.app_context():
+                    result = admit(
+                        self.repository, schedule_id, expected_cadence, due, default_timezone=self.timezone,
+                        is_leader=lambda: self._probe(generation), revalidate_due=True,
+                        clock=self.clock, retry=retry_due is not None and not history_only, history_only=expired,
+                    )
             except (DBAPIError, DisconnectionError) as error:
                 if isinstance(error, DBAPIError) and not (
                     isinstance(error, OperationalError) or error.connection_invalidated
@@ -557,7 +618,21 @@ class WorkerScheduler:
             except Exception as error:
                 logger.warning("Schedule queue wake failed (%s)", type(error).__name__)
                 self._emit("wake_failures")
-        if result.code in {"cadence_changed", "eligibility_changed", "schedule_missing", "schedule_disabled"}:
+        with self._state_lock:
+            installed = self._installed.get(schedule_id, {})
+            first_settled = (
+                due == installed.get("first_due")
+                and expected_cadence == installed.get("cadence_fingerprint")
+                and installed.get("first_outcome") in {None, "deferred"}
+                and (
+                    result.state == "admitted"
+                    or result.code in SCHEDULE_SKIP_REASONS
+                    or result.code == "first_already_settled"
+                )
+            )
+        if first_settled or result.code in {
+            "cadence_changed", "eligibility_changed", "schedule_missing", "schedule_disabled", "starter_disabled",
+        }:
             self.request_refresh()
         return result
 
@@ -572,6 +647,7 @@ class WorkerScheduler:
                 and self._scheduler.state == STATE_RUNNING
                 and self.ready.is_set()
             )
+            observed = utc(self.clock())
             rows = {}
             for schedule_id in ids:
                 job = self._scheduler.get_job(f"schedule_{schedule_id}") if running else None
@@ -593,13 +669,37 @@ class WorkerScheduler:
                         "effective_timezone": str(getattr(job.trigger, "timezone", self.timezone)),
                     }
                 )
+                if matching and installed.get("starter"):
+                    registration = rows[str(schedule_id)]
+                    next_fire = utc(job.next_run_time) if job.next_run_time is not None else None
+                    first_due, outcome = installed["first_due"], installed["first_outcome"]
+                    state, occurrence = "future", next_fire
+                    if first_due is not None and outcome in {None, "deferred"}:
+                        occurrence = first_due
+                        if first_due > observed:
+                            registration["next_run_at"] = first_due.isoformat()
+                        elif observed <= first_due + timedelta(seconds=GRACE_SECONDS):
+                            state, registration["next_run_at"] = "due", None
+                        else:
+                            state = "missed"
+                    elif outcome not in {None, "admitted"}:
+                        state, occurrence = "missed", first_due
+                    elif next_fire is None:
+                        state = "pending"
+                    elif next_fire <= observed:
+                        state, registration["next_run_at"] = "due", None
+                    if state == "missed" and next_fire is not None and next_fire <= observed:
+                        registration["next_run_at"] = None
+                    registration["starter_timing"] = {
+                        "state": state, "scheduled_for": occurrence.isoformat() if occurrence is not None else None,
+                    }
             return {
                 "version": 1,
                 "worker_id": self._worker_id,
                 "generation": self._generation,
                 "leader": self._leader,
                 "scheduler_running": running,
-                "observed_at": utc(self.clock()).isoformat(),
+                "observed_at": observed.isoformat(),
                 "effective_timezone": self.timezone,
                 "registrations": rows,
             }

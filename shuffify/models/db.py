@@ -674,6 +674,9 @@ class Schedule(db.Model):
         onupdate=lambda: datetime.now(timezone.utc),
     )
     timezone = db.Column(db.String(128), nullable=True)
+    # Opt-in calendar semantics. Existing routines keep their current policy.
+    starter_policy_version = db.Column(db.Integer, nullable=True)
+    starter_first_due_at = db.Column(UTCDateTime, nullable=True)
 
     # Relationships
     workspace = db.relationship(
@@ -754,6 +757,11 @@ class RoutineActivationReceipt(db.Model):
     accepted_at = db.Column(
         UTCDateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+    # Nullable for receipts written before exact, local lookup.
+    target_playlist_id = db.Column(db.String(255), nullable=True)
+    connection_id = db.Column(db.Integer, nullable=True)
+    credential_generation = db.Column(db.Integer, nullable=True)
+    control_generation = db.Column(db.Integer, nullable=True)
     # Deliberately no Schedule foreign key: deletion must retain acceptance.
     schedule_id = db.Column(db.Integer, nullable=False)
     schedule_created_at = db.Column(UTCDateTime, nullable=False)
@@ -762,6 +770,24 @@ class RoutineActivationReceipt(db.Model):
         db.UniqueConstraint("workspace_id", "request_key", name="uq_routine_receipt_workspace_key"),
         db.Index("ix_routine_receipts_accepted_at", "accepted_at"),
     )
+
+
+class RoutineStarterVisit(db.Model):
+    """First eligible starter offer under a retained workspace grant."""
+
+    __tablename__ = "routine_starter_visits"
+
+    id = db.Column(db.Integer, primary_key=True)
+    workspace_id = db.Column(
+        db.Integer,
+        db.ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_routine_starter_visits_workspace_id"),
+        nullable=False,
+        unique=True,
+    )
+    eligible_at = db.Column(UTCDateTime, nullable=False)
+    surface = db.Column(db.String(12), nullable=False)
+    credential_generation = db.Column(db.Integer, nullable=False)
+    control_generation = db.Column(db.Integer, nullable=False)
 
 
 class DeferredScheduleFire(db.Model):

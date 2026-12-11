@@ -18,6 +18,7 @@ from shuffify.services.live_review_scope import (
     routine_parts,
     schedule_scope,
 )
+from shuffify.services.starter_policy import starter_enabled
 
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -82,7 +83,8 @@ def _now(value):
     return value
 
 
-def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, triggered_by="manual", now=None):
+def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, triggered_by="manual", now=None,
+                     original=None):
     """Capture one owned saved definition, including paused manual runs and raw JSON."""
     _owner_id(workspace_id)
     if type(schedule_id) is not int or schedule_id < 1:
@@ -92,14 +94,32 @@ def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, trigg
         if not rows:
             raise CaptureNotFound("Schedule not found")
         row = rows[0]
+        version = row["starter_policy_version"]
+        if original is None and triggered_by == "manual" and version is not None and not starter_enabled():
+            raise CaptureRejected("starter_unavailable", "Scheduled shuffle setup is temporarily unavailable.")
         if not row["target_playlist_id"]:
             raise CaptureRejected("invalid_target", "Choose a Spotify target before running this routine.")
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",
                                     "algorithm_params", "source_playlist_ids"))
         definition["schedule_id"] = row["id"]
         config, _ = _config(storage, workspace_id, row["target_playlist_id"], _now(now))
+    attribution = None
+    incarnation = row["created_at"].astimezone(timezone.utc).isoformat()
+    if original is not None:
+        # Recapture revalidates execution settings without recapturing provenance.
+        attribution = original.starter_attribution
+        if attribution is not None and attribution.schedule_created_at != incarnation:
+            raise CaptureChanged()
+    elif version is not None:
+        attribution = {
+            "policy_version": version,
+            "schedule_id": row["id"],
+            "schedule_created_at": incarnation,
+            "target_label": row["target_playlist_name"] or row["target_playlist_id"],
+            "timezone": row["timezone"],
+        }
     return ScheduleRunCommand(playlist_id=row["target_playlist_id"], definition=definition, config=config,
-                              reviewed=reviewed, triggered_by=triggered_by)
+                              reviewed=reviewed, triggered_by=triggered_by, starter_attribution=attribution)
 
 
 def _direct(storage, workspace_id, playlist_id, kind, source_playlist_ids, reviewed, now, *, admission):
@@ -234,7 +254,7 @@ def recapture(storage, workspace_id, captured, *, steps=None, now=None):
     """Fresh owned DB reads under worker locks, before the first/dependent preparation."""
     if isinstance(captured, ScheduleRunCommand):
         current = capture_schedule(storage, workspace_id, captured.definition.schedule_id, reviewed=captured.reviewed,
-                                   triggered_by=captured.triggered_by, now=now)
+                                   triggered_by=captured.triggered_by, now=now, original=captured)
     else:
         current = _direct(storage, workspace_id, captured.playlist_id, captured.review_kind,
                           captured.definition.source_playlist_ids, captured.reviewed, now, admission=False)

@@ -99,6 +99,27 @@ After an activation, pause or resume commits, the API asks the worker to
 refresh and waits up to two seconds for that refresh to be applied before it
 reads the registration its reply reports.
 
+Starter routines use a versioned local calendar. A repeated wall time uses its
+first occurrence, and a nonexistent wall time is skipped. Activation records
+the reviewed UTC slot and acceptance time together. The worker can recover that
+exact slot for one hour, then records a history-only skip if it was never
+admitted. Registration distinguishes pending, future, due and missed timing.
+The execution record carries the worker’s verified playlist outcome.
+
+`ROUTINE_STARTER_ENABLED` defaults to `false` on the API and worker. Keep it
+closed until the starter journey and its scheduled-run verification are ready.
+For a rollback to an older worker, close the gate on every API and worker and
+stop any process still using the open configuration. Keep a compatible worker
+running to settle accepted starter executions. Run
+`flask check-starter-rollback --disable` on a compatible release to disable saved
+starters and clear their unadmitted slots. Run `flask check-starter-rollback`
+after the drain. A zero exit with `ready` true confirms the queue is clear of
+starter claims. Keep the additive schema applied. A rollback worker must ship
+the migration chain through the database's current head so its normal schema
+startup check succeeds. Verify that rollback build against the migrated schema
+before allowing it to consume the queue. Keep the compatible API's gate closed
+throughout the rollback. The check reads the shared database locally.
+
 ## History and local effects
 
 Undo history is isolated by user and an opaque server-generated browser scope.

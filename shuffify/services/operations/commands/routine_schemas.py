@@ -108,15 +108,26 @@ class RoutineCommand(ReviewedCommand):
         return self
 
 
+class StarterAttribution(CapturedModel):
+    policy_version: Literal[1]
+    schedule_id: RowID
+    schedule_created_at: Identifier
+    target_label: Identifier
+    timezone: Identifier
+
+
 class ScheduleRunCommand(RoutineCommand):
     kind = "schedule_run"
     review_kind = "schedule"
     triggered_by: Literal["manual", "scheduler"] = "manual"
+    starter_attribution: StarterAttribution | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_schedule(self):
         if self.definition.schedule_id is None:
             raise ValueError("A saved routine requires its schedule identity")
+        if self.starter_attribution is not None and self.starter_attribution.schedule_id != self.definition.schedule_id:
+            raise ValueError("Starter attribution requires the captured routine identity")
         return self
 
 

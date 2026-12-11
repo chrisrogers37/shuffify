@@ -142,8 +142,19 @@ def stored_definition(schedule):
 
 def schedule_revision(schedule):
     """A definition/state token unaffected by execution bookkeeping."""
+    definition = stored_definition(schedule)
+    version = getattr(schedule, "starter_policy_version", None)
+    if version is not None:
+        first_due = schedule.starter_first_due_at
+        floor = schedule.definition_changed_at
+        definition.update(
+            starter_policy_version=version,
+            starter_first_due_at=first_due.isoformat() if first_due is not None else None,
+            definition_changed_at=floor.isoformat() if floor is not None else None,
+            incarnation=schedule.created_at.isoformat(),
+        )
     return fingerprint({
-        **stored_definition(schedule),
+        **definition,
         "id": schedule.id,
         "workspace_id": schedule.workspace_id,
         "is_enabled": schedule.is_enabled,

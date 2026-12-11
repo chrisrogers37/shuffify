@@ -17,6 +17,7 @@ from shuffify.services.base import commit_failure, get_owned_entity, public_erro
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
 from shuffify.services.routine_policy import check_routine_write
 from shuffify.services.schedule_utils import DEFINITION_COLUMNS
+from shuffify.services.starter_policy import starter_enabled
 
 logger = logging.getLogger(__name__)
 LOCK_WAIT_S = 2.0
@@ -185,6 +186,11 @@ class SchedulerService:
             schedule_id, workspace_id, destination=kwargs.get("target_playlist_id"),
             execution=definition_edit,
         ) as schedule:
+            if schedule.starter_policy_version and (definition_edit or kwargs.get("is_enabled")):
+                if not starter_enabled():
+                    raise public_error(ScheduleError, "Scheduled shuffle setup is temporarily unavailable.")
+                if definition_edit:
+                    raise public_error(ScheduleError, "Review and save this starter in routine setup.")
             target = kwargs.get("target_playlist_id", schedule.target_playlist_id)
             if kwargs.get("is_enabled") and not target:
                 raise public_error(ScheduleError, "Choose a Spotify target before enabling this routine.")

@@ -11,6 +11,7 @@ from shuffify.services.scheduled_admission import (
     AdmissionResult,
     AdmissionSkipped,
     admit_scheduled,
+    history_skip_for,
     ineligible_fire,
     utc,
 )
@@ -20,9 +21,8 @@ def _record_skip(storage, schedule, due, result, now):
     # A history row has no queue kind or scheduled_for key. A conflicting command
     # keeps its own identity, and a later successful admission can still replay.
     already_recorded = storage.scalar(select(JobExecution.id).where(
-        JobExecution.schedule_id == schedule.id, JobExecution.started_at == due,
-        JobExecution.kind.is_(None), JobExecution.status == "skipped",
-        JobExecution.result_json["schedule_skip_code"].as_string().is_not(None),
+        JobExecution.schedule_id == schedule.id, JobExecution.workspace_id == schedule.workspace_id,
+        history_skip_for(due),
     ).limit(1))
     if already_recorded is None:
         storage.add(JobExecution(
@@ -99,7 +99,10 @@ def process_scheduled_fire(repository, schedule_id, expected_cadence, scheduled_
                 pending.cadence = expected_cadence
                 pending.blocking_operation_id = result.blocking_operation_id
         else:
-            if result.code in SCHEDULE_SKIP_REASONS and schedule is not None:
+            if result.code in SCHEDULE_SKIP_REASONS and schedule is not None and (
+                result.code != "app_broken"
+                or (schedule.starter_policy_version is not None and due == schedule.starter_first_due_at)
+            ):
                 _record_skip(storage, schedule, due, result, utc(clock()))
             if pending is not None and pending.cadence == expected_cadence:
                 storage.delete(pending)

@@ -18,7 +18,8 @@ def _capture(build, on_rejection):
     except CaptureNotFound as error:
         raise AdmissionRejected(on_rejection(str(error), 404)) from error
     except CaptureRejected as error:
-        raise AdmissionRejected(on_rejection(error.message, 400)) from error
+        status = 409 if error.code == "starter_unavailable" else 400
+        raise AdmissionRejected(on_rejection(error.message, status)) from error
     except ValidationError as error:
         message = "Review the routine's playlist settings before running it."
         raise AdmissionRejected(on_rejection(message, 400)) from error
