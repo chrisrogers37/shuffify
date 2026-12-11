@@ -13,6 +13,7 @@ WORKSPACE_TABLES = {
     "upstream_sources",
     "schedules",
     "routine_activation_receipts",
+    "routine_starter_visits",
     "playlist_snapshots",
     "activity_log",
     "playlist_pairs",

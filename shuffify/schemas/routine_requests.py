@@ -26,6 +26,7 @@ class RoutineDefinition(_Strict):
 class RoutineReviewRequest(_Strict):
     request_key: str = Field(min_length=1, max_length=128)
     definition: RoutineDefinition
+    starter_policy_version: int | None = Field(default=None, ge=1, le=1)
     schedule_id: int | None = Field(default=None, gt=0)
     expected_revision: str | None = None
     desired_enabled: bool | None = None
@@ -36,6 +37,7 @@ class RoutineReviewRequest(_Strict):
 class RoutineActivateRequest(_Strict):
     request_key: str = Field(min_length=1, max_length=128)
     definition: JSONObject
+    starter_policy_version: int | None = Field(default=None, ge=1, le=1)
     intent: JSONObject
     dependency_revision: str = Field(min_length=64, max_length=64)
     schedule_id: int | None = Field(default=None, gt=0)

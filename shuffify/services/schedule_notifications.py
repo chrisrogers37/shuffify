@@ -11,7 +11,10 @@ from shuffify.services.operations.wake import SCHEDULE_CHANNEL
 from shuffify.services.schedule_utils import DEFINITION_COLUMNS
 
 logger = logging.getLogger(__name__)
-_FIELDS = frozenset((*DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at"))
+_FIELDS = frozenset((
+    *DEFINITION_COLUMNS, "workspace_id", "is_enabled", "created_at", "starter_policy_version", "starter_first_due_at",
+    "definition_changed_at",
+))
 _KEY = "schedule_definition_notification"
 _installed = False
 
@@ -49,7 +52,7 @@ def _before_flush(storage, *_args):
             or row in storage.deleted
             or any(inspect(row).attrs[name].history.has_changes() for name in _FIELDS)
         ):
-            if row not in storage.deleted:
+            if row not in storage.deleted and not inspect(row).attrs.definition_changed_at.history.has_changes():
                 row.definition_changed_at = now_utc()
             changed = True
     if changed:
@@ -80,13 +83,17 @@ def _bulk(execution):
     fields = value_fields | {key for row in values if isinstance(row, dict) for key in row if key != "id"}
     if execution.is_delete or fields & _FIELDS or not fields:
         parameters = None
-        if execution.is_update:
+        if execution.is_update and "definition_changed_at" not in value_fields:
             timestamp = now_utc()
-            if value_fields & _FIELDS or not execution.parameters:
+            if (value_fields & _FIELDS or not execution.parameters) and not any(
+                "definition_changed_at" in row for row in values if isinstance(row, dict)
+            ):
                 execution.statement = statement.values(definition_changed_at=timestamp)
             else:
                 def stamp(values):
-                    return {**values, "definition_changed_at": timestamp} if values.keys() & _FIELDS else values
+                    if "definition_changed_at" in values or not (values.keys() | value_fields) & _FIELDS:
+                        return values
+                    return {**values, "definition_changed_at": timestamp}
 
                 parameters = (
                     [stamp(values) for values in execution.parameters]

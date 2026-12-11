@@ -12,6 +12,7 @@ from typing import Dict, Tuple
 from shuffify.enums import IntervalValue, ScheduleType
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.schedule_utils import schedule_revision
+from shuffify.services.starter_policy import starter_enabled
 from shuffify.services.worker_control import MAX_IDS, WorkerControlClient
 
 
@@ -25,8 +26,8 @@ def remove_job_for_schedule(schedule_id):
     return WorkerControlClient().poke()
 
 
-def get_schedule_registrations(schedules):
-    """One batched memory read, compared to the exact current DB definitions."""
+def get_schedule_registrations(schedules, *, include_starter_timing=False):
+    """Compare one memory read to current definitions, with opt-in starter timing."""
     schedules = list(schedules)
     if not schedules:
         return {}
@@ -43,6 +44,8 @@ def get_schedule_registrations(schedules):
         control = controls.get(row.workspace_id)
         zone = getattr(row, 'timezone', None)
         status, next_run = 'unavailable', None
+        starter = getattr(row, 'starter_policy_version', None) is not None
+        starter_timing = {'state': 'pending', 'scheduled_for': None}
         if available:
             zone = zone or snapshot.get('effective_timezone')
         if control is not None and control.state == 'paused':
@@ -57,25 +60,42 @@ def get_schedule_registrations(schedules):
                 status = 'paused' if job is None else 'needs_attention'
             else:
                 status = 'needs_attention'
-                if isinstance(job, dict) and job.get('installed_revision') == schedule_revision(row):
+                if (
+                    isinstance(job, dict)
+                    and job.get('installed_revision') == schedule_revision(row)
+                    and job.get('effective_timezone') == zone
+                ):
+                    active_since = control.changed_at if control is not None else None
                     candidate = job.get('next_run_at')
-                    try:
-                        instant = datetime.fromisoformat(candidate)
-                        active_since = control.changed_at if control is not None else None
+                    if starter and starter_enabled():
+                        timing = job.get('starter_timing')
                         if (
-                            instant.utcoffset() is not None
-                            and job.get('effective_timezone') == zone
-                            and (active_since is None or instant >= active_since)
+                            isinstance(timing, dict)
+                            and timing.get('state') in ('future', 'due', 'missed')
+                            and _eligible_instant(timing.get('scheduled_for'), active_since)
                         ):
-                            next_run, status = candidate, 'registered'
-                    except (ValueError, TypeError):
-                        pass
+                            starter_timing = {'state': timing['state'], 'scheduled_for': timing['scheduled_for']}
+                            status = 'registered'
+                            if timing['state'] != 'due' and _eligible_instant(candidate, active_since):
+                                next_run = candidate
+                    elif not starter and _eligible_instant(candidate, active_since):
+                        next_run, status = candidate, 'registered'
         result[row.id] = {'status': status, 'next_run_at': next_run, 'effective_timezone': zone}
+        if starter and include_starter_timing:
+            result[row.id]['starter_timing'] = starter_timing
     return result
 
 
-def get_schedule_registration(schedule):
-    return get_schedule_registrations([schedule])[schedule.id]
+def _eligible_instant(value, floor):
+    try:
+        instant = datetime.fromisoformat(value)
+        return instant.utcoffset() is not None and (floor is None or instant >= floor)
+    except (ValueError, TypeError):
+        return False
+
+
+def get_schedule_registration(schedule, *, include_starter_timing=False):
+    return get_schedule_registrations([schedule], include_starter_timing=include_starter_timing)[schedule.id]
 
 
 def sync_schedule_registration(schedule):

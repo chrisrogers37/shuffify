@@ -86,7 +86,7 @@ def locked_commit_target(target_argument, *, fallback=None):
         def wrapper(*args, **kwargs):
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
-            if not bound.arguments["commit"]:
+            if not bound.arguments.get("commit", True):
                 return func(*args, **kwargs)
             target = bound.arguments.get(target_argument)
             inferred = False

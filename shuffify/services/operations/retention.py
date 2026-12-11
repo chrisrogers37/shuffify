@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import JobExecution, PlaylistSnapshot
+from shuffify.models.db import JobExecution, PlaylistSnapshot, Schedule
 from shuffify.services.operations.history import HistoryStore
 from shuffify.services.operations.repository import try_lock_history_owner
 
@@ -48,6 +48,17 @@ def _settled_document(row):
 
 
 def _referenced(storage, row):
+    if (
+        row.kind is None and row.schedule_id is not None and row.status == "skipped"
+        and isinstance(row.result_json, dict) and row.result_json.get("schedule_skip_code")
+        and storage.scalar(select(Schedule.id).where(
+            Schedule.id == row.schedule_id,
+            Schedule.workspace_id == row.workspace_id,
+            Schedule.starter_policy_version.is_not(None),
+            Schedule.starter_first_due_at == row.started_at,
+        )) is not None
+    ):
+        return True
     if storage.scalar(select(PlaylistSnapshot.id).where(PlaylistSnapshot.job_execution_id == row.id).limit(1)):
         return True
     # The child-to-parent link is in the immutable capture, not a foreign key.

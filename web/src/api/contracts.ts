@@ -357,10 +357,15 @@ export interface WeeklyTiming extends TimingBase {
 }
 export interface AdvancedTiming extends TimingBase { kind: 'advanced'; expression: string }
 export type RoutineTiming = IntervalTiming | DailyTiming | WeeklyTiming | AdvancedTiming;
+export interface StarterTiming {
+  state: 'pending' | 'future' | 'due' | 'missed';
+  scheduled_for: Timestamp | null;
+}
 export interface RoutineRegistration {
   status: 'unavailable' | 'paused' | 'workspace_paused' | 'registered' | 'needs_attention';
   next_run_at: Timestamp | null;
   effective_timezone: string | null;
+  starter_timing?: StarterTiming;
 }
 export interface RoutineRow {
   schedule_id: DatabaseId;

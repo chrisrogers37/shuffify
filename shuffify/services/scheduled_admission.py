@@ -6,10 +6,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from pydantic import ValidationError
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
@@ -24,6 +25,8 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.routine_policy import RoutineCronTrigger, uses_advanced_cron
+from shuffify.services.schedule_utils import NAMED_WEEKDAYS, serialize_timing
+from shuffify.services.starter_policy import STARTER_POLICY_VERSION, starter_enabled
 from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, read_control
 
 logger = logging.getLogger(__name__)
@@ -37,6 +40,50 @@ def utc(value):
     return value.astimezone(timezone.utc)
 
 
+class StarterTrigger(BaseTrigger):
+    """Resolve each selected wall time to zero or one UTC fire."""
+
+    def __init__(self, schedule):
+        timing = serialize_timing(schedule)
+        if (
+            type(schedule.starter_policy_version) is not int
+            or schedule.starter_policy_version != STARTER_POLICY_VERSION
+            or timing["kind"] not in {"daily", "weekly"}
+            or not schedule.timezone
+        ):
+            raise ValueError("Starter schedules require version 1 and daily or weekly local timing")
+        self.timezone = ZoneInfo(schedule.timezone)
+        self.hour, self.minute = (int(part) for part in timing["time"].split(":"))
+        self.weekday = None
+        if timing["kind"] == "weekly":
+            self.weekday = NAMED_WEEKDAYS.index(timing["weekday"])
+
+    def get_next_fire_time(self, previous_fire_time, now):
+        floor = utc(now) if previous_fire_time is None else utc(previous_fire_time) + timedelta(microseconds=1)
+        day = floor.astimezone(self.timezone).date()
+        step = timedelta(days=1)
+        if self.weekday is not None:
+            day += timedelta(days=(self.weekday - day.weekday()) % 7)
+            step = timedelta(days=7)
+        while True:
+            wall = datetime(day.year, day.month, day.day, self.hour, self.minute)
+            # A round trip rejects nonexistent local times even for non-hour gaps.
+            candidates = [utc(wall.replace(tzinfo=self.timezone, fold=fold)) for fold in (0, 1)]
+            valid = [
+                instant for instant in candidates
+                if instant.astimezone(self.timezone).replace(tzinfo=None) == wall
+            ]
+            first = min(valid, default=None)
+            if first is not None and first >= floor:
+                return first
+            day += step
+
+
+def starter_next_due(schedule, now):
+    """Return the versioned calendar's first UTC slot strictly after an aware instant."""
+    return StarterTrigger(schedule).get_next_fire_time(None, utc(now) + timedelta(microseconds=1))
+
+
 @dataclass(frozen=True)
 class Cadence:
     fingerprint: str
@@ -46,6 +93,22 @@ class Cadence:
 
 def build_cadence(schedule, default_timezone="UTC"):
     """Execution bookkeeping cannot change a created-at-anchored interval phase."""
+    version = getattr(schedule, "starter_policy_version", None)
+    anchor = utc(schedule.created_at)
+    if version is not None:
+        trigger = StarterTrigger(schedule)
+        first_due = utc(schedule.starter_first_due_at)
+        if trigger.get_next_fire_time(None, first_due) != first_due:
+            raise ValueError("The accepted first due must be a starter calendar slot")
+        identity = {
+            "type": schedule.schedule_type,
+            "value": schedule.schedule_value,
+            "timezone": str(trigger.timezone),
+            "incarnation": anchor.isoformat(),
+            "starter_policy_version": version,
+            "starter_first_due_at": first_due.isoformat(),
+        }
+        return Cadence(fingerprint(identity), str(trigger.timezone), trigger)
     zone = ZoneInfo(schedule.timezone or default_timezone)
     try:
         kind, options = _parse_schedule(schedule.schedule_type, schedule.schedule_value)
@@ -53,7 +116,6 @@ def build_cadence(schedule, default_timezone="UTC"):
         # A stored definition the parser refuses runs on its daily fallback; the log names only the row and reason.
         logger.warning("Schedule runs daily: %s (schedule_id=%s)", invalid.reason, schedule.id)
         kind, options = invalid.fallback
-    anchor = utc(schedule.created_at)
     if kind == "interval":
         trigger = IntervalTrigger(start_date=anchor, timezone=zone, **options)
     else:
@@ -109,11 +171,46 @@ def recovery_evidence(storage, schedules):
     return fires, activations
 
 
+def history_skip_for(due):
+    return and_(
+        JobExecution.started_at == due, JobExecution.kind.is_(None), JobExecution.status == "skipped",
+        JobExecution.result_json["schedule_skip_code"].as_string().is_not(None),
+    )
+
+
+def starter_first_outcomes(storage, schedules):
+    """Batch exact first-slot evidence independently of the recurring fire watermark."""
+    ids = [row.id for row in schedules if row.starter_policy_version is not None]
+    if not ids:
+        return {}
+    return dict(storage.execute(
+        select(Schedule.id, JobExecution.result_json["schedule_skip_code"].as_string())
+        .join(JobExecution, and_(
+            JobExecution.schedule_id == Schedule.id,
+            JobExecution.workspace_id == Schedule.workspace_id,
+            or_(
+                and_(
+                    JobExecution.scheduled_for == Schedule.starter_first_due_at,
+                    JobExecution.kind == "schedule_run",
+                ),
+                history_skip_for(Schedule.starter_first_due_at),
+            ),
+        ))
+        .where(Schedule.id.in_(ids), Schedule.starter_first_due_at >= Schedule.created_at)
+        # If both exist, the accepted operation is authoritative.
+        .order_by(JobExecution.kind.desc().nulls_first())
+    ).tuples().all())
+
+
 def eligibility_floor(schedule, activation_at=None):
     started = schedule.recovery_start_at or schedule.created_at
     changed = schedule.definition_changed_at or started
     floor = max(utc(schedule.created_at), utc(started), utc(changed))
-    return max(floor, utc(activation_at)) if activation_at is not None else floor
+    # Starter definitions already store the exact acceptance floor. A receipt
+    # for an unchanged save must not supersede its outstanding occurrence.
+    if getattr(schedule, "starter_policy_version", None) is not None or activation_at is None:
+        return floor
+    return max(floor, utc(activation_at))
 
 
 def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None, active_since=None):
@@ -129,6 +226,9 @@ def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, acti
     if isinstance(cadence.trigger, IntervalTrigger):
         # The anchor defines cadence phase; the first run follows one full interval.
         floor = max(floor, utc(cadence.trigger.start_date) + cadence.trigger.interval)
+    if isinstance(cadence.trigger, StarterTrigger):
+        # The exact first slot has its own uncoalesced dispatch and recovery.
+        floor = max(floor, utc(schedule.starter_first_due_at) + timedelta(microseconds=1))
     if latest is not None:
         floor = max(floor, utc(latest.scheduled_for) + timedelta(microseconds=1))
     due, current = None, cadence.trigger.get_next_fire_time(None, floor)
@@ -163,6 +263,10 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         return "schedule_missing"
     if not current.is_enabled:
         return "schedule_disabled"
+    starter = getattr(current, "starter_policy_version", None) is not None
+    if starter and not starter_enabled():
+        return "starter_disabled"
+    revalidate_due = revalidate_due or starter
     control = read_control(storage, current.workspace_id)
     if control.state != "active":
         return f"workspace_{control.state}"
@@ -171,11 +275,16 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
     status = storage.scalar(
         select(SpotifyConnection.status).where(SpotifyConnection.workspace_id == current.workspace_id)
     )
-    if status != ConnectionStatus.OK:
+    if not starter and status != ConnectionStatus.OK:
         return "app_broken"
     try:
-        if build_cadence(current, default_timezone).fingerprint != expected_cadence:
+        cadence = build_cadence(current, default_timezone)
+        if cadence.fingerprint != expected_cadence:
             return "cadence_changed"
+        if starter and (
+            due < utc(current.starter_first_due_at) or cadence.trigger.get_next_fire_time(None, due) != due
+        ):
+            return "eligibility_changed"
     except (ValueError, ZoneInfoNotFoundError):
         return "invalid_schedule"
     if revalidate_due:
@@ -186,7 +295,14 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         ))
         if due < eligibility_floor(current, activation):
             return "eligibility_changed"
-    return None
+    if starter and due == current.starter_first_due_at and storage.scalar(
+        select(JobExecution.id).where(
+            JobExecution.schedule_id == current.id, JobExecution.workspace_id == current.workspace_id,
+            history_skip_for(due),
+        ).limit(1)
+    ) is not None:
+        return "first_already_settled"
+    return "app_broken" if status != ConnectionStatus.OK else None
 
 
 def admit_scheduled(
