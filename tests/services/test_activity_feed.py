@@ -371,3 +371,58 @@ def test_explicit_restoration_summary_has_one_feed_identity_on_replay(owner):
         assert [(row["type"], row["operation_id"]) for row in rows] == [("operation_restore", operation.id)]
         association = select(Event.summary_activity_id).where(Event.execution_id == operation.id)
         assert db.session.scalar(association) == summary.id
+
+
+def test_origin_filter_uses_authoritative_optional_facts_before_pagination(owner):
+    logged = activity(owner, metadata_json={"triggered_by": "manual"})
+    missing = activity(owner, metadata_json={"unrelated": "manual"})
+    direct = JobExecution(workspace_id=owner.id, kind="raid_now", state="succeeded", status="success")
+    scheduled = JobExecution(workspace_id=owner.id, kind="schedule_run", status="success",
+                             scheduled_for=datetime.now(timezone.utc),
+                             result_json={"metadata": {"triggered_by": "manual"}})
+    db.session.add_all([direct, scheduled])
+    db.session.flush()
+    direct.journal = {"result": {"execution_id": direct.id, "triggered_by": "manual"}}
+    first = page(owner, origin="manual", limit=1)
+    second = page(owner, origin="manual", limit=1, cursor=first["next_cursor"])
+    assert second["next_cursor"] is None
+    assert first["entries"][0]["operation_id"] == direct.id
+    assert second["entries"][0]["activity"]["id"] == logged.id
+    assert all(row["triggered_by"] == "manual" for row in first["entries"] + second["entries"])
+    assert [row["activity"]["id"] for row in page(owner, origin="unknown")["entries"]] == [missing.id]
+    assert [row["run"]["id"] for row in page(owner, origin="scheduler")["entries"]] == [scheduled.id]
+    assert len(page(owner)["entries"]) == 4
+    assert not list_entries(db.session, owner.id, show_spotify=False, origin="manual")["entries"]
+
+
+@pytest.mark.parametrize("receipt", [
+    {"execution_id": 999, "triggered_by": "manual"},
+    {"execution_id": "malformed", "triggered_by": "manual"},
+    {"execution_id": 1, "triggered_by": "scheduler"},
+    {},
+])
+def test_unproven_operation_origin_is_unknown(owner, receipt):
+    run = JobExecution(workspace_id=owner.id, kind="raid_now", status="success",
+                       payload={"version": 1, "command": {"triggered_by": "manual"}},
+                       journal={"result": receipt})
+    db.session.add(run)
+    db.session.flush()
+    visible = page(owner, origin="unknown")["entries"]
+    assert [row["operation_id"] for row in visible] == [run.id]
+    assert "triggered_by" not in visible[0]
+    assert page(owner, origin="manual")["entries"] == []
+
+
+def test_postgres_origin_filter_uses_the_result_for_this_operation(postgres_repository):
+    with Session(postgres_repository.engine) as storage, storage.begin():
+        owner = make_workspace(session=storage)
+        operations = [JobExecution(workspace_id=owner.id, kind="raid_now", status="success") for _ in range(3)]
+        storage.add_all(operations)
+        storage.flush()
+        valid, malformed, foreign = operations
+        for operation, execution_id in ((valid, valid.id), (malformed, "invalid"), (foreign, valid.id)):
+            operation.journal = {"result": {"execution_id": execution_id, "triggered_by": "manual"}}
+        storage.flush()
+        for origin, expected in (("manual", {valid.id}), ("unknown", {malformed.id, foreign.id})):
+            rows = list_entries(storage, owner.id, show_spotify=True, origin=origin)["entries"]
+            assert {row["operation_id"] for row in rows} == expected

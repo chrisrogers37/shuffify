@@ -25,6 +25,7 @@ function isEntry(value: unknown): value is FeedEntry {
   return (
     record(value) &&
     id(value.id) &&
+    (value.triggered_by == null || value.triggered_by === "manual" || value.triggered_by === "scheduler") &&
     typeof value.type === "string" &&
     typeof value.title === "string" &&
     typeof value.description === "string" &&

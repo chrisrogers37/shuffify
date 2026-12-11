@@ -89,11 +89,13 @@ function FeedView({
   workspaceId,
   type,
   state,
+  origin,
   hash,
   onPage,
 }: FeedProps & {
   type: string;
   state: string;
+  origin: string;
   hash: string;
   onPage: (page: ActivityFeedPage | null, first: boolean) => void;
 }) {
@@ -113,6 +115,7 @@ function FeedView({
       const query = new URLSearchParams();
       if (type) query.set("type", type);
       if (state) query.set("state", state);
+      if (origin) query.set("origin", origin);
       if (cursor) query.set("cursor", cursor);
       const path = linked
         ? `/${linked.kind === "run" ? "run/" : ""}${linked.id}`
@@ -181,7 +184,7 @@ function FeedView({
     }
     void load();
     return () => controller.abort();
-  }, [api, session, workspaceId, type, state, hash, cursor, attempt, onPage]);
+  }, [api, session, workspaceId, type, state, origin, hash, cursor, attempt, onPage]);
 
   return (
     <>
@@ -211,7 +214,7 @@ function FeedView({
         <p className="sh-activity-empty">
           {target
             ? "This activity is unavailable."
-            : type || state
+            : type || state || origin
               ? "No activity matches these filters."
               : "No activity yet."}
         </p>
@@ -246,6 +249,7 @@ export function WorkspaceFeedPage({
   const target = activityTarget(hash);
   const [type, setType] = useState("");
   const [state, setState] = useState("");
+  const [origin, setOrigin] = useState("");
   const [types, setTypes] = useState<ActivityFeedPage["types"]>([]);
   const [stats, setStats] = useState<QuickStats>();
   const updatePage = useCallback(
@@ -264,7 +268,7 @@ export function WorkspaceFeedPage({
         </h1>
       </header>
       {!connected && <WithdrawalActivity />}
-      {connected && !target && !type && !state && stats && (
+      {connected && !target && !type && !state && !origin && stats && (
         <ActivityStats stats={stats} />
       )}
       <section
@@ -298,6 +302,20 @@ export function WorkspaceFeedPage({
                     </option>
                   ))}
                 </Select>
+                <label htmlFor="activity-origin">Triggered by</label>
+                <Select
+                  id="activity-origin"
+                  value={origin}
+                  onChange={(event) => {
+                    setStats(undefined);
+                    setOrigin(event.currentTarget.value);
+                  }}
+                >
+                  <option value="">All origins</option>
+                  <option value="manual">Manual actions</option>
+                  <option value="scheduler">Scheduled runs</option>
+                  <option value="unknown">Origin unavailable</option>
+                </Select>
                 <label htmlFor="activity-state">Attention status</label>
                 <Select
                   id="activity-state"
@@ -318,12 +336,13 @@ export function WorkspaceFeedPage({
             )}
           </div>
           <FeedView
-            key={JSON.stringify([hash, type, state])}
+            key={JSON.stringify([hash, type, state, origin])}
             hash={hash}
             actor={actor}
             workspaceId={workspaceId}
             type={type}
             state={state}
+            origin={origin}
             onPage={updatePage}
           />
         </div>

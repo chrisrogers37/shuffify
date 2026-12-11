@@ -88,6 +88,9 @@
         "operation_id": {
           "$ref": "#/definitions/DatabaseId"
         },
+        "triggered_by": {
+          "$ref": "#/definitions/TriggeredBy"
+        },
         "type": {
           "type": "string"
         },
@@ -169,6 +172,17 @@
         "history"
       ],
       "additionalProperties": false
+    },
+    "TriggeredBy": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "manual",
+        "scheduler",
+        null
+      ]
     },
     "Timestamp": {
       "type": "string",
@@ -594,17 +608,6 @@
         "status"
       ],
       "additionalProperties": false
-    },
-    "TriggeredBy": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "enum": [
-        "manual",
-        "scheduler",
-        null
-      ]
     },
     "Activity": {
       "type": "object",

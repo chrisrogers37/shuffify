@@ -51,7 +51,8 @@ def test_feed_pages_and_direct_reads_follow_the_current_workspace(auth_client):
     assert hidden.json["workspace_id"] == other.id
 
 
-@pytest.mark.parametrize("query", ["limit=x", "limit=-2", "limit=10000", "type=unlisted", "state=bad", "cursor=bad"])
+@pytest.mark.parametrize("query", ["limit=x", "limit=-2", "limit=10000", "type=unlisted", "state=bad",
+                                   "origin=bad", "cursor=bad"])
 def test_feed_rejects_invalid_pages_without_leaking_input(auth_client, query):
     response = auth_client.get(f"/api/activity/feed?{query}")
     assert response.status_code == 400

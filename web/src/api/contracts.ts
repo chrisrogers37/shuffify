@@ -279,6 +279,7 @@ export type AttentionState = 'open' | 'reviewed' | 'resolved';
 export interface FeedEntry {
   id: DatabaseId;
   operation_id?: DatabaseId;
+  triggered_by?: TriggeredBy;
   type: string;
   title: string;
   occurred_at: Timestamp;

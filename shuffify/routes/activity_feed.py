@@ -60,12 +60,12 @@ def owner_feed(workspace_id, show_spotify):
     try:
         page = activity_feed.list_entries(
             db.session, workspace_id, show_spotify=show_spotify, activity_type=request.args.get("type"),
-            state=request.args.get("state"), cursor=request.args.get("cursor"),
+            state=request.args.get("state"), origin=request.args.get("origin"), cursor=request.args.get("cursor"),
             limit=int(request.args.get("limit", 25)),
         )
     except ValueError:
         return json_error("Choose a valid Activity filter or page.", 400)
-    if show_spotify and not any(request.args.get(key) for key in ("type", "state", "cursor")):
+    if show_spotify and not any(request.args.get(key) for key in ("type", "state", "origin", "cursor")):
         page["stats"] = DashboardService.get_quick_stats(workspace_id)
     return page
 

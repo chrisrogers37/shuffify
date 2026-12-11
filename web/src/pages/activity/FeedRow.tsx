@@ -28,7 +28,7 @@ export function FeedRow({
       : href?.startsWith("/setup/")
         ? "Repair connection"
         : "View details");
-  const origin = (activity ?? run)?.triggered_by;
+  const origin = entry.triggered_by ?? (activity ?? run)?.triggered_by;
   useEffect(() => {
     if (selected) {
       row.current?.focus({ preventScroll: true });
@@ -69,7 +69,7 @@ export function FeedRow({
             </Link>
           </p>
         )}
-        {(activity || run) && (
+        {(activity || operationId !== undefined || origin) && (
           <p className="sh-activity-origin">{originLabel(origin ?? null)}</p>
         )}
         <Link

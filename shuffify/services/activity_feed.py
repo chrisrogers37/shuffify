@@ -3,7 +3,7 @@
 from datetime import datetime
 from urllib.parse import quote
 
-from sqlalchemy import Integer, and_, case, cast, func, or_, select, tuple_
+from sqlalchemy import Integer, String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
 from shuffify.enums import ActivityType, ConnectionStatus, JobType
@@ -20,7 +20,6 @@ from shuffify.models.db import (
 )
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
-from shuffify.services.page_context_service import triggered_by
 
 FEED_TYPES = {
     **{kind.value: kind.value.replace("_", " ").capitalize() for kind in ActivityType},
@@ -71,6 +70,29 @@ def type_options():
     return [{"value": kind, "label": label} for kind, label in sorted(FEED_TYPES.items(), key=lambda item: item[1])]
 
 
+ORIGINS = ("manual", "scheduler")
+
+
+def _recorded_origin():
+    """Resolve the same source-backed origin for both filtering and presentation."""
+    summary = ActivityLog.metadata_json["triggered_by"].as_string()
+    legacy = JobExecution.result_json["metadata"]["triggered_by"].as_string()
+    receipt = JobExecution.journal["result"]
+    # Check the execution identity without casting potentially malformed legacy JSON to an integer.
+    own_receipt = cast(receipt["execution_id"], String) == cast(JobExecution.id, String)
+    manual_result = and_(
+        JobExecution.kind.in_(("schedule_run", "raid_now", "raid_and_drip", "drip_now")),
+        own_receipt, receipt["triggered_by"].as_string() == "manual",
+    )
+    return case(
+        (Event.local_only.is_(True), None),
+        (JobExecution.scheduled_for.is_not(None), "scheduler"),
+        (manual_result, "manual"),
+        (summary.in_(ORIGINS), summary),
+        (legacy.in_(ORIGINS), legacy),
+    )
+
+
 def _event_rows(workspace_id, show_spotify):
     # Restrict both the index and every canonical join. A pruned or mismatched source
     # cannot supply display fields or leave a visible entry, even without FK enforcement.
@@ -80,7 +102,7 @@ def _event_rows(workspace_id, show_spotify):
     )
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
-                       history_visible.label("history_visible")).join(
+                       history_visible.label("history_visible"), _recorded_origin().label("origin")).join(
         Workspace, Workspace.id == Event.workspace_id,
     ).join(User, User.id == Workspace.user_id).outerjoin(
         SpotifyConnection, SpotifyConnection.workspace_id == Event.workspace_id,
@@ -124,9 +146,7 @@ def _run_dto(row):
         ), "status": run.status, "tracks_added": run.tracks_added, "tracks_total": run.tracks_total,
         "error_message": None, "result_detail": detail, "schedule_id": row.schedule_id,
         "schedule_name": row.target_playlist_name, "job_type": row.job_type if row.job_type in JobType else "unknown",
-        "triggered_by": "scheduler" if run.scheduled_for is not None else (
-            triggered_by(row.ActivityLog.metadata_json) if row.ActivityLog is not None else None
-        ) or triggered_by(evidence.get("metadata")),
+        "triggered_by": row.origin,
     }
     code = evidence.get("schedule_skip_code")
     if run.status == "skipped" and isinstance(code, str) and code in SCHEDULE_SKIP_REASONS:
@@ -140,6 +160,8 @@ def _entry(row, show_spotify):
     title = FEED_TYPES.get(event.type, FEED_TYPES["workspace_activity"])
     value = {"id": event.id, "type": event.type, "title": title, "occurred_at": event.occurred_at.isoformat(),
              "state": event.state, "description": title, "href": None, "run": None, "activity": None, "history": []}
+    if row.origin is not None:
+        value["triggered_by"] = row.origin
     if event.type == "spotify_app_broken" and activity is not None:
         metadata = activity.metadata_json if isinstance(activity.metadata_json, dict) else {}
         reason = metadata.get("reason")
@@ -169,7 +191,7 @@ def _entry(row, show_spotify):
     if show_spotify and activity is not None and value["run"] is None and event.type != "spotify_app_broken":
         # Read the existing owner-visible description, never arbitrary producer metadata or raw errors.
         description = activity.description if event.type != "workspace_activity" else title
-        origin = triggered_by(activity.metadata_json)
+        origin = row.origin
         if origin == "manual" and description.startswith("Manual "):
             operation, separator, detail = description[7:].partition(":")
             if separator and operation in OPERATION_LABELS:
@@ -201,7 +223,8 @@ def _cursor(value):
     return moment, row_id
 
 
-def list_entries(storage, workspace_id, *, show_spotify, activity_type=None, state=None, cursor=None, limit=25):
+def list_entries(storage, workspace_id, *, show_spotify, activity_type=None, state=None, origin=None,
+                 cursor=None, limit=25):
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
         raise ValueError("Invalid page size")
     query = _event_rows(workspace_id, show_spotify).where(Event.root_id.is_(None))
@@ -213,6 +236,11 @@ def list_entries(storage, workspace_id, *, show_spotify, activity_type=None, sta
         if state not in ("open", "reviewed", "resolved"):
             raise ValueError("Invalid attention state")
         query = query.where(Event.state == state)
+    if origin not in (None, "all"):
+        if origin not in (*ORIGINS, "unknown"):
+            raise ValueError("Invalid activity origin")
+        recorded = _recorded_origin()
+        query = query.where(recorded.is_(None) if origin == "unknown" else recorded == origin)
     if cursor is not None:
         query = query.where(tuple_(Event.occurred_at, Event.id) < _cursor(cursor))
     rows = storage.execute(query.order_by(Event.occurred_at.desc(), Event.id.desc()).limit(limit + 1)).all()

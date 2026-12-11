@@ -14,6 +14,7 @@ export function fixtureEntries(context: ActivityContext): FeedEntry[] {
     ...context.executions.map((run) => ({
       id: 1000 + run.id,
       type: "schedule_run",
+      triggered_by: run.triggered_by,
       title: "Routine run",
       description: run.schedule_name || "Routine unavailable",
       occurred_at: run.started_at || stamp,
@@ -26,6 +27,7 @@ export function fixtureEntries(context: ActivityContext): FeedEntry[] {
     ...context.activities.map((activity) => ({
       id: activity.id,
       type: activity.activity_type,
+      triggered_by: activity.triggered_by,
       title: displayType(activity.activity_type),
       description: eventDescription(activity),
       occurred_at: activity.created_at || stamp,
@@ -60,9 +62,11 @@ export function fixtureFeed(
     return { ...envelope, entry: entry ?? null };
   }
   const type = url.searchParams.get("type"),
-    state = url.searchParams.get("state");
+    state = url.searchParams.get("state"),
+    origin = url.searchParams.get("origin");
   const rows = entries.filter(
-    (item) => (!type || item.type === type) && (!state || item.state === state),
+    (item) => (!type || item.type === type) && (!state || item.state === state) &&
+      (!origin || (item.triggered_by ?? "unknown") === origin),
   );
   const cursor = url.searchParams.get("cursor");
   const start = cursor
@@ -77,6 +81,6 @@ export function fixtureFeed(
       label: displayType(value),
     })),
     next_cursor: start + limit < rows.length ? String(page.at(-1)?.id) : null,
-    ...(!cursor && !type && !state && { stats: context.stats }),
+    ...(!cursor && !type && !state && !origin && { stats: context.stats }),
   };
 }
