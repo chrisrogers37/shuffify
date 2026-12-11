@@ -225,3 +225,33 @@ def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatc
     results = race(lambda _: choose(signed_client(), ws_id, "confirm", token=token).status_code)
     assert sorted(results) == [200, 400]
     assert len(sink) == 1
+
+
+@pytest.mark.parametrize(("paused_address", "verified"), [
+    (None, False), ("unverified@example.test", False), ("other-verified@example.test", True),
+])
+def test_restore_requires_current_verification_after_a_paused_sign_in(auth_client, controls, paused_address, verified):
+    ws = workspace_of("user123")
+    subject = ws.user.google_sub
+    UserService.sign_in_with_google(identity(subject, email="before-close@example.test"))
+    assert auth_client.get(PATH).json["recipient"] == "before-close@example.test"
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
+
+    assert auth_client.post("/api/account/close").status_code == 200
+    assert ws.user.activity_email_claim_current is False
+    assert closure.maintain_page(db.session, limit=1)["settled"] == 1
+    # Previously closed accounts can still have the pre-closure claim saved.
+    ws.user.activity_email_claim_current = True
+    db.session.commit()
+    paused = UserService.sign_in_with_google(identity(subject, email=paused_address, email_verified=verified))
+    assert paused.paused
+    assert auth_client.post("/api/account/restore").status_code == 200
+    assert auth_client.get(PATH).json["recipient"] is None
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    before_verification = closure.utcnow()
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before_verification) is None
+    # An active sign-in proves the current mailbox and fences events from before this verification.
+    UserService.sign_in_with_google(identity(subject, email="current@example.test"))
+    assert auth_client.get(PATH).json["recipient"] == "current@example.test"
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before_verification) is None
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()).address == "current@example.test"

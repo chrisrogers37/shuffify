@@ -157,6 +157,7 @@ def request_close(storage, user_id, epoch):
     from shuffify.services.activity_email import close_enrollment
 
     close_enrollment(storage, user_id, now)
+    user.activity_email_claim_current = False
     user.is_active = False
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(_workspaces(user_id)))
     _delete_deferred_fires(storage, schedules)
@@ -193,6 +194,9 @@ def restore(storage, user_id, epoch):
     lifecycle.requested_at = lifecycle.settled_at = lifecycle.purge_at = None
     lifecycle.changed_at = now
     lifecycle.session_epoch = new_epoch()
+    # A paused Google return authorizes recovery without refreshing the saved profile.
+    # Older closures may still carry a verified claim from before the closure.
+    user.activity_email_claim_current = False
     user.is_active = True
     storage.flush()
     return lifecycle

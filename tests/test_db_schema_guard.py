@@ -950,3 +950,66 @@ def test_fresh_unstamped_development_database_supports_stable_run_ids(new_databa
         ddl = conn.exec_driver_sql("SELECT sql FROM sqlite_master WHERE name = 'job_executions'").scalar_one()
         assert "AUTOINCREMENT" in ddl.upper()
         assert sa.inspect(conn).has_table("workspace_feed_events")
+
+
+@pytest.fixture(params=["new_database_app", pytest.param("postgres_database_app", marks=pytest.mark.integration)])
+def consent_database_app(request):
+    return request.getfixturevalue(request.param)
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_development_refuses_prior_consent_schema_before_creating_tables(consent_database_app, monkeypatch, stamped):
+    from shuffify import create_app
+    from shuffify.models.db import db
+    from shuffify.services.activity_email import verified_sign_in
+    from shuffify.services.user_service import UserService
+    from tests.services.test_user_service import identity
+    from tests.workspaces import make_workspace
+
+    runner = consent_database_app.test_cli_runner()
+    assert runner.invoke(args=["create-schema"]).exit_code == 0
+    with consent_database_app.app_context():
+        existing = make_workspace()
+        subject, workspace_id = existing.user.google_sub, existing.id
+        db.session.commit()
+    previous = "302000000003"
+    result = runner.invoke(args=["db", "downgrade", previous])
+    assert result.exit_code == 0, result.output
+    with consent_database_app.app_context(), db.engine.begin() as conn:
+        if not stamped:
+            conn.exec_driver_sql("DROP TABLE alembic_version")
+        tables = set(sa.inspect(conn).get_table_names())
+        target = "SQLite file" if conn.dialect.name == "sqlite" else "PostgreSQL database"
+    configure_development_database(monkeypatch, consent_database_app)
+    guidance = ("Activity email verification.*flask db upgrade" if stamped else
+                f"unstamped database lacks Activity email verification.*new, empty {target}.*flask create-schema")
+    with pytest.raises(SchemaOutOfDateError, match=guidance):
+        create_app("development")
+    with consent_database_app.app_context(), db.engine.connect() as conn:
+        assert set(sa.inspect(conn).get_table_names()) == tables
+        assert conn.exec_driver_sql("SELECT google_sub FROM users").scalar_one() == subject
+        assert not any(c["name"] == "activity_email_claim_current" for c in sa.inspect(conn).get_columns("users"))
+    assert _revision(consent_database_app) == (previous if stamped else None)
+
+    if stamped:
+        monkeypatch.setenv(MIGRATION_STEP_VAR, "1")
+        result = create_app("development").test_cli_runner().invoke(args=["db", "upgrade"])
+        assert result.exit_code == 0, result.output
+        monkeypatch.delenv(MIGRATION_STEP_VAR)
+        with create_app("development").app_context():
+            person = UserService.sign_in_with_google(identity(sub=subject, email="verified@example.test"))
+            assert person.workspace.id == workspace_id
+            assert verified_sign_in(person.workspace.user) == "verified@example.test"
+
+
+def test_fresh_development_database_accepts_first_verified_sign_in(consent_database_app, monkeypatch):
+    from shuffify import create_app
+    from shuffify.services.activity_email import verified_sign_in
+    from shuffify.services.user_service import UserService
+    from tests.services.test_user_service import identity
+
+    configure_development_database(monkeypatch, consent_database_app)
+    with create_app("development").app_context():
+        result = UserService.sign_in_with_google(identity(email="new@example.test"))
+        assert result.is_new
+        assert verified_sign_in(result.workspace.user) == "new@example.test"
