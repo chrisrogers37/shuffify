@@ -20,6 +20,9 @@ export function FeedRow({
   const { run, href, activity } = entry;
   const operationId = run?.id ?? entry.operation_id;
   const detail = run && exactDetail(run);
+  const target = detail?.resource_ids?.target;
+  const reviewTarget = (entry.type === "routine_partial" || entry.type === "routine_unverified") &&
+    run?.schedule_id && target && /^[A-Za-z0-9]{22}$/u.test(target) ? target : null;
   const destination =
     run?.schedule_name ||
     activity?.playlist_name ||
@@ -66,6 +69,13 @@ export function FeedRow({
           <p>
             <Link className="sh-activity-link" to={href}>
               {destination}
+            </Link>
+          </p>
+        )}
+        {reviewTarget && (
+          <p>
+            <Link className="sh-activity-link" to={`/workshop/${reviewTarget}`}>
+              Review playlist in Workshop
             </Link>
           </p>
         )}
