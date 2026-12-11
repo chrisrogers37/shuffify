@@ -49,7 +49,7 @@ for (const outcome of ["accepted", "unavailable", "rejected"] as const) {
         return route.fulfill({ json: issued.length > 1 && outcome === "unavailable"
           ? { success: true, status: "no_candidate" }
           : {
-            success: true, status: "eligible", assertion,
+            success: true, status: "eligible", assertion, scope: "b".repeat(64),
             playlists: [{ id: "target1", name: "Evening collection" }],
           } });
       },
@@ -129,3 +129,48 @@ test("click records a visible offer and retries a transient visit after navigati
   expect(visits).toHaveLength(2);
   expect(visits[1]).toEqual(visits[0]);
 });
+
+for (const sameLogin of [true, false]) {
+  test(`an expired reply after following the offer refreshes only for the original login (${sameLogin})`, async ({ page }) => {
+    let releaseFirstReply = () => {};
+    const firstReply = new Promise<void>((resolve) => { releaseFirstReply = resolve; });
+    const visits: Array<{ assertion: { signature: string } }> = [];
+    let reads = 0;
+    await mockStarter(page, {
+      eligibility: (route) => {
+        reads += 1;
+        return route.fulfill({ json: {
+          success: true, status: "eligible",
+          scope: (reads === 1 || sameLogin ? "b" : "c").repeat(64),
+          assertion: { issued_at: 1_800_000_000, signature: String(reads).repeat(64) },
+          playlists: [{ id: "target1", name: "Evening collection" }],
+        } });
+      },
+      visit: async (route) => {
+        visits.push(route.request().postDataJSON());
+        if (visits.length === 1) {
+          await firstReply;
+          return route.fulfill({ status: 409, json: expired });
+        }
+        return route.fulfill({ json: { success: true, surface: "routines", eligible_at: new Date().toISOString() } });
+      },
+    });
+    await page.goto("/routines");
+    const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname +
+      new URL(response.url()).search === eligibility && reads === 2);
+    const accepted = sameLogin ? page.waitForResponse((response) =>
+      new URL(response.url()).pathname === visit && response.status() === 200) : undefined;
+    try {
+      await page.getByRole("link", { name: offerName, exact: true }).click();
+      await expect(page).toHaveURL(/\/routines\/starter\?from=routines$/u);
+    } finally {
+      releaseFirstReply();
+    }
+    await refreshed;
+    if (accepted) await accepted;
+    else await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(visits.map((attempt) => attempt.assertion.signature)).toEqual(
+      sameLogin ? ["1".repeat(64), "2".repeat(64)] : ["1".repeat(64)],
+    );
+  });
+}

@@ -129,7 +129,7 @@ test("the exact routine checks a lost starter reply using the original admission
     method: "POST",
     path: runPath,
     key: expect.stringMatching(/^[0-9a-f-]{36}$/u),
-    body: JSON.stringify({ reviewed_scope: originalScope }),
+    body: JSON.stringify({ reviewed_scope: originalScope, starter_session_scope: "b".repeat(64) }),
   });
   expect(state.writes.slice(writesBeforeRun)).toEqual([original]);
 
@@ -173,6 +173,26 @@ test("a replacement starter scope cannot retry a run the server never received",
   await expect(panel.getByText("Your starter session changed. The original run request could not be checked."))
     .toBeVisible();
   expect(state.reviews).toEqual([contextPath]);
+  expect(state.writes.slice(writesBeforeRun)).toEqual([original]);
+  expect(state.operations).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("a starter shuffle begun on the exact Routines card cannot replay after a replacement login", async ({ page }) => {
+  const state = await activateStarter(page, { loseRun: "request" });
+  const writesBeforeRun = state.writes.length;
+  await page.getByRole("link", { name: "View exact routine", exact: true }).click();
+  await page.locator("#routine-1").getByRole("button", { name: "Shuffle now", exact: true }).click();
+  const panel = page.locator(".sh-task-panel:visible");
+  await panel.getByRole("button", { name: "Run reviewed routine" }).click();
+  const retry = panel.getByRole("button", { name: "Check the same run request", exact: true });
+  await expect(retry).toBeEnabled();
+  const original = state.writes[writesBeforeRun];
+  expect(original?.path).toBe(runPath);
+  state.authority.scope = "c".repeat(64);
+  await retry.click();
+  await expect(panel.getByText("Your starter session changed. The original run request could not be checked."))
+    .toBeVisible();
   expect(state.writes.slice(writesBeforeRun)).toEqual([original]);
   expect(state.operations).toEqual([]);
   expect(state.unexpected).toEqual([]);

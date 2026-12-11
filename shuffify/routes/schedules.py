@@ -32,6 +32,7 @@ from shuffify.services.live_operation_service import (
     rejected_result,
 )
 from shuffify.services.live_review_bindings import (
+    DIGEST,
     ReviewBindingError,
     invalid_binding_result,
     request_binding,
@@ -137,9 +138,19 @@ def run_schedule_now(schedule_id, api=None, workspace=None):
     # An optional reviewed binding; a malformed one is refused before any read.
     try:
         binding = request_binding(request, "schedule")
+        body = request.get_json(silent=True)
+        starter_scope = None
+        if "starter_session_scope" in request.args or "starter_session_scope" in request.form:
+            raise ReviewBindingError("Starter scope outside the request body")
+        if isinstance(body, dict) and "starter_session_scope" in body:
+            starter_scope = body["starter_session_scope"]
+            if binding is None or not isinstance(starter_scope, str) or not DIGEST.fullmatch(starter_scope):
+                raise ReviewBindingError("Invalid starter scope")
     except ReviewBindingError:
         return _run_result_response(invalid_binding_result("schedule"))
-    return admit_schedule(workspace, schedule_id, reviewed=binding, on_rejection=_run_preflight_error)
+    return admit_schedule(
+        workspace, schedule_id, reviewed=binding, starter_scope=starter_scope, on_rejection=_run_preflight_error,
+    )
 
 
 @api_bp.route(

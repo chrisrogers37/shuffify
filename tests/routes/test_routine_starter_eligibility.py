@@ -197,6 +197,15 @@ def test_starter_session_has_no_scope_without_retained_authority(auth_client, db
     provider[1].assert_not_called()
 
 
+def test_refreshed_offer_scope_matches_only_the_current_login(auth_client, db_app, enabled, provider):
+    original = _offer(auth_client, "library")
+    assert original["scope"] == auth_client.get(SESSION).json["scope"]
+    new_login = _sign_in(db_app, workspace_of("user123"))
+    refreshed = _offer(new_login, "library")
+    assert refreshed["scope"] == new_login.get(SESSION).json["scope"]
+    assert original["scope"] != refreshed["scope"]
+
+
 def test_unavailable_spotify_read_is_distinct_from_no_candidates(auth_client, enabled, provider):
     api, _ = provider
     api.get_user_playlists.side_effect = SpotifyRateLimitError("try later", retry_after=10)

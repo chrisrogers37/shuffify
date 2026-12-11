@@ -11,6 +11,7 @@ export type StarterEligibility =
   | {
       success: true;
       status: "eligible";
+      scope: string;
       assertion: StarterAssertion;
       playlists: StarterPlaylist[];
     }
@@ -81,6 +82,7 @@ export async function readStarterEligibility(
     return { success: true, status: value.status };
   if (
     value.status === "eligible" &&
+    typeof value.scope === "string" && value.scope.length > 0 &&
     record(value.assertion) &&
     Array.isArray(value.playlists) &&
     value.playlists.every(playlist) &&
@@ -90,6 +92,7 @@ export async function readStarterEligibility(
     return {
       success: true,
       status: value.status,
+      scope: value.scope,
       assertion: value.assertion,
       playlists: value.playlists,
     };

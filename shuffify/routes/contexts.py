@@ -222,7 +222,8 @@ def _starter_eligibility_preflight(message, status_code):
 @require_auth_and_db(on_preflight_error=_starter_eligibility_preflight, parse_body=_starter_eligibility_input)
 def _load_starter_eligibility(api=None, workspace=None, body=None):
     surface, grant = body
-    return json_success("Starter eligibility loaded.", **starter_eligibility(api, workspace, surface, grant))
+    eligibility = starter_eligibility(api, workspace, surface, grant, getattr(session, "sid", None))
+    return json_success("Starter eligibility loaded.", **eligibility)
 
 
 @api_bp.get("/routines/starter/eligibility")

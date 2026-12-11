@@ -10,7 +10,7 @@ import {
   type StarterSurface,
 } from "./starter-client";
 
-type Offer = { actor: string; assertion: StarterAssertion };
+type Offer = { actor: string; assertion: StarterAssertion; scope: string };
 const reported = new WeakMap<ApiClient, WeakSet<StarterAssertion>>();
 const backoff = [1200, 3000, 8000];
 
@@ -51,9 +51,10 @@ function report(
   submit(0);
 }
 
-function VisibleOffer({ surface, assertion, dismiss }: {
+function VisibleOffer({ surface, assertion, scope, dismiss }: {
   surface: StarterSurface;
   assertion: StarterAssertion;
+  scope: string;
   dismiss: (assertion: StarterAssertion) => void;
 }) {
   const { api } = useServices();
@@ -64,9 +65,15 @@ function VisibleOffer({ surface, assertion, dismiss }: {
     const node = link.current;
     if (!node) return;
     const refresh = new AbortController();
+    let followed = false;
+    let mounted = true;
     let next: (() => void) | null = () => report(api, surface, assertion, () => {
-      next = refreshEligibility;
-      reportIfVisible();
+      if (followed) {
+        refreshEligibility();
+      } else {
+        next = refreshEligibility;
+        reportIfVisible();
+      }
     });
 
     function reportIfVisible() {
@@ -85,8 +92,12 @@ function VisibleOffer({ surface, assertion, dismiss }: {
     function refreshEligibility() {
       void readStarterEligibility(api, surface, refresh.signal).then((reply) => {
         if (refresh.signal.aborted) return;
-        if (reply.status !== "eligible") {
-          dismiss(assertion);
+        if (reply.status !== "eligible" || reply.scope !== scope) {
+          if (mounted) dismiss(assertion);
+          return;
+        }
+        if (followed) {
+          report(api, surface, reply.assertion);
           return;
         }
         next = () => report(api, surface, reply.assertion);
@@ -104,16 +115,20 @@ function VisibleOffer({ surface, assertion, dismiss }: {
     }
     observer?.observe(node);
     document.addEventListener("visibilitychange", reportIfVisible);
-    reportOnClick.current = reportIfVisible;
+    reportOnClick.current = () => {
+      reportIfVisible();
+      followed = true;
+    };
     return () => {
       reportOnClick.current = null;
-      refresh.abort();
+      mounted = false;
+      if (!followed) refresh.abort();
       observer?.disconnect();
       window.removeEventListener("scroll", reportIfVisible, true);
       window.removeEventListener("resize", reportIfVisible);
       document.removeEventListener("visibilitychange", reportIfVisible);
     };
-  }, [api, assertion, dismiss, surface]);
+  }, [api, assertion, dismiss, scope, surface]);
 
   return (
     <Link
@@ -144,7 +159,8 @@ export function StarterOffer({ surface, fallback }: { surface: StarterSurface; f
     if (actor) {
       void readStarterEligibility(api, surface).then(
         (reply) => {
-          if (active && reply.status === "eligible") setOffer({ actor, assertion: reply.assertion });
+          if (active && reply.status === "eligible")
+            setOffer({ actor, assertion: reply.assertion, scope: reply.scope });
         },
         () => {},
       );
@@ -155,6 +171,6 @@ export function StarterOffer({ surface, fallback }: { surface: StarterSurface; f
   }, [actor, api, surface]);
 
   return actor && offer?.actor === actor
-    ? <VisibleOffer surface={surface} assertion={offer.assertion} dismiss={dismiss} />
+    ? <VisibleOffer surface={surface} assertion={offer.assertion} scope={offer.scope} dismiss={dismiss} />
     : fallback;
 }

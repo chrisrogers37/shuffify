@@ -46,6 +46,16 @@ def starter_available(storage, workspace_id, grant, *, surface=None, control=Non
     ) is None
 
 
+def starter_browser_scope(workspace, grant, login_session_id):
+    binding = fingerprint({
+        "person_id": workspace.user_id,
+        "workspace_id": workspace.id,
+        "grant": grant,
+        "login_session_id": login_session_id,
+    })
+    return digest(signed_digest.key(SESSION_PURPOSE), binding.encode("ascii"), "sha256").hex()
+
+
 def starter_session_state(storage, workspace, login_session_id):
     """Bind browser storage to the current login and retained workspace grant."""
     unavailable = {"scope": None, "available": False}
@@ -57,13 +67,7 @@ def starter_session_state(storage, workspace, login_session_id):
         require_retained_grant(*grant, storage=storage, workspace_id=workspace.id)
     except (NoResultFound, SpotifyDispatchBlocked):
         return unavailable
-    binding = fingerprint({
-        "person_id": workspace.user_id,
-        "workspace_id": workspace.id,
-        "grant": grant,
-        "login_session_id": login_session_id,
-    })
-    scope = digest(signed_digest.key(SESSION_PURPOSE), binding.encode("ascii"), "sha256").hex()
+    scope = starter_browser_scope(workspace, grant, login_session_id)
     return {"scope": scope, "available": starter_available(storage, workspace.id, grant, control=control)}
 
 
@@ -87,7 +91,9 @@ def _visit_binding(workspace_id, grant, surface):
     }
 
 
-def starter_eligibility(api, workspace, surface, grant):
+def starter_eligibility(api, workspace, surface, grant, login_session_id):
+    if not login_session_id:
+        return {"status": "unavailable"}
     workspace_id = workspace.id
     owner_id = workspace.spotify_connection.spotify_id
     playlists = PlaylistService(api).get_user_playlists()
@@ -102,6 +108,7 @@ def starter_eligibility(api, workspace, surface, grant):
         return {"status": "no_candidate"}
     return {
         "status": "eligible",
+        "scope": starter_browser_scope(workspace, grant, login_session_id),
         "assertion": signed_digest.issue(VISIT_PURPOSE, _visit_binding(workspace_id, grant, surface)),
         "playlists": list(candidates.values()),
     }

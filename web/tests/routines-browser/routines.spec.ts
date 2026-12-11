@@ -867,6 +867,15 @@ test("returning after a new login hides the old preview even if it was still loa
     rechecked = true;
     return route.fulfill({ json: { success: true, scope: "c".repeat(64), available: true } });
   });
+  await page.route("**/api/routines/starter/eligibility?surface=library", async (route) => {
+    if (!(await route.request().headerValue("cookie"))?.includes("fixture-login=new"))
+      return route.fallback();
+    return route.fulfill({ json: {
+      success: true, status: "eligible", scope: "c".repeat(64),
+      assertion: { signature: "e".repeat(64) },
+      playlists: [{ id: "target1", name: "New playlist" }],
+    } });
+  });
   let releasePreview!: () => void;
   const previewSent = new Promise<void>((resolve) => {
     releasePreview = resolve;

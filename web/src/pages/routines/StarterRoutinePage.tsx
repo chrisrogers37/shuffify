@@ -208,6 +208,9 @@ function StarterJourney({ actor }: { actor: string }) {
     // The Routines offer requires an empty list. The picker must still work after a routine is added.
     const eligibility = await readStarterEligibility(api, "library", signal);
     signal.throwIfAborted();
+    if (eligibility.status === "eligible" && eligibility.scope !== current.scope) {
+      throw new ProtocolError("Your starter session changed. Check your connection again.");
+    }
     const owned =
       eligibility.status === "eligible" ? eligibility.playlists : [];
     setChoices(owned);
@@ -1212,7 +1215,10 @@ function ManualShuffle({
               resources,
               body: {
                 encoding: "json",
-                value: { reviewed_scope: review!.review_binding.scope },
+                value: {
+                  reviewed_scope: review!.review_binding.scope,
+                  starter_session_scope: current.scope,
+                },
               },
               expected: { kind: "schedule_run", target: accepted.target },
             },

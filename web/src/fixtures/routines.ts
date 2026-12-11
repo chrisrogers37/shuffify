@@ -155,7 +155,7 @@ export function createRoutinesFixtures(scenario: string) {
         return json({ success: true, status: "unavailable" });
       }
       return json({
-        success: true, status: "eligible", playlists: starterPlaylists,
+        success: true, status: "eligible", scope: "b".repeat(64), playlists: starterPlaylists,
         assertion: { issued_at: Math.floor(Date.now() / 1000), signature: "a".repeat(64) },
       });
     }

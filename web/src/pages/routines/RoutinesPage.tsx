@@ -60,6 +60,8 @@ const matchesRun = (claim: Admission, row: RoutineRow) =>
 const runRecordKey = (actor: string, row: RoutineRow) =>
   JSON.stringify([actor, row.schedule_id, row.schedule.target_playlist_id]);
 
+type ScopedRunReview = { review: RunReview; starterSessionScope: string | undefined };
+
 function RunTask({
   row,
   actor,
@@ -74,7 +76,7 @@ function RunTask({
     admissions = getAdmissionRegistry(api, actor, store),
     entries = useSyncExternalStore(store.subscribe, store.getSnapshot),
     claims = useSyncExternalStore(admissions.subscribe, admissions.getSnapshot),
-    [review, setReview] = useState<RunReview | null>(null),
+    [reviewed, setReviewed] = useState<ScopedRunReview | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     recordKey = runRecordKey(actor, row),
@@ -83,7 +85,9 @@ function RunTask({
     ),
     locked = useRef(false),
     requestKey = useRef<string | null>(null),
-    read = useRef<Promise<RunReview> | null>(null);
+    read = useRef<Promise<ScopedRunReview> | null>(null);
+  const review = reviewed?.review;
+  const starterShuffle = !!row.registration.starter_timing && row.schedule.job_type === "shuffle";
   let records = observedRuns.get(api);
   if (!records) {
     records = new Map();
@@ -98,10 +102,16 @@ function RunTask({
   useEffect(() => {
     if (busy || observed || pendingRun) return;
     let active = true;
-    read.current ??= client.runReview(row.schedule_id);
+    read.current ??= (async () => {
+      const starterSessionScope = starterShuffle ? (await readStarterSession(api)).scope ?? undefined : undefined;
+      if (starterShuffle && !starterSessionScope) {
+        throw new Error("The starter session could not be verified. Check your connection and try again.");
+      }
+      return { review: await client.runReview(row.schedule_id), starterSessionScope };
+    })();
     void read.current.then(
       (value) => {
-        if (active) setReview(value);
+        if (active) setReviewed(value);
       },
       (problem) => {
         if (active) setError(problem.message);
@@ -110,7 +120,7 @@ function RunTask({
     return () => {
       active = false;
     };
-  }, [busy, client, row.schedule_id, observed, pendingRun]);
+  }, [api, busy, client, row.schedule_id, observed, pendingRun, starterShuffle]);
   const entry = observed ? entries.get(observed.operationId) : undefined;
   const resources =
     pendingRun?.request.resources ??
@@ -143,28 +153,29 @@ function RunTask({
       setObserved(value);
     };
     try {
-      const starterSession =
-        unknown && pendingRun.request.starterSessionScope !== undefined
-          ? await readStarterSession(api)
-          : undefined;
+      const starterSessionScope = unknown && pendingRun.request.starterSessionScope !== undefined
+        ? (await readStarterSession(api)).scope ?? undefined
+        : reviewed?.starterSessionScope;
       const reply = unknown
         ? await admissions.retry(
             key,
             actor,
-            starterSession?.available
-              ? starterSession.scope ?? undefined
-              : undefined,
+            starterSessionScope,
           )
         : await admissions.submit(
             {
               key,
               feature: "routines",
               label: `Run routine #${row.schedule_id} · ${row.schedule.target_playlist_name ?? row.schedule.target_playlist_id}`,
+              ...(starterSessionScope ? { starterSessionScope } : {}),
               resources,
               path: runPath(row),
               body: {
                 encoding: "json",
-                value: { reviewed_scope: scope! },
+                value: {
+                  reviewed_scope: scope!,
+                  ...(starterSessionScope ? { starter_session_scope: starterSessionScope } : {}),
+                },
               },
               expected: {
                 kind: "schedule_run",
