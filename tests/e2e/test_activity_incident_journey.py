@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -85,6 +85,22 @@ def three_days():
 def create_daily(client, target, due, **kwargs):
     return create_routine(client, target, timing={"kind": "daily", "time": due.strftime("%H:%M"), "timezone": "UTC"},
                           **kwargs)["id"]
+
+
+@pytest.fixture
+def hold_slot():
+    """Order simulated days without pausing the worker or the rest of its scheduler."""
+    with ExitStack() as locks:
+        def hold(engine, schedule_id, due):
+            storage = locks.enter_context(Session(engine))
+            # Take only this scheduled fire's PostgreSQL key. Holding a full
+            # scheduled_fire_transaction would also lock Monday's workspace.
+            OperationRepository(engine)._admission_locks(
+                storage, targets=(), workspace_id=None, request_key=None, schedule_id=schedule_id, scheduled_for=due,
+            )
+            return storage.commit
+
+        yield hold
 
 
 def existing_before_monday(engine, ids, monday):
@@ -219,13 +235,16 @@ def owner_page(browser, alice):
         visit.close()
 
 
-def test_verified_partial_hold_survives_review_and_tuesday_restart(alice, fake, database, owner_page, record_property):
+def test_verified_partial_hold_survives_review_and_tuesday_restart(
+    alice, fake, database, owner_page, record_property, hold_slot,
+):
     mon, tue, wed = three_days()
     bob = App("bob", fake.display_name("bob"))
     routine = create_daily(alice, LONG, tue)
     overlap = create_daily(alice, LONG, tue)
     unrelated = create_daily(alice, MIX, tue)
     ids = [routine, overlap, unrelated]
+    release = {sid: hold_slot(database, sid, tue) for sid in ids}
     existing_before_monday(database, ids, mon)
     before = fake.uris(LONG)
     initial_writes = writes(fake)
@@ -242,9 +261,12 @@ def test_verified_partial_hold_survives_review_and_tuesday_restart(alice, fake, 
     owner_page.get_by_role("button", name="Mark reviewed").click()
     owner_page.get_by_text("Reviewed", exact=True).first.wait_for()
     assert writes(fake) == zero
+    release[routine]()
+    release[overlap]()
     for sid in (routine, overlap, routine):
         assert fire(database, sid, tue).code == "needs_attention"
     assert writes(fake) == zero
+    release[unrelated]()
     assert run(alice, database, unrelated, tue)["state"] == "succeeded"
     assert len(writes(fake)) > len(zero)
     record_property("tuesday_unrelated_playlist_writes", len(writes(fake)) - len(zero))
@@ -281,13 +303,14 @@ def test_verified_partial_hold_survives_review_and_tuesday_restart(alice, fake, 
     assert alice.ok("get", f"/activity/feed/{entry['id']}")["entry"]["state"] == "reviewed"
 
 
-def test_verified_partial_without_hold_leaves_tuesday_eligible(alice, fake, database, record_property):
+def test_verified_partial_without_hold_leaves_tuesday_eligible(alice, fake, database, record_property, hold_slot):
     mon, tue, _ = three_days()
     linked = alice.write(f"/playlist/{MIX}/raid-link", json={"create_new": True, "target_playlist_name": "Morning Mix"})
     collection = linked["raid_link"]["raid_playlist_id"]
     add_playlist_source(alice, MIX, SOURCE)
     save_setup(alice, MIX, [{"op": "set_drip", "drip_enabled": True}])
     routine = create_daily(alice, MIX, tue, job_type="raid_and_drip")
+    release = hold_slot(database, routine, tue)
     set_routine_enabled(alice, routine, False)
     save_setup(alice, MIX, [{"op": "set_drip", "drip_enabled": False}])
     # A persisted composite can outlive its Drip setting. The live worker
@@ -303,6 +326,7 @@ def test_verified_partial_without_hold_leaves_tuesday_eligible(alice, fake, data
     new_track = next(uri for uri in fake.uris(LONG) if uri not in collected | set(previous) | set(fake.uris(MIX)))
     edit_outside_shuffify("bob", SOURCE, [new_track, *previous])
     before_tuesday = writes(fake)
+    release()
     tuesday = run(alice, database, routine, tue)
     assert len(writes(fake)) > len(before_tuesday) and set(fake.uris(collection)) - collected
     record_property("unheld_tuesday_writes", len(writes(fake)) - len(before_tuesday))

@@ -18,6 +18,7 @@ from tests.e2e.test_activity_incident_journey import (
     LONG,
     MIX,
     create_daily,
+    eventually,
     existing_before_monday,
     fire,
     restart_inside_held_slot,
@@ -26,6 +27,7 @@ from tests.e2e.test_activity_incident_journey import (
     verified_partial_hold,
     writes,
 )
+from tests.e2e.test_activity_incident_journey import hold_slot as hold_slot
 from tests.e2e.test_pages import CHROMIUM_ARGS, CHROMIUM_SANDBOX, Visit
 from tests.loopback_mail import listen_mail
 
@@ -68,7 +70,7 @@ def _check_browser_link(link, fake, title):
             browser.close()
 
 
-def test_activity_opt_in_mail_gate(alice, fake, record_property):
+def test_activity_opt_in_mail_gate(alice, fake, record_property, hold_slot):
     HarnessConfig.assert_safe()
     assert HarnessConfig.ACTIVITY_EMAIL_ENABLED and HarnessConfig.EMAIL_SMTP_HOST == "127.0.0.1"
     assert HarnessConfig.EMAIL_TRANSPORT_BACKEND == "smtp"
@@ -86,6 +88,7 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             _enroll(alice, workspace_id, "routine_partial", True)
             monday, tuesday, wednesday = three_days()
             schedule = create_daily(alice, LONG, tuesday)
+            release = hold_slot(engine, schedule, tuesday)
             existing_before_monday(engine, [schedule], monday)
             operation, opened = verified_partial_hold(alice, engine, schedule, monday)
 
@@ -120,6 +123,7 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             row, = deliveries("routine_partial")
             assert (row.event_id, row.state, row.attempts) == (event_id, "accepted", 1)
             alice.ok("post", f"/activity/feed/{opened['id']}/review", json={"workspace_id": workspace_id})
+            release()
             assert fire(engine, schedule, tuesday).code == "needs_attention"
             assert fire(engine, schedule, tuesday).code == "needs_attention"
             tick()
@@ -233,3 +237,43 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             record_property("sink_accepted_through_closure", len(sink.messages))
     finally:
         engine.dispose()
+
+
+
+def test_activity_opt_in_mail_gate_alternate_uses_worker_transport(alice, fake, record_property):
+    HarnessConfig.assert_safe()
+    state = Path(__file__).resolve().parents[2] / ".harness"
+    port = int(HarnessConfig.EMAIL_SMTP_PORT)
+    recipient = "alternate@example.test"
+    workspace_id = alice._session()["workspace"]["id"]
+    args = {"workspace_id": workspace_id}
+    with listen_mail(state / "mail-cert.pem", state / "mail-key.pem", port=port) as sink:
+        settings = alice.ok("get", "/activity/email")
+        assert settings["available"] and settings["recipient"] != recipient
+        pause = alice.ok("post", "/activity/email", json={**args, "action": "replace", "address": recipient})
+        assert pause["pending"] == recipient
+        # Only the actual worker process owns SMTP in this harness. Wait for
+        # its housekeeping tick so the API's lack of a transport is exercised.
+        eventually(lambda: sink.messages, timeout=75)
+        envelope, challenge = sink.messages[0]
+        assert envelope == challenge["To"] == recipient
+        link = next(line for line in challenge.get_content().splitlines() if line.startswith("https://"))
+        prefix = "https://raccoon.fm/settings#verify-activity-email="
+        assert link.startswith(prefix)
+        token = link.removeprefix(prefix)
+        confirmed = alice.ok("post", "/activity/email", json={**args, "action": "confirm", "token": token})
+        assert confirmed["pending"] is None and confirmed["recipient"] == recipient and confirmed["alternate"]
+        _enroll(alice, workspace_id, "schedule_create", True)
+        _, tuesday, _ = three_days()
+        create_daily(alice, MIX, tuesday)
+        before = writes(fake)
+        app = create_app("harness")
+        with app.app_context():
+            reconcile_activity_email()
+            drain_activity_deliveries()
+        assert len(sink.messages) == sink.submissions == 2
+        assert sink.messages[1][0] == recipient
+        assert "https://raccoon.fm/activity#entry-" in sink.messages[1][1].get_content()
+        assert writes(fake) == before
+        record_property("alternate_challenges_submitted_by_worker", 1)
+        record_property("activity_received_by_verified_alternate", 1)
