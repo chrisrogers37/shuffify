@@ -854,19 +854,136 @@ test("the first offer enrolls before click, and lost activation reconciles by th
   expect(state.unexpected).toEqual([]);
 });
 
+test("returning after a new login hides the old preview even if it was still loading", async ({
+  context,
+  page,
+}) => {
+  await setup(page, "/routines", "starter-journey");
+  let rechecked = false;
+  await page.route("**/api/routines/starter/session", async (route) => {
+    if (!(await route.request().headerValue("cookie"))?.includes("fixture-login=new")) {
+      return route.fallback();
+    }
+    rechecked = true;
+    return route.fulfill({ json: { success: true, scope: "c".repeat(64), available: true } });
+  });
+  let releasePreview!: () => void;
+  const previewSent = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  let pendingPreview = false;
+  await page.route("**/api/playlist/target1/routines/starter-preview", async (route) => {
+    pendingPreview = true;
+    await previewSent;
+    const track = { position: 1, title: "Previous login’s track", artist: "", locked: false };
+    // The recheck may cancel the old request before the response reaches the browser.
+    await route.fulfill({ json: {
+      success: true, playlist: { id: "target1", name: "Old playlist" },
+      example: { before: [track], after: [track] }, candidates: [],
+    } }).catch(() => {});
+  });
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  const chooser = page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist");
+  await chooser.selectOption("target1");
+  await expect.poll(() => pendingPreview).toBe(true);
+  await page.evaluate(() => {
+    const monitor = document.createElement("meta");
+    monitor.name = "stale-preview-rendered";
+    document.head.append(monitor);
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes("Previous login’s track")) monitor.content = "yes";
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const login = await context.newPage();
+  await login.route("**/fixture-new-login", (route) => route.fulfill({
+    headers: { "Set-Cookie": "fixture-login=new; Path=/; HttpOnly" },
+    body: "Same owner, new login",
+  }));
+  await login.goto(new URL("/fixture-new-login", page.url()).href);
+  await page.bringToFront();
+  // Signal a return even on headless Chromium, which can keep both pages visible.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  releasePreview();
+  await expect.poll(() => rechecked).toBe(true);
+  await expect(chooser).toHaveValue("");
+  await expect(page.locator('meta[name="stale-preview-rendered"]')).not.toHaveAttribute("content", "yes");
+  expect(await page.evaluate(() => sessionStorage.getItem("shuffify:starter-draft:v1"))).toBeNull();
+  await login.close();
+});
+
+test("after a lost reply and unavailable receipt, explicit activation retry reuses the exact body", async ({
+  page,
+}) => {
+  const state = await setup(page, "/routines", "starter-activation-unknown");
+  await page.route("**/api/playlist/*/routines/activation-receipt?*", (route) =>
+    route.fulfill({ status: 503, json: {
+      success: false, message: "Receipt temporarily unavailable",
+      error_code: "unavailable", category: "error", retryable: true,
+    } }),
+  );
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist").selectOption("target1");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await page.getByRole("button", { name: "Check activation", exact: true }).click();
+  const submissions = () => state.calls.filter((call) => call.path.endsWith("/activate"));
+  const original = submissions()[0];
+  expect(original).toBeDefined();
+  await expect(page.getByText("The original activation could not be checked. Try again.")).toBeVisible();
+  await page.getByRole("button", { name: "Retry original activation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  expect(submissions()).toEqual([original, original]);
+  expect(state.calls.filter((call) => call.path.endsWith("/run"))).toHaveLength(0);
+});
+
+test("returning during activation checks its receipt after the original write settles", async ({ page }) => {
+  const state = await setup(page, "/routines", "starter-journey");
+  let releaseActivation!: () => void;
+  const activation = new Promise<void>((resolve) => {
+    releaseActivation = resolve;
+  });
+  let started = false;
+  await page.route("**/api/playlist/target1/routines/activate", async (route) => {
+    started = true;
+    await activation;
+    return route.fallback();
+  });
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist").selectOption("target1");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await expect.poll(() => started).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.getByText("Checking starter playlists…")).toBeVisible();
+  expect(state.calls.filter((call) => call.path.includes("activation-receipt"))).toHaveLength(0);
+  releaseActivation();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  const settlements = state.calls.filter((call) => call.path.endsWith("/activate") || call.path.includes("activation-receipt"));
+  expect(settlements).toHaveLength(2);
+  const original = settlements[0]!.body as { request_key: string };
+  expect(settlements[1]?.path).toContain(`activation-receipt?request_key=${encodeURIComponent(original.request_key)}`);
+});
+
 test("Shuffle now is a separate reviewed action and keeps the next scheduled slot", async ({ page }) => {
   const state = await setup(page, "/routines", "starter-journey");
   await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
   await page.getByRole("region", { name: "Choose a playlist" })
     .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await page.getByRole("button", { name: "Edit schedule" }).click();
+  await page.getByLabel("Time zone").fill("Asia/Tokyo");
   await page.getByRole("button", { name: "Review", exact: true }).click();
+  const signedTime = page.getByRole("region", { name: "Review your routine" }).locator("time");
+  await expect(signedTime).toContainText(/GMT\+9/);
+  const scheduledTime = await signedTime.textContent();
+  expect(scheduledTime).toBeTruthy();
   await page.getByRole("button", { name: "Activate", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  await expect(page.getByText(/Next scheduled shuffle:/)).toContainText(scheduledTime!);
   const runs = () => state.calls.filter((call) => call.path.endsWith("/run"));
   expect(runs()).toEqual([]);
   await page.getByRole("button", { name: "Shuffle now", exact: true }).click();
   const scheduleNote = page.getByText(/the next scheduled shuffle stays at/i);
-  await expect(scheduleNote).toBeVisible();
+  await expect(scheduleNote).toContainText(scheduledTime!);
   const scheduled = await scheduleNote.textContent();
   await page.getByRole("button", { name: "Run reviewed shuffle" }).click();
   await expect.poll(() => runs().map((call) => call.path)).toEqual(["/api/schedules/1/run"]);

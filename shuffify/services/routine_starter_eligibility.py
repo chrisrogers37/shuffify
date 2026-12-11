@@ -46,10 +46,10 @@ def starter_available(storage, workspace_id, grant, *, surface=None, control=Non
     ) is None
 
 
-def starter_session_state(storage, workspace):
-    """Read the same grant authority used to reconcile an activation receipt."""
+def starter_session_state(storage, workspace, login_session_id):
+    """Bind browser storage to the current login and retained workspace grant."""
     unavailable = {"scope": None, "available": False}
-    if workspace.spotify_connection is None or not workspace.user.is_active:
+    if not login_session_id or workspace.spotify_connection is None or not workspace.user.is_active:
         return unavailable
     grant = starter_grant(workspace)
     try:
@@ -57,7 +57,12 @@ def starter_session_state(storage, workspace):
         require_retained_grant(*grant, storage=storage, workspace_id=workspace.id)
     except (NoResultFound, SpotifyDispatchBlocked):
         return unavailable
-    binding = fingerprint({"person_id": workspace.user_id, "workspace_id": workspace.id, "grant": grant})
+    binding = fingerprint({
+        "person_id": workspace.user_id,
+        "workspace_id": workspace.id,
+        "grant": grant,
+        "login_session_id": login_session_id,
+    })
     scope = digest(signed_digest.key(SESSION_PURPOSE), binding.encode("ascii"), "sha256").hex()
     return {"scope": scope, "available": starter_available(storage, workspace.id, grant, control=control)}
 

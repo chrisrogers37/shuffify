@@ -250,7 +250,7 @@ def routine_starter_session():
     if workspace is None:
         return json_error("Please log in first.", 401)
     try:
-        return jsonify(success=True, **starter_session_state(db.session, workspace))
+        return jsonify(success=True, **starter_session_state(db.session, workspace, getattr(session, "sid", None)))
     except OperationalError as error:
         if not lock_not_available(error):
             raise

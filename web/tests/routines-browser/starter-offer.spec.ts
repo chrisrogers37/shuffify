@@ -1,0 +1,131 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+import session from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import { createRoutinesFixtures } from "../../src/fixtures/routines";
+
+const eligibility = "/api/routines/starter/eligibility?surface=routines";
+const visit = "/api/routines/starter/visit";
+const offerName = "Schedule your first shuffle";
+const expired = {
+  success: false,
+  category: "error",
+  error_code: "starter_ineligible",
+  message: "Starter eligibility changed or expired. Check eligibility again.",
+};
+
+async function mockStarter(
+  page: Page,
+  handlers: { eligibility?: (route: Route) => Promise<void>; visit: (route: Route) => Promise<void> },
+) {
+  const backend = createRoutinesFixtures("starter-journey");
+  await page.route("**/api/**", async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const path = pathname + search;
+    if (pathname === "/api/session") return route.fulfill({ json: session });
+    if (path === eligibility && handlers.eligibility) return handlers.eligibility(route);
+    if (path === visit) return handlers.visit(route);
+    const response = await backend(path, route.request().method());
+    if (!response) return route.abort();
+    return route.fulfill({ status: response.status, json: await response.json() });
+  });
+}
+
+for (const outcome of ["accepted", "unavailable", "rejected"] as const) {
+  test(`an expired offscreen offer refreshes once when exposed (${outcome})`, async ({ page }) => {
+    await page.addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = 'a[href="/routines/starter?from=routines"] { display: inline-flex; margin-top: 200vh; }';
+        document.head.append(style);
+      });
+    });
+
+    let now = 1_800_000_000;
+    const issued: { issued_at: number; signature: string }[] = [];
+    const visits: unknown[] = [];
+    await mockStarter(page, {
+      eligibility: (route) => {
+        const assertion = { issued_at: now, signature: String(issued.length + 1).repeat(64) };
+        issued.push(assertion);
+        return route.fulfill({ json: issued.length > 1 && outcome === "unavailable"
+          ? { success: true, status: "no_candidate" }
+          : {
+            success: true, status: "eligible", assertion,
+            playlists: [{ id: "target1", name: "Evening collection" }],
+          } });
+      },
+      visit: (route) => {
+        const body = route.request().postDataJSON();
+        visits.push(body);
+        const assertion = issued.find((item) => item.signature === body.assertion?.signature);
+        if (!assertion || now - assertion.issued_at > 300 || outcome === "rejected") {
+          return route.fulfill({ status: 409, json: expired });
+        }
+        return route.fulfill({ json: { success: true, surface: body.surface, eligible_at: new Date(now * 1000).toISOString() } });
+      },
+    });
+    await page.goto("/routines");
+    const offer = page.getByRole("link", { name: offerName, exact: true });
+    await expect(offer).toBeVisible();
+    await expect(offer).not.toBeInViewport();
+    expect(issued).toHaveLength(1);
+    expect(visits).toEqual([]);
+    now += 301;
+
+    const first = page.waitForResponse((response) => new URL(response.url()).pathname === visit);
+    const refreshed = outcome === "unavailable" ? undefined : page.waitForResponse((response) =>
+      new URL(response.url()).pathname === visit &&
+      response.request().postDataJSON().assertion?.signature === "2".repeat(64),
+    );
+    await offer.scrollIntoViewIfNeeded();
+    expect((await first).status()).toBe(409);
+    if (refreshed) {
+      const response = await refreshed;
+      expect(response.status()).toBe(outcome === "accepted" ? 200 : 409);
+      expect((await response.json()).success).toBe(outcome === "accepted");
+    } else {
+      await expect(offer).toHaveCount(0);
+    }
+    expect(issued).toHaveLength(2);
+    expect(visits).toEqual(issued.slice(0, outcome === "unavailable" ? 1 : 2)
+      .map((assertion) => ({ surface: "routines", assertion })));
+  });
+}
+
+test("click records a visible offer and retries a transient visit after navigation", async ({ page }) => {
+  await page.addInitScript(() => {
+    const observe = IntersectionObserver.prototype.observe;
+    IntersectionObserver.prototype.observe = function (target) {
+      // Let the click report first, as when the observer has yet to deliver its callback.
+      if (target.getAttribute("href") !== "/routines/starter?from=routines") observe.call(this, target);
+    };
+  });
+  let releaseFirstReply = () => {};
+  const firstReply = new Promise<void>((resolve) => { releaseFirstReply = resolve; });
+  const visits: unknown[] = [];
+  await mockStarter(page, {
+    visit: async (route) => {
+      const body = route.request().postDataJSON();
+      visits.push(body);
+      if (visits.length === 1) {
+        await firstReply;
+        return route.fulfill({ status: 503, json: {
+          success: false, category: "error", error_code: "workspace_busy", message: "Try again.",
+        } });
+      }
+      return route.fulfill({ json: { success: true, surface: body.surface, eligible_at: new Date().toISOString() } });
+    },
+  });
+  await page.goto("/routines");
+  const accepted = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === visit && response.status() === 200,
+  );
+  try {
+    await page.getByRole("link", { name: offerName, exact: true }).click();
+    await expect(page).toHaveURL(/\/routines\/starter\?from=routines$/u);
+  } finally {
+    releaseFirstReply();
+  }
+  expect((await (await accepted).json()).success).toBe(true);
+  expect(visits).toHaveLength(2);
+  expect(visits[1]).toEqual(visits[0]);
+});

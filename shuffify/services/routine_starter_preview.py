@@ -8,7 +8,12 @@ from sqlalchemy import select
 from shuffify.enums import JobType
 from shuffify.models.db import Schedule, db
 from shuffify.services.api_response import error_payload
-from shuffify.services.routine_activation_service import DefinitionError, read_viable_starter_playlist
+from shuffify.services.routine_activation_service import (
+    STARTER_MOVABLE_TRACKS_REQUIRED,
+    DefinitionError,
+    read_starter_playlist,
+    starter_tracks_are_viable,
+)
 from shuffify.services.routine_starter_eligibility import starter_available
 from shuffify.services.schedule_utils import operation_label, serialize_timing
 from shuffify.services.starter_policy import starter_unavailable
@@ -38,7 +43,7 @@ def _excerpt(before, after, locked):
 
 def starter_preview(api, workspace, target_id, grant):
     try:
-        playlist, locked, movable = read_viable_starter_playlist(api, workspace, target_id)
+        playlist, locked, movable = read_starter_playlist(api, workspace, target_id)
     except IncompletePlaylistRead:
         return error_payload(
             "The playlist could not be read completely. Try again.", 503,
@@ -47,21 +52,28 @@ def starter_preview(api, workspace, target_id, grant):
     except DefinitionError as error:
         return error_payload(str(error), 422, error_code="starter_playlist_ineligible"), 422
 
-    # Basic Shuffle with default settings permutes only the movable occurrences.
-    # Keep each occurrence's metadata attached and give this example its own RNG.
-    Random(f"{target_id}:{playlist.snapshot_id}").shuffle(movable)
-    shuffled = iter(movable)
-    after = [track if index in locked else next(shuffled) for index, track in enumerate(playlist.tracks)]
     candidates = db.session.scalars(
         select(Schedule).filter_by(workspace_id=workspace.id, target_playlist_id=target_id, job_type=JobType.SHUFFLE)
         .order_by(Schedule.id).execution_options(populate_existing=True)
     ).all()
     if not starter_available(db.session, workspace.id, grant):
         return starter_unavailable()
+    example = None
+    if starter_tracks_are_viable(movable):
+        # Basic Shuffle with default settings permutes only the movable occurrences.
+        # Keep each occurrence's metadata attached and give this example its own RNG.
+        Random(f"{target_id}:{playlist.snapshot_id}").shuffle(movable)
+        shuffled = iter(movable)
+        after = [track if index in locked else next(shuffled) for index, track in enumerate(playlist.tracks)]
+        example = _excerpt(playlist.tracks, after, locked)
+    elif not candidates:
+        return error_payload(
+            STARTER_MOVABLE_TRACKS_REQUIRED, 422, error_code="starter_playlist_ineligible",
+        ), 422
     return {
         "success": True,
         "playlist": {"id": target_id, "name": playlist.name if isinstance(playlist.name, str) else "Playlist"},
-        "example": _excerpt(playlist.tracks, after, locked),
+        "example": example,
         "candidates": [{
             "id": row.id,
             "label": f"{operation_label(row.job_type)} routine #{row.id}",

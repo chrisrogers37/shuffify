@@ -17,6 +17,7 @@ export const routinesScenarios = [
   "starter-journey",
   "starter-activation-unknown",
   "starter-existing",
+  "starter-existing-unviable",
   "starter-blocked",
   "starter-stale",
 ] as const;
@@ -80,8 +81,9 @@ export function createRoutinesFixtures(scenario: string) {
     { id: "choose1", name: "Evening collection", owned: true, image_url: null },
     { id: "choose2", name: "Evening collection", owned: true, image_url: null },
   ];
-  if (scenario === "routines-empty" || (starter && scenario !== "starter-existing")) list.routines = [];
-  if (scenario === "starter-existing") list.routines = list.routines.slice(0, 1);
+  const existingStarter = scenario === "starter-existing" || scenario === "starter-existing-unviable";
+  if (scenario === "routines-empty" || (starter && !existingStarter)) list.routines = [];
+  if (existingStarter) list.routines = list.routines.slice(0, 1);
   if (scenario === "starter-stale") starterPlaylists.unshift({ id: "stale", name: "Old playlist" });
   if (scenario === "routines-restored") {
     const row = list.routines[1]!;
@@ -181,7 +183,8 @@ export function createRoutinesFixtures(scenario: string) {
         error_code: "starter_playlist_ineligible", category: "error", retryable: false,
       }, 422);
       return json({
-        success: true, playlist, example: { before, after },
+        success: true, playlist,
+        example: scenario === "starter-existing-unviable" && target === "target1" ? null : { before, after },
         candidates: list.routines.filter((row) => row.definition.target_playlist_id === target).map((row) => ({
           id: row.schedule_id, label: `Shuffle routine #${row.schedule_id}`, timing: row.timing.text,
         })),
@@ -264,6 +267,8 @@ export function createRoutinesFixtures(scenario: string) {
           success: true,
           context: {
             kind: "schedule",
+            schedule: { id, job_type: row.schedule.job_type },
+            target: { id: row.schedule.target_playlist_id, name: row.schedule.target_playlist_name },
             review_binding: { scope: "a".repeat(64) },
             resources: [
               {

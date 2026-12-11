@@ -31,7 +31,7 @@ export type StarterCandidate = { id: number; label: string; timing: string };
 export type StarterPreview = {
   success: true;
   playlist: StarterPlaylist;
-  example: { before: StarterExampleTrack[]; after: StarterExampleTrack[] };
+  example: { before: StarterExampleTrack[]; after: StarterExampleTrack[] } | null;
   candidates: StarterCandidate[];
 };
 export type StarterReceipt =
@@ -145,6 +145,16 @@ function candidate(value: unknown): value is StarterCandidate {
   );
 }
 
+function example(value: unknown): value is NonNullable<StarterPreview["example"]> {
+  return (
+    record(value) &&
+    Array.isArray(value.before) &&
+    value.before.every(track) &&
+    Array.isArray(value.after) &&
+    value.after.every(track)
+  );
+}
+
 export async function readStarterPreview(
   api: ApiClient,
   target: string,
@@ -156,18 +166,14 @@ export async function readStarterPreview(
   if (
     playlist(value.playlist) &&
     value.playlist.id === target &&
-    record(value.example) &&
-    Array.isArray(value.example.before) &&
-    value.example.before.every(track) &&
-    Array.isArray(value.example.after) &&
-    value.example.after.every(track) &&
     Array.isArray(value.candidates) &&
-    value.candidates.every(candidate)
+    value.candidates.every(candidate) &&
+    (example(value.example) || (value.example === null && value.candidates.length > 0))
   )
     return {
       success: true,
       playlist: value.playlist,
-      example: { before: value.example.before, after: value.example.after },
+      example: value.example,
       candidates: value.candidates,
     };
   throw new ProtocolError(

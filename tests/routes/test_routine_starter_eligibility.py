@@ -120,8 +120,7 @@ def test_starter_session_uses_only_local_identity_and_scopes_each_workspace(auth
     another_workspace = saved_workspace("another")
     another_workspace.user = actor
     db.session.commit()
-    same_actor = _sign_in(db_app, workspace)
-    same_person_other_workspace = _sign_in(db_app, another_workspace)
+    new_login = _sign_in(db_app, workspace)
     other_actor = _sign_in(db_app, saved_workspace("other"))
 
     response = auth_client.get(SESSION)
@@ -130,14 +129,19 @@ def test_starter_session_uses_only_local_identity_and_scopes_each_workspace(auth
     scope = response.json["scope"]
     assert isinstance(scope, str) and scope
     assert response.json == {"success": True, "scope": scope, "available": True}
-    assert same_actor.get(SESSION).json == response.json
+    assert auth_client.get(SESSION).json == response.json
+    with auth_client.session_transaction() as session:
+        assert scope != session.sid
+    new_login_scope = new_login.get(SESSION).json["scope"]
+    with new_login.session_transaction() as session:
+        session["workspace_id"] = another_workspace.id
     assert len({
-        scope, same_person_other_workspace.get(SESSION).json["scope"], other_actor.get(SESSION).json["scope"],
-    }) == 3
+        scope, new_login_scope, new_login.get(SESSION).json["scope"], other_actor.get(SESSION).json["scope"],
+    }) == 4
     assert db_app.test_client().get(SESSION).status_code == 401
-    with same_actor.session_transaction() as session:
+    with new_login.session_transaction() as session:
         session["workspace_id"] = workspace_of("other").id
-    spoofed = same_actor.get(SESSION)
+    spoofed = new_login.get(SESSION)
     assert spoofed.status_code == 401 and "scope" not in spoofed.json
     provider[1].assert_not_called()
 

@@ -1,8 +1,8 @@
 import {
   getAdmissionRegistry,
   spotifyResources,
-  admissionUnknown,
 } from "../../operations/admissions";
+import type { Admission } from "../../operations/admissions";
 import {
   useEffect,
   useMemo,
@@ -39,33 +39,33 @@ import type { RunReview } from "./model";
 import { OperationView } from "./OperationView";
 import { RoutineTargetTask } from "./RoutineTargetTask";
 import { StarterOffer } from "./StarterOffer";
+import { readStarterSession } from "./starter-client";
 import {
   HistoricalOperationRestoration,
   OperationRestoration,
   RetainedRestorationTasks,
 } from "../../components/results/OperationRestoration";
 import "./routines.css";
-const intents = new WeakMap<
+const observedRuns = new WeakMap<
   object,
-  Map<
-    string,
-    {
-      key: string;
-      scope: string;
-      review: RunReview;
-      unknown: boolean;
-      operationId: number | null;
-    }
-  >
+  Map<string, { key: string; operationId: number }>
 >();
+const isRoutineRun = ({ request }: Admission) =>
+  request.feature === "routines" && request.expected.kind === "schedule_run";
+const runPath = (row: RoutineRow) => `/api/schedules/${row.schedule_id}/run`;
+const matchesRun = (claim: Admission, row: RoutineRow) =>
+  isRoutineRun(claim) &&
+  claim.request.path === runPath(row) &&
+  claim.request.expected.target === row.schedule.target_playlist_id;
+const runRecordKey = (actor: string, row: RoutineRow) =>
+  JSON.stringify([actor, row.schedule_id, row.schedule.target_playlist_id]);
+
 function RunTask({
   row,
   actor,
-  onIntentChange,
 }: {
   row: RoutineRow;
   actor: string;
-  onIntentChange: () => void;
 }) {
   const { api } = useServices(),
     session = useSession(),
@@ -73,30 +73,30 @@ function RunTask({
     store = getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, store),
     entries = useSyncExternalStore(store.subscribe, store.getSnapshot),
+    claims = useSyncExternalStore(admissions.subscribe, admissions.getSnapshot),
     [review, setReview] = useState<RunReview | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [operationId, setId] = useState<number | null>(null),
+    recordKey = runRecordKey(actor, row),
+    [observed, setObserved] = useState(() =>
+      observedRuns.get(api)?.get(recordKey),
+    ),
     locked = useRef(false),
+    requestKey = useRef<string | null>(null),
     read = useRef<Promise<RunReview> | null>(null);
-  useSyncExternalStore(admissions.subscribe, admissions.getSnapshot);
-  let records = intents.get(api);
+  let records = observedRuns.get(api);
   if (!records) {
     records = new Map();
-    intents.set(api, records);
+    observedRuns.set(api, records);
   }
-  const key = `${actor}:${row.schedule_id}`,
-    remembered = records.get(key),
-    recordRef = useRef(remembered);
+  const pendingRun = [...claims.values()].find(
+    (value) =>
+      (value.status === "unknown" || value.status === "submitting") &&
+      matchesRun(value, row),
+  );
+  const unknown = pendingRun?.status === "unknown";
   useEffect(() => {
-    if (recordRef.current?.operationId) {
-      setId(recordRef.current.operationId);
-      return;
-    }
-    if (recordRef.current?.unknown) {
-      setReview(recordRef.current.review);
-      return;
-    }
+    if (busy || observed || pendingRun) return;
     let active = true;
     read.current ??= client.runReview(row.schedule_id);
     void read.current.then(
@@ -110,51 +110,61 @@ function RunTask({
     return () => {
       active = false;
     };
-  }, [client, row.schedule_id]);
-  const entry = operationId ? entries.get(operationId) : undefined;
+  }, [busy, client, row.schedule_id, observed, pendingRun]);
+  const entry = observed ? entries.get(observed.operationId) : undefined;
+  const resources =
+    pendingRun?.request.resources ??
+    spotifyResources(row.schedule.target_playlist_id, review?.resources ?? []);
   const claim = admissions.conflict(
-    spotifyResources(row.schedule.target_playlist_id, review?.resources ?? []),
-    recordRef.current?.unknown ? recordRef.current.key : undefined,
+    resources,
+    pendingRun?.request.key,
   );
   const submit = async () => {
     if (
       locked.current ||
-      entry?.operation ||
+      records.has(recordKey) ||
+      claim ||
+      (pendingRun && !unknown) ||
       session.status !== "ready" ||
       !session.session.signed_in ||
       session.session.user.id !== actor
     )
       return;
-    const scope = recordRef.current?.scope ?? review?.review_binding.scope;
-    if (!scope || !review) return;
+    const scope = review?.review_binding.scope;
+    if (!unknown && !scope) return;
     locked.current = true;
     setBusy(true);
     setError("");
-    const intent = recordRef.current ?? {
-      key: crypto.randomUUID(),
-      scope,
-      review: structuredClone(review),
-      unknown: false,
-      operationId: null,
+    const key =
+      pendingRun?.request.key ?? (requestKey.current ??= crypto.randomUUID());
+    const observe = (operationId: number) => {
+      const value = { key, operationId };
+      records.set(recordKey, value);
+      setObserved(value);
     };
-    recordRef.current = intent;
-    records.set(key, intent);
     try {
-      const reply = intent.unknown
-        ? await admissions.retry(intent.key, actor)
+      const starterSession =
+        unknown && pendingRun.request.starterSessionScope !== undefined
+          ? await readStarterSession(api)
+          : undefined;
+      const reply = unknown
+        ? await admissions.retry(
+            key,
+            actor,
+            starterSession?.available
+              ? starterSession.scope ?? undefined
+              : undefined,
+          )
         : await admissions.submit(
             {
-              key: intent.key,
+              key,
               feature: "routines",
               label: `Run routine #${row.schedule_id} · ${row.schedule.target_playlist_name ?? row.schedule.target_playlist_id}`,
-              resources: spotifyResources(
-                row.schedule.target_playlist_id,
-                intent.review.resources,
-              ),
-              path: `/api/schedules/${row.schedule_id}/run`,
+              resources,
+              path: runPath(row),
               body: {
                 encoding: "json",
-                value: { reviewed_scope: intent.scope },
+                value: { reviewed_scope: scope! },
               },
               expected: {
                 kind: "schedule_run",
@@ -165,24 +175,17 @@ function RunTask({
           );
       if (reply.status !== "accepted")
         throw Error("The run response did not identify an accepted operation.");
-      intent.operationId = reply.operation.id;
-      intent.unknown = false;
-      setId(reply.operation.id);
+      observe(reply.operation.id);
       store.accept(reply.operation);
     } catch (problem) {
-      intent.unknown = admissionUnknown(admissions, intent.key, problem);
-      const retained = admissions.getSnapshot().get(intent.key);
-      if (retained?.operationId) {
-        intent.operationId = retained.operationId;
-        setId(retained.operationId);
-      }
+      const retained = admissions.getSnapshot().get(key);
+      if (retained?.operationId) observe(retained.operationId);
       setError(
         problem instanceof Error
           ? problem.message
           : "Run could not be accepted.",
       );
     } finally {
-      onIntentChange();
       locked.current = false;
       setBusy(false);
     }
@@ -213,7 +216,7 @@ function RunTask({
           {error}
         </State>
       )}
-      {!entry && review && (
+      {!observed && !unknown && review && (
         <>
           <p>
             Review the resources for this exact saved routine. This review
@@ -227,30 +230,38 @@ function RunTask({
               </li>
             ))}
           </ul>
+        </>
+      )}
+      {!observed && unknown && (
+        <p>
+          The request may already be accepted. Checking uses the same request
+          key; do not start another run.
+        </p>
+      )}
+      {!observed && (review || pendingRun) && (
+        <>
           {claim && (
             <p role="status">
               {claim.request.label} is awaiting reconciliation. Open its
               original review.
             </p>
           )}
-          <Button busy={busy} disabled={!!claim} onClick={() => void submit()}>
-            {recordRef.current?.unknown
+          <Button
+            busy={busy || pendingRun?.status === "submitting"}
+            disabled={!!claim}
+            onClick={() => void submit()}
+          >
+            {unknown || !review
               ? "Check the same run request"
               : "Run reviewed routine"}
           </Button>
         </>
       )}
-      {recordRef.current?.unknown && (
-        <p>
-          The request may already be accepted. Checking uses the same request
-          key; do not start another run.
-        </p>
-      )}
       {entry?.operation && <OperationView operation={entry.operation} />}
-      {entry?.operation && recordRef.current?.key && (
+      {entry?.operation && observed && (
         <OperationRestoration
           operation={entry.operation}
-          requestKey={recordRef.current.key}
+          requestKey={observed.key}
           actor={actor}
         />
       )}{" "}
@@ -264,7 +275,9 @@ function RunTask({
           </Button>
         </>
       )}
-      {!review && !entry && !error && <p role="status">Loading run review…</p>}
+      {!review && !pendingRun && !entry && !error && (
+        <p role="status">Loading run review…</p>
+      )}
     </div>
   );
 }
@@ -279,12 +292,11 @@ export function RoutinesPage() {
     store = getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, store),
     entries = useSyncExternalStore(store.subscribe, store.getSnapshot),
+    claims = useSyncExternalStore(admissions.subscribe, admissions.getSnapshot),
     tasks = useTasks(),
     { confirm } = useConfirm(),
     announce = useAnnouncer(),
     location = useLocation();
-  useSyncExternalStore(admissions.subscribe, admissions.getSnapshot);
-  const [, intentsChanged] = useState(0);
   const loadedActor = useRef(actor);
   const [context, setContext] = useState<RoutinesContext | null>(null),
     [error, setError] = useState(""),
@@ -301,12 +313,12 @@ export function RoutinesPage() {
   const read = useRef<Promise<RoutinesContext> | null>(null),
     inflight = useRef(new Set<number>()),
     heading = useRef<HTMLHeadingElement>(null);
-  const unconfirmedRun = [...(intents.get(api)?.entries() ?? [])].some(
-    ([key, intent]) => key.startsWith(`${actor}:`) && intent.unknown,
+  const unknownRuns = [...claims.values()].filter(
+    (claim) => claim.status === "unknown" && isRoutineRun(claim),
   );
   useNavigationBlocker(
     "routines-unconfirmed-run",
-    !!actor && unconfirmedRun,
+    !!actor && unknownRuns.length > 0,
     "A run request is unconfirmed. Its original request and result are retained only in this document. Leave this page?",
   );
   async function refresh() {
@@ -627,7 +639,7 @@ export function RoutinesPage() {
                       .sort((a, b) => b.id - a.id)[0],
                     restoredCurrent =
                       current &&
-                      [...admissions.getSnapshot().values()].some(
+                      [...claims.values()].some(
                         (entry) =>
                           entry.operationId === current.id &&
                           entry.resolution?.kind === "restored" &&
@@ -643,24 +655,17 @@ export function RoutinesPage() {
                         "compensating",
                         "needs_attention",
                       ].includes(current.operation.state),
-                    sharedClaim = admissions.conflict(
-                      spotifyResources(row.schedule.target_playlist_id),
-                      intents.get(api)?.get(`${actor}:${row.schedule_id}`)
-                        ?.unknown
-                        ? intents.get(api)?.get(`${actor}:${row.schedule_id}`)
-                            ?.key
-                        : undefined,
+                    ownUnknown = unknownRuns.find((claim) =>
+                      matchesRun(claim, row),
                     ),
-                    ownUnknown = intents
-                      .get(api)
-                      ?.get(`${actor}:${row.schedule_id}`)?.unknown,
-                    uncertain = context.routines.some(
-                      (candidate) =>
-                        candidate.schedule.target_playlist_id ===
-                          row.schedule.target_playlist_id &&
-                        intents
-                          .get(api)
-                          ?.get(`${actor}:${candidate.schedule_id}`)?.unknown,
+                    sharedClaim = admissions.conflict(
+                      ownUnknown?.request.resources ??
+                        spotifyResources(row.schedule.target_playlist_id),
+                      ownUnknown?.request.key,
+                    ),
+                    uncertain = unknownRuns.some(
+                      (claim) =>
+                        claim.request.expected.target === row.schedule.target_playlist_id,
                     ),
                     latestRecord = latest[String(row.schedule_id)],
                     description = `routine-${row.schedule_id}-title`;
@@ -818,35 +823,29 @@ export function RoutinesPage() {
                             !!sharedClaim
                           }
                           onClick={(event) => {
-                            const remembered = intents
-                              .get(api)
-                              ?.get(`${actor}:${row.schedule_id}`);
+                            const records = observedRuns.get(api);
+                            const recordKey = runRecordKey(actor, row);
+                            const remembered = records?.get(recordKey);
                             if (
                               remembered?.operationId &&
                               entries.get(remembered.operationId)
                                 ?.observation === "settled"
                             )
-                              intents
-                                .get(api)
-                                ?.delete(`${actor}:${row.schedule_id}`);
+                              records?.delete(recordKey);
                             void tasks.openTask({
                               id: `run-${row.schedule_id}`,
                               title: `Run routine #${row.schedule_id}`,
                               trigger: event.currentTarget,
                               fallback: heading.current,
-                              content: (
-                                <RunTask
-                                  row={row}
-                                  actor={actor}
-                                  onIntentChange={() =>
-                                    intentsChanged((value) => value + 1)
-                                  }
-                                />
-                              ),
+                              content: <RunTask row={row} actor={actor} />,
                             });
                           }}
                         >
-                          {ownUnknown ? "Check run request" : starterTiming ? "Shuffle now" : "Run now"}
+                          {ownUnknown
+                            ? "Check run request"
+                            : starterTiming && row.schedule.job_type === "shuffle"
+                              ? "Shuffle now"
+                              : "Run now"}
                         </Button>
                         <Button
                           variant="secondary"

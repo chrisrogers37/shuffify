@@ -112,6 +112,25 @@ def test_preview_shows_later_moves_and_allows_an_unchanged_draw(auth_client, spo
     assert [old["position"] for old, new in zip(before, after) if old["title"] != new["title"]] == moved
 
 
+def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client, spotify):
+    workspace_id = workspace_of("user123").id
+    TrackLockService.toggle_lock(workspace_id, "target", _item("A")["item"]["uri"], 0)
+    exact = Schedule(workspace_id=workspace_id, target_playlist_id="target", job_type="shuffle",
+                     schedule_type="interval", schedule_value="every_6h")
+    db.session.add_all([exact, Schedule(workspace_id=workspace_id, target_playlist_id="target", job_type="raid")])
+    db.session.commit()
+
+    response = auth_client.get(PREVIEW)
+
+    assert response.status_code == 200
+    assert response.json == {
+        "success": True,
+        "playlist": {"id": "target", "name": "Morning Mix"},
+        "example": None,
+        "candidates": [{"id": exact.id, "label": f"Shuffle routine #{exact.id}", "timing": "Every 6 hours"}],
+    }
+
+
 def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_app, spotify):
     api, _ = spotify
 
@@ -153,9 +172,15 @@ def test_preview_refuses_before_spotify_preflight(auth_client, db_app, spotify, 
     auth.assert_not_called()
 
 
-@pytest.mark.parametrize("refusal", ["foreign", "collaborative", "unsupported", "identical", "pinned", "incomplete"])
+@pytest.mark.parametrize("refusal", [
+    "foreign", "collaborative", "ownership_changed", "unsupported", "identical", "pinned", "incomplete", "stale",
+])
 def test_preview_distinguishes_incomplete_reads_from_ineligible_targets(auth_client, spotify, refusal):
     api, _ = spotify
+    workspace_id = workspace_of("user123").id
+    if refusal not in ("identical", "pinned"):
+        db.session.add(Schedule(workspace_id=workspace_id, target_playlist_id="target", job_type="shuffle"))
+        db.session.commit()
     if refusal in ("foreign", "collaborative"):
         _order(api, [_item("A"), _item("B")], owner="other", collaborative=refusal == "collaborative")
     elif refusal == "unsupported":
@@ -163,13 +188,17 @@ def test_preview_distinguishes_incomplete_reads_from_ineligible_targets(auth_cli
     elif refusal == "identical":
         _order(api, [_item("A"), _item("A")])
     elif refusal == "pinned":
-        TrackLockService.toggle_lock(workspace_of("user123").id, "target", _item("A")["item"]["uri"], 0)
-    else:
+        TrackLockService.toggle_lock(workspace_id, "target", _item("A")["item"]["uri"], 0)
+    elif refusal == "incomplete":
         api.get_playlist_items_raw.return_value["offset"] = 1
+    else:
+        metadata = api.get_playlist.return_value
+        changed = {"snapshot_id": "changed"} if refusal == "stale" else {"owner": {"id": "other"}}
+        api.get_playlist.side_effect = [metadata, {**metadata, **changed}]
 
     response = auth_client.get(PREVIEW)
     assert "example" not in response.json and "candidates" not in response.json
-    if refusal == "incomplete":
+    if refusal in ("incomplete", "stale"):
         assert response.status_code == 503
         assert response.json["error_code"] == "starter_playlist_unavailable"
         assert response.json["retryable"] is True

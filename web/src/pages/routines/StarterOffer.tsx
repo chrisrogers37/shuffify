@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { ApiClient } from "../../api/client";
 import { ApiRequestError, NetworkError, retryDeadline } from "../../api/errors";
@@ -11,10 +11,15 @@ import {
 } from "./starter-client";
 
 type Offer = { actor: string; assertion: StarterAssertion };
-const reported = new WeakMap<ApiClient, WeakSet<object>>();
+const reported = new WeakMap<ApiClient, WeakSet<StarterAssertion>>();
 const backoff = [1200, 3000, 8000];
 
-function report(api: ApiClient, surface: StarterSurface, assertion: StarterAssertion) {
+function report(
+  api: ApiClient,
+  surface: StarterSurface,
+  assertion: StarterAssertion,
+  onIneligible?: () => void,
+) {
   let assertions = reported.get(api);
   if (!assertions) {
     assertions = new WeakSet();
@@ -25,12 +30,20 @@ function report(api: ApiClient, surface: StarterSurface, assertion: StarterAsser
 
   function submit(attempt: number) {
     void recordStarterVisit(api, surface, assertion).catch((error: unknown) => {
+      if (
+        error instanceof ApiRequestError &&
+        error.status === 409 && error.error.error_code === "starter_ineligible"
+      ) {
+        onIneligible?.();
+        return;
+      }
       const delay = backoff[attempt];
       const transient = error instanceof NetworkError ||
         (error instanceof ApiRequestError && (error.status === 429 || error.status >= 500));
       if (delay === undefined || !transient) return;
       const now = Date.now();
       const retryAt = Math.max(now + delay, retryDeadline(error, now) ?? 0);
+      // The visit was already exposed. Its bounded retries can finish after navigation.
       window.setTimeout(() => submit(attempt + 1), retryAt - now);
     });
   }
@@ -38,36 +51,76 @@ function report(api: ApiClient, surface: StarterSurface, assertion: StarterAsser
   submit(0);
 }
 
-function VisibleOffer({ surface, assertion }: { surface: StarterSurface; assertion: StarterAssertion }) {
+function VisibleOffer({ surface, assertion, dismiss }: {
+  surface: StarterSurface;
+  assertion: StarterAssertion;
+  dismiss: (assertion: StarterAssertion) => void;
+}) {
   const { api } = useServices();
   const link = useRef<HTMLAnchorElement>(null);
+  const reportOnClick = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const node = link.current;
     if (!node) return;
-    let inView = typeof IntersectionObserver === "undefined";
-    function reportIfVisible() {
-      if (inView && document.visibilityState === "visible") report(api, surface, assertion);
-    }
-    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
-      inView = entry?.isIntersecting ?? false;
+    const refresh = new AbortController();
+    let next: (() => void) | null = () => report(api, surface, assertion, () => {
+      next = refreshEligibility;
       reportIfVisible();
     });
+
+    function reportIfVisible() {
+      if (!next || refresh.signal.aborted || document.visibilityState !== "visible") return;
+      const bounds = node?.getBoundingClientRect();
+      if (
+        !bounds || !bounds.width || !bounds.height ||
+        bounds.bottom <= 0 || bounds.right <= 0 ||
+        bounds.top >= window.innerHeight || bounds.left >= window.innerWidth
+      ) return;
+      const action = next;
+      next = null;
+      action();
+    }
+
+    function refreshEligibility() {
+      void readStarterEligibility(api, surface, refresh.signal).then((reply) => {
+        if (refresh.signal.aborted) return;
+        if (reply.status !== "eligible") {
+          dismiss(assertion);
+          return;
+        }
+        next = () => report(api, surface, reply.assertion);
+        reportIfVisible();
+      }, () => {});
+    }
+
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) reportIfVisible();
+    });
+    if (!observer) {
+      window.addEventListener("scroll", reportIfVisible, true);
+      window.addEventListener("resize", reportIfVisible);
+      queueMicrotask(reportIfVisible);
+    }
     observer?.observe(node);
     document.addEventListener("visibilitychange", reportIfVisible);
-    reportIfVisible();
+    reportOnClick.current = reportIfVisible;
     return () => {
+      reportOnClick.current = null;
+      refresh.abort();
       observer?.disconnect();
+      window.removeEventListener("scroll", reportIfVisible, true);
+      window.removeEventListener("resize", reportIfVisible);
       document.removeEventListener("visibilitychange", reportIfVisible);
     };
-  }, [api, assertion, surface]);
+  }, [api, assertion, dismiss, surface]);
 
   return (
     <Link
       ref={link}
       className={surface === "library" ? "sh-library-link" : "sh-button-secondary"}
       to={`/routines/starter?from=${surface}`}
-      onClick={() => report(api, surface, assertion)}
+      onClick={() => reportOnClick.current?.()}
     >
       Schedule your first shuffle
     </Link>
@@ -81,6 +134,9 @@ export function StarterOffer({ surface, fallback }: { surface: StarterSurface; f
     ? JSON.stringify([session.session.user.id, session.session.workspace.id])
     : "";
   const [offer, setOffer] = useState<Offer | null>(null);
+  const dismiss = useCallback((assertion: StarterAssertion) => {
+    setOffer((current) => current?.assertion === assertion ? null : current);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -99,6 +155,6 @@ export function StarterOffer({ surface, fallback }: { surface: StarterSurface; f
   }, [actor, api, surface]);
 
   return actor && offer?.actor === actor
-    ? <VisibleOffer surface={surface} assertion={offer.assertion} />
+    ? <VisibleOffer surface={surface} assertion={offer.assertion} dismiss={dismiss} />
     : fallback;
 }

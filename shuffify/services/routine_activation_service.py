@@ -66,6 +66,7 @@ INTENT_PURPOSE = "shuffify.routine.activation.v1"
 INTENT_AGE_S = 24 * 60 * 60
 RECEIPT_RETENTION = timedelta(days=7)
 LOCK_WAIT_S = 2.0
+STARTER_MOVABLE_TRACKS_REQUIRED = "Choose a playlist with at least two different movable tracks."
 DEFINITION_FIELDS = frozenset(DEFINITION_COLUMNS) - {"advanced_cron"}
 # Each routine state's code and its label, the text the routine pages show for it.
 ROUTINE_STATES = {
@@ -373,8 +374,8 @@ def _starter_selection(definition, existing, explicit, rebind):
     return STARTER_POLICY_VERSION
 
 
-def read_viable_starter_playlist(api, workspace, target_id):
-    """Read an owned target and its movable occurrences, as required for activation."""
+def read_starter_playlist(api, workspace, target_id):
+    """Read a complete owned target and split its pinned and movable occurrences."""
     try:
         playlist = WorkshopCommitService(api).read_complete(
             target_id, workspace.spotify_connection.spotify_id, require_owner=True,
@@ -382,12 +383,18 @@ def read_viable_starter_playlist(api, workspace, target_id):
     except (PlaylistAccessError, UnsupportedPlaylistItems) as exc:
         raise DefinitionError("definition.target_playlist_id", "Choose an owned playlist Raccoon can reorder.") from exc
     positions = TrackLockService.get_locked_positions(workspace.id, target_id)
-    locked, tracks = split_locked_tracks(playlist.tracks, positions)
-    if len({track["uri"] for track in tracks}) < 2:
-        raise DefinitionError(
-            "definition.target_playlist_id", "Choose a playlist with at least two different movable tracks.",
-        )
-    return playlist, locked, tracks
+    locked, movable = split_locked_tracks(playlist.tracks, positions)
+    return playlist, locked, movable
+
+
+def starter_tracks_are_viable(movable):
+    return len({track["uri"] for track in movable}) >= 2
+
+
+def _require_viable_starter_playlist(api, workspace, target_id):
+    _, _, movable = read_starter_playlist(api, workspace, target_id)
+    if not starter_tracks_are_viable(movable):
+        raise DefinitionError("definition.target_playlist_id", STARTER_MOVABLE_TRACKS_REQUIRED)
 
 
 def _starter_intent(api, workspace, target_id, definition, existing, request):
@@ -400,7 +407,7 @@ def _starter_intent(api, workspace, target_id, definition, existing, request):
         return None
     first_due = None
     if policy:
-        read_viable_starter_playlist(api, workspace, target_id)
+        _require_viable_starter_playlist(api, workspace, target_id)
         timing = ("schedule_type", "schedule_value", "timezone")
         if existing is None or any(definition[key] != getattr(existing, key) for key in timing):
             next_due = starter_next_due(
@@ -701,7 +708,7 @@ class RoutineActivationService:
                 if starter["policy_version"] != policy or starter["grant"] != fingerprint(scope):
                     return _error("routine_changed", 409, "The Spotify connection changed. Review the routine again.")
                 if policy:
-                    read_viable_starter_playlist(api, workspace, target_id)
+                    _require_viable_starter_playlist(api, workspace, target_id)
             due = datetime.fromisoformat(starter["first_due_at"]) if starter and starter["first_due_at"] else None
             if not existing:
                 candidates = [row.id for row in state.schedules if row.job_type == definition["job_type"]]

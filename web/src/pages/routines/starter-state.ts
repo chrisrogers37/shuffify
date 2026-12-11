@@ -2,6 +2,7 @@ import { record } from "../../api/guards";
 import {
   STARTER_DRAFT_KEY,
   STARTER_PENDING_KEY,
+  starterStorageFallback,
 } from "../../auth/browser-storage";
 
 export const weekdays = [
@@ -85,13 +86,10 @@ export function starterScheduleLabel(timing: StarterSchedule) {
   return `${cadence} at ${timing.time || "—"} · ${timing.timezone || "Select a time zone"}`;
 }
 
-// If storage is blocked, keep only the same minimal records for this document.
-const fallback = new Map<string, string | null>();
-
 function read(key: string): unknown {
   try {
-    const raw = fallback.has(key)
-      ? fallback.get(key)
+    const raw = starterStorageFallback.has(key)
+      ? starterStorageFallback.get(key)
       : window.sessionStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
@@ -104,10 +102,10 @@ function write(key: string, value: StarterDraft | PendingStarter | null) {
   try {
     if (raw === null) window.sessionStorage.removeItem(key);
     else window.sessionStorage.setItem(key, raw);
-    fallback.delete(key);
+    starterStorageFallback.delete(key);
     return true;
   } catch {
-    fallback.set(key, raw);
+    starterStorageFallback.set(key, raw);
     return false;
   }
 }

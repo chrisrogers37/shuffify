@@ -10,6 +10,7 @@ import { Link } from "react-router";
 import {
   ApiRequestError,
   isOutcomeUnknown,
+  NetworkError,
   ProtocolError,
 } from "../../api/errors";
 import { record } from "../../api/guards";
@@ -92,7 +93,9 @@ function StarterJourney({ actor }: { actor: string }) {
   const scope = useRef<string | null | undefined>(undefined);
   const original = useRef<Review | null>(null);
   const [authority, setAuthority] = useState<StarterSession | null>(null);
-  const [work, setWork] = useState<Work | null>("load");
+  const [work, setWork] = useState<Work | null>(null);
+  const [checkingAuthority, setCheckingAuthority] = useState(true);
+  const [visible, setVisible] = useState(false);
   const [choices, setChoices] = useState<StarterPlaylist[] | null>(null);
   const [target, setTarget] = useState("");
   const [preview, setPreview] = useState<StarterPreview | null>(null);
@@ -270,17 +273,24 @@ function StarterJourney({ actor }: { actor: string }) {
     signal: AbortSignal,
   ) {
     setCanReplay(false);
-    const receipt = await readStarterReceipt(
-      api,
-      saved.target,
-      saved.key,
-      signal,
-    );
+    const canRetryOriginal = current.available && original.current?.body.request_key === saved.key;
+    let receipt;
+    try {
+      receipt = await readStarterReceipt(api, saved.target, saved.key, signal);
+    } catch (problem) {
+      signal.throwIfAborted();
+      if (
+        !(problem instanceof NetworkError) &&
+        !((problem instanceof ApiRequestError || problem instanceof ProtocolError) &&
+          problem.status !== null && problem.status >= 500)
+      ) throw problem;
+      setCanReplay(canRetryOriginal);
+      setError("The original activation could not be checked. Try again.");
+      return false;
+    }
     signal.throwIfAborted();
     if (receipt.status === "unresolved") {
-      setCanReplay(
-        current.available && original.current?.body.request_key === saved.key,
-      );
+      setCanReplay(canRetryOriginal);
       return false;
     }
     if (receipt.status === "rejected") {
@@ -319,26 +329,47 @@ function StarterJourney({ actor }: { actor: string }) {
     }
   }
 
-  const refreshOnReturn = useEffectEvent(() => void run("load", refresh));
+  const revalidate = useEffectEvent(() => {
+    void run("load", async (signal) => {
+      try {
+        await refresh(signal);
+      } finally {
+        if (!signal.aborted) setCheckingAuthority(false);
+      }
+    });
+  });
+
   useEffect(() => {
     document.title = "Set up a shuffle routine · raccoon.fm";
     heading.current?.focus();
-    refreshOnReturn();
-    function visible() {
-      if (document.visibilityState === "visible") refreshOnReturn();
+    setVisible(document.visibilityState === "visible");
+    function checkOnReturn() {
+      // Superseded reads and writes must not publish their results to this tab.
+      // Activation keeps its original receipt key until the in-flight answer settles.
+      task.current?.abort();
+      setAuthority(null);
+      setError("");
+      setCheckingAuthority(true);
+      setVisible(document.visibilityState === "visible");
     }
     function restored(event: PageTransitionEvent) {
-      if (event.persisted) refreshOnReturn();
+      if (event.persisted) checkOnReturn();
     }
-    document.addEventListener("visibilitychange", visible);
+    document.addEventListener("visibilitychange", checkOnReturn);
+    window.addEventListener("focus", checkOnReturn);
     window.addEventListener("pageshow", restored);
     return () => {
-      document.removeEventListener("visibilitychange", visible);
+      document.removeEventListener("visibilitychange", checkOnReturn);
+      window.removeEventListener("focus", checkOnReturn);
       window.removeEventListener("pageshow", restored);
       task.current?.abort();
       task.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (visible && checkingAuthority && !work) revalidate();
+  }, [visible, checkingAuthority, work]);
 
   useEffect(() => {
     if (review) reviewHeading.current?.focus();
@@ -507,8 +538,10 @@ function StarterJourney({ actor }: { actor: string }) {
     setPending(saved);
     if (await checkReceipt(saved, current, signal)) return;
     const signed = original.current;
-    if (replay && current.available && signed?.body.request_key === saved.key)
+    if (replay && current.available && signed?.body.request_key === saved.key) {
+      setError("");
       await submit(saved, signed, signal, true);
+    }
   }
 
   function startAnother() {
@@ -548,12 +581,18 @@ function StarterJourney({ actor }: { actor: string }) {
           {error}
         </State>
       )}
-      {rejected && (
+      {!checkingAuthority && authority && rejected && (
         <State kind="error" title="Activation rejected">
           {rejected}
         </State>
       )}
-      {pending ? (
+      {checkingAuthority ? (
+        <State kind="loading" title="Checking starter playlists…" />
+      ) : !authority ? (
+        <Button variant="secondary" onClick={() => setCheckingAuthority(true)}>
+          Check again
+        </Button>
+      ) : pending ? (
         <section
           className="sh-surface sh-starter-stack"
           aria-labelledby="starter-pending"
@@ -787,7 +826,7 @@ function StarterJourney({ actor }: { actor: string }) {
                       );
                     })}
                   </ul>
-                  {!another && (
+                  {preview.example && !another && (
                     <div className="sh-starter-actions">
                       <Button
                         variant="secondary"
@@ -800,24 +839,28 @@ function StarterJourney({ actor }: { actor: string }) {
                   )}
                 </section>
               )}
-              <section
-                className="sh-surface sh-starter-stack"
-                aria-labelledby="starter-example"
-              >
-                <h2 id="starter-example">
-                  Shuffle example for {preview.playlist.name}
-                </h2>
-                <p>
-                  This sample shows one possible order. Each run shuffles the
-                  playlist as it exists then and keeps pinned positions in
-                  place.
-                </p>
-                <div className="sh-starter-example">
-                  <Example title="Before" tracks={preview.example.before} />
-                  <Example title="After" tracks={preview.example.after} />
-                </div>
-              </section>
-              {(!preview.candidates.length || another) && (
+              {preview.example ? (
+                <section
+                  className="sh-surface sh-starter-stack"
+                  aria-labelledby="starter-example"
+                >
+                  <h2 id="starter-example">
+                    Shuffle example for {preview.playlist.name}
+                  </h2>
+                  <p>
+                    This sample shows one possible order. Each run shuffles the
+                    playlist as it exists then and keeps pinned positions in
+                    place.
+                  </p>
+                  <div className="sh-starter-example">
+                    <Example title="Before" tracks={preview.example.before} />
+                    <Example title="After" tracks={preview.example.after} />
+                  </div>
+                </section>
+              ) : (
+                <p>Choose a playlist with at least two different movable tracks to create a new routine.</p>
+              )}
+              {preview.example && (!preview.candidates.length || another) && (
                 <section
                   className="sh-surface sh-starter-stack"
                   aria-labelledby="starter-schedule"
@@ -1039,7 +1082,9 @@ function nextRun(registration?: RoutineRegistration) {
     (registration.starter_timing?.state === "future"
       ? registration.starter_timing.scheduled_for
       : null);
-  return time && Number.isFinite(Date.parse(time)) ? formatNextRun(time) : null;
+  return time && Number.isFinite(Date.parse(time))
+    ? formatNextRun(time, registration.effective_timezone ?? undefined)
+    : null;
 }
 
 function registrationText(registration?: RoutineRegistration) {
@@ -1084,9 +1129,20 @@ function ManualShuffle({
       (claim) =>
         claim.request.feature === "routines" &&
         claim.request.path === `/api/schedules/${accepted.id}/run` &&
+        claim.request.expected.kind === "schedule_run" &&
         claim.request.expected.target === accepted.target,
     );
-  const [review, setReview] = useState<RunReview | null>(null);
+  const [answer, setAnswer] = useState<RunReview | null>(null);
+  const review =
+    answer?.kind === "schedule" &&
+    record(answer.schedule) &&
+    answer.schedule.id === accepted.id &&
+    answer.schedule.job_type === "shuffle" &&
+    record(answer.target) &&
+    answer.target.id === accepted.target
+      ? answer
+      : null;
+  const changed = !!answer && !review;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
@@ -1094,18 +1150,21 @@ function ManualShuffle({
     ? operations.get(previous.operationId)
     : undefined;
   const unknown = previous?.status === "unknown";
-  const resources = spotifyResources(accepted.target, review?.resources ?? []);
+  const pending = unknown || previous?.status === "submitting";
+  const resources = unknown
+    ? previous.request.resources
+    : spotifyResources(accepted.target, review?.resources ?? []);
   const conflict = admissions.conflict(
     resources,
     unknown ? previous.request.key : undefined,
   );
 
   useEffect(() => {
-    if (unknown || entry) return;
+    if (busy || pending || entry) return;
     let active = true;
     void client.runReview(accepted.id).then(
-      (answer) => {
-        if (active) setReview(answer);
+      (value) => {
+        if (active) setAnswer(value);
       },
       (problem) => {
         if (active)
@@ -1117,27 +1176,38 @@ function ManualShuffle({
     return () => {
       active = false;
     };
-  }, [accepted.id, client, entry?.id, unknown]); // Observation updates do not change the signed review.
+  }, [accepted.id, accepted.target, busy, client, entry?.id, pending]); // Observation updates do not change the signed review.
 
   async function submit() {
-    if (lock.current || (!unknown && !review)) return;
+    if (lock.current || conflict || (!unknown && (pending || !review))) return;
     lock.current = true;
     setBusy(true);
     setError("");
     const key = unknown ? previous.request.key : crypto.randomUUID();
     try {
       const current = await readStarterSession(api);
-      if (current.scope !== scope || !current.available)
-        throw new Error(
-          "Your starter session changed. Return to Routines to review this run.",
+      if (
+        current.scope !== scope ||
+        !current.available ||
+        (unknown &&
+          previous.request.starterSessionScope !== undefined &&
+          previous.request.starterSessionScope !== current.scope)
+      ) {
+        setError(
+          unknown
+            ? "Your starter session changed. The original run request could not be checked."
+            : "Your starter session changed. Return to Routines to review this run.",
         );
+        return;
+      }
       const reply = unknown
-        ? await admissions.retry(key, actor)
+        ? await admissions.retry(key, actor, current.scope)
         : await admissions.submit(
             {
               key,
               feature: "routines",
               label: `Shuffle now · Routine #${accepted.id}`,
+              starterSessionScope: current.scope,
               path: `/api/schedules/${accepted.id}/run`,
               resources,
               body: {
@@ -1179,12 +1249,22 @@ function ManualShuffle({
           ? `The next scheduled shuffle stays at ${next}.`
           : "Its schedule stays in place."}
       </p>
+      {!pending && !entry && changed && (
+        <State kind="error" title="This routine has changed">
+          Open its current review in Routines.
+        </State>
+      )}
       {error && (
         <State kind="error" title="Manual shuffle needs attention">
           {error}
         </State>
       )}
-      {!review && !unknown && !entry && !error && (
+      {!review && !pending && !entry && (changed || error) && (
+        <Link className="sh-button-secondary" to={routineLink(accepted.id)}>
+          Review this routine in Routines
+        </Link>
+      )}
+      {!review && !pending && !entry && !changed && !error && (
         <p role="status">Loading manual run review…</p>
       )}
       {!entry && review && !unknown && (
@@ -1205,7 +1285,7 @@ function ManualShuffle({
       {!entry && (review || unknown) && (
         <div className="sh-starter-actions">
           <Button
-            busy={busy}
+            busy={busy || previous?.status === "submitting"}
             disabled={!!conflict}
             onClick={() => void submit()}
           >

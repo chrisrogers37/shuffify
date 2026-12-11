@@ -82,6 +82,20 @@ test("starter preview keeps the exact existing routine choice and allows another
   await expect(page.getByRole("button", { name: "Review", exact: true })).toBeVisible();
 });
 
+test("an unviable owned playlist still opens its exact existing shuffle", async ({ page }) => {
+  await page.goto("/routines/starter?scenario=starter-existing-unviable");
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await expect(page.getByText(/at least two different movable tracks/i)).toBeVisible();
+  const exact = page.getByRole("link", { name: "Shuffle routine #1", exact: true });
+  await expect(exact).toHaveAttribute("href", "/routines?routine_id=1");
+  await expect(page.getByRole("heading", { name: /shuffle example/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^(Create another|Edit schedule|Review)$/u })).toHaveCount(0);
+  await exact.click();
+  await expect(page).toHaveURL(/\/routines\?routine_id=1$/u);
+  await expect(page.locator("#routine-1")).toBeVisible();
+});
+
 test("a target that has become unusable gives the owner another playlist choice", async ({ page }) => {
   await page.goto("/routines/starter?scenario=starter-stale");
   const picker = page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist", { exact: true });
