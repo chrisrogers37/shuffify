@@ -721,6 +721,11 @@ class RoutineActivationService:
                 if read_control(db.session, workspace.id).state != "active":
                     return _error("workspace_paused", 409, "Resume new work before saving this routine.")
             accepted_at = datetime.now(timezone.utc)
+            # The unique key is reusable after its outcome expires. Reclaim it
+            # in the same transaction for both acceptance and cutoff refusal.
+            RoutineActivationReceipt.query.filter(
+                RoutineActivationReceipt.accepted_at < accepted_at - RECEIPT_RETENTION,
+            ).delete(synchronize_session=False)
             if due is not None and accepted_at >= due:
                 db.session.add(RoutineActivationReceipt(
                     workspace_id=workspace.id, request_key=request["request_key"], payload_hash=payload_hash,
@@ -756,12 +761,6 @@ class RoutineActivationService:
             db.session.add(schedule)
             db.session.flush()
             now = accepted_at if starter is not None else datetime.now(timezone.utc)
-            # Expired receipts are ignored on read and removed only as part of
-            # an accepted write. This allows a fresh deliberate review/key
-            # while an expired original intent can never recreate its row.
-            RoutineActivationReceipt.query.filter(
-                RoutineActivationReceipt.accepted_at < now - RECEIPT_RETENTION,
-            ).delete(synchronize_session=False)
             receipt = RoutineActivationReceipt(
                 workspace_id=workspace.id, request_key=request["request_key"], payload_hash=payload_hash,
                 accepted_at=now, schedule_id=schedule.id, schedule_created_at=schedule.created_at,

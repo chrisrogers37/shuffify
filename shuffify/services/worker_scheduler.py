@@ -434,11 +434,14 @@ class WorkerScheduler:
                 return False
             install_now = max(now, utc(self.clock()))
             first_jobs = {
-                f"starter_{schedule_id}"
+                self._first_job_id(schedule_id, generation)
                 for schedule_id, spec in specs.items()
                 if spec.first_due is not None and spec.first_outcome is None
             }
-            expected_ids = first_jobs | {f"schedule_{schedule_id}" for schedule_id in specs}
+            expected_ids = first_jobs | {
+                self._recurring_job_id(schedule_id, generation, starter=spec.starter_floor is not None)
+                for schedule_id, spec in specs.items()
+            }
             for job in self._scheduler.get_jobs():
                 if job.id.startswith(("schedule_", "starter_")) and job.id not in expected_ids:
                     try:
@@ -448,12 +451,12 @@ class WorkerScheduler:
             installed = {}
             for schedule_id, spec in specs.items():
                 cadence = spec.cadence
-                job_id = f"schedule_{schedule_id}"
+                starter = isinstance(cadence.trigger, StarterTrigger)
+                job_id = self._recurring_job_id(schedule_id, generation, starter=starter)
                 job = self._scheduler.get_job(job_id)
                 prior = self._installed.get(schedule_id, {})
                 args = (schedule_id, cadence.fingerprint, generation)
                 trigger_identity = _trigger_identity(cadence.trigger)
-                starter = isinstance(cadence.trigger, StarterTrigger)
                 if (
                     job is None
                     or tuple(job.args) != args
@@ -466,7 +469,7 @@ class WorkerScheduler:
                         self._fire, trigger=cadence.trigger, id=job_id, args=args,
                         replace_existing=True, next_run_time=spec.next_fire,
                     )
-                first_job_id = f"starter_{schedule_id}"
+                first_job_id = self._first_job_id(schedule_id, generation)
                 if first_job_id in first_jobs:
                     self._install_first_job(first_job_id, args, spec.first_due, install_now)
                 installed[schedule_id] = {
@@ -494,6 +497,15 @@ class WorkerScheduler:
             self.ready.set()
         self._emit("refreshes")
         return True
+
+    @staticmethod
+    def _first_job_id(schedule_id, generation):
+        # The previous leader may still hold an executor slot under its job ID.
+        return f"starter_{schedule_id}_{generation}"
+
+    @staticmethod
+    def _recurring_job_id(schedule_id, generation, *, starter):
+        return f"schedule_{schedule_id}_{generation}" if starter else f"schedule_{schedule_id}"
 
     def _install_first_job(self, job_id, args, due, install_now):
         job = self._scheduler.get_job(job_id)
@@ -747,8 +759,9 @@ class WorkerScheduler:
             observed = utc(self.clock())
             rows = {}
             for schedule_id in ids:
-                job = self._scheduler.get_job(f"schedule_{schedule_id}") if running else None
                 installed = self._installed.get(schedule_id, {})
+                job_id = self._recurring_job_id(schedule_id, self._generation, starter=installed.get("starter"))
+                job = self._scheduler.get_job(job_id) if running else None
                 matching = job is not None and (
                     installed.get("trigger_identity") == _trigger_identity(job.trigger)
                     and tuple(job.args) == (schedule_id, installed.get("cadence_fingerprint"), self._generation)

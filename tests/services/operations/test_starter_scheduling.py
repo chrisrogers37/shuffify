@@ -168,7 +168,7 @@ def test_startup_recovers_first_at_inclusive_grace_after_delayed_commit_once(sch
         assert row.scheduled_for == NOW
     with runtime(db_app, repository, scheduler_clock) as worker:
         assert worker.ready.wait(2)
-        assert worker._scheduler.get_job(f"starter_{schedule_id}") is None
+        assert worker._scheduler.get_job(worker._first_job_id(schedule_id, worker._generation)) is None
         assert [row.scheduled_for for row in executions(repository)] == [NOW]
 
 
@@ -286,7 +286,7 @@ def test_recurring_slot_is_due_while_submitted_and_deferred(schedule, db_app, sc
         return process_scheduled_fire(*args, **kwargs)
 
     def observe(event):
-        if event.job_id == f"schedule_{schedule_id}" and event.retval.state == "deferred":
+        if event.job_id.startswith(f"schedule_{schedule_id}_") and event.retval.state == "deferred":
             deferred.set()
 
     def registration(worker):
@@ -299,7 +299,8 @@ def test_recurring_slot_is_due_while_submitted_and_deferred(schedule, db_app, sc
             scheduler_clock[0] = due
             worker._scheduler.wakeup()
             assert started.wait(2)
-            assert worker._scheduler.get_job(f"schedule_{schedule_id}").next_run_time == due + timedelta(days=1)
+            job_id = worker._recurring_job_id(schedule_id, worker._generation, starter=True)
+            assert worker._scheduler.get_job(job_id).next_run_time == due + timedelta(days=1)
             assert registration(worker)["starter_timing"] == {"state": "due", "scheduled_for": due.isoformat()}
             assert registration(worker)["next_run_at"] is None
         finally:
@@ -339,7 +340,7 @@ def test_long_outage_records_one_history_skip_and_exposes_next_future(schedule, 
         assert registration["next_run_at"] == (NOW + timedelta(days=31)).isoformat()
     with runtime(db_app, repository, scheduler_clock) as worker:
         assert worker.ready.wait(2)
-        assert worker._scheduler.get_job(f"starter_{schedule_id}") is None
+        assert worker._scheduler.get_job(worker._first_job_id(schedule_id, worker._generation)) is None
         (row,) = executions(repository)
         assert row.kind is None and row.scheduled_for is None
         assert row.started_at == NOW and row.result_json["schedule_skip_code"] == "misfire"
@@ -464,3 +465,32 @@ def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(sch
     row, = executions(repository)
     assert row.started_at == NOW and row.status == "skipped" and row.kind is None
     assert row.result_json["schedule_skip_code"] == "app_broken"
+
+
+def test_same_worker_reacquires_before_fenced_first_callback_returns(schedule, db_app, scheduler_clock):
+    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_THREAD_POOL_SIZE=2)
+    _save_starter(schedule)
+    repository = OperationRepository()
+    old_entered, release_old, admitted = Event(), Event(), Event()
+
+    def admit(repository, schedule_id, cadence, due, *, is_leader, **options):
+        if not old_entered.is_set():
+            old_entered.set()
+            assert release_old.wait(4)
+        result = process_scheduled_fire(repository, schedule_id, cadence, due, is_leader=is_leader, **options)
+        return result
+
+    with runtime(db_app, repository, scheduler_clock, admission_callback=admit, admitted=admitted) as worker:
+        try:
+            assert worker.ready.wait(2)
+            old_generation = worker._generation
+            scheduler_clock[0] = NOW
+            worker._scheduler.wakeup()
+            assert old_entered.wait(2)
+            worker._lose_leadership()
+            assert admitted.wait(2), "Reacquired leader lost the one-shot job while the old callback was still open"
+            assert worker._generation != old_generation
+        finally:
+            release_old.set()
+    row, = executions(repository)
+    assert row.scheduled_for == NOW

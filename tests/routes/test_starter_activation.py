@@ -1,7 +1,7 @@
 """The starter signs a local fire, preserves original receipts and fences rollback."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Event
 from unittest.mock import patch
 
@@ -13,6 +13,7 @@ from shuffify import create_app
 from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import DeferredScheduleFire, JobExecution, RoutineActivationReceipt, Schedule, db
 from shuffify.services.operations.repository import OperationRepository
+from shuffify.services.routine_activation_service import RECEIPT_RETENTION
 from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.track_lock_service import TrackLockService
@@ -117,7 +118,8 @@ def test_signed_fold_slot_and_local_receipt_survive_replay_and_deletion(auth_cli
         assert _lookup(auth_client).json["status"] == "accepted_deleted"
 
 
-def test_locked_activation_at_exact_due_requires_new_review(auth_client, starter, monkeypatch):
+@pytest.mark.parametrize("expired_key", [False, True])
+def test_locked_activation_at_exact_due_requires_new_review(auth_client, starter, monkeypatch, expired_key):
     class Clock(datetime):
         current = BEFORE_SLOT
 
@@ -126,6 +128,13 @@ def test_locked_activation_at_exact_due_requires_new_review(auth_client, starter
             return cls.current
 
     monkeypatch.setattr("shuffify.services.routine_activation_service.datetime", Clock)
+    if expired_key:
+        db.session.add(RoutineActivationReceipt(
+            workspace_id=workspace_of("user123").id, request_key="starter-one", payload_hash="a" * 64,
+            accepted_at=BEFORE_SLOT - RECEIPT_RETENTION - timedelta(seconds=1),
+            schedule_id=15, schedule_created_at=BEFORE_SLOT - RECEIPT_RETENTION,
+        ))
+        db.session.commit()
     with patch("shuffify.routes.require_auth", return_value=starter):
         request = _review(auth_client)
         Clock.current = FIRST_SLOT
