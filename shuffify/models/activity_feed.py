@@ -1,5 +1,7 @@
 """Sparse owner Activity index. A root is a feed entry; children are its transitions."""
 
+import logging
+
 from flask import current_app, has_app_context
 from sqlalchemy import case, event, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
@@ -44,6 +46,9 @@ class WorkspaceFeedEvent(db.Model):
     )
 
 
+_OPENING_TYPES = frozenset({"routine_partial", "routine_unverified", "routine_busy",
+                            "routine_unchanged_failure", "connection_paused"})
+logger = logging.getLogger(__name__)
 _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
@@ -61,9 +66,13 @@ def insert_feed_event(connection, *, offer_email=True, **values):
         offer_email and not values.get("historical") and email_enabled()
         and (action == "opened" or (action == "recorded" and not values.get("state") and not values.get("root_id")))
     )
-    return connection.execute(
+    inserted = connection.execute(
         insert(table).values(**values).on_conflict_do_nothing(index_elements=_SOURCE_KEY)
     ).rowcount
+    if action == "opened" and not inserted:
+        label = values["type"] if values["type"] in _OPENING_TYPES else "other"
+        logger.info("activity_duplicate_opening_attempt type=%s", label)
+    return inserted
 
 
 def is_routine_run(row):

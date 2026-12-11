@@ -3,12 +3,15 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import delete, select
 
 from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
-from shuffify.models.db import ActivityLog, JobExecution, db
+from shuffify.models.db import ActivityLog, JobExecution, Workspace, db
 from shuffify.services.activity_audit import activity_audit
+from tests.routes.test_spotify_app import postgres_app as postgres_app
+from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.workspaces import make_workspace
 
 
@@ -87,3 +90,166 @@ def test_pause_cancels_only_unsubmitted_work_and_preserves_unknown_for_inspectio
     assert runner.invoke(args=[*args, inspected["key"]]).exit_code == 1
     after, = report(runner, "inspect-activity-delivery", owner.id, "--delivery", str(ids["unknown"]))
     assert after["state"] == "accepted" and after["attempts"] == 1 and after["receipt"] == "smtp-relay-52"
+
+
+def test_audit_finds_damaged_terminal_projection_with_intact_feed_roots(db_app):
+    from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
+    from tests.services.test_routine_incidents import accepted, drain, events, finish, make_schedule
+
+    routine = make_schedule(db.session)
+    absent = finish(db.session, accepted(db.session, routine, 0), "partial")
+    mismatched = finish(db.session, accepted(db.session, routine, 1), "unverified")
+    foreign = make_schedule(db.session, "private-audit-workspace")
+    foreign_run = finish(db.session, accepted(db.session, foreign, 0), "partial")
+    drain()
+    before = activity_audit(db.session, routine.workspace_id, page_size=1)["scheduled"]
+    assert (before["expected_slots"], before["expected_memberships"]) == (2, 2)
+    assert not any(before[name] for name in ("missing_slots", "mismatched_slots", "missing_memberships"))
+
+    # Keep every ordinary execution root while breaking independent derivatives.
+    db.session.execute(delete(Slot).where(Slot.id.in_([absent.id, foreign_run.id])))
+    db.session.get(Slot, mismatched.id).reason = "hidden_bad_reason"
+    db.session.execute(delete(Event).where(Event.transition == "opened", Event.execution_id == absent.id))
+    db.session.commit()
+    runner = db_app.test_cli_runner()
+    result, = report(runner, "audit-activity", routine.workspace_id, "--page-size", "1")
+    assert result["sources"]["execution"]["represented"] == 2 and not result["sources"]["execution"]["missing"]
+    scheduled = result["scheduled"]
+    assert scheduled["missing_slots_sample"] == [absent.id]
+    assert scheduled["mismatched_slots_sample"] == [mismatched.id]
+    assert scheduled["missing_memberships_sample"] == [absent.id]
+    assert "hidden_bad_reason" not in str(result) and "private-audit-workspace" not in str(result)
+    assert db.session.get(Slot, absent.id) is None
+    remaining = [e.execution_id for e in events(db.session, "opened") if e.workspace_id == routine.workspace_id]
+    assert remaining == [mismatched.id]
+
+
+@pytest.fixture(params=["db_app", pytest.param("postgres_app", marks=pytest.mark.integration)])
+def audit_database(request):
+    app = request.getfixturevalue(request.param)
+    with app.app_context():
+        yield app
+
+
+def test_threshold_audit_checks_authoritative_neighbors_after_deleting_all_derived_slots(audit_database):
+    from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
+    from tests.services.test_routine_incidents import accepted, drain, finish, make_schedule, skip
+
+    routine = make_schedule(db.session)
+    a, b, repeat = [skip(db.session, routine, day) for day in (0, 1, 2)]
+    skip(db.session, routine, 4)  # An unobserved day breaks the sequence.
+    skip(db.session, routine, 5)
+    finish(db.session, accepted(db.session, routine, 5), "success")  # A late admission supersedes this skip.
+    skip(db.session, routine, 6)  # No second miss supported by either neighbor.
+    finish(db.session, accepted(db.session, routine, 7), "unchanged", reason="reason_a")
+    x = finish(db.session, accepted(db.session, routine, 8), "unchanged", reason="reason_b")
+    y = finish(db.session, accepted(db.session, routine, 9), "unchanged", reason="reason_b")
+    drain()
+    before = activity_audit(db.session, routine.workspace_id, page_size=1)["scheduled"]
+    assert before["expected_memberships"] == 5 and before["missing_memberships"] == 0
+
+    db.session.execute(delete(Event).where(Event.source_kind == "routine_incident", Event.execution_id == repeat.id))
+    db.session.commit()
+    gap = activity_audit(db.session, routine.workspace_id, page_size=1)["scheduled"]
+    assert gap["missing_memberships_sample"] == [repeat.id]
+    db.session.execute(delete(Slot).where(Slot.workspace_id == routine.workspace_id))
+    db.session.execute(delete(Event).where(Event.source_kind == "routine_incident"))
+    db.session.commit()
+
+    result = activity_audit(db.session, routine.workspace_id, page_size=2)
+    assert result["sources"]["execution"]["missing"] == 0
+    scheduled = result["scheduled"]
+    assert scheduled["missing_slots"] == scheduled["expected_slots"] == 10
+    assert scheduled["missing_memberships"] == scheduled["expected_memberships"] == 5
+    assert scheduled["missing_memberships_sample"] == [a.id, b.id, repeat.id, x.id, y.id]
+    assert Slot.query.count() == 0
+
+
+def test_duplicate_opening_attempt_log_has_only_bounded_type_and_unknown_sample_is_owner_scoped(db_app, caplog):
+    from shuffify.models.activity_feed import insert_feed_event
+
+    owner = make_workspace()
+    other = make_workspace("foreign-owner")
+    now = datetime.now(timezone.utc)
+    unknown = []
+    with caplog.at_level("INFO", logger="shuffify.models.activity_feed"):
+        for number in range(13):
+            ws = other if number == 1 else owner
+            kind = "connection_paused" if number != 1 else "private-malformed-input"
+            fact = dict(workspace_id=ws.id, source_kind="connection", source_id=f"private-fact-{number}",
+                        transition="opened", type=kind, state="open", occurred_at=now, local_only=True)
+            assert insert_feed_event(db.session.connection(), **fact) == 1
+            if number < 2:
+                assert insert_feed_event(db.session.connection(), **fact) == 0
+            event = db.session.scalar(select(Event).where(Event.source_id == fact["source_id"]))
+            row = Delivery(workspace_id=ws.id, event_id=event.id, activity_type=kind, recipient_version=1,
+                           preference_version=1, delivery_key=f"activity-{number}", request_hash="0" * 64,
+                           state="unknown", attempts=1, created_at=now, available_at=now)
+            db.session.add(row)
+            db.session.flush()
+            if ws.id == owner.id:
+                unknown.append(row.id)
+    db.session.commit()
+    signals = [r.getMessage() for r in caplog.records if r.name == "shuffify.models.activity_feed"]
+    assert signals == ["activity_duplicate_opening_attempt type=connection_paused",
+                       "activity_duplicate_opening_attempt type=other"]
+    result = activity_audit(db.session, owner.id)
+    assert result["duplicate_openings"] == 0
+    assert result["unknown_delivery_sample"] == unknown[:10]
+    assert result["deliveries"][0]["count"] == 12
+    assert activity_audit(db.session, other.id)["deliveries"][0]["type"] == "other"
+
+    # A distinct persisted opening on that same root is a separate signal
+    # from the two insert attempts that the unique constraint rejected.
+    root = db.session.scalar(select(Event).where(Event.workspace_id == owner.id).order_by(Event.id).limit(1))
+    assert insert_feed_event(db.session.connection(), workspace_id=owner.id, source_kind="connection",
+                             source_id="conflicting-source", root_id=root.id, transition="opened",
+                             type=root.type, occurred_at=now, local_only=True)
+    db.session.commit()
+    assert activity_audit(db.session, owner.id)["duplicate_openings"] == 1
+
+
+def test_export_preserves_retained_step_details_and_withholds_hidden_parent_history(db_app):
+    from tests.services.test_routine_incidents import accepted, drain, events, finish, make_schedule
+
+    routine = make_schedule(db.session)
+    run = finish(db.session, accepted(db.session, routine, 0), "partial")
+    foreign = make_schedule(db.session, "foreign-export-target")
+    finish(db.session, accepted(db.session, foreign, 0), "unverified")
+    drain()
+    opening = next(e for e in events(db.session, "opened") if e.workspace_id == routine.workspace_id)
+    # Local transition evidence can outlive the owner's access to its parent.
+    local = Event(workspace_id=routine.workspace_id, root_id=opening.root_id, source_kind="owner_review",
+                  source_id=str(opening.id), transition="reviewed", type=opening.type,
+                  occurred_at=opening.occurred_at, local_only=True)
+    db.session.add(local)
+    db.session.commit()
+    runner = db_app.test_cli_runner()
+    visible = report(runner, "export-activity", routine.workspace_id)
+    entry, = [r["entry"] for r in visible if r["record"] == "activity"]
+    assert entry["run"]["id"] == run.id and entry["run"]["result_detail"]["steps"]
+    assert {row["entry_id"] for row in visible if row["record"] == "history"} == {opening.root_id}
+    assert "journal" not in str(visible) and "foreign-export-target" not in str(visible)
+    workspace = db.session.get(Workspace, routine.workspace_id)
+    workspace.spotify_connection.status, workspace.spotify_connection.broken_reason = "broken", "access_revoked"
+    db.session.commit()
+    hidden = report(runner, "export-activity", routine.workspace_id)
+    assert [row["record"] for row in hidden] == ["email_settings"]
+
+
+def test_threshold_audit_marks_lost_historical_cadence_without_guessing_a_pair(db_app):
+    from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
+    from tests.services.test_routine_incidents import DAY, MON, drain, make_schedule, skip
+
+    routine = make_schedule(db.session)
+    first, second = [skip(db.session, routine, day) for day in (0, 1)]
+    drain()
+    routine.definition_changed_at = MON + 2 * DAY
+    db.session.commit()
+    retained = activity_audit(db.session, routine.workspace_id)["scheduled"]
+    assert retained["expected_memberships"] == 2 and not retained["cadence_unavailable"]
+    db.session.execute(delete(Slot).where(Slot.workspace_id == routine.workspace_id))
+    db.session.commit()
+    lost = activity_audit(db.session, routine.workspace_id)["scheduled"]
+    assert lost["expected_memberships"] == 0 and lost["cadence_unavailable_sample"] == [first.id, second.id]
+    assert lost["missing_slots"] == 2
