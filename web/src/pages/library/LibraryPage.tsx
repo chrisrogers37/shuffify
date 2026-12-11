@@ -13,6 +13,7 @@ import { findRow, greeting, rowSection, sectionNames } from "./model";
 import { useLibrary, useClock } from "./hooks";
 import { ReviewPanel } from "./ReviewPanel";
 import { PlaylistRow, OrderList } from "./PlaylistRow";
+import { StarterOffer } from "../routines/StarterOffer";
 import { RetainedRestorationTasks } from "../../components/results/OperationRestoration";
 import "./library.css";
 export function LibraryEntry() {
@@ -220,11 +221,16 @@ export function LibraryPage({
                 {welcome.onboarding && (
                   <>
                     {" "}
-                    Set up{" "}
-                    <Link className="sh-library-link" to="/routines">
-                      routines
-                    </Link>{" "}
-                    to keep your playlists fresh automatically.
+                    <StarterOffer
+                      surface="library"
+                      fallback={
+                        <>
+                          Set up{" "}
+                          <Link className="sh-library-link" to="/routines">routines</Link>{" "}
+                          to keep your playlists fresh automatically.
+                        </>
+                      }
+                    />
                   </>
                 )}
               </p>

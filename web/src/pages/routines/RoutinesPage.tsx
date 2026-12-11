@@ -38,6 +38,7 @@ import {
 import type { RunReview } from "./model";
 import { OperationView } from "./OperationView";
 import { RoutineTargetTask } from "./RoutineTargetTask";
+import { StarterOffer } from "./StarterOffer";
 import {
   HistoricalOperationRestoration,
   OperationRestoration,
@@ -201,6 +202,12 @@ function RunTask({
       <p>
         {operationLabel(row.schedule.job_type)} · Routine #{row.schedule_id}
       </p>
+      {row.registration.starter_timing && row.registration.next_run_at && (
+        <p>Next scheduled run {formatNextRun(
+          row.registration.next_run_at,
+          row.timing.effective_timezone ?? undefined,
+        )}</p>
+      )}
       {error && (
         <State kind="error" title="The run needs attention">
           {error}
@@ -600,11 +607,16 @@ export function RoutinesPage() {
                       : "No routines yet"
                   }
                 >
-                  Choose a playlist to create your first routine.
+                  {!context.routines.length ? (
+                    <StarterOffer surface="routines" fallback="Choose a playlist to create your first routine." />
+                  ) : "Change the filters to see more routines."}
                 </State>
               )}
               <div className="sh-routine-list">
                 {rows.map((row) => {
+                  const starterTiming = row.registration.starter_timing;
+                  const nextRun = row.registration.next_run_at;
+                  const zone = starterTiming ? row.timing.effective_timezone ?? undefined : undefined;
                   const bound = Boolean(row.schedule.target_playlist_id),
                     current = [...entries.values()]
                       .filter((value) =>
@@ -686,9 +698,17 @@ export function RoutinesPage() {
                       ) : bound && (
                         <p className="sh-caption">
                           Next run:{" "}
-                          {row.registration.next_run_at
-                            ? formatNextRun(row.registration.next_run_at)
-                            : row.state === "paused" ? "Paused" : "Unavailable"}
+                          {row.state === "paused" ? "Paused"
+                            : starterTiming?.state === "due" ? "Catching up"
+                            : nextRun ? formatNextRun(nextRun, zone)
+                            : starterTiming?.state === "pending" ? "Waiting for scheduler registration"
+                            : "Unavailable"}
+                        </p>
+                      )}
+                      {row.state !== "paused" && row.state !== "workspace_paused" && starterTiming?.state === "missed" && (
+                        <p className="sh-caption">
+                          A scheduled run was missed{starterTiming.scheduled_for
+                            ? ` (${formatNextRun(starterTiming.scheduled_for, zone)})` : ""}.
                         </p>
                       )}
                       {latestRecord === null ? (
@@ -826,7 +846,7 @@ export function RoutinesPage() {
                             });
                           }}
                         >
-                          {ownUnknown ? "Check run request" : "Run now"}
+                          {ownUnknown ? "Check run request" : starterTiming ? "Shuffle now" : "Run now"}
                         </Button>
                         <Button
                           variant="secondary"

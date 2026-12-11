@@ -1,6 +1,7 @@
 import initial from "../../fixtures/routines/initial.json" with { type: "json" };
 import activity from "../../fixtures/activity/initial.json" with { type: "json" };
-import type { Operation, RoutineDefinition } from "../api/contracts.ts";
+import type { Operation, RoutineDefinition, RoutineTiming } from "../api/contracts.ts";
+import type { ActivationReply } from "../pages/routines/model.ts";
 import { parseRoutines, parseSetup } from "../pages/routines/model.ts";
 export const routinesScenarios = [
   "routines-happy",
@@ -13,6 +14,11 @@ export const routinesScenarios = [
   "routines-creation-admission-unknown",
   "routines-activation-unknown",
   "routines-conflict",
+  "starter-journey",
+  "starter-activation-unknown",
+  "starter-existing",
+  "starter-blocked",
+  "starter-stale",
 ] as const;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -57,11 +63,26 @@ export function createRoutinesFixtures(scenario: string) {
       string,
       { success: true; operation_id: number; operation: Operation }
     >();
+  const starter = scenario.startsWith("starter-");
+  const starterAvailable = starter && scenario !== "starter-blocked";
+  const firstDue = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+  const starterPlaylists = [
+    { id: "target1", name: "Evening collection" },
+    { id: "target2", name: "Weekend collection" },
+  ];
+  const before = [
+    { position: 1, title: "Hold the Line", artist: "Harbor Voices", locked: true },
+    { position: 2, title: "After the Rain", artist: "Northern Atlas", locked: false },
+    { position: 3, title: "Night Train", artist: "Paper Satellites", locked: false },
+  ];
+  const after = [before[0]!, { ...before[2]!, position: 2 }, { ...before[1]!, position: 3 }];
   const owned = [
     { id: "choose1", name: "Evening collection", owned: true, image_url: null },
     { id: "choose2", name: "Evening collection", owned: true, image_url: null },
   ];
-  if (scenario === "routines-empty") list.routines = [];
+  if (scenario === "routines-empty" || (starter && scenario !== "starter-existing")) list.routines = [];
+  if (scenario === "starter-existing") list.routines = list.routines.slice(0, 1);
+  if (scenario === "starter-stale") starterPlaylists.unshift({ id: "stale", name: "Old playlist" });
   if (scenario === "routines-restored") {
     const row = list.routines[1]!;
     row.schedule.target_playlist_id = row.definition.target_playlist_id = "";
@@ -123,6 +144,49 @@ export function createRoutinesFixtures(scenario: string) {
     const requestKey = new Headers(init?.headers).get("Idempotency-Key");
     if (method === "POST" && requestKey && admissionReceipts.has(requestKey))
       return json(admissionReceipts.get(requestKey), 202);
+    if (route === "/api/routines/starter/session") {
+      return json({ success: true, scope: starter ? "b".repeat(64) : null, available: starterAvailable });
+    }
+    if (route === "/api/routines/starter/eligibility") {
+      const emptySurface = url.searchParams.get("surface") === "routines";
+      if (!starterAvailable || (emptySurface && list.routines.length)) {
+        return json({ success: true, status: "unavailable" });
+      }
+      return json({
+        success: true, status: "eligible", playlists: starterPlaylists,
+        assertion: { issued_at: Math.floor(Date.now() / 1000), signature: "a".repeat(64) },
+      });
+    }
+    if (route === "/api/routines/starter/visit" && method === "POST") {
+      return json({ success: true, eligible_at: new Date().toISOString(), surface: body.surface });
+    }
+    const starterTarget = /^\/api\/playlist\/([^/]+)\/routines\/(starter-preview|activation-receipt)$/u.exec(route);
+    if (starterTarget && method === "GET") {
+      const target = starterTarget[1]!;
+      if (starterTarget[2] === "activation-receipt") {
+        const receipt = receipts.get(url.searchParams.get("request_key") ?? "") as ActivationReply | undefined;
+        if (!receipt || receipt.schedule?.target_playlist_id !== target) {
+          return json({ success: true, status: "unresolved" });
+        }
+        return json({
+          success: true,
+          status: list.routines.some((row) => row.schedule_id === receipt.schedule_id)
+            ? "accepted_current" : "accepted_deleted",
+          schedule_id: receipt.schedule_id, accepted_at: receipt.accepted_at,
+        });
+      }
+      const playlist = starterPlaylists.find((candidate) => candidate.id === target);
+      if (!playlist || target === "stale") return json({
+        success: false, message: "Choose an owned playlist Raccoon can reorder.",
+        error_code: "starter_playlist_ineligible", category: "error", retryable: false,
+      }, 422);
+      return json({
+        success: true, playlist, example: { before, after },
+        candidates: list.routines.filter((row) => row.definition.target_playlist_id === target).map((row) => ({
+          id: row.schedule_id, label: `Shuffle routine #${row.schedule_id}`, timing: row.timing.text,
+        })),
+      });
+    }
     if (route === "/api/routines") {
       if (scenario === "routines-failure" && reads++ === 0)
         return json(
@@ -236,6 +300,9 @@ export function createRoutinesFixtures(scenario: string) {
         const supplied = body.definition as Partial<RoutineDefinition> & {
             timing?: Record<string, string>;
           },
+          clock = supplied.timing,
+          local = clock?.kind === "daily" || clock?.kind === "weekly",
+          [hour, minute] = (clock?.time ?? "10:00").split(":").map(Number),
           definition: RoutineDefinition = body.rebind_target && selected ? {
             ...selected.definition,
             target_playlist_id: routine[1]!,
@@ -243,15 +310,15 @@ export function createRoutinesFixtures(scenario: string) {
           } : {
             job_type: supplied.job_type ?? "shuffle",
             target_playlist_id: routine[1]!,
-            target_playlist_name: setup.target.name,
+            target_playlist_name: starterPlaylists.find((playlist) => starter && playlist.id === routine[1])?.name
+              ?? setup.target.name,
             source_playlist_ids: selected?.definition.source_playlist_ids ?? [],
             algorithm_name: supplied.algorithm_name ?? null,
             algorithm_params: supplied.algorithm_params ?? {},
-            schedule_type: selected?.definition.schedule_type ?? "interval",
-            schedule_value:
-              supplied.timing?.interval ??
-              selected?.definition.schedule_value ??
-              "daily",
+            schedule_type: local ? "cron" : selected?.definition.schedule_type ?? "interval",
+            schedule_value: local
+              ? `${minute} ${hour} * * ${clock?.kind === "weekly" ? clock.weekday : "*"}`
+              : clock?.interval ?? selected?.definition.schedule_value ?? "daily",
             timezone:
               supplied.timing?.timezone ??
               selected?.definition.timezone ??
@@ -260,7 +327,12 @@ export function createRoutinesFixtures(scenario: string) {
         return json({
           success: true,
           definition,
-          intent: { signature: "fixture-reviewed-intent" },
+          intent: {
+            signature: "fixture-reviewed-intent",
+            ...(body.starter_policy_version === 1 ? {
+              starter: { policy_version: 1, first_due_at: firstDue, grant: "b".repeat(64) },
+            } : {}),
+          },
           dependency_revision: setup.configuration_revision,
           schedule_revision: selected?.schedule_revision ?? null,
           candidate_schedule_ids: selected
@@ -288,8 +360,20 @@ export function createRoutinesFixtures(scenario: string) {
           Math.max(0, ...list.routines.map((row) => row.schedule_id)) + 1,
         template = selected ?? parseRoutines(seed.list).routines[0]!;
       const enabled = body.rebind_target !== true;
+      const starterSaved = body.starter_policy_version === 1;
       const row = {
         ...structuredClone(template),
+        ...(starterSaved ? {
+          timing: {
+            ...template.timing,
+            kind: "weekly", weekday: "mon", time: "10:00", text: "Every Monday at 10:00",
+            timezone: definition.timezone, effective_timezone: definition.timezone,
+          } as RoutineTiming,
+          registration: {
+            status: "registered" as const, next_run_at: firstDue, effective_timezone: definition.timezone,
+            starter_timing: { state: "future" as const, scheduled_for: firstDue },
+          },
+        } : {}),
         schedule_id: id,
         schedule: { ...template.schedule, ...definition, id, is_enabled: enabled },
         definition,
@@ -309,7 +393,7 @@ export function createRoutinesFixtures(scenario: string) {
         ...row,
       };
       receipts.set(key, answer);
-      if (scenario === "routines-activation-unknown" && !lostActivation) {
+      if (["routines-activation-unknown", "starter-activation-unknown"].includes(scenario) && !lostActivation) {
         lostActivation = true;
         throw Error("Fixture lost activation response.");
       }

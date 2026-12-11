@@ -1,6 +1,7 @@
 """Read plausible starter targets and record the first eligible surface visit."""
 
 from datetime import datetime, timezone
+from hmac import digest
 
 from sqlalchemy import select
 from sqlalchemy.exc import NoResultFound
@@ -8,14 +9,21 @@ from sqlalchemy.exc import NoResultFound
 from shuffify.models.db import RoutineStarterVisit, Schedule, db
 from shuffify.schemas.playlist_setup_requests import is_playlist_id
 from shuffify.services import signed_digest, starter_policy
+from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.playlist_service import PlaylistService
-from shuffify.services.workspace_control import lock_control, read_control, require_current_grant
+from shuffify.services.workspace_control import (
+    lock_control,
+    read_control,
+    require_current_grant,
+    require_retained_grant,
+)
 from shuffify.spotify.api import playlist_item_count
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
 STARTER_SURFACES = ("library", "routines")
 VISIT_PURPOSE = "shuffify.starter.visit.v1"
 VISIT_ASSERTION_AGE_S = 300
+SESSION_PURPOSE = "shuffify.starter.session.v1"
 
 
 def starter_grant(workspace):
@@ -36,6 +44,22 @@ def starter_available(storage, workspace_id, grant, *, surface=None, control=Non
     return surface != "routines" or storage.scalar(
         select(Schedule.id).where(Schedule.workspace_id == workspace_id).limit(1)
     ) is None
+
+
+def starter_session_state(storage, workspace):
+    """Read the same grant authority used to reconcile an activation receipt."""
+    unavailable = {"scope": None, "available": False}
+    if workspace.spotify_connection is None or not workspace.user.is_active:
+        return unavailable
+    grant = starter_grant(workspace)
+    try:
+        control = lock_control(storage, workspace.id, shared=True, nowait=True)
+        require_retained_grant(*grant, storage=storage, workspace_id=workspace.id)
+    except (NoResultFound, SpotifyDispatchBlocked):
+        return unavailable
+    binding = fingerprint({"person_id": workspace.user_id, "workspace_id": workspace.id, "grant": grant})
+    scope = digest(signed_digest.key(SESSION_PURPOSE), binding.encode("ascii"), "sha256").hex()
+    return {"scope": scope, "available": starter_available(storage, workspace.id, grant, control=control)}
 
 
 def starter_playlist_candidate(playlist, owner_id):
@@ -64,11 +88,17 @@ def starter_eligibility(api, workspace, surface, grant):
     playlists = PlaylistService(api).get_user_playlists()
     if not starter_available(db.session, workspace_id, grant, surface=surface):
         return {"status": "unavailable"}
-    if not any(starter_playlist_candidate(row, owner_id) for row in playlists):
+    candidates = {}
+    for row in playlists:
+        if starter_playlist_candidate(row, owner_id):
+            name = row.get("name")
+            candidates.setdefault(row["id"], {"id": row["id"], "name": name if isinstance(name, str) else "Playlist"})
+    if not candidates:
         return {"status": "no_candidate"}
     return {
         "status": "eligible",
         "assertion": signed_digest.issue(VISIT_PURPOSE, _visit_binding(workspace_id, grant, surface)),
+        "playlists": list(candidates.values()),
     }
 
 

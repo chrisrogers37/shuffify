@@ -823,3 +823,52 @@ test("workspace-paused routine shows its saved enable and hides the next run", a
   await expect(card(page, 1).getByText(/^Next run:/)).toHaveCount(0);
   await expect(card(page, 1).getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
 });
+
+test("the first offer enrolls before click, and lost activation reconciles by the exact key after reload", async ({
+  page,
+}) => {
+  const state = await setup(page, "/routines", "starter-activation-unknown");
+  const offer = page.getByRole("link", { name: "Schedule your first shuffle" });
+  await expect(offer).toBeVisible();
+  await expect.poll(() => state.calls.filter((call) => call.path === "/api/routines/starter/visit").length).toBe(1);
+  await offer.click();
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await expect(page.getByText("Hold the Line", { exact: true })).toHaveCount(2);
+  await page.getByRole("button", { name: /^(review|review schedule|review activation)$/i }).click();
+  const beforeActivation = state.calls.filter((call) => call.path.endsWith("/activate") || call.path.endsWith("/run"));
+  expect(beforeActivation).toEqual([]);
+  await page.getByRole("button", { name: /^activate/i }).click();
+  const check = page.getByRole("button", { name: /^check activation/i });
+  await expect(check).toBeVisible();
+  const submissions = () => state.calls.filter((call) => call.path.endsWith("/activate"));
+  const original = submissions()[0]?.body as { request_key: string; starter_policy_version: number };
+  expect(original.starter_policy_version).toBe(1);
+  await page.reload();
+  await expect.poll(() => state.calls.some((call) =>
+    call.path.endsWith(`/activation-receipt?request_key=${encodeURIComponent(original.request_key)}`)
+  )).toBe(true);
+  await expect(page.getByRole("link", { name: /view.*routine/i })).toBeVisible();
+  expect(submissions()).toHaveLength(1);
+  expect(state.calls.filter((call) => call.path.endsWith("/run"))).toHaveLength(0);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("Shuffle now is a separate reviewed action and keeps the next scheduled slot", async ({ page }) => {
+  const state = await setup(page, "/routines", "starter-journey");
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  const runs = () => state.calls.filter((call) => call.path.endsWith("/run"));
+  expect(runs()).toEqual([]);
+  await page.getByRole("button", { name: "Shuffle now", exact: true }).click();
+  const scheduleNote = page.getByText(/the next scheduled shuffle stays at/i);
+  await expect(scheduleNote).toBeVisible();
+  const scheduled = await scheduleNote.textContent();
+  await page.getByRole("button", { name: "Run reviewed shuffle" }).click();
+  await expect.poll(() => runs().map((call) => call.path)).toEqual(["/api/schedules/1/run"]);
+  await expect(scheduleNote).toHaveText(scheduled ?? "");
+});

@@ -9,6 +9,7 @@ import pytest
 
 from config import TestConfig
 from shuffify import create_app
+from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import RoutineStarterVisit, Schedule, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.routes import contexts
@@ -20,6 +21,7 @@ from tests.services.operations.test_repository import postgres_repository as pos
 from tests.workspaces import saved_workspace, session_values, workspace_of
 
 ELIGIBILITY = "/api/routines/starter/eligibility"
+SESSION = "/api/routines/starter/session"
 VISIT = "/api/routines/starter/visit"
 
 
@@ -95,8 +97,100 @@ def test_both_surfaces_use_only_owned_playlist_metadata(auth_client, enabled, pr
         offer = _offer(auth_client, surface)
         assert offer["status"] == status
         assert ("assertion" in offer) == (status == "eligible")
+        assert ("playlists" in offer) == (status == "eligible")
     assert api.mock_calls == [call.get_user_playlists(skip_cache=False)] * 2
     assert RoutineStarterVisit.query.count() == 0
+
+
+def test_eligible_picker_lists_only_plausible_owned_targets(auth_client, enabled, provider):
+    api, _ = provider
+    api.get_user_playlists.return_value = [
+        _playlist("mix", count=2), _playlist("no", count=1), _playlist("shared", owner="other", collaborative=True),
+        {**_playlist("othermix"), "name": "Other mix", "description": "Not needed in the picker"},
+        _playlist("mix", count=2),
+    ]
+    assert _offer(auth_client, "library")["playlists"] == [
+        {"id": "mix", "name": "Mix"}, {"id": "othermix", "name": "Other mix"},
+    ]
+
+
+def test_starter_session_uses_only_local_identity_and_scopes_each_workspace(auth_client, db_app, enabled, provider):
+    workspace = workspace_of("user123")
+    actor = workspace.user
+    another_workspace = saved_workspace("another")
+    another_workspace.user = actor
+    db.session.commit()
+    same_actor = _sign_in(db_app, workspace)
+    same_person_other_workspace = _sign_in(db_app, another_workspace)
+    other_actor = _sign_in(db_app, saved_workspace("other"))
+
+    response = auth_client.get(SESSION)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    scope = response.json["scope"]
+    assert isinstance(scope, str) and scope
+    assert response.json == {"success": True, "scope": scope, "available": True}
+    assert same_actor.get(SESSION).json == response.json
+    assert len({
+        scope, same_person_other_workspace.get(SESSION).json["scope"], other_actor.get(SESSION).json["scope"],
+    }) == 3
+    assert db_app.test_client().get(SESSION).status_code == 401
+    with same_actor.session_transaction() as session:
+        session["workspace_id"] = workspace_of("other").id
+    spoofed = same_actor.get(SESSION)
+    assert spoofed.status_code == 401 and "scope" not in spoofed.json
+    provider[1].assert_not_called()
+
+
+def test_starter_session_preserves_scope_on_rollout_pause_and_breakage(auth_client, db_app, enabled, provider):
+    active = auth_client.get(SESSION).json
+    unavailable = {**active, "available": False}
+    db_app.config["ROUTINE_STARTER_ENABLED"] = False
+    assert auth_client.get(SESSION).json == unavailable
+    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=False)
+    assert auth_client.get(SESSION).json == unavailable
+    db_app.config["SCHEDULER_ENABLED"] = True
+
+    workspace = workspace_of("user123")
+    set_workspace_paused(db.session, workspace.id, True)
+    db.session.commit()
+    assert auth_client.get(SESSION).json == unavailable
+    set_workspace_paused(db.session, workspace.id, False)
+    db.session.commit()
+    assert auth_client.get(SESSION).json == active
+
+    connection = workspace.spotify_connection
+    connection.status = ConnectionStatus.BROKEN
+    connection.broken_reason = BrokenReason.APP_REJECTED
+    db.session.commit()
+    assert auth_client.get(SESSION).json == unavailable
+    connection.credential_generation += 1
+    db.session.commit()
+    assert auth_client.get(SESSION).json["scope"] != active["scope"]
+    disconnect_workspace(db.session, workspace.id)
+    db.session.commit()
+    assert auth_client.get(SESSION).json == {"success": True, "scope": None, "available": False}
+    provider[1].assert_not_called()
+
+
+def test_starter_session_has_no_scope_without_retained_authority(auth_client, db_app, enabled, provider):
+    unconnected = _sign_in(db_app, saved_workspace(spotify_id=None))
+    expected = {"success": True, "scope": None, "available": False}
+    assert unconnected.get(SESSION).json == expected
+
+    workspace = workspace_of("user123")
+    workspace.user.is_active = False
+    db.session.commit()
+    assert auth_client.get(SESSION).json == expected
+
+    # Even a lingering OK grant cannot disclose a scope for a withdrawn workspace.
+    workspace.user.is_active = True
+    db.session.add(WorkspaceControl(
+        workspace_id=workspace.id, state="withdrawn", generation=0, changed_at=datetime.now(timezone.utc),
+    ))
+    db.session.commit()
+    assert auth_client.get(SESSION).json == expected
+    provider[1].assert_not_called()
 
 
 def test_unavailable_spotify_read_is_distinct_from_no_candidates(auth_client, enabled, provider):

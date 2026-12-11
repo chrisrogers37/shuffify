@@ -19,7 +19,7 @@ export function legacyTimingNote(timing: Timing): string {
 }
 
 /** A moment in the viewer's local time, with the zone name. */
-export function formatNextRun(iso: string): string {
+export function formatNextRun(iso: string, timeZone?: string): string {
   return new Date(iso).toLocaleString(undefined, {
     year: "numeric",
     month: "short",
@@ -27,5 +27,6 @@ export function formatNextRun(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
     timeZoneName: "short",
+    timeZone,
   });
 }
