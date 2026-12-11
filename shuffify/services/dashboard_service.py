@@ -10,12 +10,12 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from shuffify.enums import ActivityType
 from shuffify.models.db import JobExecution, Schedule, db
-from shuffify.services.page_context_service import triggered_by
+from shuffify.services.page_context_service import serialize_activity_execution
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +269,16 @@ class DashboardService:
             return []
 
     @staticmethod
+    def get_owned_execution(workspace_id: int, execution_id: int) -> Optional[Dict[str, Any]]:
+        """Read an exact execution even when its routine has been deleted."""
+        execution = db.session.scalar(
+            select(JobExecution)
+            .options(joinedload(JobExecution.schedule))
+            .where(JobExecution.id == execution_id, JobExecution.workspace_id == workspace_id)
+        )
+        return serialize_activity_execution(execution) if execution is not None else None
+
+    @staticmethod
     def get_recent_executions(
         workspace_id: int, limit: int = 5
     ) -> List[Dict[str, Any]]:
@@ -280,28 +290,12 @@ class DashboardService:
                 .options(
                     joinedload(JobExecution.schedule)
                 )
-                .filter(Schedule.workspace_id == workspace_id)
-                .order_by(JobExecution.started_at.desc())
+                .filter(Schedule.workspace_id == workspace_id, JobExecution.workspace_id == workspace_id)
+                .order_by(JobExecution.started_at.desc(), JobExecution.id.desc())
                 .limit(limit)
                 .all()
             )
-            result = []
-            for ex in executions:
-                ex_dict = ex.to_dict()
-                metadata = ex.result_json.get("metadata") if isinstance(ex.result_json, dict) else None
-                ex_dict["triggered_by"] = triggered_by(metadata)
-                ex_dict["schedule_name"] = (
-                    ex.schedule.target_playlist_name
-                    if ex.schedule
-                    else "Unknown"
-                )
-                ex_dict["job_type"] = (
-                    ex.schedule.job_type
-                    if ex.schedule
-                    else "unknown"
-                )
-                result.append(ex_dict)
-            return result
+            return [serialize_activity_execution(execution) for execution in executions]
         except Exception as e:
             logger.warning(
                 "Failed to fetch recent executions for "

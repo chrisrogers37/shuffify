@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-import type { ActivityContext } from "../../api/contracts";
+import type { ActivityContext, ActivityExecution } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
 import { useServices, useSession } from "../../auth/SessionProvider";
 import {
@@ -12,6 +12,7 @@ import { Button, Select } from "../../components/ui/controls";
 import { State } from "../../components/ui/States";
 import { ExecutionDetails } from "../../components/results/ExecutionDetails";
 import {
+  activityRunSelection,
   dateText,
   displayType,
   eventDescription,
@@ -20,6 +21,7 @@ import {
   filterEvents,
   filterRuns,
   loadActivity,
+  loadActivityRun,
   operations,
   originLabel,
   playlistHref,
@@ -35,6 +37,141 @@ const categories = [
   ["running", "In progress"],
   ["unavailable", "Step details unavailable"],
 ] as const;
+
+function focusRun(id: number) {
+  const row = document.getElementById(`run-${id}`);
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ behavior: "instant", block: "start" });
+}
+
+function ActivityRun({
+  run,
+  actor,
+  expanded,
+  onExpanded,
+  hidden = false,
+  selected = false,
+}: {
+  run: ActivityExecution;
+  actor: string;
+  expanded: boolean;
+  onExpanded: (open: boolean) => void;
+  hidden?: boolean;
+  selected?: boolean;
+}) {
+  const detail = exactDetail(run),
+    op = runOperation(run),
+    href = routineHref(run.schedule_id),
+    name =
+      run.schedule_name ||
+      (run.schedule_id ? `Routine #${run.schedule_id}` : "Routine unavailable");
+  return (
+    <article
+      id={selected ? `selected-run-${run.id}` : `run-${run.id}`}
+      tabIndex={-1}
+      className={selected ? "sh-activity-row" : "sh-activity-row sh-activity-run"}
+      hidden={hidden}
+    >
+      <div>
+        <div className="sh-activity-row-title">
+          <span className="sh-badge">{op === "unknown" ? "Routine" : operations[op]}</span>
+          {href ? (
+            <Link className="sh-activity-description sh-activity-link" to={href}>
+              {name}
+            </Link>
+          ) : (
+            <span className="sh-activity-description">{name}</span>
+          )}
+        </div>
+        <p className="sh-activity-origin">{originLabel(run.triggered_by)}</p>
+        {!selected && (
+          <Link
+            className="sh-activity-link sh-caption"
+            to={`#run-${run.id}`}
+            onClick={(event) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+                return;
+              onExpanded(true);
+              focusRun(run.id);
+            }}
+          >
+            Link to run #{run.id}
+          </Link>
+        )}
+      </div>
+      <div className="sh-activity-result">
+        <p className="sh-result-heading">{runTitle(run)}</p>
+        <time className="sh-result-time" dateTime={run.started_at ?? undefined}>
+          {dateText(run.started_at, run.starter_timezone)}
+        </time>
+        {run.scheduled_skip ? (
+          <p>{run.scheduled_skip.reason}</p>
+        ) : detail ? (
+          <details open={expanded} onToggle={(event) => onExpanded(event.currentTarget.open)}>
+            <summary>
+              Run details <span className="sr-only">#{run.id}</span>
+            </summary>
+            <ExecutionDetails detail={detail} />
+          </details>
+        ) : (
+          <p className="sh-result-unavailable">Step details unavailable</p>
+        )}
+        {!run.scheduled_skip && <HistoricalOperationRestoration operationId={run.id} actor={actor} />}
+      </div>
+    </article>
+  );
+}
+
+function SelectedActivityRun({ selection, actor }: { selection: string; actor: string }) {
+  const { api } = useServices();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [result, setResult] = useState<ActivityExecution | "error" | null | undefined>(),
+    [attempt, setAttempt] = useState(0),
+    [expanded, setExpanded] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadActivityRun(api, selection, controller.signal).then(
+      (run) => {
+        if (!controller.signal.aborted) setResult(run);
+      },
+      () => {
+        if (!controller.signal.aborted) setResult("error");
+      },
+    );
+    return () => controller.abort();
+  }, [api, attempt, selection]);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <section className="sh-container sh-activity-section" aria-labelledby="selected-run-heading">
+      <div className="sh-activity-panel">
+        <div className="sh-activity-panel-heading">
+          <h2 className="sh-routine-title" id="selected-run-heading" ref={heading} tabIndex={-1}>
+            {result && result !== "error" ? `Selected run #${result.id}` : "Selected run"}
+          </h2>
+        </div>
+        {result === undefined ? (
+          <p className="sh-activity-empty" role="status">Loading selected run…</p>
+        ) : result === "error" ? (
+          <div className="sh-activity-empty">
+            <p role="alert">The selected run could not be loaded.</p>
+            <Button variant="secondary" onClick={() => {
+              setResult(undefined);
+              setAttempt((previous) => previous + 1);
+              heading.current?.focus({ preventScroll: true });
+            }}>Try loading the selected run again</Button>
+          </div>
+        ) : result ? (
+          <ActivityRun run={result} actor={actor} expanded={expanded} onExpanded={setExpanded} selected />
+        ) : (
+          <p className="sh-activity-empty" role="status">This run is unavailable.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function ActivityPage() {
   const { api } = useServices(),
     session = useSession(),
@@ -45,6 +182,7 @@ export function ActivityPage() {
     announce = useAnnouncer(),
     identity = useId(),
     location = useLocation();
+  const selection = activityRunSelection(location.search);
   const [context, setContext] = useState<ActivityContext | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -106,6 +244,7 @@ export function ActivityPage() {
     return () => clearInterval(timer);
   }, [retryUntil]);
   useEffect(() => {
+    if (selection !== null) return;
     const match = /^#run-([1-9]\d*)$/u.exec(location.hash),
       id = match ? Number(match[1]) : null;
     if (id === null || !context?.executions.some((run) => run.id === id))
@@ -113,16 +252,23 @@ export function ActivityPage() {
     setOperation("all");
     setCategory("all");
     setExpanded((previous) => new Set([...previous, id]));
-    const row = document.getElementById(`run-${id}`);
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ behavior: "instant", block: "start" });
-  }, [location.hash, context]);
+    focusRun(id);
+  }, [location.hash, context, selection]);
   const runs = context
       ? filterRuns(context.executions, operation, category)
       : [],
     events = context ? filterEvents(context.activities, eventFilter) : [],
     visibleRuns = new Set(runs.map((run) => run.id)),
     visibleEvents = new Set(events.map((event) => event.id));
+  function expandRun(id: number, open: boolean) {
+    setExpanded((previous) => {
+      if (previous.has(id) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
   function changeRuns(
     nextOperation: string,
     nextCategory: string,
@@ -164,6 +310,9 @@ export function ActivityPage() {
           Recent routine runs and app events
         </p>
       </header>
+      {selection !== null && (
+        <SelectedActivityRun key={selection} selection={selection} actor={actor} />
+      )}
       {loading ? (
         <div className="sh-container">
           <State kind="loading" title="Loading activity…" />
@@ -278,123 +427,16 @@ export function ActivityPage() {
                       No loaded runs match this filter.
                     </p>
                     <div className="sh-activity-list">
-                      {context.executions.map((run) => {
-                        const detail = exactDetail(run),
-                          op = runOperation(run),
-                          href = routineHref(run.schedule_id),
-                          name =
-                            run.schedule_name ||
-                            (run.schedule_id
-                              ? `Routine #${run.schedule_id}`
-                              : "Routine unavailable");
-                        return (
-                          <article
-                            key={run.id}
-                            id={`run-${run.id}`}
-                            tabIndex={-1}
-                            className="sh-activity-row sh-activity-run"
-                            hidden={!visibleRuns.has(run.id)}
-                          >
-                            <div>
-                              <div className="sh-activity-row-title">
-                                <span className="sh-badge">
-                                  {op === "unknown"
-                                    ? "Routine"
-                                    : operations[op]}
-                                </span>
-                                {href ? (
-                                  <Link
-                                    className="sh-activity-description sh-activity-link"
-                                    to={href}
-                                  >
-                                    {name}
-                                  </Link>
-                                ) : (
-                                  <span className="sh-activity-description">
-                                    {name}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="sh-activity-origin">
-                                {originLabel(run.triggered_by)}
-                              </p>
-                              <Link
-                                className="sh-activity-link sh-caption"
-                                to={`#run-${run.id}`}
-                                onClick={(event) => {
-                                  if (
-                                    event.button !== 0 ||
-                                    event.metaKey ||
-                                    event.ctrlKey ||
-                                    event.altKey ||
-                                    event.shiftKey
-                                  )
-                                    return;
-                                  setExpanded(
-                                    (previous) =>
-                                      new Set([...previous, run.id]),
-                                  );
-                                  const row = document.getElementById(
-                                    `run-${run.id}`,
-                                  );
-                                  row?.focus({ preventScroll: true });
-                                  row?.scrollIntoView({
-                                    behavior: "instant",
-                                    block: "start",
-                                  });
-                                }}
-                              >
-                                Link to run #{run.id}
-                              </Link>
-                            </div>
-                            <div className="sh-activity-result">
-                              <p className="sh-result-heading">
-                                {runTitle(run)}
-                              </p>
-                              <time
-                                className="sh-result-time"
-                                {...(run.started_at
-                                  ? { dateTime: run.started_at }
-                                  : {})}
-                              >
-                                {dateText(run.started_at)}
-                              </time>
-                              {run.scheduled_skip ? (
-                                <p>{run.scheduled_skip.reason}</p>
-                              ) : detail ? (
-                                <details
-                                  open={expanded.has(run.id)}
-                                  onToggle={(event) => {
-                                    const open = event.currentTarget.open;
-                                    setExpanded((previous) => {
-                                      if (previous.has(run.id) === open)
-                                        return previous;
-                                      const next = new Set(previous);
-                                      if (open) next.add(run.id);
-                                      else next.delete(run.id);
-                                      return next;
-                                    });
-                                  }}
-                                >
-                                  <summary>
-                                    Run details{" "}
-                                    <span className="sr-only">#{run.id}</span>
-                                  </summary>
-                                  <ExecutionDetails detail={detail} />
-                                </details>
-                              ) : (
-                                <p className="sh-result-unavailable">
-                                  Step details unavailable
-                                </p>
-                              )}
-                              <HistoricalOperationRestoration
-                                operationId={run.id}
-                                actor={actor}
-                              />
-                            </div>
-                          </article>
-                        );
-                      })}
+                      {context.executions.map((run) => (
+                        <ActivityRun
+                          key={run.id}
+                          run={run}
+                          actor={actor}
+                          hidden={!visibleRuns.has(run.id)}
+                          expanded={expanded.has(run.id)}
+                          onExpanded={(open) => expandRun(run.id, open)}
+                        />
+                      ))}
                     </div>
                   </>
                 )}
@@ -504,7 +546,7 @@ export function ActivityPage() {
                                 ? { dateTime: event.created_at }
                                 : {})}
                             >
-                              {dateText(event.created_at, true)}
+                              {dateText(event.created_at, "UTC")}
                             </time>
                           </article>
                         );

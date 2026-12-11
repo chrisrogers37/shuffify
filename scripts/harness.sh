@@ -50,6 +50,7 @@
 #   HARNESS_FAKE_SPOTIFY_PORT        default 8900.
 #   HARNESS_FAKE_GOOGLE_PORT         default 8901.
 #   HARNESS_WORKER_CONTROL_PORT      default 8001; loopback-only worker health/control.
+#   HARNESS_ROUTINE_STARTER_ENABLED  true only for the dedicated starter acceptance run.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -228,6 +229,7 @@ harness_cmd() {
     GOOGLE_BASE_URL="${FAKE_GOOGLE_URL}"
     PUBLIC_ORIGIN="${APP_URL}"
     SCHEDULER_ENABLED=true
+    HARNESS_ROUTINE_STARTER_ENABLED="${HARNESS_ROUTINE_STARTER_ENABLED:-false}"
     SCHEDULER_TIMEZONE=UTC
     WORKER_CONTROL_URL="${WORKER_CONTROL_URL}"
     WORKER_CONTROL_HOST=127.0.0.1

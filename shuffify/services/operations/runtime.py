@@ -339,6 +339,25 @@ class OperationRuntime:
             raise
         return deepcopy(value)
 
+    def save_starter_terminal(self, terminal, changed_positions):
+        """Commit the final read-back receipt only while the captured grant still holds."""
+        from shuffify.services.operations.starter_proof import STARTER_TERMINAL_STEP, starter_grant_current
+
+        def record(storage):
+            if not starter_grant_current(storage, self.operation):
+                raise SpotifyDispatchBlocked()
+            return changed_positions
+
+        def finalize(document, _count):
+            document.setdefault("runtime", {})["terminal_finalization"] = terminal
+            return document
+
+        # The terminal marker and the bounded receipt must share the grant-fenced commit.
+        # Like other terminal checkpoints, this runs independently of the forward observer.
+        return self.repository.local_step(
+            self.lease, STARTER_TERMINAL_STEP, record, journal_update=finalize,
+        )
+
     def read_metadata_resource(self, playlist_id):
         """Authorize stable uncached metadata without reading any playlist items."""
         from shuffify.services.playlist_service import PlaylistService

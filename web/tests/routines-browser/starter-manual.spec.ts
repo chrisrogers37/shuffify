@@ -75,7 +75,7 @@ async function activateStarter(
         },
       });
     }
-    if (path === "/api/routines") {
+    if (url.pathname === "/api/routines") {
       const list: RoutinesContext = await response.json();
       const row = list.routines[0];
       if (row) {

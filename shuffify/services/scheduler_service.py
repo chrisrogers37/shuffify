@@ -9,7 +9,7 @@ import logging
 from contextlib import ExitStack, contextmanager
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 
 from shuffify.enums import ScheduleType
 from shuffify.models.db import DeferredScheduleFire, JobExecution, PlaylistSnapshot, Schedule, db
@@ -232,17 +232,18 @@ class SchedulerService:
                 DeferredScheduleFire.query.filter_by(schedule_id=schedule_id).delete(synchronize_session=False)
                 # Saved playlists outlive the execution history. Clear only links
                 # to this schedule's executions before deleting those rows.
+                legacy = and_(JobExecution.kind.is_(None), JobExecution.starter_outcome_version.is_(None))
                 execution_ids = db.select(JobExecution.id).where(
-                    JobExecution.schedule_id == schedule_id, JobExecution.kind.is_(None),
+                    JobExecution.schedule_id == schedule_id, legacy,
                 )
                 PlaylistSnapshot.query.filter(
                     PlaylistSnapshot.job_execution_id.in_(execution_ids)
                 ).update({PlaylistSnapshot.job_execution_id: None}, synchronize_session="fetch")
                 JobExecution.query.filter_by(schedule_id=schedule_id).filter(
-                    JobExecution.kind.is_not(None),
+                    or_(JobExecution.kind.is_not(None), JobExecution.starter_outcome_version.is_not(None)),
                 ).update({JobExecution.schedule_id: None}, synchronize_session="fetch")
                 JobExecution.query.filter_by(schedule_id=schedule_id).filter(
-                    JobExecution.kind.is_(None),
+                    legacy,
                 ).delete(synchronize_session="fetch")
                 db.session.delete(schedule)
                 # Bulk UPDATE/DELETE execute immediately, so the transaction guard

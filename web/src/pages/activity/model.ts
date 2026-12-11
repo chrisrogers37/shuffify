@@ -3,12 +3,14 @@ import type {
   Activity,
   ActivityContext,
   ActivityExecution,
+  ActivityRunContext,
   AvailableExecutionDetail,
   ExecutionCounts,
   ExecutionStep,
   JsonValue,
   JobExecution,
   JobType,
+  StarterProgressState,
   TriggeredBy,
 } from "../../api/contracts.ts";
 import { ProtocolError } from "../../api/errors.ts";
@@ -84,6 +86,29 @@ const legacy: Record<string, string> = {
   partial: "Partly completed",
   unknown: "Needs review — result could not be verified",
 };
+const starterLabels = {
+  pending: "Waiting for scheduler registration",
+  waiting: "Waiting for the first scheduled run",
+  delayed: "Scheduled shuffle delayed",
+  running: "Scheduled shuffle in progress",
+  verified: "Scheduled shuffle verified",
+  unchanged: "Scheduled shuffle left the order unchanged",
+  skipped: "Scheduled shuffle skipped",
+  failed: "Scheduled shuffle failed",
+  uncertain: "Could not verify the scheduled shuffle",
+  unavailable: "Scheduled result unavailable",
+} as const satisfies Record<StarterProgressState, string>;
+
+export function starterStatus(state: StarterProgressState, positions: number | null = null): string {
+  return state === "verified" && positions !== null
+    ? `${starterLabels[state]} · ${positions} ${positions === 1 ? "position" : "positions"} changed`
+    : starterLabels[state];
+}
+
+export function isStarterProgressState(value: unknown): value is StarterProgressState {
+  return typeof value === "string" && Object.hasOwn(starterLabels, value);
+}
+
 const countLabels: Record<keyof ExecutionCounts, readonly [string, string]> = {
   tracks_collected: ["collected for review", "No new tracks collected"],
   tracks_moved_to_target: ["added to target", "No tracks added to target"],
@@ -116,9 +141,22 @@ export function exactDetail(
     ? detail
     : null;
 }
+function scheduledStarterState(run: ActivityExecution): StarterProgressState | null {
+  if (run.triggered_by !== "scheduler") return null;
+  if (run.starter_outcome_version === 1 && run.starter_outcome)
+    return run.starter_outcome === "rolled_back" ? "failed" : run.starter_outcome;
+  if (!run.starter_timezone) return null;
+  if (run.status === "running") return "running";
+  if (run.status === "queued") return "delayed";
+  return "uncertain";
+}
 export function runCategory(
   record: ActivityExecution,
 ): "unavailable" | "running" | "complete" | "partial" | "unknown" {
+  const starter = scheduledStarterState(record);
+  if (starter === "verified" || starter === "unchanged") return "complete";
+  if (starter === "running" || starter === "delayed") return "running";
+  if (starter === "uncertain") return "unknown";
   const detail = exactDetail(record);
   return !detail
     ? "unavailable"
@@ -130,6 +168,11 @@ export function runOperation(record: ActivityExecution): JobType | "unknown" {
   return exactDetail(record)?.operation ?? record.job_type;
 }
 export function runTitle(record: ActivityExecution): string {
+  const starter = scheduledStarterState(record);
+  if (starter)
+    return record.starter_outcome === "rolled_back"
+      ? "Scheduled shuffle failed · restoration verified"
+      : starterStatus(starter, record.starter_changed_positions);
   const detail = exactDetail(record);
   return detail
     ? `${operations[detail.operation]} — ${detail.run_state === "running" ? "In progress" : detail.outcome === "complete" ? "Completed" : detail.outcome === "partial" ? "Partly completed" : "Needs review — result could not be verified"}`
@@ -203,15 +246,25 @@ export function countLines(step: ExecutionStep): string[] {
     },
   );
 }
-export function dateText(value: string | null, utc = false): string {
+export function dateText(value: string | null, timeZone?: string): string {
   if (!value || Number.isNaN(Date.parse(value))) return "Time unavailable";
-  return (
-    new Intl.DateTimeFormat(undefined, {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium",
       timeStyle: "short",
-      ...(utc ? { timeZone: "UTC" } : {}),
-    }).format(new Date(value)) + (utc ? " UTC" : "")
-  );
+      timeZone,
+    }).format(new Date(value)) + (timeZone === "UTC" ? " UTC" : timeZone ? ` (${timeZone})` : "");
+  } catch {
+    return "Time zone unavailable";
+  }
+}
+export function activityRunHref(executionId: number): string {
+  return `/activity?execution_id=${executionId}`;
+}
+export function activityRunSelection(search: string): string | null {
+  const values = new URLSearchParams(search).getAll("execution_id");
+  if (!values.length) return null;
+  return values.length === 1 ? values[0]! : "";
 }
 export function routineHref(id: number | null): string | null {
   return id === null ? null : `/routines?routine_id=${id}&view=history`;
@@ -306,6 +359,39 @@ function detail(v: unknown): boolean {
       ),
   );
 }
+function starterOutcome(run: Record<string, unknown>): boolean {
+  if (
+    run.starter_outcome === undefined &&
+    run.starter_outcome_version === undefined &&
+    run.starter_changed_positions === undefined
+  )
+    return true;
+  return run.triggered_by === "scheduler" &&
+    run.starter_outcome_version === 1 &&
+    ["verified", "unchanged", "skipped", "failed", "uncertain", "rolled_back"].some((value) => run.starter_outcome === value) &&
+    (run.starter_outcome === "verified"
+      ? id(run.starter_changed_positions)
+      : run.starter_changed_positions === null);
+}
+function execution(run: unknown): run is ActivityExecution {
+  return record(run) &&
+    id(run.id) &&
+    (run.schedule_id === null || id(run.schedule_id)) &&
+    nullableText(run.started_at) &&
+    nullableText(run.completed_at) &&
+    text(run.status) &&
+    (run.tracks_added === null || count(run.tracks_added)) &&
+    (run.tracks_total === null || count(run.tracks_total)) &&
+    nullableText(run.error_message) &&
+    (run.scheduled_skip === undefined ||
+      (record(run.scheduled_skip) && text(run.scheduled_skip.reason) && text(run.scheduled_skip.scheduled_for))) &&
+    nullableText(run.schedule_name) &&
+    (run.job_type === "unknown" || choice(run.job_type, operations)) &&
+    origin(run.triggered_by) &&
+    optionalText(run.starter_timezone) &&
+    starterOutcome(run) &&
+    detail(run.result_detail);
+}
 export function parseActivityContext(value: unknown): ActivityContext {
   if (
     !record(value) ||
@@ -338,30 +424,38 @@ export function parseActivityContext(value: unknown): ActivityContext {
     ) ||
     !Array.isArray(value.executions) ||
     value.executions.length > 20 ||
-    !value.executions.every(
-      (run) =>
-        record(run) &&
-        id(run.id) &&
-        (run.schedule_id === null || id(run.schedule_id)) &&
-        nullableText(run.started_at) &&
-        nullableText(run.completed_at) &&
-        text(run.status) &&
-        (run.tracks_added === null || count(run.tracks_added)) &&
-        (run.tracks_total === null || count(run.tracks_total)) &&
-        nullableText(run.error_message) &&
-        (run.scheduled_skip === undefined ||
-          (record(run.scheduled_skip) && text(run.scheduled_skip.reason) && text(run.scheduled_skip.scheduled_for))) &&
-        nullableText(run.schedule_name) &&
-        (run.job_type === "unknown" || choice(run.job_type, operations)) &&
-        origin(run.triggered_by) &&
-        detail(run.result_detail),
-    )
+    !value.executions.every(execution)
   )
     throw new ProtocolError(
       "The activity response is incomplete or exceeds its history bounds.",
       200,
     );
   return value as unknown as ActivityContext;
+}
+export function parseActivityRunContext(value: unknown, expectedId: number): ActivityRunContext {
+  if (
+    !record(value) ||
+    value.success !== true ||
+    !optionalText(value.message) ||
+    (value.category !== undefined && value.category !== "success") ||
+    (value.execution !== null && (!execution(value.execution) || value.execution.id !== expectedId))
+  )
+    throw new ProtocolError("The selected run response does not match this link.", 200);
+  return value as unknown as ActivityRunContext;
+}
+
+export async function loadActivityRun(
+  api: ApiClient, selection: string, signal?: AbortSignal,
+): Promise<ActivityExecution | null> {
+  if (!/^[1-9][0-9]{0,9}$/u.test(selection) || Number(selection) > 2_147_483_647)
+    return null;
+  const executionId = Number(selection);
+  const result = await api.request<unknown>(`/api${activityRunHref(executionId)}`, {
+    cache: "no-store", signal: signal ?? null,
+  });
+  if (result.status !== "completed")
+    throw new ProtocolError("Activity reads cannot accept operations.", 202);
+  return parseActivityRunContext(result.data, executionId).execution;
 }
 export async function loadActivity(api: ApiClient): Promise<ActivityContext> {
   const result = await api.request<unknown>("/api/activity");

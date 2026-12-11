@@ -79,6 +79,24 @@ test("row state normalization reads the state code only and checks exact identit
   ])
     assert.throws(() => normalizeRow(value));
 });
+test("the routines client prioritizes only a requested exact card and validates its proof", async () => {
+  const paths = [];
+  const client = createRoutineClient(createApiClient({
+    transport: async (path) => {
+      paths.push(path);
+      return Response.json(routinesSeed.list);
+    },
+  }));
+  await client.list();
+  await client.list(21);
+  assert.deepEqual(paths, ["/api/routines", "/api/routines?routine_id=21"]);
+  const row = routinesSeed.list.routines[0];
+  const progress = { state: "verified", execution_id: 41, changed_positions: 2 };
+  assert.deepEqual(normalizeRow({ ...row, starter_progress: progress }).starter_progress, progress);
+  assert.throws(() => normalizeRow({
+    ...row, starter_progress: { ...progress, execution_id: null },
+  }), { name: "ProtocolError" });
+});
 test("an activation reply's state is its code, a deleted replay's included", async () => {
   const activate = (fields) =>
     createRoutineClient(

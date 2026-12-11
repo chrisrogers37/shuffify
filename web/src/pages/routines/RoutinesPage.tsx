@@ -26,7 +26,7 @@ import { useTasks, Workspace } from "../../components/tasks/TaskPanel";
 import { useNavigationBlocker } from "../../navigation/NavigationGuard";
 import { ExecutionDetails } from "../../components/results/ExecutionDetails";
 import { getOperationStore } from "../../operations/store";
-import { originLabel } from "../activity/model";
+import { activityRunHref, originLabel, starterStatus } from "../activity/model";
 import { createRoutineClient } from "./client";
 import {
   labels,
@@ -313,6 +313,14 @@ export function RoutinesPage() {
     { confirm } = useConfirm(),
     announce = useAnnouncer(),
     location = useLocation();
+  const preferredRoutine = useMemo(() => {
+    try {
+      return listDeepLink(location.search, location.hash);
+    } catch {
+      // The navigation effect displays the invalid-link message.
+      return null;
+    }
+  }, [location.search, location.hash]);
   const loadedActor = useRef(actor);
   const [context, setContext] = useState<RoutinesContext | null>(null),
     [error, setError] = useState(""),
@@ -326,7 +334,11 @@ export function RoutinesPage() {
     ),
     [openHistory, setOpenHistory] = useState(new Set<number>()),
     [latest, setLatest] = useState<Record<string, unknown>>({});
-  const read = useRef<Promise<RoutinesContext> | null>(null),
+  const read = useRef<{
+      client: typeof client;
+      routineId: number | null;
+      promise: Promise<RoutinesContext>;
+    } | null>(null),
     inflight = useRef(new Set<number>()),
     heading = useRef<HTMLHeadingElement>(null);
   const unknownRuns = [...claims.values()].filter(
@@ -339,7 +351,7 @@ export function RoutinesPage() {
   );
   async function refresh() {
     try {
-      const value = await client.list();
+      const value = await client.list(preferredRoutine);
       setContext(value);
       setCreateTarget((old) => old || value.playlists[0]?.id || "");
       setHistories({});
@@ -355,12 +367,14 @@ export function RoutinesPage() {
   }
   useEffect(() => {
     let active = true;
-    read.current ??= client.list();
-    void read.current.then(
+    if (read.current?.client !== client || read.current.routineId !== preferredRoutine)
+      read.current = { client, routineId: preferredRoutine, promise: client.list(preferredRoutine) };
+    void read.current.promise.then(
       (value) => {
         if (active) {
           setContext(value);
-          setCreateTarget(value.playlists[0]?.id ?? "");
+          setCreateTarget((old) => old || value.playlists[0]?.id || "");
+          setError("");
         }
       },
       (problem) => {
@@ -376,7 +390,7 @@ export function RoutinesPage() {
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, preferredRoutine]);
   useEffect(() => {
     document.title = "Routines · raccoon.fm";
     heading.current?.focus();
@@ -431,12 +445,16 @@ export function RoutinesPage() {
       );
       if (changed.schedule_id !== row.schedule_id)
         throw Error("The response names a different routine.");
+      const proofList = row.starter_progress && !changed.starter_progress
+        ? await client.list(row.schedule_id).catch(() => null)
+        : null;
+      const updated = proofList?.routines.find((item) => item.schedule_id === row.schedule_id) ?? changed;
       setContext((old) =>
         old
           ? {
               ...old,
               routines: old.routines.map((item) =>
-                item.schedule_id === row.schedule_id ? changed : item,
+                item.schedule_id === row.schedule_id ? updated : item,
               ),
             }
           : old,
@@ -643,6 +661,7 @@ export function RoutinesPage() {
               <div className="sh-routine-list">
                 {rows.map((row) => {
                   const starterTiming = row.registration.starter_timing;
+                  const starterProgress = row.starter_progress;
                   const nextRun = row.registration.next_run_at;
                   const zone = starterTiming ? row.timing.effective_timezone ?? undefined : undefined;
                   const bound = Boolean(row.schedule.target_playlist_id),
@@ -716,12 +735,12 @@ export function RoutinesPage() {
                           Enabled for when the workspace resumes.{" "}
                           <Link to="/settings">Workspace settings</Link>
                         </p>
-                      ) : bound && (
+                      ) : bound && (!starterProgress || nextRun || row.state === "paused") && (
                         <p className="sh-caption">
                           Next run:{" "}
                           {row.state === "paused" ? "Paused"
-                            : starterTiming?.state === "due" ? "Catching up"
                             : nextRun ? formatNextRun(nextRun, zone)
+                            : starterTiming?.state === "due" ? "Catching up"
                             : starterTiming?.state === "pending" ? "Waiting for scheduler registration"
                             : "Unavailable"}
                         </p>
@@ -732,7 +751,28 @@ export function RoutinesPage() {
                             ? ` (${formatNextRun(starterTiming.scheduled_for, zone)})` : ""}.
                         </p>
                       )}
-                      {latestRecord === null ? (
+                      {starterProgress ? (
+                        <p>
+                          {starterStatus(starterProgress.state, starterProgress.changed_positions)}
+                          {starterProgress.execution_id !== null && (
+                            <>{" "}<Link className="sh-routine-proof-link" to={activityRunHref(starterProgress.execution_id)}>
+                              View scheduled run #{starterProgress.execution_id}
+                            </Link></>
+                          )}
+                        </p>
+                      ) : starterTiming ? (
+                        <p>
+                          {row.schedule_id === preferredRoutine ? starterStatus("unavailable") : (
+                            <Link
+                              className="sh-routine-proof-link"
+                              to={`/routines?routine_id=${row.schedule_id}`}
+                              aria-describedby={description}
+                            >
+                              Check scheduled result
+                            </Link>
+                          )}
+                        </p>
+                      ) : latestRecord === null ? (
                         <p>Never run.</p>
                       ) : latestRecord && typeof latestRecord === "object" ? (
                         <p>

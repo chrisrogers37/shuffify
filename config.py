@@ -427,6 +427,7 @@ class HarnessConfig(Config):
 
     CONFIG_NAME = "harness"
     BLOCKING_INCIDENT_ALERTS_ENABLED = False
+    ROUTINE_STARTER_ENABLED = os.getenv("HARNESS_ROUTINE_STARTER_ENABLED") == "true"
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False

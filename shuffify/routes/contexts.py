@@ -1,11 +1,12 @@
 """Read the complete contexts consumed by the application pages."""
 
 import logging
+import re
 from datetime import datetime
 
 from flask import jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import NoResultFound, OperationalError
 
 from shuffify.error_handlers import json_error_response
 from shuffify.models.db import db
@@ -58,7 +59,8 @@ from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_ap
 from shuffify.services.starter_policy import starter_offer_enabled
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
+from shuffify.services.workspace_control import lock_claim_control, require_current_grant
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusyCancel
 from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
 
 logger = logging.getLogger(__name__)
@@ -121,6 +123,26 @@ def session_context():
     )
 
 
+def _selected_activity_run(workspace):
+    keys = request.args.getlist("execution_id")
+    if (
+        len(keys) != 1
+        or not re.fullmatch(r"[1-9][0-9]{0,9}", keys[0])
+        or int(keys[0]) > 2_147_483_647
+        or not can_show_spotify_history(workspace)
+    ):
+        return None
+    grant = starter_grant(workspace)
+    try:
+        control = lock_claim_control(db.session, workspace.id, nowait=True)
+        if control is None or control.blocks_spotify:
+            return None
+        require_current_grant(*grant, storage=db.session, workspace_id=workspace.id)
+    except (NoResultFound, SpotifyDispatchBlocked):
+        return None
+    return DashboardService.get_owned_execution(workspace.id, int(keys[0]))
+
+
 @api_bp.get("/activity")
 @no_store
 def activity_context():
@@ -132,6 +154,8 @@ def activity_context():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please log in first.", 401)
+    if "execution_id" in request.args:
+        return json_success("Activity run loaded.", execution=_selected_activity_run(workspace))
     stats = DashboardService.get_quick_stats(workspace.id)
     if not can_show_spotify_history(workspace):
         return json_success("Activity loaded.", stats=stats, activities=[], executions=[])
@@ -192,11 +216,26 @@ def library_context(api=None, workspace=None):
 @require_auth_and_db
 def routines_context(api=None, workspace=None):
     """Read full routine rows and the editable playlist names used by their forms."""
+    from shuffify.services.routine_starter_progress import starter_card_progress
+
+    schedules = SchedulerService.get_workspace_schedules(workspace.id)
+    rows = schedule_payloads(schedules)
+    playlists = [{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()]
+    progress = {}
+    if any(schedule.starter_policy_version is not None for schedule in schedules):
+        progress = starter_card_progress(
+            db.session, workspace.id, schedules, {row["schedule_id"]: row["registration"] for row in rows},
+            grant=starter_grant(workspace) if can_show_spotify_history(workspace) else None,
+            preferred_id=request.args.get("routine_id", type=int),
+        )
+    for row in rows:
+        row["state_label"] = ROUTINE_STATES[row["state"]]
+        if (starter_progress := progress.get(row["schedule_id"])) is not None:
+            row["starter_progress"] = starter_progress
     return json_success(
         "Routines loaded.",
-        routines=[{**row, "state_label": ROUTINE_STATES[row["state"]]}
-                  for row in schedule_payloads(SchedulerService.get_workspace_schedules(workspace.id))],
-        playlists=[{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()],
+        routines=rows,
+        playlists=playlists,
     )
 
 

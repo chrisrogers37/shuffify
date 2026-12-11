@@ -49,7 +49,7 @@ async function setup(
         return route.abort();
       }
       let text = await response.text();
-      if (mutateList && path === "/api/routines") {
+      if (mutateList && url.pathname === "/api/routines") {
         const parsed = JSON.parse(text);
         mutateList(parsed);
         text = JSON.stringify(parsed);
@@ -97,8 +97,8 @@ test("exact cards, local filters, deep links and desired state retain identity",
   await expect(card(page, 2).getByText("Run #1 · success")).toBeVisible();
   expect(state.unexpected).toEqual([]);
   expect(
-    state.calls.filter((value) => value.path === "/api/routines"),
-  ).toHaveLength(1);
+    state.calls.filter((value) => value.path.startsWith("/api/routines?")),
+  ).toEqual([{ path: "/api/routines?routine_id=2", method: "GET", body: null, key: null }]);
 });
 test("card timing names the zone once, explains legacy timing plainly and labels the next run's zone", async ({
   page,

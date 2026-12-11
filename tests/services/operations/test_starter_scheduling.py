@@ -24,6 +24,7 @@ from shuffify.services.scheduled_admission import (
     starter_first_outcomes,
     starter_next_due,
 )
+from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.worker_control import WorkerControlClient
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_scheduled_admission import NOW, submit
@@ -446,6 +447,8 @@ def test_postgres_persists_exact_first_slot_history_and_keeps_it_settled(postgre
         assert starter_first_outcomes(storage, [schedule]) == {schedule_id: "misfire"}
     (row,) = executions(postgres_repository)
     assert row.kind is None and row.scheduled_for is None
+    assert row.starter_outcome == "skipped" and row.starter_outcome_version == 1
+    assert row.payload["command"]["starter_attribution"]["schedule_id"] == schedule_id
 
 
 def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(schedule, db_app):
@@ -466,6 +469,24 @@ def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(sch
     row, = executions(repository)
     assert row.started_at == NOW and row.status == "skipped" and row.kind is None
     assert row.result_json["schedule_skip_code"] == "app_broken"
+    assert row.starter_outcome == "skipped" and row.starter_incarnation
+
+
+def test_deleting_a_starter_detaches_its_versioned_missed_slot(schedule, db_app):
+    db_app.config["ROUTINE_STARTER_ENABLED"] = True
+    _save_starter(schedule)
+    repository = OperationRepository()
+    outcome = process_scheduled_fire(
+        repository, schedule.id, build_cadence(schedule).fingerprint, NOW,
+        clock=lambda: NOW + timedelta(hours=2), is_leader=lambda: True, default_timezone="UTC",
+    )
+    assert outcome.code == "misfire"
+    (skip,) = executions(repository)
+    SchedulerService.delete_schedule(schedule.id, schedule.workspace_id)
+    retained = repository.get(skip.id)
+    assert retained.schedule_id is None
+    assert retained.starter_outcome == "skipped"
+    assert retained.payload["command"]["starter_attribution"]["target_label"] == "The reviewed playlist"
 
 
 @pytest.mark.parametrize("deferred", [False, True])

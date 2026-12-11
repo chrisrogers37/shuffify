@@ -34,8 +34,10 @@ export function createRoutineClient(api: ApiClient) {
   }
   const base = (target: string) => "/api" + playlistPath(target);
   return {
-    list: async () =>
-      parseRoutines(await completed<RoutinesContext>("/api/routines")),
+    list: async (routineId: number | null = null) =>
+      parseRoutines(await completed<RoutinesContext>(
+        routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
+      )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(
         await completed(base(target) + "/routines/context" + query),

@@ -249,6 +249,17 @@ export interface ActivityExecution extends JobExecution {
   job_type: JobType | 'unknown';
   /** Null means no persisted origin is known; readers must never guess an origin. */
   triggered_by: TriggeredBy;
+  starter_timezone?: string;
+  starter_outcome_version?: 1;
+  starter_outcome?: StarterOutcome | 'rolled_back';
+  starter_changed_positions?: Count | null;
+}
+export type StarterOutcome = 'verified' | 'unchanged' | 'skipped' | 'failed' | 'uncertain';
+export type StarterProgressState = StarterOutcome | 'pending' | 'waiting' | 'delayed' | 'running' | 'unavailable';
+export interface StarterProgress {
+  state: StarterProgressState;
+  execution_id: DatabaseId | null;
+  changed_positions: Count | null;
 }
 export interface Activity {
   id: DatabaseId;
@@ -273,6 +284,7 @@ export interface ActivityContext extends SuccessEnvelope {
   /** @maxItems 20 */
   executions: ActivityExecution[];
 }
+export interface ActivityRunContext extends SuccessEnvelope { execution: ActivityExecution | null }
 
 /** Shared playlist projection used by the library and user-playlist picker. */
 export interface PlaylistSummary {
@@ -375,6 +387,7 @@ export interface RoutineRow {
   schedule_revision: string;
   timing: RoutineTiming;
   registration: RoutineRegistration;
+  starter_progress?: StarterProgress;
   state: 'active' | 'paused' | 'workspace_paused' | 'needs_attention';
   state_label: 'Active' | 'Paused' | 'Workspace paused' | 'Saved—registration needs attention';
 }
