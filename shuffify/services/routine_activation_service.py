@@ -42,7 +42,12 @@ from shuffify.services.workshop_commit_service import (
     UnsupportedPlaylistItems,
     WorkshopCommitService,
 )
-from shuffify.services.workspace_control import lock_control, read_control, require_current_grant
+from shuffify.services.workspace_control import (
+    lock_control,
+    read_control,
+    require_current_grant,
+    require_retained_grant,
+)
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_tracks
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
@@ -450,7 +455,13 @@ def _replay_receipt(workspace_id, target_id, receipt, payload_hash):
             )})
         except SpotifyDispatchBlocked:
             return _error("activation_grant_changed", 409, "The Spotify connection changed. Start a fresh review.")
+    if receipt.rejection_code is not None:
+        return _starter_due_elapsed()
     return _accepted_locked(workspace_id, target_id, receipt, replayed=True)
+
+
+def _starter_due_elapsed():
+    return _error("starter_due_elapsed", 409, "The reviewed time passed. Review the next run.", "intent")
 
 
 def _accepted_locked(workspace_id, target_id, receipt, *, replayed):
@@ -711,7 +722,13 @@ class RoutineActivationService:
                     return _error("workspace_paused", 409, "Resume new work before saving this routine.")
             accepted_at = datetime.now(timezone.utc)
             if due is not None and accepted_at >= due:
-                return _error("starter_due_elapsed", 409, "The reviewed time passed. Review the next run.", "intent")
+                db.session.add(RoutineActivationReceipt(
+                    workspace_id=workspace.id, request_key=request["request_key"], payload_hash=payload_hash,
+                    accepted_at=accepted_at, target_playlist_id=target_id, rejection_code="starter_due_elapsed",
+                    **scope,
+                ))
+                db.session.commit()
+                return _starter_due_elapsed()
             if rebind:
                 # The workspace lock held by check_routine_write fences this
                 # write against account control changes and the local scrub.
@@ -791,7 +808,7 @@ class RoutineActivationService:
             control = lock_control(db.session, workspace.id, shared=True, nowait=True)
             if control.blocks_spotify:
                 return unresolved, 200
-            _check_scope(workspace.id, scope)
+            require_retained_grant(**scope, storage=db.session, workspace_id=workspace.id)
         except (NoResultFound, SpotifyDispatchBlocked):
             return unresolved, 200
         except OperationalError as error:
@@ -804,6 +821,8 @@ class RoutineActivationService:
             return unresolved, 200
         if any(getattr(receipt, field) != value for field, value in scope.items()):
             return unresolved, 200
+        if receipt.rejection_code is not None:
+            return {"success": True, "status": "rejected", "error_code": receipt.rejection_code}, 200
         schedule = db.session.get(Schedule, receipt.schedule_id)
         current = (
             schedule is not None and schedule.workspace_id == workspace.id

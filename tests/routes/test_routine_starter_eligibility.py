@@ -83,7 +83,8 @@ def test_default_off_has_no_offer_or_spotify_preflight(auth_client, db_app, prov
 @pytest.mark.parametrize(("rows", "status"), [
     ([], "no_candidate"),
     ([_playlist(owner="other", collaborative=True, count=15), _playlist(count=0),
-      _playlist(count=1, count_key="tracks"), _playlist(playlist_id="", count=4)], "no_candidate"),
+      _playlist(count=1, count_key="tracks"), _playlist(playlist_id="", count=4),
+      _playlist(playlist_id="malformed-id", count=2)], "no_candidate"),
     ([_playlist(count=2, count_key="tracks")], "eligible"),
     ([_playlist()], "eligible"),
 ])

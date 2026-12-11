@@ -25,7 +25,7 @@ from shuffify.services.operations.repository import (
     RequestKeyConflict,
 )
 from shuffify.services.routine_policy import RoutineCronTrigger, uses_advanced_cron
-from shuffify.services.schedule_utils import WEEKDAYS, serialize_timing
+from shuffify.services.schedule_utils import NAMED_WEEKDAYS, serialize_timing
 from shuffify.services.starter_policy import STARTER_POLICY_VERSION, starter_enabled
 from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, read_control
 
@@ -56,7 +56,7 @@ class StarterTrigger(BaseTrigger):
         self.hour, self.minute = (int(part) for part in timing["time"].split(":"))
         self.weekday = None
         if timing["kind"] == "weekly":
-            self.weekday = next(i for i, name in enumerate(WEEKDAYS) if name[:3].lower() == timing["weekday"])
+            self.weekday = NAMED_WEEKDAYS.index(timing["weekday"])
 
     def get_next_fire_time(self, previous_fire_time, now):
         floor = utc(now) if previous_fire_time is None else utc(previous_fire_time) + timedelta(microseconds=1)
@@ -206,7 +206,11 @@ def eligibility_floor(schedule, activation_at=None):
     started = schedule.recovery_start_at or schedule.created_at
     changed = schedule.definition_changed_at or started
     floor = max(utc(schedule.created_at), utc(started), utc(changed))
-    return max(floor, utc(activation_at)) if activation_at is not None else floor
+    # Starter definitions already store the exact acceptance floor. A receipt
+    # for an unchanged save must not supersede its outstanding occurrence.
+    if getattr(schedule, "starter_policy_version", None) is not None or activation_at is None:
+        return floor
+    return max(floor, utc(activation_at))
 
 
 def recoverable_fire(schedule, cadence, now, *, grace_seconds, latest=None, activation_at=None, active_since=None):

@@ -738,7 +738,7 @@ class Schedule(db.Model):
 
 
 class RoutineActivationReceipt(db.Model):
-    """Immutable identity of an accepted activation request."""
+    """Immutable outcome of a reviewed activation request."""
 
     __tablename__ = "routine_activation_receipts"
 
@@ -754,6 +754,7 @@ class RoutineActivationReceipt(db.Model):
     )
     request_key = db.Column(db.String(128), nullable=False)
     payload_hash = db.Column(db.String(64), nullable=False)
+    # The timestamp of the definitive outcome, including refusals.
     accepted_at = db.Column(
         UTCDateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -763,8 +764,9 @@ class RoutineActivationReceipt(db.Model):
     credential_generation = db.Column(db.Integer, nullable=True)
     control_generation = db.Column(db.Integer, nullable=True)
     # Deliberately no Schedule foreign key: deletion must retain acceptance.
-    schedule_id = db.Column(db.Integer, nullable=False)
-    schedule_created_at = db.Column(UTCDateTime, nullable=False)
+    schedule_id = db.Column(db.Integer, nullable=True)
+    schedule_created_at = db.Column(UTCDateTime, nullable=True)
+    rejection_code = db.Column(db.String(32), nullable=True)
 
     __table_args__ = (
         db.UniqueConstraint("workspace_id", "request_key", name="uq_routine_receipt_workspace_key"),

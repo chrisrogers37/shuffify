@@ -10,9 +10,11 @@ from sqlalchemy import event
 
 from config import TestConfig
 from shuffify import create_app
+from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import DeferredScheduleFire, JobExecution, RoutineActivationReceipt, Schedule, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.schedule_utils import schedule_revision
+from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.track_lock_service import TrackLockService
 from tests.paths import api_path
 from tests.playlist_setup_fixtures import SetupSpotify
@@ -129,8 +131,14 @@ def test_locked_activation_at_exact_due_requires_new_review(auth_client, starter
         Clock.current = FIRST_SLOT
         refused = auth_client.post(api_path(f"{BASE}/activate"), json=request)
         assert (refused.status_code, refused.json["error_code"]) == (409, "starter_due_elapsed")
-    assert Schedule.query.count() == RoutineActivationReceipt.query.count() == 0
-    assert _lookup(auth_client).json["status"] == "unresolved"
+        Clock.current = BEFORE_SLOT
+        duplicate = auth_client.post(api_path(f"{BASE}/activate"), json=request)
+        assert (duplicate.status_code, duplicate.json["error_code"]) == (409, "starter_due_elapsed")
+    assert Schedule.query.count() == 0
+    receipt = RoutineActivationReceipt.query.one()
+    assert receipt.rejection_code == "starter_due_elapsed" and receipt.schedule_id is None
+    assert _lookup(auth_client).json == {"success": True, "status": "rejected", "error_code": "starter_due_elapsed"}
+    assert _lookup(auth_client, target="mine1").json["status"] == "unresolved"
 
 
 @pytest.mark.parametrize("target,tracks", [("collab", TRACKS), ("target", [TRACKS[0]] * 3)])
@@ -195,7 +203,15 @@ def test_receipt_lookup_refuses_changed_grant(auth_client, starter):
         response = auth_client.post(api_path(f"{BASE}/activate"), json=request)
     assert response.status_code == 200, response.json
     assert _lookup(auth_client).json["status"] == "accepted_current"
-    workspace_of("user123").spotify_connection.credential_generation += 1
+    connection = workspace_of("user123").spotify_connection
+    connection.status = ConnectionStatus.BROKEN
+    connection.broken_reason = BrokenReason.APP_REJECTED
+    db.session.commit()
+    with patch("shuffify.routes.require_auth", side_effect=AssertionError("lookup called Spotify")):
+        assert _lookup(auth_client).json["status"] == "accepted_current"
+    connection.status = ConnectionStatus.OK
+    connection.broken_reason = None
+    connection.credential_generation += 1
     db.session.commit()
     with patch("shuffify.routes.require_auth", side_effect=AssertionError("lookup called Spotify")):
         assert _lookup(auth_client).json["status"] == "unresolved"
@@ -339,3 +355,36 @@ def test_rollback_drains_real_postgres_lease_before_handoff(starter_pg_app):
         assert cli.invoke(args=["check-starter-rollback"]).exit_code == 0
         assert repository.claim() is None
         assert provider.writes == []
+
+
+def test_unchanged_save_after_due_keeps_reviewed_occurrence_eligible(auth_client, starter, monkeypatch):
+    class Clock(datetime):
+        current = BEFORE_SLOT
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+    monkeypatch.setattr("shuffify.services.routine_activation_service.datetime", Clock)
+    monkeypatch.setattr("shuffify.services.schedule_notifications.now_utc", lambda: Clock.current)
+    with patch("shuffify.routes.require_auth", return_value=starter):
+        original = auth_client.post(api_path(f"{BASE}/activate"), json=_review(auth_client))
+        assert original.status_code == 200, original.json
+        Clock.current = FIRST_SLOT
+        edit = {
+            "request_key": "no-change", "schedule_id": original.json["schedule_id"],
+            "expected_revision": original.json["schedule_revision"], "definition": {},
+        }
+        review = auth_client.post(api_path(f"{BASE}/review"), json=edit)
+        assert review.status_code == 200, review.json
+        signed = {**edit, **{name: review.json[name] for name in ("definition", "intent", "dependency_revision")}}
+        update = auth_client.post(api_path(f"{BASE}/activate"), json=signed)
+        assert update.status_code == 200, update.json
+    schedule = Schedule.query.one()
+    assert schedule.definition_changed_at == BEFORE_SLOT
+    assert RoutineActivationReceipt.query.filter_by(request_key="no-change").one().accepted_at == FIRST_SLOT
+    result = admit_scheduled(
+        OperationRepository(), schedule.id, build_cadence(schedule).fingerprint, FIRST_SLOT, revalidate_due=True,
+    )
+    assert result.state == "admitted", result
+    assert starter.writes == []

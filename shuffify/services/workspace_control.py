@@ -325,9 +325,14 @@ def require_current_grant(
 
 def require_retained_grant_for_probe(connection_id, credential_generation, control_generation, *, storage):
     """Check consent at the token endpoint under the credential writer's lock."""
+    require_retained_grant(connection_id, credential_generation, control_generation, storage=storage)
+
+
+def require_retained_grant(connection_id, credential_generation, control_generation, *, storage, workspace_id=None):
+    """Check the exact retained grant, including when Spotify's app cannot currently act."""
     _require_grant(
         storage, connection_id, credential_generation, control_generation,
-        (ConnectionStatus.OK, ConnectionStatus.BROKEN),
+        (ConnectionStatus.OK, ConnectionStatus.BROKEN), workspace_id=workspace_id,
     )
 
 

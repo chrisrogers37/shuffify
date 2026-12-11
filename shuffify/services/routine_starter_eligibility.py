@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import NoResultFound
 
 from shuffify.models.db import RoutineStarterVisit, Schedule, db
+from shuffify.schemas.playlist_setup_requests import is_playlist_id
 from shuffify.services import signed_digest, starter_policy
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.services.workspace_control import lock_control, read_control, require_current_grant
@@ -44,7 +45,7 @@ def starter_playlist_candidate(playlist, owner_id):
     count = playlist_item_count(playlist, default=None)
     return (
         bool(owner_id) and isinstance(owner, dict) and owner.get("id") == owner_id
-        and isinstance(playlist_id, str) and bool(playlist_id)
+        and is_playlist_id(playlist_id)
         and (count is None or count >= 2)
     )
 

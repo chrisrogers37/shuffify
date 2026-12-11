@@ -5,6 +5,8 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from apscheduler.events import EVENT_JOB_EXECUTED
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import BrokenReason, ConnectionStatus
@@ -15,7 +17,12 @@ from shuffify.services.operations.commands.routine_schemas import ScheduleRunCom
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
 from shuffify.services.schedule_utils import schedule_revision, stored_definition
-from shuffify.services.scheduled_admission import build_cadence, starter_first_outcomes, starter_next_due
+from shuffify.services.scheduled_admission import (
+    AdmissionResult,
+    build_cadence,
+    starter_first_outcomes,
+    starter_next_due,
+)
 from shuffify.services.worker_control import WorkerControlClient
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.operations.test_scheduled_admission import NOW, submit
@@ -51,13 +58,12 @@ def test_preview_and_cadence_share_daily_and_weekly_gap_and_fold_policy(zone, ex
     assert trigger.get_next_fire_time(expected, expected) == starter_next_due(row, expected)
 
 
-def _save_starter(schedule):
-    before = NOW - timedelta(seconds=1)
+def _save_starter(schedule, due=NOW):
     schedule.schedule_type = "cron"
-    schedule.schedule_value = f"{NOW.minute} {NOW.hour} * * *"
+    schedule.schedule_value = f"{due.minute} {due.hour} * * *"
     schedule.starter_policy_version = 1
-    schedule.starter_first_due_at = NOW
-    schedule.definition_changed_at = before
+    schedule.starter_first_due_at = due
+    schedule.definition_changed_at = due - timedelta(seconds=1)
     schedule.target_playlist_name = "The reviewed playlist"
     db.session.commit()
 
@@ -164,6 +170,148 @@ def test_startup_recovers_first_at_inclusive_grace_after_delayed_commit_once(sch
         assert worker.ready.wait(2)
         assert worker._scheduler.get_job(f"starter_{schedule_id}") is None
         assert [row.scheduled_for for row in executions(repository)] == [NOW]
+
+
+def test_pool_checkout_timeout_retries_the_exact_first_slot(schedule, db_app, scheduler_clock):
+    db_app.config["ROUTINE_STARTER_ENABLED"] = True
+    _save_starter(schedule)
+    repository = OperationRepository()
+    admitted = Event()
+    calls = []
+
+    def admit(repository, schedule_id, cadence, due, **kwargs):
+        calls.append(due)
+        if len(calls) == 1:
+            raise PoolTimeoutError("test checkout timeout")
+        return process_scheduled_fire(repository, schedule_id, cadence, due, **kwargs)
+
+    with runtime(db_app, repository, scheduler_clock, admitted=admitted, admission_callback=admit) as worker:
+        assert worker.ready.wait(2)
+        scheduler_clock[0] = NOW
+        worker._scheduler.wakeup()
+        assert admitted.wait(2)
+        assert calls == [NOW, NOW]
+        assert [row.scheduled_for for row in executions(repository)] == [NOW]
+        assert worker.metrics["admission_retries"] == 1
+
+
+def test_expired_first_slots_and_history_retry_leave_live_capacity(schedule, db_app, scheduler_clock, monkeypatch):
+    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_THREAD_POOL_SIZE=1)
+    _save_starter(schedule)
+    expired_due = NOW - timedelta(days=30, hours=2)
+    expired = {}
+    for index in range(3):
+        row = Schedule(
+            workspace_id=schedule.workspace_id, job_type="shuffle", target_playlist_id=f"expired-{index}",
+            algorithm_name="BasicShuffle", timezone="UTC", created_at=expired_due - timedelta(days=1),
+        )
+        db.session.add(row)
+        _save_starter(row, expired_due)
+        expired[row.id] = build_cadence(row).fingerprint
+    legacy = Schedule(
+        workspace_id=schedule.workspace_id, job_type="shuffle", target_playlist_id="legacy",
+        algorithm_name="BasicShuffle", schedule_type="interval", schedule_value="daily",
+        timezone="UTC", created_at=NOW - timedelta(days=2), definition_changed_at=NOW - timedelta(days=1),
+    )
+    db.session.add(legacy)
+    db.session.commit()
+    fresh_id, legacy_id = schedule.id, legacy.id
+    repository = OperationRepository()
+    history_started, release, live_finished, retry_armed, history_retried = (Event() for _ in range(5))
+    history_calls, live_calls = [], []
+
+    def admit(_repository, schedule_id, _cadence, due, **kwargs):
+        live_calls.append((schedule_id, due))
+        if len(live_calls) == 2:
+            live_finished.set()
+        return AdmissionResult("skipped", due, code="retry_finished")
+
+    def history(_repository, schedule_id, _cadence, due, **kwargs):
+        assert kwargs["history_only"]
+        history_calls.append((schedule_id, due))
+        if len(history_calls) == 1:
+            history_started.set()
+            assert release.wait(2)
+            raise PoolTimeoutError("test checkout timeout")
+        if history_calls[-1] == history_calls[0]:
+            history_retried.set()
+        return AdmissionResult("skipped", due, code="retry_finished")
+
+    def observe(name, _):
+        if name == "history_retries":
+            retry_armed.set()
+
+    monkeypatch.setattr("shuffify.services.worker_scheduler.process_scheduled_fire", history)
+    scheduler_clock[0] = NOW
+    with runtime(db_app, repository, scheduler_clock, admission_callback=admit, event_callback=observe) as worker:
+        try:
+            assert worker.ready.wait(2) and history_started.wait(2)
+            assert live_finished.wait(2)
+            assert set(live_calls) == {(fresh_id, NOW), (legacy_id, NOW)}
+            (first_history,) = history_calls
+            assert first_history[0] in expired and first_history[1] == expired_due
+        finally:
+            release.set()
+        assert retry_armed.wait(2)
+        first_id, first_due = first_history
+        retry_id = worker._retry_id(first_id, expired[first_id], first_due)
+        retry_job = worker._scheduler.get_job(retry_id)
+        assert retry_job.executor == "history" and retry_job.kwargs["history_only"]
+        scheduler_clock[0] = retry_job.next_run_time
+        worker._scheduler.wakeup()
+        assert history_retried.wait(2)
+    assert set(history_calls) == {(schedule_id, expired_due) for schedule_id in expired}
+
+
+def test_recurring_slot_is_due_while_submitted_and_deferred(schedule, db_app, scheduler_clock):
+    db_app.config["ROUTINE_STARTER_ENABLED"] = True
+    _save_starter(schedule)
+    repository = OperationRepository()
+    schedule_id = schedule.id
+    first = process_scheduled_fire(
+        repository, schedule_id, build_cadence(schedule).fingerprint, NOW,
+        clock=lambda: NOW, is_leader=lambda: True, default_timezone="UTC",
+    )
+    repository.finish(repository.claim(operation_id=first.operation_id), "succeeded")
+    blocker = repository.enqueue(
+        kind="shuffle", workspace_id=schedule.workspace_id, targets=[schedule.target_playlist_id], payload={},
+    )
+    due = NOW + timedelta(days=1)
+    scheduler_clock[0] = due - timedelta(seconds=1)
+    started, release, deferred, admitted = (Event() for _ in range(4))
+
+    def admit(*args, **kwargs):
+        started.set()
+        assert release.wait(2)
+        return process_scheduled_fire(*args, **kwargs)
+
+    def observe(event):
+        if event.job_id == f"schedule_{schedule_id}" and event.retval.state == "deferred":
+            deferred.set()
+
+    def registration(worker):
+        return _registration(worker.registration_snapshot([schedule_id]), schedule_id)
+
+    with runtime(db_app, repository, scheduler_clock, admitted=admitted, admission_callback=admit) as worker:
+        try:
+            assert worker.ready.wait(2)
+            worker._scheduler.add_listener(observe, EVENT_JOB_EXECUTED)
+            scheduler_clock[0] = due
+            worker._scheduler.wakeup()
+            assert started.wait(2)
+            assert worker._scheduler.get_job(f"schedule_{schedule_id}").next_run_time == due + timedelta(days=1)
+            assert registration(worker)["starter_timing"] == {"state": "due", "scheduled_for": due.isoformat()}
+            assert registration(worker)["next_run_at"] is None
+        finally:
+            release.set()
+        assert deferred.wait(2)
+        assert registration(worker)["starter_timing"] == {"state": "due", "scheduled_for": due.isoformat()}
+        assert registration(worker)["next_run_at"] is None
+        repository.finish(repository.claim(operation_id=blocker.id), "succeeded")
+        assert admitted.wait(2)
+        assert registration(worker)["starter_timing"]["state"] == "future"
+        assert registration(worker)["next_run_at"] == (due + timedelta(days=1)).isoformat()
+    assert [row.scheduled_for for row in executions(repository) if row.kind == "schedule_run"] == [NOW, due]
 
 
 def test_long_outage_records_one_history_skip_and_exposes_next_future(schedule, db_app, scheduler_clock, monkeypatch):

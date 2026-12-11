@@ -98,13 +98,13 @@ def get_schedule_registration(schedule, *, include_starter_timing=False):
     return get_schedule_registrations([schedule], include_starter_timing=include_starter_timing)[schedule.id]
 
 
-def sync_schedule_registration(schedule, *, include_starter_timing=False):
+def sync_schedule_registration(schedule):
     """After a commit, ask the worker to refresh and wait, bounded, until it has, then report its memory.
 
     When the worker does not apply the refresh in time, the memory read reports what it holds then.
     """
     WorkerControlClient().refresh()
-    return get_schedule_registration(schedule, include_starter_timing=include_starter_timing)
+    return get_schedule_registration(schedule)
 
 
 # APScheduler interval options for each IntervalValue.

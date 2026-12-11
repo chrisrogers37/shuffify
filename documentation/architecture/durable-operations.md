@@ -101,7 +101,8 @@ reads the registration its reply reports.
 
 Starter routines use a versioned local calendar. A repeated wall time uses its
 first occurrence, and a nonexistent wall time is skipped. Activation records
-the reviewed UTC slot and acceptance time together. The worker can recover that
+the reviewed UTC slot and acceptance time together. The original request key
+also recovers a definitive refusal at the reviewed cutoff. The worker can recover that
 exact slot for one hour, then records a history-only skip if it was never
 admitted. Registration distinguishes pending, future, due and missed timing.
 The execution record carries the worker’s verified playlist outcome.

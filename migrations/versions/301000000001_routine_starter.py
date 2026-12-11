@@ -15,6 +15,10 @@ def upgrade():
     op.add_column("routine_activation_receipts", sa.Column("target_playlist_id", sa.String(255), nullable=True))
     for name in ("connection_id", "credential_generation", "control_generation"):
         op.add_column("routine_activation_receipts", sa.Column(name, sa.Integer(), nullable=True))
+    with op.batch_alter_table("routine_activation_receipts") as receipts:
+        receipts.add_column(sa.Column("rejection_code", sa.String(32), nullable=True))
+        receipts.alter_column("schedule_id", existing_type=sa.Integer(), nullable=True)
+        receipts.alter_column("schedule_created_at", existing_type=sa.DateTime(timezone=True), nullable=True)
     op.create_table(
         "routine_starter_visits",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -31,6 +35,11 @@ def upgrade():
 
 def downgrade():
     op.drop_table("routine_starter_visits")
+    op.execute("DELETE FROM routine_activation_receipts WHERE rejection_code IS NOT NULL")
+    with op.batch_alter_table("routine_activation_receipts") as receipts:
+        receipts.alter_column("schedule_id", existing_type=sa.Integer(), nullable=False)
+        receipts.alter_column("schedule_created_at", existing_type=sa.DateTime(timezone=True), nullable=False)
+        receipts.drop_column("rejection_code")
     for name in ("control_generation", "credential_generation", "connection_id", "target_playlist_id"):
         op.drop_column("routine_activation_receipts", name)
     op.drop_column("schedules", "starter_first_due_at")

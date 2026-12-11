@@ -66,7 +66,7 @@ INTERVALS = {
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _CLOCK_FIELD = re.compile(r"\d{1,2}")
 _WEEKDAY_FIELD = re.compile(r"[0-6]")
-_NAMED_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+NAMED_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 def normalize_timing(timing):
@@ -95,7 +95,7 @@ def normalize_timing(timing):
         weekday = "*"
         if kind == "weekly":
             weekday = timing.get("weekday")
-            if weekday not in _NAMED_WEEKDAYS:
+            if weekday not in NAMED_WEEKDAYS:
                 raise ValueError("weekday must be mon through sun")
         value = f"{minute} {hour} * * {weekday}"
         schedule_type = ScheduleType.CRON
@@ -182,7 +182,7 @@ def serialize_timing(schedule, *, effective_timezone=None):
                 editable = {"time": f"{hour:02d}:{minute:02d}"}
                 if parts[4] == "*":
                     kind = "daily"
-                elif parts[4] in _NAMED_WEEKDAYS:
+                elif parts[4] in NAMED_WEEKDAYS:
                     kind = "weekly"
                     editable["weekday"] = parts[4]
         if kind == "advanced":
@@ -233,6 +233,6 @@ def timing_text(schedule_type, schedule_value, timezone_name="UTC"):
                 return f"Calendar day */3 {at}"
             if day == "*" and _WEEKDAY_FIELD.fullmatch(weekday):
                 return f"Every {WEEKDAYS[int(weekday)]} {at}"
-            if day == "*" and weekday in _NAMED_WEEKDAYS:
-                return f"Every {WEEKDAYS[_NAMED_WEEKDAYS.index(weekday)]} {at}"
+            if day == "*" and weekday in NAMED_WEEKDAYS:
+                return f"Every {WEEKDAYS[NAMED_WEEKDAYS.index(weekday)]} {at}"
     return f"Custom timing (cron {value}, {timezone_name or 'timezone unavailable'})"

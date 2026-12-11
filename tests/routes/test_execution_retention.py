@@ -13,6 +13,8 @@ from tests.routes.test_operation_restore_routes import client
 from tests.routes.test_storage_limits import accounts as accounts
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
+from tests.services.operations.test_scheduler_recovery import runtime
+from tests.services.operations.test_scheduler_recovery import scheduler_clock as scheduler_clock
 
 OLD = datetime.now(timezone.utc) - timedelta(days=91)
 RECENT = OLD + timedelta(days=2)
@@ -154,3 +156,35 @@ def test_compacted_scheduled_fire_replays_after_pause(routine):
     assert "plans" not in routine.repository.get(row.id).journal
     assert admit_scheduled(*args).operation_id == row.id
     assert JobExecution.query.count() == len(routine.world.writes) == 1
+
+
+def test_cleanup_keeps_exact_first_skip_for_cold_starter_registration(accounts, scheduler_clock):
+    owner, alice, _, _ = accounts
+    app = alice.application
+    app.config["ROUTINE_STARTER_ENABLED"] = True
+    due = OLD.replace(second=0, microsecond=0)
+    schedule = Schedule(
+        workspace_id=owner, job_type="shuffle", algorithm_name="BasicShuffle", target_playlist_id="target",
+        schedule_type="cron", schedule_value=f"{due.minute} {due.hour} * * *", timezone="UTC",
+        starter_policy_version=1, starter_first_due_at=due,
+        created_at=due - timedelta(hours=1), definition_changed_at=due - timedelta(hours=1),
+    )
+    db.session.add(schedule)
+    db.session.flush()
+    skip = JobExecution(
+        workspace_id=owner, schedule_id=schedule.id, started_at=due, completed_at=OLD,
+        status="skipped", result_json={"schedule_skip_code": "busy"},
+    )
+    db.session.add(skip)
+    db.session.commit()
+    schedule_id, skip_id = schedule.id, skip.id
+    assert cleanup(app)["deleted"] == 0
+    with runtime(app, OperationRepository(), scheduler_clock) as worker:
+        assert worker.ready.wait(2)
+        registration = worker.registration_snapshot([schedule_id])["registrations"][str(schedule_id)]
+        assert registration["starter_timing"] == {"state": "missed", "scheduled_for": due.isoformat()}
+    assert JobExecution.query.one().id == skip_id
+    assert JobExecution.query.one().result_json["schedule_skip_code"] == "busy"
+    schedule.starter_policy_version = schedule.starter_first_due_at = None
+    db.session.commit()
+    assert cleanup(app)["deleted"] == 1
