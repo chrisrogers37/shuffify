@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef } from "react";
+import { Fragment, useCallback, useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
 import { ApiRequestError } from "../../api/errors";
 import { useServices, useSession } from "../../auth/SessionProvider";
 import { useAnnouncer } from "../../a11y/Announcer";
 import { Button } from "../../components/ui/controls";
 import { State } from "../../components/ui/States";
-import { useTasks, Workspace } from "../../components/tasks/TaskPanel";
+import { TaskProvider, useTasks, Workspace } from "../../components/tasks/TaskPanel";
 import { useConfirm } from "../../components/tasks/ConfirmDialog";
 import { useNavigationBlocker } from "../../navigation/NavigationGuard";
 import { useClock } from "../library/hooks";
@@ -24,36 +24,41 @@ import { PlaylistPicker } from "./PlaylistPicker";
 import { useDraftDecision } from "./DraftDecision";
 import "./workshop.css";
 const noTools: readonly WorkshopTool[] = [];
+export function useWorkshopEntryController() {
+  const { playlistId } = useParams(),
+    { api, session: store } = useServices(),
+    session = useSession();
+  return playlistId && session.status === "ready" &&
+    session.session.signed_in && session.session.setup.spotify_connected
+    ? getWorkshopController(api, store, session.session.user.id, playlistId)
+    : null;
+}
 export function WorkshopEntry({
   tools = noTools,
 }: {
   tools?: readonly WorkshopTool[];
 }) {
-  const { playlistId } = useParams(),
-    { api, session: store } = useServices(),
-    session = useSession(),
-    last = useRef<string | null>(null);
-  if (session.status === "ready" && session.session.signed_in)
-    last.current = session.session.user.id;
-  return last.current && playlistId ? (
-    <WorkshopPage
-      key={`${last.current}:${playlistId}`}
-      controller={getWorkshopController(api, store, last.current, playlistId)}
-      tools={tools}
-    />
+  const controller = useWorkshopEntryController();
+  return controller ? (
+    <TaskProvider key={controller.identityKey}>
+      <WorkshopPage controller={controller} tools={tools} />
+    </TaskProvider>
   ) : null;
 }
 export function WorkshopHub() {
   const { api } = useServices(),
     s = useSession();
+  const pickerScope = s.status === "ready" && s.session.signed_in
+    ? JSON.stringify([s.session.user.id, s.session.workspace.id])
+    : null;
   return (
     <div className="sh-container sh-foundation-page">
       <h1 className="sh-heading">Workshop</h1>
       <p>
         Choose a playlist to arrange its draft and review changes before saving.
       </p>
-      {s.status === "ready" && s.session.signed_in && (
-        <PlaylistPicker api={api} actor={s.session.user.id} />
+      {pickerScope && (
+        <PlaylistPicker api={api} key={pickerScope} actor={pickerScope} />
       )}
     </div>
   );
@@ -77,24 +82,22 @@ export function WorkshopPage({
     reviewOpener = useRef<HTMLElement | null>(null),
     decision = useDraftDecision(),
     notice = useRef(""),
-    events = useRef(0),
-    session = useSession();
+    events = useRef(0);
   const handlers = useRef<{
     review: () => Promise<void>;
     openReview: (r?: ReviewedAction) => void;
     ask: typeof decision.ask;
   }>({ review: async () => {}, openReview: () => {}, ask: decision.ask });
-  const sameActor =
-    session.status === "ready" &&
-    session.session.signed_in &&
-    session.session.user.id === c.actor;
+  const accessConfirmed = c.accessConfirmed();
+  const Layout = accessConfirmed ? Workspace : Fragment;
   useEffect(() => {
-    void c.load();
+    if (c.getSnapshot().phase === "idle") void c.load();
   }, [c]);
   useEffect(() => {
-    if (!sameActor) decision.cancel();
-  }, [sameActor]);
+    if (!accessConfirmed) decision.cancel();
+  }, [accessConfirmed]);
   function openReview(_review?: ReviewedAction) {
+    if (!c.accessConfirmed()) return;
     void tasks.openTask({
       id: `workshop-review-${c.actor}-${c.playlistId}`,
       scrollKey: `${c.actor}:${c.playlistId}:review`,
@@ -109,6 +112,7 @@ export function WorkshopPage({
       const r = await c.prepareReview();
       openReview(r);
     } catch (e) {
+      if (!c.accessConfirmed()) return;
       announce(
         e instanceof Error ? e.message : "The draft could not be reviewed.",
         `workshop-review-error-${++events.current}`,
@@ -119,7 +123,7 @@ export function WorkshopPage({
   handlers.current = { review, openReview, ask: decision.ask };
   const resolveDraft = useCallback(
     async (action: string) => {
-      if (!c.hasDraft()) return true;
+      if (!c.accessConfirmed() || !c.hasDraft()) return true;
       const choice = await handlers.current.ask(action);
       if (choice === "review") {
         await handlers.current.review();
@@ -130,36 +134,26 @@ export function WorkshopPage({
     [c],
   );
   const navigateDecision = useCallback(async () => {
-    const receipt = c.getSnapshot().receipt;
-    const attention =
-      receipt &&
-      (["submitting", "accepted"].includes(receipt.status) ||
-        receiptNeedsAttention(receipt));
-    if (attention || c.hasRetainedSourceWork()) {
+    if (!c.accessConfirmed()) return true;
+    if (c.hasUnresolvedReceipt() || c.hasRetainedSourceWork()) {
       const choice = await handlers.current.ask("leave this playlist", true);
       if (choice === "review") handlers.current.openReview();
       return choice === "discard";
     }
     return resolveDraft("leave this playlist");
   }, [c, resolveDraft]);
-  const retained =
-    c.hasDraft() ||
-    c.hasRetainedSourceWork() ||
-    (!!s.receipt &&
-      (["submitting", "accepted"].includes(s.receipt.status) ||
-        receiptNeedsAttention(s.receipt)));
   useNavigationBlocker(
-    `workshop-${c.actor}-${c.playlistId}`,
-    sameActor && retained,
+    `workshop-${c.identityKey}`,
+    accessConfirmed && c.hasRetainedWork(),
     "This Workshop has a local draft or an operation needing review.",
     navigateDecision,
   );
   useEffect(() => {
-    if (s.notice && notice.current !== s.notice) {
+    if (accessConfirmed && s.notice && notice.current !== s.notice) {
       notice.current = s.notice;
       announce(s.notice, `workshop-notice-${++events.current}`);
     }
-  }, [s.notice, announce]);
+  }, [accessConfirmed, s.notice, announce]);
   const toolContext: WorkshopToolContext = {
     controller: c,
     openReview,
@@ -229,7 +223,7 @@ export function WorkshopPage({
   return (
     <WorkshopWorkspaceContext value={toolContext}>
       <div className="sh-workshop-page">
-        <Workspace>
+        <Layout>
           <div className="sh-container sh-workshop-content">
             {s.phase === "loading" || s.phase === "idle" ? (
               <State heading="h1" kind="loading" title="Loading Workshop…" />
@@ -254,7 +248,7 @@ export function WorkshopPage({
                 {s.error?.message}
               </State>
             ) : (
-              ctx && (
+              accessConfirmed && ctx && (
                 <>
                   <header className="sh-workshop-header">
                     <div className="sh-workshop-eyebrow">Playlist Workshop</div>
@@ -284,7 +278,7 @@ export function WorkshopPage({
                                 <PlaylistPicker
                                   close={() => void tasks.closeTask()}
                                   api={c.api}
-                                  actor={c.actor}
+                                  actor={JSON.stringify([c.actor, c.workspaceId])}
                                   current={c.playlistId}
                                 />
                               </ActorTask>
@@ -442,10 +436,10 @@ export function WorkshopPage({
                 </>
               )
             )}
-            {sameActor && s.phase === "error" && <PlaylistHold playlistId={c.playlistId} refreshHolds={c.refreshPlaylistHolds} />}
+            {s.phase === "error" && !ctx && <PlaylistHold playlistId={c.playlistId} refreshHolds={c.refreshPlaylistHolds} />}
           </div>
-        </Workspace>
-        {decision.element}
+        </Layout>
+        {accessConfirmed && decision.element}
         {children}
       </div>
     </WorkshopWorkspaceContext>

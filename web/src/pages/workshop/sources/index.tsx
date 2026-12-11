@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router";
-import { useServices, useSession } from "../../../auth/SessionProvider";
+import { Link, useLocation, useSearchParams } from "react-router";
+import { useWorkshopEntryController } from "../WorkshopPage";
 import { RetainedRestorationTasks } from "../../../components/results/OperationRestoration";
 import { Button } from "../../../components/ui/controls";
 import { TaskProvider, useTasks } from "../../../components/tasks/TaskPanel";
 import { useRetry } from "../tools/hooks";
 import { ToolsWorkshopPage, workshopTools } from "../tools";
-import { getWorkshopController } from "../core/controller";
 import type { WorkshopController } from "../core/controller";
 import type { WorkshopTool } from "../workspace";
 import { useWorkshop, useWorkshopWorkspace } from "../workspace";
@@ -137,6 +136,8 @@ function CombinedPage({
   controller: WorkshopController;
   inbox?: boolean;
 }) {
+  useWorkshop(c);
+  const accessConfirmed = c.accessConfirmed();
   const [source, setSource] = useState<SourcesController | null>(null),
     [query] = useSearchParams(),
     initialized = useRef(false);
@@ -150,10 +151,10 @@ function CombinedPage({
   const setup = query.get("setup");
   return source ? (
     <>
-      <SourceAnnouncements controller={c} />
-      <SourceBootstrap controller={c} />
+      {accessConfirmed && <SourceAnnouncements controller={c} />}
+      {accessConfirmed && <SourceBootstrap controller={c} />}
       <ToolsWorkshopPage controller={c} tools={allWorkshopTools}>
-        <RetainedRestorationTasks />
+        {accessConfirmed && <RetainedRestorationTasks />}
         {inbox && <InboxDeepLink />}
         {!inbox && setup && ["raids", "archive", "rotation"].includes(setup) && (
           <SetupDeepLink kind={setup} />
@@ -167,20 +168,14 @@ function CombinedPage({
   );
 }
 export function SourcesWorkshopEntry() {
-  const { playlistId } = useParams(),
+  const controller = useWorkshopEntryController(),
     location = useLocation(),
     [query] = useSearchParams(),
     intents = query.getAll("tool"),
-    inbox = intents.length === 1 && intents[0] === "inbox",
-    { api, session: store } = useServices(),
-    session = useSession(),
-    last = useRef<string | null>(null);
-  if (session.status === "ready" && session.session.signed_in)
-    last.current = session.session.user.id;
-  if (!last.current || !playlistId) return null;
-  const controller = getWorkshopController(api, store, last.current, playlistId);
+    inbox = intents.length === 1 && intents[0] === "inbox";
+  if (!controller) return null;
   return (
-    <TaskProvider key={JSON.stringify([last.current, playlistId, inbox && location.key])}>
+    <TaskProvider key={JSON.stringify([controller.identityKey, inbox && location.key])}>
       <CombinedPage controller={controller} inbox={inbox} />
     </TaskProvider>
   );

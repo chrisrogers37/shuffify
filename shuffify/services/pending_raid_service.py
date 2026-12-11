@@ -16,6 +16,7 @@ from shuffify.services.base import safe_commit
 
 INBOX_PAGE_SIZE = 20
 INBOX_PREVIEW_SIZE = 3
+_NEWEST_FIRST = (PendingRaidTrack.created_at.desc(), PendingRaidTrack.id.desc())
 
 
 def _pending_query(workspace_id, *columns):
@@ -43,7 +44,7 @@ def inbox_summary_query(workspace_id: int, after: str | None = None):
         workspace_id, track.id, target, page.c.has_more,
         func.count().over(partition_by=target).label("pending_count"),
         func.row_number().over(
-            partition_by=target, order_by=(track.created_at.desc(), track.id.desc()),
+            partition_by=target, order_by=_NEWEST_FIRST,
         ).label("preview_rank"),
     ).join(page, page.c.target_playlist_id == target).subquery("ranked")
 
@@ -74,7 +75,7 @@ class PendingRaidService:
         """List all pending tracks for a playlist."""
         statement = _pending_query(workspace_id, PendingRaidTrack).where(
             PendingRaidTrack.target_playlist_id == target_playlist_id,
-        ).order_by(PendingRaidTrack.created_at.desc())
+        ).order_by(*_NEWEST_FIRST)
         return db.session.scalars(statement).all()
 
     @staticmethod

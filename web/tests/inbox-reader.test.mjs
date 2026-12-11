@@ -4,6 +4,8 @@ import { createServices } from "../src/app/services.ts";
 import signedIn from "../fixtures/valid/session-signed-in.json" with { type: "json" };
 
 const account = {
+  workspace_id: signedIn.workspace.id,
+  user_id: signedIn.user.id,
   state: "active",
   connected: true,
   paused: false,
@@ -65,15 +67,11 @@ async function opened() {
   return { inbox, calls, replies };
 }
 
-test("stale data needs both effective account access and a current matching session", async () => {
+test("stale data needs one matching status with effective account access", async () => {
   const { inbox, replies, calls } = await opened();
   replies["/api/inbox"] = () => failure(503);
   await inbox.read();
-  assert.deepEqual(calls, [
-    "/api/inbox",
-    "/api/account/status",
-    "/api/session",
-  ]);
+  assert.deepEqual(calls, ["/api/inbox", "/api/account/status"]);
   assert.deepEqual(inbox.getSnapshot().data, summary);
   assert.ok(inbox.getSnapshot().error);
 
@@ -104,39 +102,53 @@ test("return during a summary cooldown checks the grant again before showing cac
   assert.deepEqual(calls, ["/api/account/status", "/api/session"]);
 });
 
-for (const endpoint of ["/api/session", "/api/account/status"]) {
-  test(`Retry-After on ${endpoint} suppresses data and further reads through navigation`, async (t) => {
-    t.mock.timers.enable({ apis: ["Date"], now: 1000 });
-    const { inbox, replies, calls } = await opened();
+test("Retry-After on the status read suppresses data and further reads through navigation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { inbox, replies, calls } = await opened();
+  replies["/api/inbox"] = () => failure(503);
+  replies["/api/account/status"] = () => failure(429, 8);
+  await inbox.read();
+  assert.equal(inbox.getSnapshot().retryUntil, 9000);
+  assert.equal(inbox.getSnapshot().data, null);
+  inbox.leave();
+  calls.length = 0;
+  t.mock.timers.tick(7999);
+  await inbox.read();
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1);
+  replies["/api/account/status"] = () => Response.json(account);
+  await inbox.read();
+  assert.deepEqual(calls, ["/api/inbox", "/api/account/status"]);
+  assert.deepEqual(inbox.getSnapshot().data, summary);
+});
+
+for (const [reason, changed] of [
+  ["wrong workspace", { workspace_id: 99 }],
+  ["wrong actor", { user_id: "bob" }],
+  ["missing scope", { workspace_id: undefined, user_id: undefined }],
+  ["closing account", { state: "closing" }],
+]) {
+  test(`a status with ${reason} discards cached rows even with a matching session`, async () => {
+    const { inbox, calls, replies } = await opened();
     replies["/api/inbox"] = () => failure(503);
-    replies[endpoint] = () => failure(429, 8);
+    replies["/api/account/status"] = () => Response.json({ ...account, ...changed });
     await inbox.read();
-    assert.equal(inbox.getSnapshot().retryUntil, 9000);
     assert.equal(inbox.getSnapshot().data, null);
-    inbox.leave();
+    assert.ok(inbox.getSnapshot().error);
+
     calls.length = 0;
-    t.mock.timers.tick(7999);
+    replies["/api/account/status"] = () => Response.json(account);
     await inbox.read();
-    assert.deepEqual(calls, []);
-    t.mock.timers.tick(1);
-    replies["/api/inbox"] = () => Response.json(summary);
-    await inbox.read();
+    assert.equal(inbox.getSnapshot().data, null);
     assert.deepEqual(calls, ["/api/inbox"]);
-    assert.deepEqual(inbox.getSnapshot().data, summary);
+
+    const fresh = { ...summary, destinations: [] };
+    replies["/api/inbox"] = () => Response.json(fresh);
+    await inbox.read();
+    assert.deepEqual(inbox.getSnapshot().data, fresh);
+    assert.equal(inbox.getSnapshot().error, "");
   });
 }
-
-test("a cookie switch during access confirmation invalidates the previously cached page", async () => {
-  const { inbox, replies } = await opened();
-  replies["/api/inbox"] = () => failure(503);
-  replies["/api/session"] = () =>
-    Response.json({ ...signedIn, workspace: { id: 99, name: "Other" } });
-  await inbox.read();
-  assert.equal(inbox.getSnapshot().data, null);
-  replies["/api/session"] = () => Response.json(signedIn);
-  await inbox.read();
-  assert.equal(inbox.getSnapshot().data, null);
-});
 
 test("a refused summary revalidates once and never replays automatically", async () => {
   const { inbox, calls, replies } = await opened();

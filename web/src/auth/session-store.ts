@@ -35,10 +35,7 @@ export function createSessionStore(
   };
   function revalidate(): Promise<SessionContext | null> {
     if (pending)
-      return pending.then(() => {
-        if (state.status === "error") throw state.error;
-        return state.status === "ready" ? state.session : null;
-      });
+      return pending.then(() => state.status === "ready" ? state.session : null);
     const started = generation;
     revalidating ??= fetchSession()
       .then((session) => {
@@ -46,6 +43,7 @@ export function createSessionStore(
         update({ status: "ready", session });
         return session;
       })
+      .catch(() => null)
       .finally(() => {
         if (started === generation) revalidating = undefined;
       });
@@ -66,10 +64,7 @@ export function createSessionStore(
       update({ status: "pending" });
       return load();
     },
-    // Existing callers use null for an unavailable session. Readers observing
-    // Retry-After need the original HTTP error from the same shared request.
-    revalidate: () => revalidate().catch(() => null),
-    revalidateOrThrow: revalidate,
+    revalidate,
     consumeNotice: () => {
       if (state.status === "ready" && state.session.notice)
         update({

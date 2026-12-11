@@ -42,14 +42,14 @@ function isDenied(error: unknown) {
 export function createInboxReader(api: ApiClient, session: SessionStore) {
   let owner = identity(session);
   let generation = 0;
-  let page = initial;
+  let page = { ...initial, generation };
   let latest: { after: string | null; data: InboxSummary } | null = null;
   let summaryRetry = 0;
   let accessRetry = 0;
   let current: AbortController | null = null;
   const listeners = new Set<() => void>();
   function publish(value: Page) {
-    page = value;
+    page = { ...value, generation };
     listeners.forEach((listener) => listener());
   }
   function leave() {
@@ -76,11 +76,9 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
     current = request;
     publish({ ...initial, after });
     // An inbox success already carries the workspace whose access was checked.
-    // Even when logged in with the same account, a withdrawn grant cannot use
-    // cached rows. The separate account-status read exposes that control.
     const state = session.getSnapshot();
     if (state.status !== "ready" || !state.session.signed_in) return;
-    const workspace = state.session.workspace.id;
+    const { user, workspace } = state.session;
     const forget = () => {
       if (!request.signal.aborted) latest = null;
     };
@@ -95,14 +93,11 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
     }
     const deniedMessage = "Your workspace does not have access to these finds.";
     const waitMessage = "Please wait before trying again.";
-    async function checkSession() {
-      try {
-        return await session.revalidateOrThrow();
-      } catch (error) {
-        if (!request.signal.aborted)
-          accessRetry = retryDeadline(error, Date.now()) ?? 0;
-        return null;
-      }
+    const workspaceChanged = "The workspace changed. Check new finds again.";
+    async function accessChanged(message: string) {
+      forget();
+      await session.revalidate();
+      failed(message);
     }
     async function stale(message: string) {
       const cached = latest?.after === after ? latest.data : null;
@@ -110,27 +105,16 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       try {
         const account = await readAccount(api, request.signal, forget);
         if (request.signal.aborted) return;
-        if (!account.connected || account.state !== "active") {
-          forget();
-          await checkSession();
-          return failed(deniedMessage);
-        }
-        // The status DTO has no owner field. Reconfirm the session after it.
-        const confirmed = await checkSession();
-        if (
-          confirmed?.signed_in &&
-          confirmed.setup.spotify_connected &&
-          confirmed.workspace.id === cached.workspace_id
-        )
-          return failed(message, cached);
+        // The same status response must authorize the workspace that supplied the rows.
+        if (account.workspace_id !== cached.workspace_id || account.user_id !== user.id)
+          return accessChanged(workspaceChanged);
+        if (!account.connected || account.state !== "active")
+          return accessChanged(deniedMessage);
+        return failed(message, cached);
       } catch (error) {
         if (request.signal.aborted) return;
         accessRetry = retryDeadline(error, Date.now()) ?? 0;
-        if (isDenied(error)) {
-          forget();
-          await checkSession();
-          return failed(deniedMessage);
-        }
+        if (isDenied(error)) return accessChanged(deniedMessage);
       }
       failed("Your workspace access could not be checked.");
     }
@@ -142,11 +126,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       if (request.signal.aborted) return;
       const data = await loadInbox(api, after, request.signal, forget);
       if (request.signal.aborted) return;
-      if (data.workspace_id !== workspace) {
-        forget();
-        await checkSession();
-        return failed("The workspace changed. Check new finds again.");
-      }
+      if (data.workspace_id !== workspace.id) return accessChanged(workspaceChanged);
       if (after !== null && !data.destinations.length) {
         forget();
         return read();
@@ -155,11 +135,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       publish({ ...initial, after, data });
     } catch (error) {
       if (request.signal.aborted) return;
-      if (isDenied(error)) {
-        forget();
-        await checkSession();
-        return failed(deniedMessage);
-      }
+      if (isDenied(error)) return accessChanged(deniedMessage);
       summaryRetry = retryDeadline(error, Date.now()) ?? 0;
       const status = httpStatus(error);
       const transient =
@@ -174,7 +150,6 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
 
   return {
     getSnapshot: () => page,
-    getScopeGeneration: () => generation,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

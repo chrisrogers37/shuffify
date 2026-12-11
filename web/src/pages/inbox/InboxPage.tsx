@@ -59,12 +59,7 @@ export function InboxPage() {
   const connected = isConnected(useSession());
   const entry = useLocation().key;
   const heading = useRef<HTMLHeadingElement>(null);
-  const generation = useSyncExternalStore(
-    inbox.subscribe,
-    inbox.getScopeGeneration,
-    inbox.getScopeGeneration,
-  );
-  const { after, data, error, retryUntil } = useSyncExternalStore(
+  const { generation, after, data, error, retryUntil } = useSyncExternalStore(
     inbox.subscribe,
     inbox.getSnapshot,
     inbox.getSnapshot,
@@ -77,10 +72,10 @@ export function InboxPage() {
       void inbox.read();
     };
     const visible = () => {
-      if (document.visibilityState === "visible") enter();
+      if (document.visibilityState === "visible") void inbox.read(inbox.getSnapshot().after);
     };
     const restored = (event: PageTransitionEvent) => {
-      if (event.persisted) enter();
+      if (event.persisted) void inbox.read(inbox.getSnapshot().after);
     };
     enter();
     document.addEventListener("visibilitychange", visible);

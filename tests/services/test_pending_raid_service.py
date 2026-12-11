@@ -163,6 +163,7 @@ def test_inbox_previews_keep_recorded_sources_and_workspace_target_identity(work
     a, b = page["destinations"]
     assert (a["target_playlist_id"], a["target_playlist_name"], a["pending_count"]) == ("a", "Captured", 4)
     assert [t["id"] for t in a["tracks"]] == [second.id, shared.id, first.id]
+    assert [t.id for t in PendingRaidService.list_pending(owner_id, "a")[:3]] == [t["id"] for t in a["tracks"]]
     assert a["tracks"][0]["source_name"] is a["tracks"][0]["track_artists"] is None
     assert a["tracks"][1] == {
         "id": shared.id, "track_name": "shared", "track_artists": "Artist",
@@ -196,7 +197,7 @@ def scaled_inbox(workspace):
 
 
 @pytest.mark.parametrize("after,target_count,count_first", [(None, 20, 1000), ("p19", 1, 4)])
-def test_summary_query_cost_is_bounded(scaled_inbox, after, target_count, count_first):
+def test_summary_uses_one_statement_and_bounds_returned_rows(scaled_inbox, after, target_count, count_first):
     executed = []
 
     def capture(_connection, _cursor, statement, parameters, _context, _many):

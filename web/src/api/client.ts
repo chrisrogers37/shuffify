@@ -143,7 +143,7 @@ function isCsrfRejection(status: number, body: RecordValue): boolean {
   );
 }
 
-function retryHint(response: Response, body: ApiError): number | null {
+function retryHint(response: Response, body?: ApiError): number | null {
   const header = response.headers.get("Retry-After");
   let milliseconds: number | null = null;
   if (header !== null) {
@@ -156,7 +156,7 @@ function retryHint(response: Response, body: ApiError): number | null {
       (Number.isFinite(date) ? Math.max(0, date - Date.now()) : null);
     if (hint !== null && Number.isFinite(hint)) milliseconds = hint;
   }
-  if (typeof body.retry_after === "number")
+  if (typeof body?.retry_after === "number")
     milliseconds = Math.max(milliseconds ?? 0, body.retry_after * 1000);
   return milliseconds;
 }
@@ -281,6 +281,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       throw new NetworkError(method, error);
     }
     if (response.status === 401) onUnauthorized?.();
+    const invalid = (message: string, cause?: unknown) =>
+      new ProtocolError(message, response.status, { cause, retryAfterMs: retryHint(response) });
     let data: unknown;
     try {
       data = await response.json();
@@ -291,29 +293,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
           new DOMException("Observation aborted.", "AbortError")
         );
       // Even an interrupted access-denial body cannot authorize stored details.
-      if (!(error instanceof SyntaxError) && response.status !== 401 && response.status !== 403)
+      if (!(error instanceof SyntaxError) && ![401, 403, 429, 503].includes(response.status))
         throw new NetworkError(method, error);
-      throw new ProtocolError(
-        "The server returned an empty or invalid JSON response.",
-        response.status,
-        { cause: error },
-      );
+      throw invalid("The server returned an empty or invalid JSON response.", error);
     }
     if (allowBareDto && response.status === 200 && isRecord(data) &&
         !("success" in data) && !("operation_id" in data)) {
       return { status: "completed", data: data as T };
     }
     if (!isRecord(data) || typeof data.success !== "boolean")
-      throw new ProtocolError(
-        "The response envelope is missing.",
-        response.status,
-      );
+      throw invalid("The response envelope is missing.");
     if (!response.ok) {
       if (!isApiError(data))
-        throw new ProtocolError(
-          "The HTTP error response is inconsistent.",
-          response.status,
-        );
+        throw invalid("The HTTP error response is inconsistent.");
       const hint = retryHint(response, data);
       if (response.status === 401) {
         throw new UnauthorizedError(data, hint);

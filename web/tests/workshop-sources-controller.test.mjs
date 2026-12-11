@@ -102,6 +102,42 @@ test("pair bootstrap claim precedes context load, remains after outage, explicit
   release();
   assert.equal(h.c.permission("draft").allowed, true);
 });
+test("overlapping source initializations share the pending and status reads after access is checked", async () => {
+  const access = Promise.withResolvers();
+  const olderReturn = Promise.withResolvers();
+  const pendingRead = Promise.withResolvers();
+  const h = await harness(async (path) => {
+    if (path === "/api/workshop/target") await access.promise;
+    if (path.endsWith("/pending-raids")) await pendingRead.promise;
+  });
+  // Control when the first caller resumes independently of core request sharing.
+  const load = h.c.load;
+  let firstLoad = true;
+  h.c.load = async (options) => {
+    const delay = firstLoad;
+    firstLoad = false;
+    await load(options);
+    if (delay) await olderReturn.promise;
+  };
+  const countReads = (suffix) => h.calls.filter(({ path }) => path.endsWith(suffix)).length;
+  const first = h.t.initialize();
+  const handoff = h.t.initialize({ inboxHandoff: true });
+  await tick();
+  assert.equal(countReads("/pending-raids"), 0);
+  assert.equal(countReads("/raid-status"), 0);
+  access.resolve();
+  await tick();
+  assert.equal(h.t.getSnapshot().status.phase, "ready");
+  assert.equal(h.t.getSnapshot().pending.phase, "loading");
+  const later = h.t.initialize();
+  pendingRead.resolve();
+  await Promise.all([handoff, later]);
+  olderReturn.resolve();
+  await first;
+  assert.equal(countReads("/pending-raids"), 1);
+  assert.equal(countReads("/raid-status"), 1);
+  assert.deepEqual(h.t.visiblePending().map((row) => row.id), [7]);
+});
 test("staging exact pending IDs is local and discard returns rows without a promote POST", async () => {
   const h = await harness();
   await h.t.initialize();

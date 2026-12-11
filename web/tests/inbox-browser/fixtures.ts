@@ -148,7 +148,12 @@ export class InboxBackend {
     if (pathname === "/api/session") return json(this.session);
     if (pathname === "/api/account/status") {
       return this.session.signed_in
-        ? json(this.account)
+        ? json({
+            ...this.account,
+            workspace_id: this.session.workspace?.id,
+            user_id: this.session.user?.id,
+            connected: this.account.connected && this.session.setup?.spotify_connected,
+          })
         : error(401, "Sign in to continue.");
     }
     if (pathname === "/api/inbox")

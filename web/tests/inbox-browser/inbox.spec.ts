@@ -30,20 +30,7 @@ test("initial failure honors Retry-After, then Retry recovers", async ({
   let tries = 0;
   await page.route("**/api/inbox", async (route) => {
     if (++tries === 1) {
-      await fulfill(
-        route,
-        json(
-          {
-            success: false,
-            category: "error",
-            error_code: "rate_limited",
-            message: "Please wait.",
-            retry_after: 2,
-          },
-          429,
-          { "Retry-After": "2" },
-        ),
-      );
+      await route.fulfill({ status: 429, headers: { "Retry-After": "2" }, body: "" });
     } else await route.fallback();
   });
   await page.goto("/inbox");
@@ -117,6 +104,12 @@ test("cursor pagination survives earlier removals, restarts on return and recove
     "/api/inbox",
     "/api/inbox?after=mix-20",
   ]);
+  const refreshedPage = page.waitForResponse(
+    (response) => response.url().endsWith("/api/inbox?after=mix-20"),
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await refreshedPage;
+  await expect(destination(page, "mix-21")).toBeVisible();
   await activate(destination(page, "mix-21"));
   await expect(heading(page, "Pending tracks (1)")).toBeVisible();
   backend.rows.unshift(pending("mix-00", 500, "Newly arrived destination"));
@@ -349,4 +342,69 @@ test("a shared target ID takes its label and preview from the newly confirmed wo
   await expect(page.getByText("Second workspace arrival")).toBeVisible();
   await expect(destination(page, evening)).toHaveCount(0);
   await expect(page.getByText("Evening arrival")).toHaveCount(0);
+});
+
+test("a refused Workshop handoff hides a retained receipt and allows leaving until access is confirmed again", async ({
+  page, backend,
+}) => {
+  await page.route("**/api/workshop/target/source-context?*", route =>
+    fulfill(route, json({ success: true, target: { id: "target", name: evening }, raid: null, archive: null })),
+  );
+  await page.route("**/api/workshop/target/commit", route => route.abort());
+  await page.goto("/inbox");
+  const handoff = destination(page, evening);
+  await activate(handoff);
+  await expect(heading(page, "Pending tracks (4)")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const draft = page.getByRole("list", { name: "Draft tracks" });
+  await draft.getByRole("button", { name: /Actions for Night Drive/ }).click();
+  await button(page, "Move up").click();
+  await button(page, "Review & save").click();
+  await button(page, "Save to Spotify").click();
+  const retry = button(page, "Retry this exact request");
+  await expect(retry).toBeVisible();
+  await page.goBack({ waitUntil: "commit" });
+  await page.getByRole("dialog").getByRole("button", { name: "Leave page" }).click();
+  await expect(handoff).toBeVisible();
+
+  const contextPath = "**/api/workshop/target";
+  await page.route(contextPath, route => fulfill(route, error(403, "Access withdrawn.")));
+  await activate(handoff);
+  await expect(page.getByText("Access withdrawn.", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(button(page, "Review save results")).toHaveCount(0);
+  await activate(page.getByRole("link", { name: "Back to New finds" }));
+  await expect(handoff).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.unroute(contextPath);
+  await activate(handoff);
+  await expect(heading(page, "Pending tracks (4)")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(draft.getByRole("listitem").first()).toContainText("Night Drive");
+  await button(page, "Review save results").click();
+  await expect(retry).toBeVisible();
+  expect(backend.unexpected).toEqual([]);
+});
+
+test("a clean return to the same Workshop shows tracks promoted since the first visit", async ({
+  page, backend,
+}) => {
+  await page.goto("/inbox");
+  const handoff = destination(page, evening);
+  await activate(handoff);
+  await expect(heading(page, "Pending tracks (4)")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const draft = page.getByRole("list", { name: "Draft tracks" });
+  await expect(draft.getByRole("listitem")).toHaveCount(3);
+
+  await page.goBack();
+  await expect(handoff).toBeVisible();
+  backend.rows.find(row => row.id === 14)!.status = "promoted";
+  await activate(handoff);
+  await expect(heading(page, "Pending tracks (3)")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(draft.getByRole("listitem")).toHaveCount(4);
+  await expect(draft.getByText("Evening arrival", { exact: true })).toBeVisible();
+  await expect(button(page, "Discard draft changes")).toBeDisabled();
 });

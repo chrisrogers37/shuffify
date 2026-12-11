@@ -208,7 +208,11 @@ export function createToolsController(
     lockPending = (async () => {
       try {
         const items = await client.locks();
-        if (!canRead()) return;
+        if (!canRead()) {
+          // Keep the claim. The ready notification will start a fresh read.
+          update("locks", { phase: "idle", busy: false });
+          return;
+        }
         confirmedLocks = items;
         installLocks();
       } catch (e) {

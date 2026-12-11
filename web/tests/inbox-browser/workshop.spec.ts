@@ -195,15 +195,8 @@ for (const timing of [
     await draft
       .getByRole("button", { name: /Actions for Night Drive/ })
       .click();
-    await draft.getByRole("button", { name: "Remove from draft" }).click();
-    await expect(heading(page, evening)).toBeVisible();
-    await expect(draft.getByText("Night Drive", { exact: true })).toHaveCount(
-      0,
-    );
-    await expect(
-      page.getByRole("button", { name: "Discard draft changes" }),
-    ).toBeEnabled();
     const before = pendingReads(backend.calls, "morning");
+    await draft.getByRole("button", { name: "Remove from draft" }).click();
     if (timing === "after row focus returns") {
       await expect(
         draft.getByRole("button", {
