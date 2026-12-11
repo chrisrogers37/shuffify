@@ -742,27 +742,26 @@ class OperationRepository:
         with self._transaction(write=True) as session:
             row, now = self._leased_row(session, lease)
             journal = deepcopy(row.journal or {})
-            if row.starter_incarnation:
-                from shuffify.services.operations.starter_proof import (
-                    durable_starter_readback,
-                    is_scheduled_starter,
-                    starter_grant_current,
-                    starter_outcome,
-                )
-                from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+            from shuffify.services.operations.starter_proof import (
+                durable_starter_readback,
+                is_scheduled_starter,
+                starter_grant_current,
+                starter_outcome,
+            )
+            from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
-                if is_scheduled_starter(row):
-                    facts = result or {}
-                    changed = durable_starter_readback(journal) if state == "succeeded" else None
-                    # A verified terminal receipt already won the withdrawal lock.
-                    # Otherwise, let the worker settle a revoked run without Spotify I/O.
-                    if changed is None and facts.get("error_code") != "spotify_access_ended":
-                        if not starter_grant_current(session, row):
-                            raise SpotifyDispatchBlocked()
-                        row, now = self._leased_row(session, lease)
-                    row.starter_outcome_version = STARTER_OUTCOME_VERSION
-                    row.starter_outcome = starter_outcome(state, facts, journal, changed)
-                    row.starter_changed_positions = changed if row.starter_outcome == "verified" else None
+            if is_scheduled_starter(row):
+                facts = result or {}
+                changed = durable_starter_readback(journal) if state == "succeeded" else None
+                # A verified terminal receipt already won the withdrawal lock.
+                # Otherwise, let the worker settle a revoked run without Spotify I/O.
+                if changed is None and facts.get("error_code") != "spotify_access_ended":
+                    if not starter_grant_current(session, row):
+                        raise SpotifyDispatchBlocked()
+                    row, now = self._leased_row(session, lease)
+                row.starter_outcome_version = STARTER_OUTCOME_VERSION
+                row.starter_outcome = starter_outcome(state, facts, journal, changed)
+                row.starter_changed_positions = changed if row.starter_outcome == "verified" else None
             if result is not None:
                 journal["result"] = result
                 detail = result.get("result_detail")

@@ -557,16 +557,17 @@ class OperationWorker:
 
         try:
             state, result = terminal["state"], terminal["result"]
-            starter = None
+            starter_target = starter_changed = None
             if state == "succeeded" and is_scheduled_starter(runtime.operation):
                 document = runtime.get_journal()
                 if durable_starter_readback(document) is not None:
                     self._finish(lease, runtime, state, result=result)
                     return
-                starter = starter_readback_candidate(runtime.operation, document)
+                candidate = starter_readback_candidate(runtime.operation, document)
+                starter_target, starter_changed = candidate or (None, None)
             try:
-                recovered = (runtime.journal.verify_terminal() if starter is None
-                             else runtime.journal.verify_terminal(final_snapshot_resource=starter[0]))
+                recovered = (runtime.journal.verify_terminal() if starter_target is None
+                             else runtime.journal.verify_terminal(final_snapshot_resource=starter_target))
             except ReadRetryExhausted:
                 changed = self._attention(terminal["result"], invalidate_all=True)
                 self._save_terminal(runtime, "needs_attention", changed, done=False)
@@ -615,7 +616,7 @@ class OperationWorker:
                                     recovery={"available": False, "action": None, "reason": None})
                     runtime.checkpoint(document)
             self._finish(lease, runtime, state, result=result,
-                         starter_changed_positions=starter[1] if starter is not None else None)
+                         starter_changed_positions=starter_changed)
         except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
