@@ -13,7 +13,7 @@ from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.db import JobExecution
 from shuffify.services.activity_deliveries import drain_activity_deliveries, reconcile_activity_email
-from tests.e2e.conftest import APP, FAKE_GOOGLE, App
+from tests.e2e.conftest import APP, FAKE_GOOGLE, App, pid
 from tests.e2e.test_activity_incident_journey import (
     LONG,
     MIX,
@@ -197,5 +197,39 @@ def test_activity_opt_in_mail_gate(alice, fake, record_property):
             record_property("database_canceled_after_refusal", 1)
             record_property("duplicate_opening_emails", len(deliveries("routine_partial")) - 1)
             record_property("additional_spotify_writes_during_retry", len(writes(fake)) - len(before))
+
+            # Both accounts have a definite SMTP refusal awaiting retry. Closing
+            # Alice's account must cancel her work without consuming Bob's claim.
+            bob = App("bob", fake.display_name("bob"))
+            bob_id = bob._session()["workspace"]["id"]
+            assert bob_id != workspace_id
+            _enroll(bob, bob_id, "schedule_create", True)
+            sink.behavior = "refuse"
+            create_daily(alice, MIX, tuesday)
+            create_daily(bob, pid("bob-road-trip"), tuesday)
+            before = writes(fake)
+            tick()
+            with Session(engine) as storage:
+                waiting = storage.scalars(select(Delivery).where(Delivery.state == "retryable")).all()
+                expected = {row.workspace_id: row.id for row in waiting}
+                assert len(waiting) == 2 and expected.keys() == {workspace_id, bob_id}
+                assert all(row.attempts == 1 for row in waiting)
+            assert sink.submissions == 5 and len(sink.messages) == 2
+            closed = alice.ok("post", "/account/close", json={})
+            assert closed["state"] in ("closing", "closed")
+            with Session(engine) as storage:
+                own = storage.get(Delivery, expected[workspace_id])
+                foreign = storage.get(Delivery, expected[bob_id])
+                assert (own.state, own.attempts) == ("canceled", 1)
+                assert (foreign.state, foreign.attempts) == ("retryable", 1)
+            tick()
+            assert sink.submissions == 5 and len(sink.messages) == 2 and writes(fake) == before
+            assert bob.ok("get", "/account/status")["state"] == "active"
+            assert next(option["enabled"] for option in bob.ok("get", "/activity/email")["types"]
+                        if option["value"] == "schedule_create")
+            record_property("http_closure_canceled_retry", 1)
+            record_property("foreign_retry_preserved", 1)
+            record_property("sink_submissions_through_closure", sink.submissions)
+            record_property("sink_accepted_through_closure", len(sink.messages))
     finally:
         engine.dispose()
