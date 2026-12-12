@@ -1,6 +1,7 @@
 """Owner Activity requires an explicit provider receipt and uses protected first-party links."""
 
 import smtplib
+import socket
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,7 @@ def test_only_owner_presentation_and_first_party_destinations_go_into_mail():
 ])
 def test_smtp_reply_and_actual_loopback_acceptance(tmp_path, monkeypatch, mode, accepted, error):
     with loopback_mail(tmp_path, monkeypatch) as sink:
+        monkeypatch.setattr(socket, "getfqdn", lambda: pytest.fail("Loopback SMTP looked up the machine name"))
         sink.behavior = mode
         deliver = email_delivery.get_email_transport(sink.config)
         if error:
