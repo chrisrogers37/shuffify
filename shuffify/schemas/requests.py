@@ -188,7 +188,8 @@ def check_row_sources(baseline, desired, sources):
         if source is None:
             continue
         if (
-            not 0 <= source < len(baseline)
+            type(source) is not int
+            or not 0 <= source < len(baseline)
             or source in seen
             or baseline[source] != desired[slot]
         ):

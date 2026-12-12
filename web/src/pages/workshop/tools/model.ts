@@ -4,14 +4,16 @@ import type { ExternalIntent, Snapshot, TrackLock } from "./types.ts";
 
 export const pinSnapshotRequiredMessage =
   "Choose Check current Spotify, then Reload from Spotify before changing the lock for this copy. Your edits stay until you confirm reload.";
+export const pinCompleteDatesRequiredMessage =
+  "Check current Spotify, then Reload from Spotify to refresh the dates for every copy before changing this lock.";
 
-const pinSnapshotRows = new WeakMap<readonly Occurrence[], ReadonlySet<string>>();
-export function requiresPinSnapshot(
-  baseline: readonly Occurrence[],
-  key: string,
-): boolean {
+const pinSnapshotRows = new WeakMap<
+  readonly Occurrence[],
+  { required: ReadonlySet<string>; unknownDateUris: ReadonlySet<string> }
+>();
+function pinSnapshotRequirements(baseline: readonly Occurrence[]) {
   const cached = pinSnapshotRows.get(baseline);
-  if (cached) return cached.has(key);
+  if (cached) return cached;
 
   const required = new Set<string>();
   const unknownDateUris = new Set<string>();
@@ -33,8 +35,22 @@ export function requiresPinSnapshot(
   if (unknownDateUris.size)
     for (const copy of baseline)
       if (unknownDateUris.has(copy.uri)) required.add(copy.key);
-  pinSnapshotRows.set(baseline, required);
-  return required.has(key);
+  const requirements = { required, unknownDateUris };
+  pinSnapshotRows.set(baseline, requirements);
+  return requirements;
+}
+
+export function requiresPinSnapshot(baseline: readonly Occurrence[], key: string): boolean {
+  return pinSnapshotRequirements(baseline).required.has(key);
+}
+
+export function pinTierChangeNeedsCompleteDates(
+  baseline: readonly Occurrence[],
+  lock: TrackLock,
+): boolean {
+  return lock.occurrence_snapshot_id === undefined &&
+    stamp(lock.added_at) !== null &&
+    pinSnapshotRequirements(baseline).unknownDateUris.has(lock.track_uri);
 }
 
 export function parameterDefaults(

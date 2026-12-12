@@ -28,6 +28,8 @@ from shuffify.services.operations.executors.rotate import RotateConfig, execute_
 from shuffify.services.operations.executors.shuffle import ShuffleConfig, execute_shuffle, prepare_shuffle
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
+from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyForbiddenError,
@@ -96,8 +98,18 @@ def _initial_binding(runtime, command):
                 )
                 if not enabled:
                     raise CaptureRejected("schedule_disabled", "This scheduled routine is paused.")
-            require_review(current)
-            return {"command": current.model_dump(mode="json"), "run_started": True}
+        pins, snapshot_id = None, None
+        if current.reviewed and "shuffle" in current.steps and has_occurrence_pins(current.config.locks):
+            observed = WorkshopCommitService(runtime.api).read_complete(
+                current.playlist_id, runtime.workspace.spotify_connection.spotify_id,
+            )
+            snapshot_id = observed.snapshot_id
+            try:
+                pins = ObservedPinRows(observed.tracks, snapshot_id).resolve_locks(current.config.locks)
+            except TrackLockConflict:
+                raise ReviewChanged() from None
+        require_review(current, pins=pins, snapshot_id=snapshot_id)
+        return {"command": current.model_dump(mode="json"), "run_started": True}
 
     return type(command).model_validate(runtime.prepare(BINDING_KEY, capture)["command"])
 
@@ -143,7 +155,7 @@ def _step_inputs(runtime, command, name):
     return runtime.prepare(key, capture)
 
 
-def _config(runtime, name, values):
+def _config(runtime, name, values, *, bound_command=None):
     raw = values["command"]
     schema = (
         ScheduleRunCommand
@@ -202,10 +214,8 @@ def _config(runtime, name, values):
     return ShuffleConfig(
         workspace_id, target, definition.algorithm_name, params,
         {lock.position: lock.track_uri for lock in config.locks},
-        dated_locks=config.dated_locks,
-        revision_locks=config.revision_locks,
-        revision_lock_dates=config.revision_lock_dates,
-        reviewed_slots=command.reviewed is not None,
+        captured_config=config,
+        reviewed_command=bound_command if bound_command is not None and bound_command.reviewed else None,
     )
 
 
@@ -235,7 +245,7 @@ def _snapshots(runtime, name, prepared):
 
 def _apply(runtime, command, name):
     values = _step_inputs(runtime, command, name)
-    config = _config(runtime, name, values)
+    config = _config(runtime, name, values, bound_command=command)
     prepare, execute = EXECUTORS[name]
     first_prepare = plan_key(name) not in runtime.get_journal().get("runtime", {}).get("prepared", {})
     prepared = prepare(runtime, config, prepare_key=plan_key(name))

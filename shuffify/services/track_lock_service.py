@@ -63,11 +63,22 @@ def occurrence_dates_conflict(stored_date, observed_date):
     return stored_date is not None and observed_date is not None and stored_date != observed_date
 
 
+def has_occurrence_pins(locks):
+    return any(lock.occurrence_added_at is not None or lock.occurrence_snapshot_id is not None for lock in locks)
+
+
 def _positions_by_value(values):
     positions = {}
     for index, value in enumerate(values):
         positions.setdefault(value, []).append(index)
     return positions
+
+
+def _unique_dated_slot(positions, uri, date):
+    matches = positions.get((uri, date), ())
+    if date is None or (uri, None) in positions or len(matches) != 1:
+        return None
+    return matches[0]
 
 
 class ObservedPinRows:
@@ -79,10 +90,7 @@ class ObservedPinRows:
         self._positions = _positions_by_value(self.keys)
 
     def dated_position(self, uri, date):
-        matches = self._positions.get((uri, date), ())
-        if date is None or (uri, None) in self._positions or len(matches) != 1:
-            return None
-        return matches[0]
+        return _unique_dated_slot(self._positions, uri, date)
 
     def pin_position(self, position, uri, date, revision):
         if revision is None and date is not None:
@@ -94,6 +102,24 @@ class ObservedPinRows:
         ):
             return None
         return position
+
+    def resolve_locks(self, locks):
+        """Map current slots to pin identities, refusing overlapping claims."""
+        positions = {}
+        for lock in locks:
+            stored_date, revision = lock.occurrence_added_at, lock.occurrence_snapshot_id
+            date = _utc(stored_date) if isinstance(stored_date, datetime) else occurrence_date_from_spotify(stored_date)
+            position = self.pin_position(lock.position, lock.track_uri, date, revision)
+            if position is None or (stored_date is not None and date is None):
+                if stored_date is None and revision is None:
+                    continue  # An unmatched legacy slot remains best-effort.
+                raise TrackLockConflict("Remove the affected lock in Workshop, then pin the copy you want.")
+            if position in positions:
+                raise TrackLockConflict(
+                    "Two locks match the same copy. Remove the affected lock in Workshop and retry."
+                )
+            positions[position] = (lock.track_uri, date, revision)
+        return positions
 
 
 class TrackLockConflict(TrackLockError):
@@ -561,18 +587,8 @@ class TrackLockService:
     def get_observed_locked_positions(workspace_id, playlist_id, tracks, snapshot_id):
         """Resolve locks against the current playlist using their observed identity."""
         observed = ObservedPinRows(tracks, snapshot_id)
-        positions = {}
-        for lock in TrackLockService.get_locks_for_playlist(workspace_id, playlist_id):
-            position = observed.pin_position(
-                lock.position, lock.track_uri, lock.occurrence_added_at, lock.occurrence_snapshot_id,
-            )
-            if position is None:
-                # Legacy URI-only slots keep their established best-effort handling.
-                if lock.occurrence_added_at is None and lock.occurrence_snapshot_id is None:
-                    continue
-                raise TrackLockConflict("Remove the affected lock in Workshop, then pin the copy you want.")
-            positions[position] = lock.track_uri
-        return positions
+        pins = observed.resolve_locks(TrackLockService.get_locks_for_playlist(workspace_id, playlist_id))
+        return {position: uri for position, (uri, _, _) in pins.items()}
 
     @staticmethod
     def get_locked_uris(
@@ -622,6 +638,10 @@ class TrackLockService:
 
         if not locks:
             return 0
+        if before_snapshot_id and before_snapshot_id == after_snapshot_id and before_uris == new_uri_order:
+            # Spotify confirmed the order never changed. Incomplete dates on a
+            # read cannot remove a pin, transfer it, or strengthen its identity.
+            return len(locks)
 
         after_slots = _positions_by_value(new_uri_order)
         before_slots = _positions_by_value(before_uris) if before_uris is not None else {}
@@ -642,7 +662,7 @@ class TrackLockService:
             }
         after_slots_by_date = (
             _positions_by_value(zip(new_uri_order, after_dates))
-            if new_by_old is None and before_dates is not None and after_dates is not None else {}
+            if new_by_old is None and after_dates is not None else {}
         )
 
         winners = {}
@@ -683,9 +703,8 @@ class TrackLockService:
                         continue
             elif before_dates is not None:
                 if dated:
-                    matches = before_slots_by_date.get((uri, lock.occurrence_added_at), [])
-                    old_pos = TrackLockService._matching_slot(matches)
-                    if not matches and new_by_old is not None:
+                    old_pos = _unique_dated_slot(before_slots_by_date, uri, lock.occurrence_added_at)
+                    if old_pos is None and new_by_old is not None:
                         # A mapped unique row survives an incremental edit even when
                         # Spotify omits its date. Keep the stored date until verified.
                         slots = before_slots.get(uri, [])
@@ -719,6 +738,9 @@ class TrackLockService:
                 if len(before_slots[uri]) == len(remaining) == 1:
                     new_pos = remaining[0]
                     new_date = after_dates[new_pos]
+                elif dated:
+                    new_pos = _unique_dated_slot(after_slots_by_date, uri, old_date)
+                    new_date = old_date
                 else:
                     matches = after_slots_by_date.get((uri, old_date), [])
                     if len(matches) != len(before_slots_by_date[(uri, old_date)]):
@@ -729,19 +751,11 @@ class TrackLockService:
             else:
                 remaining = after_slots.get(uri, [])
                 if dated and after_dates is not None:
-                    remaining = [pos for pos in remaining if after_dates[pos] == lock.occurrence_added_at]
-                new_pos = TrackLockService._matching_slot(remaining, None if dated else old_pos)
+                    new_pos = _unique_dated_slot(after_slots_by_date, uri, lock.occurrence_added_at)
+                else:
+                    new_pos = TrackLockService._matching_slot(remaining, None if dated else old_pos)
             if new_pos is None:
                 continue
-
-            if (
-                not anchored and not dated and new_date is not None
-                and before_snapshot_id is not None and before_snapshot_id == after_snapshot_id
-                and not occurrence_date_is_unique(new_date, [after_dates[pos] for pos in after_slots[uri]])
-            ):
-                # A no-op does not turn a legacy positional pin into a dated
-                # pin that would become ambiguous on the next read.
-                new_date = None
 
             new_snapshot = None
             if anchored or (

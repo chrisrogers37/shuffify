@@ -4,6 +4,7 @@ import logging
 from copy import deepcopy
 
 from shuffify.models.db import JobExecution, TrackLock
+from shuffify.schemas.requests import check_row_sources
 from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.operations.planner import TRACK_ADDED_AT, apply_action_rows
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
@@ -28,18 +29,11 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
         kept = [i for i, uri in enumerate(old) if uri not in removed]
         if [*prepend, *(old[i] for i in kept), *append] == new:
             sources = [None] * len(prepend) + kept + [None] * len(append)
-    if sources is not None:
-        seen = set()
-        for destination, source in enumerate(sources):
-            if source is None:
-                continue
-            if (type(source) is not int or source in seen or not 0 <= source < len(old)
-                    or destination >= len(new) or old[source] != new[destination]):
-                sources = None
-                break
-            seen.add(source)
-        if sources is not None and len(sources) != len(new):
-            sources = None
+    try:
+        check_row_sources(old, new, sources)
+    except ValueError:
+        logger.warning("Verified playlist order did not match its saved source mapping")
+        sources = None
     return {**snapshots, "before_uris": old, "before_added_at": old_dates,
             "after_added_at": new_dates, "sources": sources}
 

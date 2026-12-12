@@ -15,11 +15,13 @@ from shuffify.services.live_review_scope import (
     direct_parts,
     direct_scope,
     link_ref,
+    observed_shuffle_part,
     pair_ref,
     routine_parts,
     schedule_scope,
 )
 from shuffify.services.starter_policy import starter_enabled
+from shuffify.services.track_lock_service import has_occurrence_pins
 
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -194,21 +196,28 @@ def command_parts(command, steps=None):
     return {step: _part(command, step) for step in _steps(command, steps)}
 
 
-def command_scope(command):
-    parts = command_parts(command)
+def _scope(command, parts):
     if isinstance(command, ScheduleRunCommand):
         definition = command.definition
         return schedule_scope(definition.schedule_id, definition.job_type, command.playlist_id, parts)
     return direct_scope(command.review_kind, command.playlist_id, parts)
 
 
-def require_review(command):
-    """Compare captured parts with the original reviewed scope before preparation."""
+def command_scope(command):
+    return _scope(command, command_parts(command))
+
+
+def require_review(command, *, pins=None, snapshot_id=None):
+    """Compare captured settings and observed pin rows with the reviewed scope."""
     if command.reviewed is None:
         return None
     try:
         parts = command_parts(command)
-        actual = command_scope(command)
+        if "shuffle" in parts and has_occurrence_pins(command.config.locks):
+            if pins is None:
+                raise ReviewChanged()
+            parts["shuffle"] = observed_shuffle_part(parts["shuffle"], pins, snapshot_id)
+        actual = _scope(command, parts)
     except InvalidSettings:
         raise ReviewChanged() from None
     if actual != command.reviewed["reviewed_scope"]:

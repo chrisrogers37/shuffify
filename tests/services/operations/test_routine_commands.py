@@ -342,10 +342,7 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
         assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(dates[1]))
 
 
-@pytest.mark.parametrize("reviewed", [False, True])
-def test_shuffle_resolves_unique_moved_pin_until_a_review_has_bound_the_slots(routine, reviewed):
-    from shuffify.services.operations.commands.routine_capture import command_scope
-
+def test_scheduled_shuffle_resolves_unique_moved_pin(routine):
     duplicate = uri(1)
     date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
     target = routine.world.playlists["target"]
@@ -356,26 +353,15 @@ def test_shuffle_resolves_unique_moved_pin_until_a_review_has_bound_the_slots(ro
         position=0, occurrence_added_at=datetime.fromisoformat(date),
     ))
     db.session.commit()
-    row, command = routine.enqueue("shuffle", origin="manual" if reviewed else "scheduler")
-    if reviewed:
-        accepted = db.session.get(JobExecution, row.id)
-        accepted.payload = {"version": 1, "command": {
-            **accepted.payload["command"], "reviewed": {"reviewed_scope": command_scope(command)},
-        }}
-        db.session.commit()
+    row, _ = routine.enqueue("shuffle", origin="scheduler")
     target.update(track_added_at=[other, other, date, other], snapshot_id="external")
 
     completed = routine.run(row)
 
-    if reviewed:
-        assert completed.state == "failed"
-        assert completed.journal["result"]["error_code"] == "configuration_changed"
-        assert routine.world.writes == []
-    else:
-        assert completed.state == "succeeded"
-        frozen = completed.journal["runtime"]["prepared"][plan_key("shuffle")]
-        assert frozen["sources"][2] == 2
-        assert frozen["sources"][0] != 0
+    assert completed.state == "succeeded"
+    frozen = completed.journal["runtime"]["prepared"][plan_key("shuffle")]
+    assert frozen["sources"][2] == 2
+    assert frozen["sources"][0] != 0
 
 
 @pytest.mark.parametrize("provider_change", ["no_match", "missing_date", "missing_sibling", "same_date_tie"])
@@ -441,7 +427,7 @@ def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
 
     assert completed.state == "failed"
     assert completed.journal["result"]["error_code"] == "configuration_changed"
-    assert "Reload the playlist in Workshop" in completed.journal["result"]["message"]
+    assert "Remove the affected lock in Workshop" in completed.journal["result"]["message"]
     assert completed.journal["plans"] == []
     prepared = completed.journal["runtime"]["prepared"]
     assert plan_key("shuffle") not in prepared

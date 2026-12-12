@@ -14,7 +14,9 @@ import {
   observePinGroups,
   parameterDefaults,
   parameterErrors,
+  pinCompleteDatesRequiredMessage,
   pinSnapshotRequiredMessage,
+  pinTierChangeNeedsCompleteDates,
   requiresPinSnapshot,
   resolveLocks,
 } from "./model.ts";
@@ -436,6 +438,10 @@ export function createToolsController(
     if (position < 0 || !view.working.some((o) => o.key === key)) return;
     const row = view.baseline[position]!,
       existing = lockResolution().byKey[key];
+    if (existing && pinTierChangeNeedsCompleteDates(view.baseline, existing)) {
+      update("locks", { error: pinCompleteDatesRequiredMessage, message: "", operationId: null });
+      return;
+    }
     const needsSnapshot =
       existing?.occurrence_snapshot_id !== undefined || requiresPinSnapshot(view.baseline, key);
     const expectedSnapshotId = needsSnapshot ? view.baselineSnapshotId : undefined;
@@ -495,10 +501,18 @@ export function createToolsController(
       state.locks.unknown ||
       state.locks.phase !== "ready" ||
       waiting("locks") ||
-      !core.permission("locks").allowed ||
-      (selection !== "all" && !lockResolution().conflicts[selection.lockId])
+      !core.permission("locks").allowed
     )
       return false;
+    if (selection !== "all") {
+      const lock = state.locks.items.find((item) => item.id === selection.lockId);
+      if (
+        !lock ||
+        (!lockResolution().conflicts[lock.id] &&
+          !pinTierChangeNeedsCompleteDates(core.getSnapshot().baseline, lock))
+      )
+        return false;
+    }
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {

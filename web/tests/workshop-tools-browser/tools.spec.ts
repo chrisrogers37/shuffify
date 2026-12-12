@@ -315,6 +315,81 @@ test("an unresolved dated lock can be removed without unlocking the other lock",
   await expect(rows.nth(1)).toContainText("Held");
   await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
 });
+test("incomplete sibling dates preserve preview holds and disable an unanchored tier change", async ({ page }, info) => {
+  const calls = await start(page);
+  const dated = workshopTrack(1);
+  const other = workshopTrack(2);
+  const sibling = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const snapshotId = "fixture-target-initial";
+  let pin = {
+    id: 42, spotify_playlist_id: "target", track_uri: dated.uri, position: 0,
+    added_at: dated.added_at, lock_tier: "standard", created_at: null,
+    expires_at: "2099-01-01T00:00:00Z", occurrence_snapshot_id: undefined as string | undefined,
+  };
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: [pin] } }),
+  );
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: "Lock permanently", exact: true })).toBeEnabled();
+  await close(page);
+
+  const partial = [dated, other, { ...sibling, added_at: null }];
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: snapshotId, current_tracks: partial,
+      current_track_uris: partial.map((track) => track.uri),
+    } }),
+  );
+  const toggles: unknown[] = [];
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    toggles.push(route.request().postDataJSON());
+    pin = { ...pin, lock_tier: "super" };
+    return route.fulfill({ json: { success: true, lock: pin } });
+  });
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+
+  const row = page.locator("[data-occurrence]").first();
+  await expect(row).toContainText("Held");
+  await row.getByRole("button", { name: /^Actions/ }).click();
+  const rowAction = row.getByRole("button", { name: "Lock permanently", exact: true });
+  await expect(rowAction).toBeDisabled();
+  await expect(row).toContainText("Reload from Spotify to refresh the dates");
+  await rowAction.dispatchEvent("click");
+  await open(page, "Track locks");
+  const cardAction = panel(page).getByRole("button", { name: "Lock permanently", exact: true });
+  await expect(cardAction).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "Remove this lock", exact: true })).toBeEnabled();
+  await cardAction.dispatchEvent("click");
+  expect(toggles).toEqual([]);
+  await close(page);
+
+  await open(page, "Shuffle options");
+  await panel(page).getByRole("button", { name: "Preview shuffle", exact: true }).click();
+  await expect.poll(() => calls.filter((call) => call.path.endsWith("/preview-shuffle")).length).toBe(1);
+  const preview = JSON.parse(calls.find((call) => call.path.endsWith("/preview-shuffle"))!.body!);
+  expect(preview.locked_positions).toEqual({ 0: dated.uri });
+  if (info.project.name === "tools-360") await expect(panel(page)).toHaveCount(0);
+  else await close(page);
+
+  pin = { ...pin, occurrence_snapshot_id: snapshotId };
+  await open(page, "Track locks");
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  await expect(cardAction).toBeEnabled();
+  await cardAction.click();
+  await expect(panel(page).getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  expect(toggles).toEqual([{
+    track_uri: dated.uri, position: 0, lock_id: pin.id, added_at: dated.added_at,
+    expected_snapshot_id: snapshotId,
+  }]);
+});
 test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
   const calls = await start(page);
   const original = workshopTrack(1);

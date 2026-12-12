@@ -11,6 +11,7 @@ from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import uri
 from tests.services.operations.test_dismiss_commands import inbox as inbox
+from tests.services.operations.test_finalizer_commands import cleanup as cleanup
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
 from tests.services.operations.test_unarchive_command import move as move
@@ -199,6 +200,46 @@ def test_drip_carries_revision_proof_when_the_mapped_date_is_ambiguous(routine, 
             assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (
                 4, datetime.fromisoformat(NEW), None,
             )
+
+
+@pytest.mark.parametrize("kind", ["drip", "archive_append"])
+def test_verified_append_cannot_certify_a_date_hidden_by_an_incomplete_duplicate_group(
+    routine, request, dates_after_writes, kind,
+):
+    resource = "target" if kind == "drip" else "archive"
+    if kind == "archive_append":
+        request.getfixturevalue("cleanup")
+    playlist = routine.world.playlists[resource]
+    playlist.update(track_uris=[uri(6), uri(6)], track_added_at=[OLD, None], snapshot_id="external")
+    pin_id = pin(routine.workspace.id, resource, 6, 0, OLD)
+    dates_after_writes["POST", f"/playlists/{resource}/items"] = [OLD] * 4
+    if kind == "drip":
+        row, _ = routine.enqueue("drip")
+        completed = routine.run(row)
+    else:
+        completed = routine.run_cleanup(routine.enqueue_cleanup("append"))
+
+    assert completed.state == "succeeded", completed.journal["result"]
+    assert playlist["snapshot_id"] != "external"
+    with Session(db.engine) as storage:
+        assert storage.get(TrackLock, pin_id) is None
+
+
+def test_write_free_shuffle_preserves_legacy_pin_during_incomplete_observation(routine):
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[uri(1)] * 3, track_added_at=[OLD, OLD, None], snapshot_id="unchanged")
+    lock = TrackLock(workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=1)
+    db.session.add(lock)
+    db.session.commit()
+    pin_id = lock.id
+
+    row, _ = routine.enqueue("shuffle")
+    completed = routine.run(row)
+    assert completed.state == "succeeded", completed.journal["result"]
+    assert not routine.world.writes and target["snapshot_id"] == "unchanged"
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, pin_id)
+        assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (1, None, None)
 
 
 def test_scheduled_shuffle_refuses_a_pin_from_a_different_revision(routine):

@@ -27,7 +27,9 @@ from shuffify.models.db import (
     db,
 )
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
+from shuffify.services.operations.commands.routine_facts import BINDING_KEY, plan_key
 from shuffify.services.operations.repository import OperationRepository
+from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.source_resolver import SourceResolver
@@ -55,12 +57,15 @@ class Spotify(MutableSpotify):
         self.playlists.update(archive=[uri(5)], second=[], fresh=[uri(7)], p1=[uri(1)])
         self.metadata_reads, self.track_reads = [], []
         self.failing, self.foreign = {}, set()
+        self.occurrence_dates = {}
 
     def get_playlist(self, playlist_id, **kwargs):
         self.metadata_reads.append(playlist_id)
         if playlist_id in self.failing:
             raise self.failing[playlist_id]
         metadata = super().get_playlist(playlist_id, **kwargs)
+        if playlist_id in self.occurrence_dates:
+            metadata["snapshot_id"] = str(self.revisions[playlist_id])
         if playlist_id in self.foreign:
             metadata["owner"] = {"id": "someone-else"}
         return metadata
@@ -68,6 +73,21 @@ class Spotify(MutableSpotify):
     def get_playlist_tracks(self, playlist_id, **kwargs):
         self.track_reads.append(playlist_id)
         return super().get_playlist_tracks(playlist_id, **kwargs)
+
+    def get_playlist_items_raw(self, playlist_id, limit=50, offset=0):
+        page = super().get_playlist_items_raw(playlist_id, limit=limit, offset=offset)
+        if playlist_id in self.occurrence_dates:
+            dates = self.occurrence_dates[playlist_id][offset:offset + limit]
+            for item, date in zip(page["items"], dates, strict=True):
+                item["added_at"] = date
+        return page
+
+    def update_playlist_tracks(self, playlist_id, uris):
+        result = super().update_playlist_tracks(playlist_id, uris)
+        if playlist_id in self.occurrence_dates:
+            self.revisions[playlist_id] += 1
+            self.occurrence_dates[playlist_id] = ["2026-01-04T00:00:00Z"] * len(uris)
+        return result
 
 
 @pytest.fixture
@@ -668,6 +688,98 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
     db.session.refresh(row)
     assert row.is_enabled is False
     workshop.register.assert_not_called()
+
+
+@pytest.fixture
+def moved_pin(workshop):
+    date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
+    workshop.api.playlists["target"] = [uri(1), uri(2), uri(1), uri(3)]
+    workshop.api.occurrence_dates["target"] = [date, other, other, other]
+    workshop.api.revisions = {name: repr(uris) for name, uris in workshop.api.playlists.items()}
+    workshop.api.revisions["target"] = 1
+    db.session.add(TrackLock(
+        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
+        occurrence_added_at=datetime.fromisoformat(date),
+    ))
+    db.session.commit()
+
+    def move():
+        dates = workshop.api.occurrence_dates["target"]
+        dates[0], dates[2] = dates[2], dates[0]
+        workshop.api.revisions["target"] += 1
+
+    return move
+
+
+def test_fresh_review_runs_a_uniquely_dated_pin_at_its_moved_slot(workshop, moved_pin, monkeypatch):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    moved_pin()
+    reviewed = scope(routine_review(workshop.client, row.id))
+
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [("replace", "target", [uri(3), uri(2), uri(1), uri(1)])]
+    saved = db.session.get(JobExecution, response.operation["id"])
+    assert saved.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [3, 1, 2, 0]
+
+
+@pytest.mark.parametrize("job_type", [JobType.SHUFFLE, JobType.RAID_AND_SHUFFLE])
+def test_moving_a_pin_after_review_refuses_before_any_dispatch(workshop, moved_pin, job_type):
+    row = routine(workshop.workspace, job_type)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    moved_pin()
+    assert scope(routine_review(workshop.client, row.id)) != reviewed
+
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "failed"
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert_nothing_ran(workshop.api, rows=1)
+
+
+def test_move_after_worker_binding_still_refuses_before_shuffle_dispatch(workshop, moved_pin, monkeypatch):
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    prepare = OperationRuntime.prepare
+
+    def move_after_binding(runtime, name, calculate):
+        value = prepare(runtime, name, calculate)
+        if name == BINDING_KEY:
+            moved_pin()
+        return value
+
+    monkeypatch.setattr(OperationRuntime, "prepare", move_after_binding)
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert workshop.api.writes == []
+
+
+def test_review_and_worker_refuse_two_pins_claiming_the_moved_slot(workshop, moved_pin):
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    moved_pin()
+    reviewed = scope(routine_review(workshop.client, row.id))
+    db.session.add(TrackLock(
+        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=2,
+    ))
+    db.session.commit()
+
+    blocked = routine_review(workshop.client, row.id)
+    assert blocked.status_code == 409
+    assert blocked.get_json()["operation"]["error_code"] == "configuration_changed"
+    assert "Two locks match the same copy" in blocked.get_json()["message"]
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert_nothing_ran(workshop.api, rows=1)
 
 
 def test_names_timing_status_and_pause_are_not_review_inputs(workshop):

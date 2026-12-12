@@ -4,10 +4,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from shuffify.services.executors.base_executor import JobExecutionError, PlaylistVerificationError
-from shuffify.services.operations.commands.routine_capture import CaptureRejected
+from shuffify.services.live_review_scope import ReviewChanged
+from shuffify.services.operations.commands.routine_capture import CaptureRejected, require_review
+from shuffify.services.operations.commands.routine_schemas import RoutineConfig, ScheduleRunCommand
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
-from shuffify.services.track_lock_service import ObservedPinRows, occurrence_date_from_spotify
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -23,10 +25,8 @@ class ShuffleConfig:
     algorithm_name: str
     algorithm_params: dict
     locked_positions: dict[int, str]
-    dated_locks: tuple[tuple[int, str, str], ...] = ()
-    revision_locks: tuple[tuple[int, str, str], ...] = ()
-    revision_lock_dates: tuple[tuple[int, str, str], ...] = ()
-    reviewed_slots: bool = False
+    captured_config: RoutineConfig | None = None
+    reviewed_command: ScheduleRunCommand | None = None
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):
@@ -41,12 +41,12 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 "algorithm_name": config.algorithm_name,
                 "algorithm_params": deepcopy(config.algorithm_params),
                 "locked_positions": sorted([position, uri] for position, uri in config.locked_positions.items())}
-    if config.dated_locks:
-        identity["dated_locks"] = [list(lock) for lock in config.dated_locks]
-    if config.revision_locks:
-        identity["revision_locks"] = [list(lock) for lock in config.revision_locks]
-    if config.revision_lock_dates:
-        identity["revision_lock_dates"] = [list(lock) for lock in config.revision_lock_dates]
+    captured = config.captured_config
+    if captured is not None:
+        for key in ("dated_locks", "revision_locks", "revision_lock_dates"):
+            locks = getattr(captured, key)
+            if locks:
+                identity[key] = [list(lock) for lock in locks]
 
     def prepare():
         observed = WorkshopCommitService(runtime.api).read_complete(
@@ -58,34 +58,18 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or observed.snapshot_id != baseline["snapshot_id"]
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
-        pin_rows = ObservedPinRows(observed.tracks, observed.snapshot_id)
-        locked_positions = dict(config.locked_positions)
-        resolved_dated = {}
-        for position, uri, stamp in config.dated_locks:
-            resolved = pin_rows.dated_position(uri, occurrence_date_from_spotify(stamp))
-            if (resolved is None or config.locked_positions.get(position) != uri
-                    or (config.reviewed_slots and resolved != position)):
-                raise CaptureRejected(
-                    "configuration_changed",
-                    "A dated pin no longer matches a unique playlist row. "
-                    "Reload the playlist in Workshop and review the pin.",
-                )
-            del locked_positions[position]
-            resolved_dated[resolved] = uri
-        locked_positions.update(resolved_dated)
-        revision_dates = {
-            (position, uri): occurrence_date_from_spotify(stamp)
-            for position, uri, stamp in config.revision_lock_dates
-        }
-        for position, uri, revision in config.revision_locks:
-            date = revision_dates.get((position, uri))
-            if (config.locked_positions.get(position) != uri
-                    or pin_rows.pin_position(position, uri, date, revision) != position):
-                raise CaptureRejected(
-                    "configuration_changed",
-                    "A revision-bound pin no longer matches its playlist row. "
-                    "Remove the affected lock in Workshop, then pin the copy you want.",
-                )
+        locked_positions = config.locked_positions
+        if captured is not None and has_occurrence_pins(captured.locks):
+            pin_rows = ObservedPinRows(observed.tracks, observed.snapshot_id)
+            try:
+                pins = pin_rows.resolve_locks(captured.locks)
+            except TrackLockConflict as error:
+                if config.reviewed_command:
+                    raise ReviewChanged() from None
+                raise CaptureRejected("configuration_changed", str(error)) from None
+            if config.reviewed_command:
+                require_review(config.reviewed_command, pins=pins, snapshot_id=observed.snapshot_id)
+            locked_positions = {position: uri for position, (uri, _, _) in pins.items()}
         tracks = [
             {**deepcopy(track), "artists": [artist.get("name", "") if isinstance(artist, dict) else artist
                                            for artist in track.get("artists", [])]}

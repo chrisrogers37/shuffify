@@ -233,6 +233,73 @@ test("Reload only carries an unanchored dated pin through missing sibling data o
   assertPinConflict(h);
 });
 
+test("a proved hold with incomplete dates blocks only unanchored tier changes and allows scoped removal", async () => {
+  const dated = track(1);
+  const sibling = track(1, "2026-01-02T00:00:00Z");
+  const complete = [dated, sibling];
+  const partial = [dated, { ...sibling, added_at: null }];
+  const snapshotId = "verified-revision";
+  const unanchored = { ...lock(), added_at: dated.added_at };
+  let tracks = complete;
+  let pin = unanchored;
+  const toggles = [];
+  const removals = [];
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pin ? [pin] : [] });
+    if (path.endsWith("/locks/toggle")) {
+      toggles.push(JSON.parse(init.body));
+      return json({ success: true, lock: pin });
+    }
+    if (path.endsWith("/locks/1")) {
+      removals.push(init.method);
+      pin = null;
+      return json({ success: true, count: 1 });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const selected = () => h.c.getSnapshot().working[0].key;
+  tracks = partial;
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  assert.equal(h.c.permission("preview").allowed, true);
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles, []);
+  assert.match(h.t.getSnapshot().locks.error, /Reload from Spotify to refresh the dates/);
+
+  pin = { ...unanchored, occurrence_snapshot_id: snapshotId };
+  await h.t.loadLocks();
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles, [{
+    track_uri: dated.uri, position: 0, lock_id: pin.id,
+    added_at: dated.added_at, expected_snapshot_id: snapshotId,
+  }]);
+
+  tracks = complete;
+  pin = unanchored;
+  await reload(h);
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles[1], {
+    track_uri: dated.uri, position: 0, lock_id: pin.id, added_at: dated.added_at,
+  });
+
+  tracks = partial;
+  await reload(h);
+  const draft = h.c.getSnapshot().working;
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  assert.equal(await h.t.removeLock(pin.id), true);
+  assert.deepEqual(removals, ["DELETE"]);
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, {});
+});
+
 test("removing an unresolved saved pin preserves the draft and other pins, and an unknown reply requires a read", async () => {
   const dated = track(1);
   const other = track(2);

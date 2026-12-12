@@ -6,7 +6,9 @@ import { ToolFeedback, useRetry, useTools } from "./hooks";
 import {
   lockAction,
   lockLabel,
+  pinCompleteDatesRequiredMessage,
   pinSnapshotRequiredMessage,
+  pinTierChangeNeedsCompleteDates,
   requiresPinSnapshot,
 } from "./model";
 export function LockRowAction({
@@ -24,13 +26,16 @@ export function LockRowAction({
       pin.track_uri === occurrence.uri && resolution.conflicts[pin.id]),
     p = context.controller.permission("locks"),
     baselineRow = workshop.baseline.find((row) => row.key === occurrence.key),
+    needsCompleteDates = lock && pinTierChangeNeedsCompleteDates(workshop.baseline, lock),
     needsReload =
       baselineRow &&
       !workshop.baselineSnapshotId &&
       requiresPinSnapshot(workshop.baseline, occurrence.key),
     reason = !baselineRow
       ? "Save this track to the playlist first."
-      : p.reason || (needsReload ? pinSnapshotRequiredMessage : ""),
+      : p.reason || (needsCompleteDates
+        ? pinCompleteDatesRequiredMessage
+        : needsReload ? pinSnapshotRequiredMessage : ""),
     wait = useRetry(s.retryUntil);
   return (
     <div className="sh-tools-row-lock">
@@ -58,7 +63,7 @@ export function LockRowAction({
           {reason}
         </p>
       )}
-      {needsReload && p.allowed && s.phase === "ready" && (
+      {(needsReload || needsCompleteDates) && p.allowed && s.phase === "ready" && (
         <Button variant="secondary" onClick={() => context.openReview()}>
           Open Spotify comparison
         </Button>
@@ -150,11 +155,12 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
             row = rows[0],
             unresolved = !!resolution.conflicts[lock.id],
             track = t.knownTrack(lock.track_uri),
+            needsCompleteDates = pinTierChangeNeedsCompleteDates(workshop.baseline, lock),
             needsReload =
               row &&
               !workshop.baselineSnapshotId &&
               requiresPinSnapshot(workshop.baseline, row.key),
-            reloadHint = needsReload ? `lock-reload-${lock.id}` : undefined;
+            reloadHint = needsReload || needsCompleteDates ? `lock-reload-${lock.id}` : undefined;
           return (
             <li key={lock.id} className="sh-tools-card">
               <h4>{track?.name ?? lock.track_uri}</h4>
@@ -174,7 +180,9 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
                 <Button
                   variant="secondary"
                   busy={s.busy}
-                  aria-disabled={!p.allowed || s.unknown || wait > 0 || needsReload}
+                  aria-disabled={
+                    !p.allowed || s.unknown || wait > 0 || needsReload || needsCompleteDates
+                  }
                   aria-describedby={reloadHint}
                   onClick={() => {
                     void t.toggleLock(row.key);
@@ -183,7 +191,7 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
                   {lockAction(lock)}
                 </Button>
               )}
-              {unresolved && (
+              {(unresolved || needsCompleteDates) && (
                 <Button
                   variant="danger"
                   busy={s.busy}
@@ -197,10 +205,10 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
                   Remove this lock
                 </Button>
               )}
-              {needsReload && (
+              {(needsReload || needsCompleteDates) && (
                 <>
                   <p id={reloadHint} className="sh-tools-muted">
-                    {pinSnapshotRequiredMessage}
+                    {needsCompleteDates ? pinCompleteDatesRequiredMessage : pinSnapshotRequiredMessage}
                   </p>
                   <Button variant="secondary" onClick={() => openReview()}>
                     Open Spotify comparison
