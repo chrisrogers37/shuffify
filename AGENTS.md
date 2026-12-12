@@ -1,7 +1,8 @@
 # Verifying changes
 
 For visual edits, run `npm ci` and `npm run dev -- --mode fixture` in
-`web/`. Open the affected screen with its recorded data.
+`web/`. Open the affected screen with its
+[recorded data](web/README.md#fixture-mode).
 Use local fixtures or the harness for interactive testing. Hosted previews
 can reach production.
 
