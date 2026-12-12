@@ -10,6 +10,7 @@ rotation swap-outs, and manual drag-and-drop in the Workshop.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from typing import Callable, Dict, List, Optional, Sequence, Set
@@ -157,16 +158,25 @@ def _defer_row_observation():
     raise _RowObservationRequired
 
 
+@dataclass(frozen=True)
+class _CollectLease:
+    operation_id: int
+    owner: str
+
+    def matches(self, operation) -> bool:
+        return (operation.id, operation.lease_owner) == (self.operation_id, self.owner)
+
+
 def _collect_rows(repository, operation, playlist_id):
     from shuffify.services.operations.commands.routine_facts import plan_key
     from shuffify.services.operations.planner import TRACK_ADDED_AT
 
     before = repository.prepared_before_observation(db.session, operation.id, plan_key("raid"), playlist_id)
     if not isinstance(before, dict) or not isinstance(before.get("snapshot_id"), str) or not before["snapshot_id"]:
-        raise PlaylistBusyError
+        return None
     uris, dates = before.get("track_uris"), before.get(TRACK_ADDED_AT)
     if not isinstance(uris, list) or not isinstance(dates, list) or len(uris) != len(dates):
-        raise PlaylistBusyError
+        return None
     rows = [{"uri": uri, "added_at": date} for uri, date in zip(uris, dates, strict=True)]
     return rows, before["snapshot_id"]
 
@@ -182,24 +192,35 @@ def mutate_pins(
     with playlist_lock(playlist_id, timeout_s=0) as execution_acquired:
         observation_started = datetime.now(timezone.utc)
 
-        def attempt(observe=None, *, check_only=False, observed=False):
+        def attempt(observe=None, *, check_only=False, observed=False, collect_lease=None):
             with playlist_configuration_lock(playlist_id, timeout_s=MUTATION_TIMEOUT_S) as acquired:
                 if not acquired:
                     raise PlaylistBusyError
                 try:
-                    completed_since = observation_started if observed and db.engine.dialect.name == "sqlite" else None
+                    check_completed = observed and (collect_lease is not None or db.engine.dialect.name == "sqlite")
                     active = repository.fence_started_overlap(
-                        db.session, [playlist_id], completed_since=completed_since,
+                        db.session, [playlist_id], completed_since=observation_started if check_completed else None,
                     )
+                    collect = active[0] if len(active) == 1 and is_read_only_collect_reservation(
+                        active[0], playlist_id,
+                    ) else None
+                    if collect_lease is not None:
+                        if (collect is None or collect.workspace_id != workspace_id
+                                or not collect_lease.matches(collect)):
+                            raise PlaylistBusyError
+                        return mutate(observe)
                     if execution_acquired and not active:
                         if not check_only:
                             return mutate(observe)
                         return None
-                    if not observed and len(active) == 1 and is_read_only_collect_reservation(active[0], playlist_id):
+                    if not observed and collect is not None:
                         if check_only:
-                            if dated_create is None or active[0].workspace_id != workspace_id:
+                            if dated_create is None or collect.workspace_id != workspace_id:
                                 raise PlaylistBusyError
-                            dated_create(*_collect_rows(repository, active[0], playlist_id))
+                            proof = _collect_rows(repository, collect, playlist_id)
+                            if proof is None:
+                                return _CollectLease(collect.id, collect.lease_owner)
+                            dated_create(*proof)
                         try:
                             return mutate(_defer_row_observation)
                         except _RowObservationRequired:
@@ -213,17 +234,16 @@ def mutate_pins(
                 finally:
                     db.session.rollback()
 
-        # Hold execution across Spotify reads, releasing the configuration lock
-        # and DB transaction so the Spotify dispatch guard can take its own.
+        # Release the configuration lock and transaction across Spotify reads.
+        # A live Collect supplies the execution reservation when we cannot hold it.
         if dated_create is not None:
-            # A verified Collect can prove uniqueness from its prepared target
-            # read. Otherwise verify the current playlist under execution.
-            created = attempt(check_only=True)
-            if created is not None:
-                return created
+            preflight = attempt(check_only=True)
+            collect_lease = preflight if isinstance(preflight, _CollectLease) else None
+            if preflight is not None and collect_lease is None:
+                return preflight
             rows = read_tracks()
             dated_create(rows)
-            return attempt(lambda: rows, observed=True)
+            return attempt(lambda: rows, observed=True, collect_lease=collect_lease)
         if read_selection is not None:
             attempt(check_only=True)
             read_selection()

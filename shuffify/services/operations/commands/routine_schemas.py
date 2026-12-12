@@ -199,7 +199,8 @@ def is_read_only_collect_reservation(operation, playlist_id):
     owner, expires_at = operation.lease_owner, operation.lease_expires_at
     schema = {"raid_now": RaidNowCommand, "schedule_run": ScheduleRunCommand}.get(kind)
     if (
-        schema is None or owner is None or expires_at is None or expires_at <= datetime.now(timezone.utc)
+        operation.state != "running"
+        or schema is None or owner is None or expires_at is None or expires_at <= datetime.now(timezone.utc)
         or not isinstance(payload, dict) or payload.get("version") != 1
     ):
         return False
