@@ -147,6 +147,10 @@ test("a snapshot-bound pin survives Drip dating both copies and holds again afte
   await reload(h);
   assertHeld(1);
 
+  tracks = [dated, { ...undated, added_at: "2026-01-02T00:00:00Z" }];
+  await reload(h);
+  assertHeld(1, tracks[1].added_at);
+
   const rebound = { ...undated, added_at: dated.added_at };
   tracks = [track(2), dated, rebound];
   snapshotId = "after-drip";
@@ -194,6 +198,39 @@ test("a snapshot-bound pin survives Drip dating both copies and holds again afte
   assert.deepEqual(lastToggle, {
     track_uri: unique.uri, position: 3, lock_id: pin.id, added_at: unique.added_at,
   });
+});
+
+test("Reload only carries an unanchored dated pin through missing sibling data on the same verified snapshot", async () => {
+  const dated = track(1);
+  const sibling = track(1, "2026-01-02T00:00:00Z");
+  const missingSiblingDate = [dated, { ...sibling, added_at: null }];
+  let tracks = missingSiblingDate;
+  let snapshotId = "initial-revision";
+  const pin = { ...lock(), added_at: dated.added_at };
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: [pin] });
+    return null;
+  });
+  await h.t.initialize();
+  assertPinConflict(h);
+
+  tracks = [dated, sibling];
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  tracks = missingSiblingDate;
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+
+  snapshotId = "external-revision";
+  await reload(h);
+  assertPinConflict(h);
 });
 
 test("removing an unresolved saved pin preserves the draft and other pins, and an unknown reply requires a read", async () => {

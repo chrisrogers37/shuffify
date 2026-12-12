@@ -63,12 +63,16 @@ def test_restore_rebinds_only_survivors_proven_by_both_observations(restoration,
     assert completed.journal["result"]["bookkeeping"]["locks"] == {"target": 1}
 
 
-def test_unarchive_keeps_existing_copies_on_append_and_removal(move, dates_after_writes):  # noqa: F811
+@pytest.mark.parametrize("anchored", [False, True])
+def test_unarchive_keeps_proven_copies_on_append_and_removal(move, dates_after_writes, anchored):  # noqa: F811
     target, archive = move.world.playlists["target"], move.world.playlists["archive"]
     target["track_added_at"] = [OLD] * 3
     archive.update(track_uris=[uri(1), uri(6), uri(6)], track_added_at=[OLD] * 3)
     original = pin(move.workspace.id, "target", 1, 0)
     second = pin(move.workspace.id, "archive", 6, 2)
+    if anchored:
+        db.session.get(TrackLock, second).occurrence_snapshot_id = archive["snapshot_id"]
+        db.session.commit()
     dates_after_writes["POST", "/playlists/target/items"] = [OLD] * 4
     dates_after_writes["DELETE", "/playlists/archive/items"] = [OLD] * 2
 
@@ -78,7 +82,10 @@ def test_unarchive_keeps_existing_copies_on_append_and_removal(move, dates_after
     with Session(db.engine) as storage:
         for lock_id, position in ((original, 0), (second, 1)):
             saved = storage.get(TrackLock, lock_id)
-            assert (saved.position, saved.occurrence_added_at) == (position, datetime.fromisoformat(OLD))
+            if lock_id == second and not anchored:
+                assert saved is None
+            else:
+                assert (saved.position, saved.occurrence_added_at) == (position, datetime.fromisoformat(OLD))
 
 
 @pytest.mark.parametrize("kind", ["drip", "rotate"])

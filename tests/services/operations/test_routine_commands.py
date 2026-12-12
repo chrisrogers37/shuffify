@@ -213,7 +213,9 @@ def test_all_saved_routines_use_one_identity_and_explicit_terminal_receipts(rout
     assert ActivityLog.query.filter_by(activity_type="schedule_run").count() == 1
 
 
-@pytest.mark.parametrize("mode", ["fresh", "lost_reply", "legacy_lost_reply", "legacy_without_dates"])
+@pytest.mark.parametrize("mode", [
+    "fresh", "lost_reply", "legacy_lost_reply", "legacy_without_dates", "mapped_without_dates",
+])
 def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(routine, monkeypatch, mode):
     from shuffify.services.operations.commands import routine_capture
     from shuffify.shuffle_algorithms.newest_first import NewestFirstShuffle
@@ -238,7 +240,11 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
     held_id, other_pin_id, unique_id = (pin.id for pin in pins)
 
     legacy = mode.startswith("legacy")
-    if legacy:
+    mapped_without_dates = mode == "mapped_without_dates"
+    if mapped_without_dates:
+        pins[0].occurrence_snapshot_id = target["snapshot_id"]
+        db.session.commit()
+    if legacy or mapped_without_dates:
         capture_config = routine_capture._config
         prepare = OperationRuntime.prepare
 
@@ -251,8 +257,9 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
 
             def legacy_plan():
                 value = calculate()
-                value.pop("sources")
-                if mode == "legacy_without_dates":
+                if legacy:
+                    value.pop("sources")
+                if mode == "legacy_without_dates" or mapped_without_dates:
                     value["before"]["target"].pop("track_added_at")
                 else:
                     value["desired"]["target"]["track_added_at"] = before_dates
@@ -260,7 +267,8 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
 
             return prepare(self, key, legacy_plan)
 
-        monkeypatch.setattr(routine_capture, "_config", capture_legacy)
+        if legacy:
+            monkeypatch.setattr(routine_capture, "_config", capture_legacy)
         monkeypatch.setattr(OperationRuntime, "prepare", freeze_legacy)
 
     dispatch = routine.world.dispatch
@@ -291,20 +299,24 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
     assert len(routine.world.writes) == 1
     with Session(db.engine) as storage:
         unique = storage.get(TrackLock, unique_id)
-        assert (unique.position, unique.occurrence_added_at) == (
-            5, datetime.fromisoformat(before_dates[5] if mode == "legacy_without_dates" else after_dates[5]),
-        )
         held, other_pin = storage.get(TrackLock, held_id), storage.get(TrackLock, other_pin_id)
+        if mode == "legacy_without_dates":
+            # The replacement changed every date and the old plan recorded no row proof.
+            assert unique is None and held is None and other_pin is None
+            return
+        if mapped_without_dates:
+            assert (held.position, held.occurrence_added_at, held.occurrence_snapshot_id) == (
+                2, datetime.fromisoformat(after_dates[2]), target["snapshot_id"],
+            )
+            assert other_pin is None
+            return
+        assert (unique.position, unique.occurrence_added_at) == (5, datetime.fromisoformat(after_dates[5]))
         if mode == "legacy_lost_reply":
             # Both dated observations survived the restart, but no source maps the re-stamped duplicates.
             assert held is None and other_pin is None
             return
-        assert (held.position, held.occurrence_added_at) == (
-            2, datetime.fromisoformat(before_dates[2] if legacy else after_dates[2]),
-        )
-        assert (other_pin.position, other_pin.occurrence_added_at) == (
-            0, datetime.fromisoformat(before_dates[0] if legacy else after_dates[0]),
-        )
+        assert (held.position, held.occurrence_added_at) == (2, datetime.fromisoformat(after_dates[2]))
+        assert (other_pin.position, other_pin.occurrence_added_at) == (0, datetime.fromisoformat(after_dates[0]))
 
 
 def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_change(routine):
@@ -330,7 +342,43 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
         assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(dates[1]))
 
 
-@pytest.mark.parametrize("provider_change", ["same_uri_swap", "missing_date", "same_date_tie"])
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_shuffle_resolves_unique_moved_pin_until_a_review_has_bound_the_slots(routine, reviewed):
+    from shuffify.services.operations.commands.routine_capture import command_scope
+
+    duplicate = uri(1)
+    date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[duplicate, uri(2), duplicate, uri(3)],
+                  track_added_at=[date, other, other, other], snapshot_id="original")
+    db.session.add(TrackLock(
+        workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+        position=0, occurrence_added_at=datetime.fromisoformat(date),
+    ))
+    db.session.commit()
+    row, command = routine.enqueue("shuffle", origin="manual" if reviewed else "scheduler")
+    if reviewed:
+        accepted = db.session.get(JobExecution, row.id)
+        accepted.payload = {"version": 1, "command": {
+            **accepted.payload["command"], "reviewed": {"reviewed_scope": command_scope(command)},
+        }}
+        db.session.commit()
+    target.update(track_added_at=[other, other, date, other], snapshot_id="external")
+
+    completed = routine.run(row)
+
+    if reviewed:
+        assert completed.state == "failed"
+        assert completed.journal["result"]["error_code"] == "configuration_changed"
+        assert routine.world.writes == []
+    else:
+        assert completed.state == "succeeded"
+        frozen = completed.journal["runtime"]["prepared"][plan_key("shuffle")]
+        assert frozen["sources"][2] == 2
+        assert frozen["sources"][0] != 0
+
+
+@pytest.mark.parametrize("provider_change", ["no_match", "missing_date", "missing_sibling", "same_date_tie"])
 @pytest.mark.parametrize("legacy_inputs", [False, True])
 def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
     routine, monkeypatch, provider_change, legacy_inputs,
@@ -381,11 +429,13 @@ def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
             expire_lease(routine.repository, row.id)
         else:
             assert command.config.dated_locks == ((0, duplicate, datetime.fromisoformat(dates[1]).isoformat()),)
-    target["track_added_at"][:3] = [
-        {"same_uri_swap": dates[2], "missing_date": None, "same_date_tie": dates[1]}[provider_change],
-        dates[0],
-        dates[1],
-    ]
+    first, sibling = {
+        "no_match": (dates[2], dates[2]),
+        "missing_date": (None, dates[2]),
+        "missing_sibling": (dates[1], None),
+        "same_date_tie": (dates[1], dates[1]),
+    }[provider_change]
+    target["track_added_at"][:3] = [first, dates[0], sibling]
 
     completed = routine.run(row)
 

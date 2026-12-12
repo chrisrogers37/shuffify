@@ -10,7 +10,6 @@ rotation swap-outs, and manual drag-and-drop in the Workshop.
 """
 
 import logging
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from typing import Callable, Dict, List, Optional, Sequence, Set
@@ -64,21 +63,37 @@ def occurrence_dates_conflict(stored_date, observed_date):
     return stored_date is not None and observed_date is not None and stored_date != observed_date
 
 
-def observed_pin_matches(keys, counts, position, uri, date, revision, current_revision):
-    """Validate one saved position against a complete playlist observation."""
-    if not 0 <= position < len(keys) or keys[position][0] != uri:
-        return False
-    _, observed_date = keys[position]
-    if revision is not None:
-        return revision == current_revision and not occurrence_dates_conflict(date, observed_date)
-    return date is None or (observed_date == date and counts[uri, date] == 1)
-
-
 def _positions_by_value(values):
     positions = {}
     for index, value in enumerate(values):
         positions.setdefault(value, []).append(index)
     return positions
+
+
+class ObservedPinRows:
+    """Index a complete Spotify observation once for occurrence matching."""
+
+    def __init__(self, tracks, snapshot_id=None):
+        self.keys = [(track["uri"], occurrence_date_from_spotify(track.get("added_at"))) for track in tracks]
+        self.snapshot_id = snapshot_id
+        self._positions = _positions_by_value(self.keys)
+
+    def dated_position(self, uri, date):
+        matches = self._positions.get((uri, date), ())
+        if date is None or (uri, None) in self._positions or len(matches) != 1:
+            return None
+        return matches[0]
+
+    def pin_position(self, position, uri, date, revision):
+        if revision is None and date is not None:
+            return self.dated_position(uri, date)
+        if not 0 <= position < len(self.keys) or self.keys[position][0] != uri:
+            return None
+        if revision is not None and (
+            revision != self.snapshot_id or occurrence_dates_conflict(date, self.keys[position][1])
+        ):
+            return None
+        return position
 
 
 class TrackLockConflict(TrackLockError):
@@ -253,17 +268,13 @@ class TrackLockService:
                 else:
                     if read_tracks is None:
                         raise StalePinBaseline
-                    dates = {
-                        pos: occurrence_date_from_spotify(track.get("added_at"))
-                        for pos, track in enumerate(read_tracks())
-                        if track["uri"] == track_uri
-                    }
+                    observed = ObservedPinRows(read_tracks())
                     if stored_date is None:
+                        dates = {pos: date for pos, (uri, date) in enumerate(observed.keys) if uri == track_uri}
                         matched = TrackLockService._legacy_before_slot(existing, dates, dates)
                     else:
-                        matches = [pos for pos, date in dates.items() if date == stored_date]
-                        matched = TrackLockService._matching_slot(matches)
-                    if matched != position or dates.get(position) != occurrence_date:
+                        matched = observed.dated_position(track_uri, stored_date)
+                    if matched != position or observed.keys[matched][1] != occurrence_date:
                         raise StalePinBaseline
             if (
                 occurrence_date is not None
@@ -372,7 +383,7 @@ class TrackLockService:
                 raise TrackLockConflict(conflict)
             if pin.occurrence_added_at is not None:
                 matches = slots_by_date.get(pin.occurrence_added_at, [])
-                pinned_position = TrackLockService._matching_slot(matches)
+                pinned_position = TrackLockService._matching_slot(matches) if None not in slots_by_date else None
             else:
                 pinned_position = TrackLockService._legacy_before_slot(
                     pin, dates.keys(), dates,
@@ -402,7 +413,7 @@ class TrackLockService:
             db.session.delete(lock)
         elif (
             len(matches) != 1
-            or (lock.occurrence_added_at is None and None in dates.values())
+            or None in dates.values()
         ):
             raise TrackLockConflict(conflict)
         else:
@@ -548,20 +559,19 @@ class TrackLockService:
 
     @staticmethod
     def get_observed_locked_positions(workspace_id, playlist_id, tracks, snapshot_id):
-        """Return saved positions only after verifying their observed identity."""
-        keys = [(track["uri"], occurrence_date_from_spotify(track.get("added_at"))) for track in tracks]
-        counts = Counter(keys)
+        """Resolve locks against the current playlist using their observed identity."""
+        observed = ObservedPinRows(tracks, snapshot_id)
         positions = {}
         for lock in TrackLockService.get_locks_for_playlist(workspace_id, playlist_id):
-            if not observed_pin_matches(
-                keys, counts, lock.position, lock.track_uri, lock.occurrence_added_at,
-                lock.occurrence_snapshot_id, snapshot_id,
-            ):
+            position = observed.pin_position(
+                lock.position, lock.track_uri, lock.occurrence_added_at, lock.occurrence_snapshot_id,
+            )
+            if position is None:
                 # Legacy URI-only slots keep their established best-effort handling.
                 if lock.occurrence_added_at is None and lock.occurrence_snapshot_id is None:
                     continue
                 raise TrackLockConflict("Remove the affected lock in Workshop, then pin the copy you want.")
-            positions[lock.position] = lock.track_uri
+            positions[position] = lock.track_uri
         return positions
 
     @staticmethod
@@ -723,6 +733,15 @@ class TrackLockService:
                 new_pos = TrackLockService._matching_slot(remaining, None if dated else old_pos)
             if new_pos is None:
                 continue
+
+            if (
+                not anchored and not dated and new_date is not None
+                and before_snapshot_id is not None and before_snapshot_id == after_snapshot_id
+                and not occurrence_date_is_unique(new_date, [after_dates[pos] for pos in after_slots[uri]])
+            ):
+                # A no-op does not turn a legacy positional pin into a dated
+                # pin that would become ambiguous on the next read.
+                new_date = None
 
             new_snapshot = None
             if anchored or (

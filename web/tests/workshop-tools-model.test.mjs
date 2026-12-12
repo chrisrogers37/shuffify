@@ -40,7 +40,7 @@ test("an undated pin needs matching revision and slot evidence", async () => {
     resolve(legacy, "verified-revision"),
     resolve(pin, undefined),
     resolve(pin, "another-revision"),
-    resolve({ ...pin, position: 0 }, "verified-revision"),
+    resolve({ ...pin, position: 3 }, "verified-revision"),
     resolve(pin, "verified-revision", [dated, { ...undated, added_at: "not-a-date" }, sibling]),
   ]) {
     assert.deepEqual(result.held, {});
@@ -100,6 +100,79 @@ test("a dated snapshot-bound pin refuses an old slot even when the URI and date 
 
   const movedPin = { ...proved, position: 2, occurrence_snapshot_id: "reconciled-revision" };
   assert.deepEqual(resolve(moved, movedPin, "reconciled-revision").held, { second: true });
+});
+
+test("snapshot-bound dates accept either explicit null and reject invalid values or disagreement", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const date = "2026-01-01T00:00:00Z";
+  const equivalent = "2025-12-31T19:00:00-05:00";
+  const different = "2026-02-01T00:00:00Z";
+  const invalid = "not-a-date";
+  const cases = [
+    [date, equivalent, true],
+    [date, null, true],
+    [null, date, true],
+    [null, null, true],
+    [date, different, false],
+    [different, date, false],
+    [invalid, date, false],
+    [date, invalid, false],
+    [invalid, null, false],
+    [null, invalid, false],
+    [invalid, invalid, false],
+    [undefined, null, false],
+    [null, undefined, false],
+  ];
+  for (const [pinned, observed, compatible] of cases) {
+    for (const snapshot of ["verified-revision", "changed-revision"]) {
+      const row = { key: "row", uri: uri(1), added_at: observed };
+      const pin = {
+        id: 1, track_uri: row.uri, position: 0, lock_tier: "super", expires_at: null,
+        added_at: pinned, occurrence_snapshot_id: "verified-revision",
+      };
+      const result = resolveLocks([row], [row], [pin], undefined, undefined, undefined, snapshot);
+      const held = compatible && snapshot === "verified-revision";
+      const description = JSON.stringify({ pinned, observed, snapshot });
+      assert.deepEqual(result.held, held ? { row: true } : {}, description);
+      assert.equal(Boolean(result.conflicts[pin.id]), !held, description);
+    }
+  }
+});
+
+test("one visible date match with an unknown sibling needs proof for this Spotify revision", async () => {
+  const { observePinGroups, resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const matched = { key: "matched", uri: uri(1), added_at: "2026-01-01T00:00:00Z" };
+  const sibling = { ...matched, key: "sibling", added_at: "2026-01-02T00:00:00Z" };
+  const complete = [matched, sibling];
+  const incomplete = [matched, { ...sibling, added_at: null }];
+  const pin = {
+    id: 1, track_uri: matched.uri, position: 0, lock_tier: "super",
+    expires_at: null, added_at: matched.added_at,
+  };
+  const observe = (rows, previous = new Map(), snapshotId) =>
+    observePinGroups(rows, [pin], previous, undefined, snapshotId);
+  const resolve = (rows, groups, snapshotId, known) =>
+    resolveLocks(rows, rows, [pin], known, undefined, groups, snapshotId);
+  const verified = observe(complete, undefined, "revision");
+  assert.deepEqual(resolve(complete, verified, "revision").held, { matched: true });
+  const confirmedRow = new Map([[pin.id, matched.key]]);
+  const guessedRow = new Map([[pin.id, sibling.key]]);
+  const incompleteRead = observe(incomplete, undefined, "revision");
+  assert.deepEqual(resolve(incomplete, incompleteRead, "revision", confirmedRow).held, { matched: true });
+  const verifiedIncompleteRead = observe(incomplete, verified, "revision");
+  assert.deepEqual(resolve(incomplete, verifiedIncompleteRead, "revision").held, { matched: true });
+
+  for (const unresolved of [
+    resolve(incomplete, incompleteRead, "revision"),
+    resolve(incomplete, incompleteRead, "revision", guessedRow),
+    resolve(incomplete, verifiedIncompleteRead, "different-revision"),
+    resolve(incomplete, verifiedIncompleteRead),
+    resolve([...incomplete].reverse(), verifiedIncompleteRead, "revision"),
+    resolve(incomplete, observe(incomplete, observe(complete), "revision"), "revision"),
+  ]) {
+    assert.deepEqual(unresolved.held, {});
+    assert.match(unresolved.conflicts[pin.id], /cannot tell which copy/);
+  }
 });
 
 test("all seven algorithms use server defaults and metadata constraints", async () => {

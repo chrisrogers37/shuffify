@@ -150,12 +150,18 @@ def test_snapshot_bound_lock_id_must_still_belong_to_selected_copy(auth_client, 
         api.get_playlist_items_raw.assert_not_called()
 
 
-@pytest.mark.parametrize("tied", [False, True])
-def test_snapshot_bound_dated_lock_id_follows_only_a_unique_moved_date(auth_client, tied):
+@pytest.mark.parametrize(("rows", "position", "status"), [
+    (("date", "other"), 0, 200),
+    (("other", "date"), 1, 200),
+    ((None, "date"), 1, 409),
+    (("other", None), 1, 409),
+    (("date", "date"), 1, 409),
+])
+def test_snapshot_bound_dated_lock_id_follows_only_a_complete_unique_date(auth_client, rows, position, status):
     duplicate = uri(1)
-    date = "2026-10-16T00:00:00Z"
+    date, other = "2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"
     url = "/api/workshop/pl1/locks/toggle"
-    api = _observed_copies(duplicate, [date, "2026-10-17T00:00:00Z"])
+    api = _observed_copies(duplicate, [date, other])
     body = {"track_uri": duplicate, "position": 0, "added_at": date, "expected_snapshot_id": "fresh"}
     with patch("shuffify.routes.require_auth", return_value=api):
         created = auth_client.post(url, json=body)
@@ -163,21 +169,24 @@ def test_snapshot_bound_dated_lock_id_follows_only_a_unique_moved_date(auth_clie
     pin = created.json["lock"]
     assert "occurrence_snapshot_id" not in pin
 
-    moved = _observed_copies(duplicate, [None, date, date] if tied else [None, date])
+    dates = {"date": date, "other": other, None: None}
+    moved = _observed_copies(duplicate, [dates[key] for key in rows])
     moved.get_playlist.return_value["snapshot_id"] = "after"
     with patch("shuffify.routes.require_auth", return_value=moved):
         reply = auth_client.post(url, json={
-            **body, "lock_id": pin["id"], "position": 1, "expected_snapshot_id": "after",
+            **body, "lock_id": pin["id"], "position": position,
+            "added_at": dates[rows[position]], "expected_snapshot_id": "after",
         })
-        if tied:
+        if status == 409:
             assert (reply.status_code, reply.json["error_code"]) == (409, "stale_pin_baseline")
             assert auth_client.get(url.removesuffix("/toggle")).json["locks"] == [pin]
         else:
             assert reply.status_code == 200, reply.json
             assert (reply.json["lock"]["id"], reply.json["lock"]["lock_tier"]) == (pin["id"], "super")
-    assert [call.kwargs for call in moved.get_playlist_items_raw.call_args_list] == [
-        {"limit": 1, "offset": 1}, {"limit": 50, "offset": 0},
-    ]
+    expected_reads = [{"limit": 1, "offset": position}]
+    if rows[position] is not None:
+        expected_reads.append({"limit": 50, "offset": 0})
+    assert [call.kwargs for call in moved.get_playlist_items_raw.call_args_list] == expected_reads
 
 
 def test_unanchored_dated_id_refuses_a_fresh_tie_even_at_the_saved_slot(auth_client):
@@ -207,13 +216,19 @@ def test_unanchored_dated_id_refuses_a_fresh_tie_even_at_the_saved_slot(auth_cli
         api.get_playlist_items_raw.assert_not_called()
 
 
-@pytest.mark.parametrize("observed_date", [None, "2026-10-17T00:00:00Z"])
-def test_revision_bound_id_tolerates_a_missing_date_but_not_a_conflicting_date(auth_client, observed_date):
+@pytest.mark.parametrize(("initial_date", "observed_date", "status"), [
+    ("2026-10-16T00:00:00Z", None, 200),
+    (None, "2026-10-16T00:00:00Z", 200),
+    ("2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z", 409),
+])
+def test_revision_bound_id_tolerates_missing_dates_but_not_known_conflicts(
+    auth_client, initial_date, observed_date, status,
+):
     duplicate = uri(1)
     date = "2026-10-16T00:00:00Z"
     endpoint = "/api/workshop/pl1/locks"
-    api = _observed_copies(duplicate, [date, date])
-    body = {"track_uri": duplicate, "position": 1, "added_at": date, "expected_snapshot_id": "fresh"}
+    api = _observed_copies(duplicate, [date, initial_date])
+    body = {"track_uri": duplicate, "position": 1, "added_at": initial_date, "expected_snapshot_id": "fresh"}
     with patch("shuffify.routes.require_auth", return_value=api):
         created = auth_client.post(f"{endpoint}/toggle", json=body)
     assert created.status_code == 200
@@ -225,7 +240,7 @@ def test_revision_bound_id_tolerates_a_missing_date_but_not_a_conflicting_date(a
         reply = auth_client.post(f"{endpoint}/toggle", json={
             **body, "lock_id": pin["id"], "added_at": observed_date,
         })
-        if observed_date is None:
+        if status == 200:
             assert (reply.status_code, reply.json["lock"]["lock_tier"]) == (200, "super")
             assert reply.json["lock"]["added_at"] == pin["added_at"]
         else:

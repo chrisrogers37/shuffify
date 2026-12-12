@@ -205,6 +205,7 @@ def _config(runtime, name, values):
         dated_locks=config.dated_locks,
         revision_locks=config.revision_locks,
         revision_lock_dates=config.revision_lock_dates,
+        reviewed_slots=command.reviewed is not None,
     )
 
 

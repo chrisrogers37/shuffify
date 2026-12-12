@@ -132,21 +132,35 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
     }
 
 
-def test_preview_refuses_a_tied_dated_pin_without_revision_proof(auth_client, spotify):
+@pytest.mark.parametrize(("rows", "locked_slot"), [
+    (("date", "other"), 0),
+    (("other", "date"), 1),
+    ((None, "other"), None),
+    (("date", None), None),
+    (("date", "date"), None),
+])
+def test_preview_resolves_only_a_complete_unique_dated_pin(auth_client, spotify, rows, locked_slot):
     api, _ = spotify
     date = "2026-10-16T00:00:00Z"
-    items = [{**_item("A"), "added_at": date}, {**_item("A"), "added_at": date}, _item("B"), _item("C")]
-    _order(api, items)
+    dates = {"date": date, "other": "2026-10-17T00:00:00Z", None: None}
+    items = [{**_item("A", title), "added_at": dates[key]} for key, title in zip(rows, ("First A", "Second A"))]
+    _order(api, [*items, _item("B"), _item("C")])
     workspace_id = workspace_of("user123").id
     TrackLockService.toggle_lock(
-        workspace_id, "target", items[1]["item"]["uri"], 1, added_at=datetime.fromisoformat(date),
+        workspace_id, "target", items[0]["item"]["uri"], 0, added_at=datetime.fromisoformat(date),
     )
 
     response = auth_client.get(PREVIEW)
 
-    assert (response.status_code, response.json["error_code"]) == (422, "starter_playlist_ineligible")
-    assert "Remove the affected lock in Workshop" in response.json["message"]
-    assert "example" not in response.json
+    if locked_slot is None:
+        assert (response.status_code, response.json["error_code"]) == (422, "starter_playlist_ineligible")
+        assert "Remove the affected lock in Workshop" in response.json["message"]
+        assert "example" not in response.json
+    else:
+        assert response.status_code == 200, response.json
+        before, after = (response.json["example"][key] for key in ("before", "after"))
+        assert [index for index, row in enumerate(before) if row["locked"]] == [locked_slot]
+        assert before[locked_slot] == after[locked_slot]
 
 
 def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_app, spotify):

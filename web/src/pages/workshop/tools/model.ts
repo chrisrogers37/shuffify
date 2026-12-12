@@ -90,16 +90,34 @@ export interface LockResolution {
 }
 const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
+function compatiblePinDates(
+  pinned: string | null | undefined,
+  observed: string | null | undefined,
+): boolean {
+  const pinnedDate = stamp(pinned);
+  const observedDate = stamp(observed);
+  if ((pinned !== null && pinnedDate === null) ||
+      (observed !== null && observedDate === null))
+    return false;
+  return pinned === null || observed === null || pinnedDate === observedDate;
+}
+
 type LockRow = { key: string; uri: string; added_at?: string | null };
-type PinCopy = { key: string; date: number | null };
+type PinCopy = { key: string; date: number | null; position: number };
 export type PinGroupKnowledge =
-  | { kind: "verified"; date: number; count: number }
+  | {
+      kind: "verified";
+      date: number;
+      count: number;
+      uniqueOnSnapshot?: { snapshotId: string; position: number };
+    }
   | { kind: "snapshot-bound" }
   | { kind: "contracted" };
 
 function pinCopies(rows: readonly LockRow[], lock: TrackLock): PinCopy[] {
-  return rows.filter((row) => row.uri === lock.track_uri)
-    .map((row) => ({ key: row.key, date: stamp(row.added_at) }));
+  return rows.flatMap((row, position) =>
+    row.uri === lock.track_uri ? [{ key: row.key, date: stamp(row.added_at), position }] : [],
+  );
 }
 
 function legacyCandidates(copies: readonly PinCopy[], made: number | null) {
@@ -120,6 +138,7 @@ export function observePinGroups(
   locks: readonly TrackLock[],
   previous: ReadonlyMap<number, PinGroupKnowledge>,
   now = Date.now(),
+  baselineSnapshotId?: string,
 ): Map<number, PinGroupKnowledge> {
   const groups = new Map<number, PinGroupKnowledge>();
   for (const lock of locks) {
@@ -153,14 +172,20 @@ export function observePinGroups(
     const date = fingerprint ?? verified?.date ??
       sharedDate(legacyCandidates(copies, stamp(lock.created_at)));
     if (date === null) continue;
-    const observed = copies.filter((copy) => copy.date === date).length;
+    const matches = copies.filter((copy) => copy.date === date);
     const incomplete = copies.some((copy) => copy.date === null);
     // Missing dates can hide additional matches but cannot undo a match we saw.
-    const count = incomplete ? Math.max(observed, verified?.count ?? 0) : observed;
+    const count = incomplete ? Math.max(matches.length, verified?.count ?? 0) : matches.length;
     if (count === 0) continue;
+    // A count from an incomplete read cannot establish uniqueness.
+    const uniqueOnSnapshot = incomplete
+      ? verified?.uniqueOnSnapshot
+      : baselineSnapshotId && fingerprint !== null && matches.length === 1
+        ? { snapshotId: baselineSnapshotId, position: matches[0]!.position }
+        : undefined;
     groups.set(lock.id, verified && count < verified.count
       ? { kind: "contracted" }
-      : { kind: "verified", date, count });
+      : { kind: "verified", date, count, ...(uniqueOnSnapshot && { uniqueOnSnapshot }) });
   }
   return groups;
 }
@@ -203,28 +228,28 @@ export function resolveLocks(
       unknown = copies.some((copy) => copy.date === null);
     let keys: string[] | null;
     if (occurrenceSnapshotId !== undefined) {
-      const dateMatches = lock.added_at === null
-        ? slotRow?.added_at === null
-        : fingerprint !== null &&
-          (slotRow?.added_at === null || stamp(slotRow?.added_at) === fingerprint);
       keys =
         occurrenceSnapshotId === baselineSnapshotId &&
         slotRow &&
-        dateMatches
+        compatiblePinDates(lock.added_at, slotRow.added_at)
           ? [slotRow.key]
           : null;
     } else if (group?.kind === "contracted" || group?.kind === "snapshot-bound") {
       keys = null;
     } else if (fingerprint !== null) {
       const match = copies.filter((copy) => copy.date === fingerprint);
-      const verifiedCount = group?.date === fingerprint ? group.count : 1;
-      if (unknown && match.length < verifiedCount) keys = null;
-      else if (match.length <= 1) keys = match.map((r) => r.key);
-      else keys =
-        baselineSnapshotId && pinnedRow && slotRow?.key === pinnedRow.key &&
-        match.some((copy) => copy.key === pinnedRow.key)
-          ? [pinnedRow.key]
+      const confirmed = baselineSnapshotId && pinnedRow && slotRow?.key === pinnedRow.key &&
+        match.some((copy) => copy.key === pinnedRow.key);
+      const unique = group?.kind === "verified" && group.date === fingerprint && group.count === 1
+        ? group.uniqueOnSnapshot
+        : undefined;
+      if (confirmed) keys = [pinnedRow.key];
+      else if (unknown) keys =
+        unique && unique.snapshotId === baselineSnapshotId &&
+        match.length === 1 && match[0]!.position === unique.position
+          ? [match[0]!.key]
           : null;
+      else keys = match.length <= 1 ? match.map((copy) => copy.key) : null;
     } else if (group || copies.some((copy) => copy.date !== null)) {
       const made = stamp(lock.created_at);
       const before = legacyCandidates(copies, made);

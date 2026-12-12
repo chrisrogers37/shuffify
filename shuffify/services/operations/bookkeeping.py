@@ -17,9 +17,10 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
     old, new = before["track_uris"], after["track_uris"]
     old_dates, new_dates = before.get(TRACK_ADDED_AT), after.get(TRACK_ADDED_AT)
     snapshots = {"before_snapshot_id": before.get("snapshot_id"), "after_snapshot_id": after.get("snapshot_id")}
-    if (old_dates is None or new_dates is None
-            or len(old_dates) != len(old) or len(new_dates) != len(new)):
-        return snapshots
+    if old_dates is not None and len(old_dates) != len(old):
+        old_dates = None
+    if new_dates is not None and len(new_dates) != len(new):
+        new_dates = None
 
     if prepend or append or remove:
         # These writers remove every copy of the selected URIs and insert at an end.
@@ -27,6 +28,18 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
         kept = [i for i, uri in enumerate(old) if uri not in removed]
         if [*prepend, *(old[i] for i in kept), *append] == new:
             sources = [None] * len(prepend) + kept + [None] * len(append)
+    if sources is not None:
+        seen = set()
+        for destination, source in enumerate(sources):
+            if source is None:
+                continue
+            if (type(source) is not int or source in seen or not 0 <= source < len(old)
+                    or destination >= len(new) or old[source] != new[destination]):
+                sources = None
+                break
+            seen.add(source)
+        if sources is not None and len(sources) != len(new):
+            sources = None
     return {**snapshots, "before_uris": old, "before_added_at": old_dates,
             "after_added_at": new_dates, "sources": sources}
 

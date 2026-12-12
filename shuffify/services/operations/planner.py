@@ -70,8 +70,9 @@ def apply_action_rows(rows, action):
         raise ValueError(f"Unknown playlist action: {kind}")
     position = action.get("position")
     position = len(rows) if position is None else position
-    rows[position:position] = added
-    return rows
+    result = rows.copy()
+    result[position:position] = added
+    return result
 
 
 def advance(state, item):

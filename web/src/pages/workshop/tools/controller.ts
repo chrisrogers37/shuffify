@@ -220,10 +220,13 @@ export function createToolsController(
     try {
       core.atomic(() => {
         release();
+        const view = core.getSnapshot();
         const groups = observePinGroups(
-          lockRows(core.getSnapshot().baseline),
+          lockRows(view.baseline),
           items,
           pinGroups,
+          undefined,
+          view.baselineSnapshotId,
         );
         if (
           core.permission("locks").allowed &&

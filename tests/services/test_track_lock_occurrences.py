@@ -62,6 +62,19 @@ def test_observed_positions_refuse_an_unanchored_dated_tie(workspace):
         TrackLockService.get_observed_locked_positions(workspace.id, PLAYLIST, rows, "fresh")
 
 
+def test_noop_reconciliation_preserves_legacy_pin_with_tied_predating_dates(workspace):
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    date = "2026-10-16T00:00:00Z"
+    uris = [DUP, DUP]
+    TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, uris, before_uris=uris, before_added_at=[date, date], after_added_at=[date, date],
+        before_snapshot_id="same", after_snapshot_id="same",
+    )
+
+    saved = db.session.get(TrackLock, pin["id"])
+    assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (1, None, None)
+
+
 def test_lock_id_for_another_uri_conflicts_and_changes_nothing(workspace):
     other = TrackLockService.toggle_lock(workspace.id, PLAYLIST, K, 0)
     with pytest.raises(TrackLockConflict):

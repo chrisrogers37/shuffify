@@ -1,6 +1,5 @@
 """Prepare a routine shuffle once and apply its frozen ordered intent."""
 
-from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -8,7 +7,7 @@ from shuffify.services.executors.base_executor import JobExecutionError, Playlis
 from shuffify.services.operations.commands.routine_capture import CaptureRejected
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
-from shuffify.services.track_lock_service import observed_pin_matches, occurrence_date_from_spotify
+from shuffify.services.track_lock_service import ObservedPinRows, occurrence_date_from_spotify
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -27,6 +26,7 @@ class ShuffleConfig:
     dated_locks: tuple[tuple[int, str, str], ...] = ()
     revision_locks: tuple[tuple[int, str, str], ...] = ()
     revision_lock_dates: tuple[tuple[int, str, str], ...] = ()
+    reviewed_slots: bool = False
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):
@@ -58,17 +58,21 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or observed.snapshot_id != baseline["snapshot_id"]
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
-        keys = [(track["uri"], occurrence_date_from_spotify(track.get("added_at"))) for track in observed.tracks]
-        counts = Counter(keys)
+        pin_rows = ObservedPinRows(observed.tracks, observed.snapshot_id)
+        locked_positions = dict(config.locked_positions)
+        resolved_dated = {}
         for position, uri, stamp in config.dated_locks:
-            date = occurrence_date_from_spotify(stamp)
-            if (date is None or config.locked_positions.get(position) != uri
-                    or not observed_pin_matches(keys, counts, position, uri, date, None, observed.snapshot_id)):
+            resolved = pin_rows.dated_position(uri, occurrence_date_from_spotify(stamp))
+            if (resolved is None or config.locked_positions.get(position) != uri
+                    or (config.reviewed_slots and resolved != position)):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A dated pin no longer matches a unique playlist row. "
                     "Reload the playlist in Workshop and review the pin.",
                 )
+            del locked_positions[position]
+            resolved_dated[resolved] = uri
+        locked_positions.update(resolved_dated)
         revision_dates = {
             (position, uri): occurrence_date_from_spotify(stamp)
             for position, uri, stamp in config.revision_lock_dates
@@ -76,7 +80,7 @@ def prepare_shuffle(runtime, config, *, prepare_key):
         for position, uri, revision in config.revision_locks:
             date = revision_dates.get((position, uri))
             if (config.locked_positions.get(position) != uri
-                    or not observed_pin_matches(keys, counts, position, uri, date, revision, observed.snapshot_id)):
+                    or pin_rows.pin_position(position, uri, date, revision) != position):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A revision-bound pin no longer matches its playlist row. "
@@ -91,13 +95,13 @@ def prepare_shuffle(runtime, config, *, prepare_key):
         desired = list(observed.track_uris)
         sources = list(range(len(tracks)))
         if tracks:
-            _, free = split_locked_indices(tracks, config.locked_positions)
+            _, free = split_locked_indices(tracks, locked_positions)
             if not free:
                 result["skipped_reason"] = "all_tracks_locked"
             else:
                 desired, sources = ShuffleService.execute_occurrences(
                     config.algorithm_name, tracks, deepcopy(config.algorithm_params),
-                    locked_positions=config.locked_positions,
+                    locked_positions=locked_positions,
                 )
         if len(sources) != len(tracks) or set(sources) != set(range(len(tracks))):
             raise JobExecutionError("The shuffle result must preserve every track occurrence")
@@ -138,7 +142,6 @@ def execute_shuffle(runtime, config, *, prepare_key):
                "result": deepcopy(prepared["result"]), "choices": deepcopy(prepared["choices"])}
     # Older plans did not freeze a row mapping. A URI-order no-op did not move any rows.
     sources = prepared.get("sources")
-    if (sources is not None and desired != baseline["track_uris"]
-            and baseline.get(TRACK_ADDED_AT) is not None and after.get(TRACK_ADDED_AT) is not None):
+    if sources is not None and desired != baseline["track_uris"]:
         applied["lock_sources"] = sources
     return applied

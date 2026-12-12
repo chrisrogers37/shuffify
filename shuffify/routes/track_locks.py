@@ -29,13 +29,13 @@ from shuffify.services.api_response import busy_error, error_payload
 from shuffify.services.playlist_lock import PlaylistBusyError
 from shuffify.services.playlist_service import PlaylistAccessError
 from shuffify.services.track_lock_service import (
+    ObservedPinRows,
     StalePinBaseline,
     TrackLockConflict,
     TrackLockError,
     TrackLockService,
     mutate_pins,
     occurrence_date_from_spotify,
-    occurrence_date_is_unique,
     occurrence_dates_conflict,
 )
 from shuffify.services.workshop_commit_service import (
@@ -113,11 +113,8 @@ def toggle_track_lock(
             selected_added_at = observed
 
     def date_identifies_selection(tracks):
-        date = occurrence_date_from_spotify(tracks[req.position].get("added_at"))
-        siblings = [
-            occurrence_date_from_spotify(track.get("added_at")) for track in tracks if track["uri"] == req.track_uri
-        ]
-        return occurrence_date_is_unique(date, siblings)
+        observed = ObservedPinRows(tracks)
+        return observed.dated_position(req.track_uri, observed.keys[req.position][1]) == req.position
 
     def verify_dated_create(tracks, snapshot_id=None):
         nonlocal observed_snapshot_id
