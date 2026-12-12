@@ -86,6 +86,7 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
     s = state.locks,
     p = c.permission("locks"),
     wait = useRetry(s.retryUntil),
+    resolution = t.getLockResolution(),
     heading = useRef<HTMLHeadingElement>(null);
   const unlock = async () => {
     await t.unlockAll();
@@ -141,9 +142,10 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
       )}
       <ul className="sh-tools-list">
         {s.items.map((lock) => {
-          const keys = t.keysFor(lock.id),
+          const keys = resolution.keysByLock[lock.id] ?? [],
             rows = workshop.working.filter((o) => keys.includes(o.key)),
             row = rows[0],
+            unresolved = !!resolution.conflicts[lock.id],
             track = t.knownTrack(lock.track_uri),
             needsReload =
               row &&
@@ -172,6 +174,20 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
                   }}
                 >
                   {lockAction(lock)}
+                </Button>
+              )}
+              {unresolved && (
+                <Button
+                  variant="danger"
+                  busy={s.busy}
+                  aria-disabled={
+                    !p.allowed || s.phase !== "ready" || s.unknown || wait > 0
+                  }
+                  onClick={async () => {
+                    if (await t.removeLock(lock.id)) heading.current?.focus();
+                  }}
+                >
+                  Remove this lock
                 </Button>
               )}
               {needsReload && (

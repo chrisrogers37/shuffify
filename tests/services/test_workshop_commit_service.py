@@ -141,6 +141,7 @@ def test_saved_order_is_read_back_before_history_and_locks(context):
     context.locks.safe_reconcile_positions.assert_called_once_with(
         7, "playlist", [B, A], sources=None, before_uris=[A, B],
         before_added_at=[None, None], after_added_at=[None, None],
+        before_snapshot_id="1", after_snapshot_id="2",
     )
 
 
@@ -160,6 +161,7 @@ def test_saved_row_identity_reaches_the_lock_reconcile(context):
     context.locks.safe_reconcile_positions.assert_called_once_with(
         7, "playlist", [B, A, C], sources=[1, 0, None], before_uris=[A, B],
         before_added_at=old_dates, after_added_at=new_dates,
+        before_snapshot_id="1", after_snapshot_id="2",
     )
 
 

@@ -632,6 +632,13 @@
     "endpoint": "api.get_track_locks"
   },
   {
+    "path": "/api/workshop/<playlist_id>/locks/<int:lock_id>",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint": "api.remove_saved_lock"
+  },
+  {
     "path": "/api/workshop/<playlist_id>/locks/toggle",
     "methods": [
       "POST"

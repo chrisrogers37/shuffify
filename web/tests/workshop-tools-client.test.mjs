@@ -160,25 +160,27 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
   await assert.rejects(b.client.snapshot(1), /different playlist|incomplete/u);
   assert.throws(() => b.client.snapshot(0));
 });
-test("lock reads and toggles preserve undated proof and reject inconsistent evidence", async () => {
+test("lock reads and toggles preserve snapshot proof with dated or undated metadata", async () => {
   const legacy = {
     id: 1, spotify_playlist_id: "target", track_uri: uri(1), position: 1,
     lock_tier: "standard", created_at: null, expires_at: null, added_at: null,
   };
   const pin = { ...legacy, occurrence_snapshot_id: "opaque/revision+==" };
-  const { client } = await build((path) => response(path.endsWith("/toggle")
-    ? { lock: pin }
-    : { locks: [pin, { ...legacy, id: 2, position: 0 }] }));
-  const [verified, unverified] = await client.locks();
-  assert.equal(verified.occurrence_snapshot_id, "opaque/revision+==");
-  assert.equal(unverified.occurrence_snapshot_id, undefined);
-  const created = await client.toggleLock(uri(1), 1, undefined, null, "opaque/revision+==");
-  assert.equal(created.occurrence_snapshot_id, "opaque/revision+==");
+  for (const added_at of [null, "2026-01-01T00:00:00Z"]) {
+    const proved = { ...pin, added_at };
+    const { client } = await build((path) => response(path.endsWith("/toggle")
+      ? { lock: proved }
+      : { locks: [proved, { ...legacy, id: 2, position: 0 }] }));
+    const [verified, unverified] = await client.locks();
+    assert.deepEqual(verified, proved);
+    assert.equal(unverified.occurrence_snapshot_id, undefined);
+    const created = await client.toggleLock(uri(1), 1, undefined, added_at, "opaque/revision+==");
+    assert.deepEqual(created, proved);
+  }
 
   for (const invalid of [
     { ...pin, occurrence_snapshot_id: " " },
     { ...pin, occurrence_snapshot_id: 123 },
-    { ...pin, added_at: "2026-01-01T00:00:00Z" },
     { ...pin, added_at: undefined },
   ]) {
     const { client } = await build(() => response({ locks: [invalid] }));
@@ -199,6 +201,22 @@ test("pin requests include the baseline when provided for creation or an exact I
     { track_uri: uri(1), position: 2, lock_id: 8, added_at: "2026-10-16T00:00:00Z", expected_snapshot_id: "opaque/revision+==" },
   ]);
 });
+test("removing one lock sends its exact ID without a body and accepts an already absent lock", async () => {
+  const { client, calls } = await build((path) =>
+    response({ count: path.endsWith("/42") ? 1 : 0 }));
+  assert.equal(await client.removeLock(42), 1);
+  assert.equal(await client.removeLock(43), 0);
+  assert.deepEqual(calls.map(({ path, method, body }) => ({ path, method, body })), [
+    { path: "/api/workshop/target/locks/42", method: "DELETE", body: null },
+    { path: "/api/workshop/target/locks/43", method: "DELETE", body: null },
+  ]);
+  assert.equal(calls[0].headers.get("X-CSRFToken"), "csrf");
+  await assert.rejects(client.removeLock(0), /positive integers/u);
+  assert.equal(calls.length, 2);
+  const invalid = await build(() => response({ count: 2 }));
+  await assert.rejects(invalid.client.removeLock(42), /removal result is incomplete/u);
+});
+
 test("DB-only tools require completed responses and preserve exact DELETE identity", async () => {
   const { client, calls } = await build(() => response({}));
   await client.deleteSnapshot(71);

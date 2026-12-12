@@ -3,6 +3,7 @@
 import logging
 from copy import deepcopy
 
+from shuffify.models.db import JobExecution
 from shuffify.services.activity_log_service import ActivityLogService
 from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
@@ -85,6 +86,34 @@ class OperationBookkeeping:
             session=self.session, commit=False,
         )
         return activity.to_dict()
+
+    def prepared_lock_rows(self, plan_key, before, after):
+        """Reconstruct each written playlist's source rows from its frozen actions."""
+        operation = self.session.get(JobExecution, self.operation_id)
+        plan = operation.journal.get("runtime", {}).get("prepared", {}).get(plan_key, {})
+        rows_by_resource = {}
+        for action in plan.get("actions", ()):
+            resource = action["resource"]
+            if resource not in rows_by_resource:
+                rows_by_resource[resource] = [(uri, pos) for pos, uri in enumerate(before[resource]["track_uris"])]
+            rows = rows_by_resource[resource]
+            uris = action["track_uris"]
+            if action["kind"] == "add":
+                position = action.get("position")
+                position = len(rows) if position is None else position
+                rows[position:position] = [(uri, None) for uri in uris]
+            elif action["kind"] == "remove":
+                removed = set(uris)
+                rows_by_resource[resource] = [(uri, source) for uri, source in rows if uri not in removed]
+            else:
+                raise ValueError("Pin source mapping requires a known incremental playlist action.")
+
+        identity = {}
+        for resource, rows in rows_by_resource.items():
+            observed = after[resource]
+            sources = [source for _, source in rows] if [uri for uri, _ in rows] == observed["track_uris"] else None
+            identity[resource] = verified_lock_rows(before[resource], observed, sources=sources)
+        return identity
 
     def reconcile_locks(self, playlist_id, track_uris, **row_identity):
         """Reconcile pins with any verified row provenance in the same transaction."""

@@ -271,6 +271,46 @@ test("Refresh locks cannot make a stale same-date pin safe to change by ID", asy
   await expect(oldRow.getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
   expect(sent).toHaveLength(1);
 });
+test("an unresolved saved lock can be removed without unlocking its sibling", async ({ page }) => {
+  await start(page);
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+  const dated = workshopTrack(1);
+  const other = workshopTrack(2);
+  const unresolved = {
+    id: 42, spotify_playlist_id: "target", track_uri: dated.uri, position: 0,
+    added_at: dated.added_at, occurrence_snapshot_id: "old-revision",
+    lock_tier: "super", created_at: null, expires_at: null,
+  };
+  const held = {
+    id: 43, spotify_playlist_id: "target", track_uri: other.uri, position: 1,
+    added_at: other.added_at, lock_tier: "super", created_at: null, expires_at: null,
+  };
+  let locks = [unresolved, held];
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks } }),
+  );
+  await page.route("**/api/workshop/target/locks/42", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(route.request().postData()).toBeNull();
+    locks = [held];
+    return route.fulfill({ json: { success: true, count: 1 } });
+  });
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  const unresolvedCard = panel(page).getByRole("listitem").filter({ hasText: dated.name });
+  const heldCard = panel(page).getByRole("listitem").filter({ hasText: other.name });
+  await expect(heldCard.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
+  await expect(heldCard.getByRole("button", { name: "Remove this lock", exact: true })).toHaveCount(0);
+  await unresolvedCard.getByRole("button", { name: "Remove this lock", exact: true }).click();
+  await expect(unresolvedCard).toHaveCount(0);
+  await expect(panel(page).getByRole("heading", { name: "Active track locks" })).toBeFocused();
+  await expect(heldCard.getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  await close(page);
+  const rows = page.locator("[data-occurrence]");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
+});
 test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
   const calls = await start(page);
   const original = workshopTrack(1);

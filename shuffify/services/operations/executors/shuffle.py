@@ -70,7 +70,7 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A revision-bound pin no longer matches its playlist row. "
-                    "Reload the playlist in Workshop and review the pin.",
+                    "Remove the affected lock in Workshop, then pin the copy you want.",
                 )
         tracks = [
             {**deepcopy(track), "artists": [artist.get("name", "") if isinstance(artist, dict) else artist

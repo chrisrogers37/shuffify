@@ -103,12 +103,13 @@ function assertPinConflict(h, held = {}) {
   assert.equal(h.c.permission("save").allowed, false);
 }
 
-test("verified undated pin holds beside a dated sibling through refresh, Reload and a proved move", async () => {
+test("a snapshot-bound pin survives Drip dating both copies and holds again after a verified unique date", async () => {
   const dated = track(1);
   const undated = track(1, null);
   let tracks = [dated, undated];
   let snapshotId = "before-drip";
   let pin = null;
+  let lastToggle;
   const h = await harness((path, init) => {
     if (path === "/api/workshop/target")
       return json({ ...context(), tracks, snapshot_id: snapshotId });
@@ -120,6 +121,11 @@ test("verified undated pin holds beside a dated sibling through refresh, Reload 
     if (path.endsWith("/locks")) return json({ success: true, locks: pin ? [pin] : [] });
     if (path.endsWith("/locks/toggle")) {
       const body = JSON.parse(init.body);
+      lastToggle = body;
+      if (pin) {
+        pin = { ...pin, lock_tier: "super", expires_at: null };
+        return json({ success: true, lock: pin });
+      }
       assert.deepEqual(body, { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: snapshotId });
       pin = { ...lock(), position: 1, added_at: null, occurrence_snapshot_id: snapshotId };
       return json({ success: true, lock: pin });
@@ -127,10 +133,10 @@ test("verified undated pin holds beside a dated sibling through refresh, Reload 
     return null;
   });
   await h.t.initialize();
-  const assertHeld = (position) => {
+  const assertHeld = (position, addedAt = null) => {
     assert.deepEqual(h.c.getPreviewInput().locked_positions, { [position]: undated.uri });
     const row = h.c.getSnapshot().working[position];
-    assert.equal(row.track.added_at, null);
+    assert.equal(row.track.added_at, addedAt);
     assert.equal(h.t.lockFor(row.key).id, pin.id);
     assert.equal(h.t.getSnapshot().locks.conflict, "");
   };
@@ -141,16 +147,105 @@ test("verified undated pin holds beside a dated sibling through refresh, Reload 
   await reload(h);
   assertHeld(1);
 
-  tracks = [track(2), dated, undated];
+  const rebound = { ...undated, added_at: dated.added_at };
+  tracks = [track(2), dated, rebound];
   snapshotId = "after-drip";
-  pin = { ...pin, position: 2, occurrence_snapshot_id: snapshotId };
+  pin = { ...pin, position: 2, added_at: rebound.added_at, occurrence_snapshot_id: snapshotId };
   assert.equal(await h.c.checkCurrent(), true);
   assertPinConflict(h);
   await h.t.loadLocks();
   assertPinConflict(h);
   assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
   await h.t.loadLocks();
-  assertHeld(2);
+  assertHeld(2, rebound.added_at);
+
+  tracks = [track(3), ...tracks];
+  snapshotId = "after-external-shift";
+  await reload(h);
+  assertPinConflict(h);
+  assert.equal(h.t.lockFor(h.c.getSnapshot().working[2].key), undefined);
+
+  const unique = { ...rebound, added_at: "2026-02-01T00:00:00Z" };
+  tracks = [track(3), track(2), dated, unique];
+  snapshotId = "after-confirmed-write";
+  const unanchored = { ...lock(), position: 3, added_at: unique.added_at };
+  pin = { ...unanchored, occurrence_snapshot_id: snapshotId };
+  await reload(h);
+  assertHeld(3, unique.added_at);
+  await h.t.toggleLock(h.c.getSnapshot().working[3].key);
+  assert.deepEqual(lastToggle, {
+    track_uri: unique.uri, position: 3, lock_id: pin.id, added_at: unique.added_at,
+    expected_snapshot_id: snapshotId,
+  });
+
+  pin = unanchored;
+  await h.t.loadLocks();
+  assertHeld(3, unique.added_at);
+  await h.t.toggleLock(h.c.getSnapshot().working[3].key);
+  assert.deepEqual(lastToggle, {
+    track_uri: unique.uri, position: 3, lock_id: pin.id, added_at: unique.added_at,
+  });
+});
+
+test("removing an unresolved saved pin preserves the draft and other pins, and an unknown reply requires a read", async () => {
+  const dated = track(1);
+  const other = track(2);
+  const unresolved = {
+    ...lock(), id: 42, added_at: dated.added_at, occurrence_snapshot_id: "old-revision",
+  };
+  const held = { ...lock(2), id: 43, position: 2, added_at: other.added_at };
+  let pins = [unresolved, held];
+  let attempts = 0;
+  let reads = 0;
+  const lost = deferred();
+  const h = await harness(async (path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks: [dated, dated, other], snapshot_id: "current-revision" });
+    if (path.endsWith("/locks")) {
+      reads++;
+      return json({ success: true, locks: pins });
+    }
+    if (path.endsWith("/locks/42")) {
+      attempts++;
+      if (attempts === 1) {
+        await lost.promise;
+        throw Error("lost removal reply");
+      }
+      pins = [held];
+      return json({ success: true, count: 1 });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  assertPinConflict(h, { 2: other.uri });
+  assert.match(h.t.getSnapshot().locks.conflict, /Remove this lock/);
+  assert.equal(h.c.appendTracks([track(8)], { mode: "append", origin: "catalog" }), true);
+  const draft = h.c.getSnapshot().working;
+  assert.equal(await h.t.removeLock(undefined), false);
+  assert.equal(await h.t.removeLock(held.id), false);
+  const release = h.c.claim({ owner: "test", resource: "tracks:target", access: "write", reason: "busy" });
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  release();
+  assert.equal(attempts, 0);
+
+  const pending = h.t.removeLock(unresolved.id);
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  lost.resolve();
+  assert.equal(await pending, false);
+  assert.equal(h.t.getSnapshot().locks.unknown, true);
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  assert.equal(attempts, 1);
+  assert.equal(reads, 1);
+
+  await h.t.loadLocks();
+  assert.equal(h.t.getSnapshot().locks.unknown, false);
+  assert.equal(await h.t.removeLock(unresolved.id), true);
+  assert.equal(attempts, 2);
+  assert.equal(reads, 3);
+  assert.deepEqual(h.t.getSnapshot().locks.items, [held]);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 2: other.uri });
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.equal(h.c.permission("preview").allowed, true);
 });
 
 test("same-instant copies and each copy with an unknown-date sibling need the adopted baseline snapshot", async () => {

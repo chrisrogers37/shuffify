@@ -13,6 +13,27 @@ from tests.mutable_spotify import uri
 from tests.routes.test_track_locks_routes import _observed_copies
 
 
+def test_releasing_one_saved_pin_preserves_siblings_and_is_idempotent(auth_client):
+    duplicate = uri(1)
+    api = _observed_copies(duplicate, [None, None])
+    path = "/api/workshop/pl1/locks"
+    with patch("shuffify.routes.require_auth", return_value=api):
+        pins = [
+            auth_client.post(path + "/toggle", json={"track_uri": duplicate, "position": slot}).json["lock"]
+            for slot in (0, 1)
+        ]
+        saved_id = pins[1]["id"]
+        wrong = auth_client.delete(f"/api/workshop/other/locks/{saved_id}")
+        assert (wrong.status_code, wrong.json["count"]) == (200, 0)
+        removed = auth_client.delete(f"{path}/{saved_id}")
+        repeated = auth_client.delete(f"{path}/{saved_id}")
+        assert (removed.status_code, removed.json["count"]) == (200, 1)
+        assert (repeated.status_code, repeated.json["count"]) == (200, 0)
+        assert auth_client.get(path).json["locks"] == [pins[0]]
+        api.get_playlist.assert_not_called()
+        api.get_playlist_items_raw.assert_not_called()
+
+
 @pytest.mark.parametrize(("dates", "reordered", "expected"), [
     ([None, "2026-12-11T23:42:00Z"], False, "fresh"),
     ([None, "2026-12-11T23:42:00Z"], True, None),
@@ -113,9 +134,8 @@ def test_snapshot_bound_lock_id_must_still_belong_to_selected_copy(auth_client, 
             **body, "position": 2, "lock_id": pin["id"], "expected_snapshot_id": "after",
         })
         assert (misattributed.status_code, misattributed.json["error_code"]) == (409, "stale_pin_baseline")
-        expected_pin = {**pin, "position": 1}
-        if date is None:
-            expected_pin["occurrence_snapshot_id"] = "after"
+        assert pin["occurrence_snapshot_id"] == "fresh"
+        expected_pin = {**pin, "position": 1, "occurrence_snapshot_id": "after"}
         assert auth_client.get(url.removesuffix("/toggle")).json["locks"] == [expected_pin]
 
         valid = auth_client.post(url, json={
@@ -135,7 +155,7 @@ def test_snapshot_bound_dated_lock_id_follows_only_a_unique_moved_date(auth_clie
     duplicate = uri(1)
     date = "2026-10-16T00:00:00Z"
     url = "/api/workshop/pl1/locks/toggle"
-    api = _observed_copies(duplicate, [date, None])
+    api = _observed_copies(duplicate, [date, "2026-10-17T00:00:00Z"])
     body = {"track_uri": duplicate, "position": 0, "added_at": date, "expected_snapshot_id": "fresh"}
     with patch("shuffify.routes.require_auth", return_value=api):
         created = auth_client.post(url, json=body)
@@ -160,12 +180,14 @@ def test_snapshot_bound_dated_lock_id_follows_only_a_unique_moved_date(auth_clie
     ]
 
 
-def test_snapshot_verified_undated_pin_does_not_rebind_after_an_external_revision(auth_client):
+@pytest.mark.parametrize("date_known", [False, True])
+def test_snapshot_bound_pin_does_not_rebind_after_an_external_revision(auth_client, date_known):
     duplicate = uri(1)
     date = "2026-10-16T00:00:00Z"
     endpoint = "/api/workshop/pl1/locks"
-    api = _observed_copies(duplicate, [date, None])
-    body = {"track_uri": duplicate, "position": 1, "added_at": None, "expected_snapshot_id": "fresh"}
+    selected_date = date if date_known else None
+    api = _observed_copies(duplicate, [date, selected_date])
+    body = {"track_uri": duplicate, "position": 1, "added_at": selected_date, "expected_snapshot_id": "fresh"}
     with patch("shuffify.routes.require_auth", return_value=api):
         created = auth_client.post(f"{endpoint}/toggle", json=body)
         assert created.status_code == 200, created.json
@@ -173,6 +195,8 @@ def test_snapshot_verified_undated_pin_does_not_rebind_after_an_external_revisio
         assert pin["occurrence_snapshot_id"] == "fresh"
         dated = auth_client.post(f"{endpoint}/toggle", json={**body, "position": 0, "added_at": date})
         assert dated.status_code == 200, dated.json
+        if date_known:
+            api.get_playlist_items_raw.return_value["items"].reverse()
         api.get_playlist.return_value["snapshot_id"] = "external"
         fresh = {**body, "expected_snapshot_id": "external"}
         wrong_id = auth_client.post(f"{endpoint}/toggle", json={**fresh, "lock_id": pin["id"]})

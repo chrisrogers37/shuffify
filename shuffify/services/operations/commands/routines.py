@@ -282,6 +282,9 @@ def _history_failure(error):
 
 def _commit(runtime, name, storage, applied):
     try:
+        before, after = applied["before"], applied["after"]
+        book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
+        linked = book.prepared_lock_rows(plan_key(name), before, after) if name != "shuffle" else {}
         if name == "raid":
             receipt = apply_raid_local(
                 storage,
@@ -292,36 +295,22 @@ def _commit(runtime, name, storage, applied):
         elif name == "drip":
             target = applied["local_actions"]["pending_promotion"]["target_playlist_id"]
             receipt = apply_drip_local(
-                storage,
-                runtime.workspace.id,
-                target,
-                applied["local_actions"],
-                row_identity=verified_lock_rows(
-                    applied["before"][target], applied["after"][target],
-                    prepend=applied["choices"].get("selected_uris", ()),
-                ),
+                storage, runtime.workspace.id, target, applied["local_actions"],
+                row_identity=linked.pop(target, None),
             )
         else:
-            target = next(
-                resource
-                for resource in applied["after"]
-                if resource == runtime.operation.payload["command"]["playlist_id"]
+            target = runtime.operation.payload["command"]["playlist_id"]
+            identity = (
+                verified_lock_rows(before[target], after[target], sources=applied.get("lock_sources"))
+                if name == "shuffle" else linked.pop(target, None)
             )
-            after = applied["after"][target]
-            if name == "rotate":
-                choices = applied["choices"]
-                row_identity = verified_lock_rows(
-                    applied["before"][target], after, append=choices.get("swap_in_uris", ()),
-                    remove=choices.get("overflow_uris") or choices.get("swap_out_uris", ()),
-                )
-            else:
-                row_identity = verified_lock_rows(applied["before"][target], after, sources=applied.get("lock_sources"))
-            updated = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id).reconcile_locks(
-                target,
-                after["track_uris"],
-                **row_identity,
-            )
+            updated = 0 if identity is None else book.reconcile_locks(target, after[target]["track_uris"], **identity)
             receipt = {"lock_reconcile": {"status": "complete", "affected_count": updated}}
+        if linked:
+            receipt["linked_lock_reconcile"] = {
+                resource: book.reconcile_locks(resource, after[resource]["track_uris"], **identity)
+                for resource, identity in linked.items()
+            }
         return {**applied, "receipt": receipt}
     except Exception as error:
         _terminal_control(error)

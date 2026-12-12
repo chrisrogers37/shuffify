@@ -1,4 +1,4 @@
-"""Preserve the Spotify revision that verified an undated pin."""
+"""Preserve the Spotify revision that verified an ambiguous playlist entry."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -14,5 +14,5 @@ def upgrade():
 
 
 def downgrade():
-    with op.batch_alter_table("track_locks", table_kwargs={"sqlite_autoincrement": True}) as locks:
-        locks.drop_column("occurrence_snapshot_id")
+    # Keep deleted pin IDs retired in SQLite's AUTOINCREMENT sequence.
+    op.drop_column("track_locks", "occurrence_snapshot_id")

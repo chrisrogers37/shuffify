@@ -9,7 +9,7 @@ export interface TrackLock {
   expires_at: string | null;
   /** Spotify added_at of the pinned row, when known. */
   added_at?: string | null;
-  /** Spotify revision that verifies the pinned slot for an undated row. */
+  /** Spotify revision that verifies the pinned slot for an ambiguous copy. */
   occurrence_snapshot_id?: string;
 }
 export interface Snapshot {

@@ -76,7 +76,7 @@ function lock(v: unknown, target: string, uri?: string): TrackLock {
     (v.occurrence_snapshot_id !== undefined &&
       (typeof v.occurrence_snapshot_id !== "string" ||
         !v.occurrence_snapshot_id.trim() ||
-        v.added_at !== null))
+        v.added_at === undefined))
   )
     return fail(
       "The lock response is incomplete or names a different playlist or track.",
@@ -208,6 +208,13 @@ export function createToolsClient(api: ApiClient, target: string) {
         json: {},
       });
       if (!count(v.count)) return fail("The unlock result is incomplete.");
+      return v.count;
+    },
+    removeLock: async (lockId: number): Promise<0 | 1> => {
+      if (!id(lockId)) throw TypeError("Lock IDs must be positive integers.");
+      const v = await completed(`${base}/locks/${lockId}`, { method: "DELETE" });
+      if (v.count !== 0 && v.count !== 1)
+        return fail("The lock removal result is incomplete.");
       return v.count;
     },
     search: async (query: string, offset: number): Promise<SearchPage> => {

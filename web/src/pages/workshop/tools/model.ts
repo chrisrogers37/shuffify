@@ -94,7 +94,7 @@ type LockRow = { key: string; uri: string; added_at?: string | null };
 type PinCopy = { key: string; date: number | null };
 export type PinGroupKnowledge =
   | { kind: "verified"; date: number; count: number }
-  | { kind: "verified-undated" }
+  | { kind: "snapshot-bound" }
   | { kind: "contracted" };
 
 function pinCopies(rows: readonly LockRow[], lock: TrackLock): PinCopy[] {
@@ -126,12 +126,8 @@ export function observePinGroups(
     if (!lockActive(lock, now)) continue;
     const prior = previous.get(lock.id);
     const fingerprint = stamp(lock.added_at);
-    // Losing an undated pin's proof does not turn it into a legacy pin.
-    if (
-      lock.occurrence_snapshot_id !== undefined ||
-      (prior?.kind === "verified-undated" && fingerprint === null)
-    ) {
-      groups.set(lock.id, { kind: "verified-undated" });
+    if (lock.occurrence_snapshot_id !== undefined) {
+      groups.set(lock.id, { kind: "snapshot-bound" });
       continue;
     }
     if (prior?.kind === "contracted") {
@@ -143,6 +139,16 @@ export function observePinGroups(
       ? prior
       : undefined;
     const copies = pinCopies(rows, lock);
+    // A pin can lose its snapshot proof once the returned date identifies one copy.
+    if (
+      prior?.kind === "snapshot-bound" &&
+      (fingerprint === null ||
+        copies.some((copy) => copy.date === null) ||
+        copies.filter((copy) => copy.date === fingerprint).length !== 1)
+    ) {
+      groups.set(lock.id, prior);
+      continue;
+    }
     // Legacy candidates can agree on the date even when the saved slot is stale.
     const date = fingerprint ?? verified?.date ??
       sharedDate(legacyCandidates(copies, stamp(lock.created_at)));
@@ -161,8 +167,9 @@ export function observePinGroups(
 
 /**
  * Find each pin's saved row before checking whether it is still in the draft.
- * The URI and added_at identify a dated pin. When dates tie, use the saved
- * slot. A legacy pin can also use that slot for identical predating copies.
+ * Snapshot-bound pins require the observed revision, slot, URI and date.
+ * Other dated pins use their date and can use the saved slot to break ties.
+ * A legacy pin can also use that slot for identical predating copies.
  * An ambiguous pin holds nothing and is reported as a conflict.
  */
 export function resolveLocks(
@@ -195,13 +202,16 @@ export function resolveLocks(
       unknown = copies.some((copy) => copy.date === null);
     let keys: string[] | null;
     if (occurrenceSnapshotId !== undefined) {
+      const dateMatches = lock.added_at === null
+        ? slotRow?.added_at === null
+        : fingerprint !== null && stamp(slotRow?.added_at) === fingerprint;
       keys =
         occurrenceSnapshotId === baselineSnapshotId &&
-        lock.added_at === null &&
-        slotRow?.added_at === null
+        slotRow &&
+        dateMatches
           ? [slotRow.key]
           : null;
-    } else if (group?.kind === "contracted" || group?.kind === "verified-undated") {
+    } else if (group?.kind === "contracted" || group?.kind === "snapshot-bound") {
       keys = null;
     } else if (fingerprint !== null) {
       const match = copies.filter((copy) => copy.date === fingerprint);
@@ -225,9 +235,9 @@ export function resolveLocks(
     if (keys === null) {
       out.keysByLock[lock.id] = [];
       out.conflicts[lock.id] =
-        occurrenceSnapshotId !== undefined || group?.kind === "verified-undated"
-          ? "Shuffify cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify to confirm the undated pin."
-          : "Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
+        occurrenceSnapshotId !== undefined || group?.kind === "snapshot-bound"
+          ? "Shuffify cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify. If the pin is still unresolved, choose Remove this lock in Track locks and pin the copy you want."
+          : "Shuffify cannot tell which copy was pinned. Choose Remove this lock in Track locks, then pin the copy you want.";
       continue;
     }
     keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);

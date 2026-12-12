@@ -262,7 +262,7 @@ export function createToolsController(
   }
   core.onBaselineReplaced((_previous, reason) => {
     if (reason === "save")
-      pinGroups = new Map([...pinGroups].filter(([, group]) => group.kind === "verified-undated"));
+      pinGroups = new Map([...pinGroups].filter(([, group]) => group.kind === "snapshot-bound"));
     // Reload or save can leave the cached pins out of sync with the new rows.
     lockReadGeneration++;
     lockPending = null;
@@ -433,7 +433,8 @@ export function createToolsController(
     if (position < 0 || !view.working.some((o) => o.key === key)) return;
     const row = view.baseline[position]!,
       existing = lockResolution().byKey[key];
-    const needsSnapshot = requiresPinSnapshot(view.baseline, key);
+    const needsSnapshot =
+      existing?.occurrence_snapshot_id !== undefined || requiresPinSnapshot(view.baseline, key);
     const expectedSnapshotId = needsSnapshot ? view.baselineSnapshotId : undefined;
     if (needsSnapshot && !expectedSnapshotId) {
       update("locks", { error: pinSnapshotRequiredMessage, message: "", operationId: null });
@@ -485,31 +486,43 @@ export function createToolsController(
       if (!lockPending) update("locks", { busy: false });
     }
   }
-  async function unlockAll() {
+  async function removeLocks(selection: "all" | { lockId: number }) {
     if (
       state.locks.busy ||
       state.locks.unknown ||
       state.locks.phase !== "ready" ||
       waiting("locks") ||
-      !core.permission("locks").allowed
+      !core.permission("locks").allowed ||
+      (selection !== "all" && !lockResolution().conflicts[selection.lockId])
     )
-      return;
+      return false;
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
-      await client.unlockAll();
-      if (!canRead()) return;
-      pinnedRows.clear();
-      confirmedLocks = [];
-      installLocks();
+      if (selection === "all") {
+        await client.unlockAll();
+        if (!canRead()) return false;
+        pinnedRows.clear();
+        confirmedLocks = [];
+        installLocks();
+      } else {
+        const { lockId } = selection;
+        await client.removeLock(lockId);
+        pinnedRows.delete(lockId);
+        pinGroups.delete(lockId);
+        update("locks", { phase: "idle", busy: false });
+        await loadLocks();
+      }
+      return true;
     } catch (e) {
       error("locks", e);
       if (isOutcomeUnknown(e))
         update("locks", {
           unknown: true,
-          message: "Unlocking may have completed. Refresh locks to confirm.",
+          message: "Lock removal may have completed. Refresh locks to confirm.",
         });
       else release();
+      return false;
     } finally {
       update("locks", { busy: false });
     }
@@ -799,7 +812,8 @@ export function createToolsController(
     setParameter,
     preview,
     toggleLock,
-    unlockAll,
+    unlockAll: () => removeLocks("all"),
+    removeLock: (lockId: number) => removeLocks({ lockId }),
     setQuery,
     search,
     addTrack,
@@ -816,7 +830,7 @@ export function createToolsController(
     confirmingSnapshot,
     deleteSnapshot,
     lockFor: (key: string) => lockResolution().byKey[key],
-    keysFor: (lockId: number) => lockResolution().keysByLock[lockId] ?? [],
+    getLockResolution: () => lockResolution(),
     knownTrack: (uri: string) => allTracks().find((t) => t.uri === uri),
   };
 }

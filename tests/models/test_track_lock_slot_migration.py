@@ -47,12 +47,14 @@ def test_slot_constraint_upgrade_and_downgrade(backend, request):
                 conn.execute(
                     sa.text("UPDATE track_locks SET occurrence_snapshot_id = 'rev' WHERE id = :id"), {"id": first_id},
                 )
+                retired_id = conn.execute(sa.text(insert_pin), {"position": 5}).scalar_one()
+                conn.execute(sa.text("DELETE FROM track_locks WHERE id = :id"), {"id": retired_id})
                 verified.downgrade()
                 ids = conn.exec_driver_sql("SELECT id FROM track_locks ORDER BY id").scalars().all()
                 assert ids == [old_id, first_id]
                 conn.exec_driver_sql("DELETE FROM track_locks WHERE position = 4")
                 replacement_id = conn.execute(sa.text(insert_pin), {"position": 4}).scalar_one()
-                assert replacement_id > first_id
+                assert replacement_id > retired_id
 
                 with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
                     conn.execute(sa.text(insert_pin), {"position": 4})

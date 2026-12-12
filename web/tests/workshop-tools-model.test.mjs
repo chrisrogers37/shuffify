@@ -61,6 +61,41 @@ test("an undated pin needs matching revision and slot evidence", async () => {
   assert.deepEqual(resolve(datedPin, "another-revision", changed, recovered).held, { undated: true });
 });
 
+test("a dated snapshot-bound pin refuses an old slot even when the URI and date still match", async () => {
+  const { observePinGroups, resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const first = { key: "first", uri: uri(1), added_at: "2026-01-01T00:00:00Z" };
+  const second = { ...first, key: "second" };
+  const baseline = [first, second];
+  const dated = {
+    id: 1, track_uri: uri(1), position: 1, lock_tier: "super",
+    expires_at: null, created_at: "2026-02-01T00:00:00Z", added_at: "2025-12-31T19:00:00-05:00",
+  };
+  const proved = { ...dated, occurrence_snapshot_id: "proved-revision" };
+  const moved = [{ key: "new", uri: uri(2), added_at: first.added_at }, first, second];
+  const groups = observePinGroups(baseline, [proved], new Map());
+  const resolve = (rows, lock, snapshotId, evidence = groups) =>
+    resolveLocks(rows, rows, [lock], undefined, undefined, evidence, snapshotId);
+  assert.deepEqual(resolve(baseline, proved, "proved-revision").held, { second: true });
+  assert.deepEqual(resolve(moved, dated, "external-revision", new Map()).held, { first: true });
+
+  for (const result of [
+    resolve(moved, proved, "external-revision"),
+    resolve(baseline, proved, undefined),
+    resolve(baseline, { ...proved, added_at: "2026-01-02T00:00:00Z" }, "proved-revision"),
+    resolve(baseline, { ...proved, added_at: "not-a-date" }, "proved-revision"),
+    resolve(baseline, { ...proved, track_uri: uri(2) }, "proved-revision"),
+    resolve(moved, dated, "external-revision", observePinGroups(moved, [dated], groups)),
+    resolve([first, { ...second, added_at: null }], dated, "external-revision",
+      observePinGroups([first, { ...second, added_at: null }], [dated], groups)),
+  ]) {
+    assert.deepEqual(result.held, {});
+    assert.match(result.conflicts[proved.id], /cannot tell which copy/);
+  }
+
+  const movedPin = { ...proved, position: 2, occurrence_snapshot_id: "reconciled-revision" };
+  assert.deepEqual(resolve(moved, movedPin, "reconciled-revision").held, { second: true });
+});
+
 test("all seven algorithms use server defaults and metadata constraints", async () => {
   const m = await import("../src/pages/workshop/tools/model.ts");
   assert.equal(algorithms.length, 7);

@@ -743,8 +743,7 @@ def test_pin_at_empty_slot_checks_for_a_pin_on_the_observed_copy(auth_client, ex
         })
         locks = auth_client.get(endpoint).get_json()["locks"]
 
-    assert api.get_playlist_items_raw.call_count == (2 if existing_pin == "same_date_copy" else 1)
-    api.get_playlist_items_raw.assert_called_with("pl1", limit=50, offset=0)
+    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
     if existing_pin == "same_date_copy":
         assert second.status_code == 200
         second_pin = second.get_json()["lock"]

@@ -70,10 +70,10 @@ def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
     for row in locks:
         lock = _fields(row, ("position", "track_uri"))
         if capture_pin_dates:
-            if row["occurrence_added_at"] is not None:
-                lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
             if row["occurrence_snapshot_id"] is not None:
                 lock["occurrence_snapshot_id"] = row["occurrence_snapshot_id"]
+            elif row["occurrence_added_at"] is not None:
+                lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
         captured_locks.append(lock)
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))

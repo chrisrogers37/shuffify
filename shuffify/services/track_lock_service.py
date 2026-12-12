@@ -54,6 +54,11 @@ def occurrence_date_from_spotify(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def occurrence_date_is_unique(date, sibling_dates):
+    """A date identifies a copy only when every same-URI row has a known date."""
+    return date is not None and None not in sibling_dates and sibling_dates.count(date) == 1
+
+
 def _positions_by_value(values):
     positions = {}
     for index, value in enumerate(values):
@@ -187,6 +192,7 @@ class TrackLockService:
         create_only: bool = False,
         verify_pin_position: bool = False,
         snapshot_id: Optional[str] = None,
+        create_snapshot_id: Optional[str] = None,
         read_tracks: Optional[Callable[[], Sequence[dict]]] = None,
     ) -> Optional[Dict]:
         """
@@ -222,7 +228,10 @@ class TrackLockService:
             if verify_pin_position:
                 stored_date = existing.occurrence_added_at
                 if existing.occurrence_snapshot_id is not None:
-                    if existing.occurrence_snapshot_id != snapshot_id or existing.position != position:
+                    if (
+                        existing.occurrence_snapshot_id != snapshot_id or existing.position != position
+                        or (stored_date is not None and occurrence_date is not None and stored_date != occurrence_date)
+                    ):
                         raise StalePinBaseline
                 elif stored_date is not None and stored_date != occurrence_date:
                     raise StalePinBaseline
@@ -265,7 +274,7 @@ class TrackLockService:
             return TrackLockService._create_lock(
                 workspace_id, playlist_id, track_uri,
                 position, LockTier.STANDARD, occurrence_date,
-                snapshot_id=snapshot_id if create_only and occurrence_date is None else None,
+                snapshot_id=create_snapshot_id or (snapshot_id if create_only and occurrence_date is None else None),
             )
 
         if existing.lock_tier == LockTier.STANDARD:
@@ -462,6 +471,8 @@ class TrackLockService:
         workspace_id: int,
         playlist_id: str,
         track_uris: Optional[List[str]] = None,
+        *,
+        lock_id: Optional[int] = None,
     ) -> int:
         """
         Unlock multiple (or all) tracks in a playlist.
@@ -477,6 +488,8 @@ class TrackLockService:
             workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
         )
+        if lock_id is not None:
+            query = query.filter_by(id=lock_id)
         if track_uris is not None:
             query = query.filter(
                 TrackLock.track_uri.in_(track_uris)
@@ -596,16 +609,29 @@ class TrackLockService:
             anchored = lock.occurrence_snapshot_id is not None
             old_pos, old_date = lock.position, None
             if anchored:
-                # A verified undated pin identifies a slot within one revision.
-                # Only a verified source mapping can carry it to another one.
+                # A revision-bound pin identifies a slot within one revision.
+                # A verified source mapping or a unique date on both sides can
+                # carry that row to another revision.
                 if lock.occurrence_snapshot_id == after_snapshot_id:
                     if not 0 <= old_pos < len(new_uri_order) or new_uri_order[old_pos] != uri:
                         continue
                 elif (
                     lock.occurrence_snapshot_id != before_snapshot_id or not after_snapshot_id
-                    or new_by_old is None or not 0 <= old_pos < len(before_uris) or before_uris[old_pos] != uri
+                    or before_uris is None or not 0 <= old_pos < len(before_uris) or before_uris[old_pos] != uri
                 ):
                     continue
+                elif new_by_old is None:
+                    if before_dates is None or after_dates is None:
+                        continue
+                    old_date = before_dates[old_pos]
+                    old_siblings = [before_dates[pos] for pos in before_slots[uri]]
+                    new_siblings = [after_dates[pos] for pos in after_slots.get(uri, [])]
+                    if (
+                        lock.occurrence_added_at not in (None, old_date)
+                        or not occurrence_date_is_unique(old_date, old_siblings)
+                        or not occurrence_date_is_unique(old_date, new_siblings)
+                    ):
+                        continue
             elif before_dates is not None:
                 if dated:
                     matches = before_slots_by_date.get((uri, lock.occurrence_added_at), [])
@@ -636,7 +662,7 @@ class TrackLockService:
                     continue
                 if after_dates is not None:
                     new_date = after_dates[new_pos]
-                    if dated and old_date is None and new_date not in (None, lock.occurrence_added_at):
+                    if dated and not anchored and old_date is None and new_date not in (None, lock.occurrence_added_at):
                         # The missing prewrite date offered no evidence for rebinding this pin.
                         continue
             elif before_dates is not None and after_dates is not None:
@@ -656,6 +682,16 @@ class TrackLockService:
             if new_pos is None:
                 continue
 
+            new_snapshot = None
+            if anchored or (
+                new_by_old is not None and before_dates is not None and after_snapshot_id and (dated or new_date)
+            ):
+                # Carry exact row proof whenever the remaining same-URI rows
+                # cannot distinguish this copy by date alone.
+                siblings = [after_dates[pos] for pos in after_slots[uri]] if after_dates is not None else []
+                if not occurrence_date_is_unique(new_date, siblings):
+                    new_snapshot = after_snapshot_id
+
             key = (uri, new_pos)
             # Prefer a live pin, then verified row identity, then the pin
             # already at the destination when only URI information is available.
@@ -665,16 +701,16 @@ class TrackLockService:
             )
             previous = winners.get(key)
             if previous is None or priority > previous[0]:
-                winners[key] = (priority, lock.id, new_date)
+                winners[key] = (priority, lock.id, new_date, new_snapshot)
 
         positions = {
-            lock_id: (pos, date) for (_, pos), (_, lock_id, date) in winners.items()
+            lock_id: (pos, date, revision) for (_, pos), (_, lock_id, date, revision) in winners.items()
         }
         # Delete before parking movers on unused negative slots so the
         # unique slot constraint holds through swaps and merges.
         movers = []
         for lock in locks:
-            new_pos, _ = positions.get(lock.id, (None, None))
+            new_pos, _, _ = positions.get(lock.id, (None, None, None))
             if new_pos is None:
                 storage.delete(lock)
                 logger.info(
@@ -688,15 +724,13 @@ class TrackLockService:
             lock.position = -lock.id
         storage.flush()
         for lock in locks:
-            new_pos, date = positions.get(lock.id, (None, None))
+            new_pos, date, revision = positions.get(lock.id, (None, None, None))
             if new_pos is None:
                 continue
             lock.position = new_pos
             if date is not None:
                 lock.occurrence_added_at = date
-                lock.occurrence_snapshot_id = None
-            elif lock.occurrence_snapshot_id is not None:
-                lock.occurrence_snapshot_id = after_snapshot_id
+            lock.occurrence_snapshot_id = revision
 
         updated = len(positions)
         if commit:

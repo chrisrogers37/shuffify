@@ -7,7 +7,10 @@ import pytest
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import TrackLock, db
+from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
+from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import uri
+from tests.services.operations.test_dismiss_commands import inbox as inbox
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
 from tests.services.operations.test_unarchive_command import move as move
@@ -121,27 +124,35 @@ def test_drip_checks_the_postwrite_date_of_a_mapped_unique_row_with_no_prewrite_
 @pytest.mark.parametrize(("source", "after_date"), [
     ("verified", None),
     ("verified", OLD),
+    ("verified", NEW),
+    ("plain_date", NEW),
     ("legacy", None),
     ("external_revision", None),
 ])
-def test_drip_keeps_a_verified_undated_copy_only_from_its_own_revision(routine, dates_after_writes, source, after_date):
+def test_drip_carries_revision_proof_when_the_mapped_date_is_ambiguous(routine, dates_after_writes, source, after_date):
     duplicate = uri(2)
     target = routine.world.playlists["target"]
-    target.update(track_uris=[duplicate, duplicate], track_added_at=[OLD, None], snapshot_id="reviewed")
+    initial_date = NEW if source == "plain_date" else None
+    target.update(track_uris=[duplicate, duplicate], track_added_at=[OLD, initial_date], snapshot_id="reviewed")
     client = routine.app.test_client()
     with client.session_transaction() as session:
         session.update(session_values(routine.workspace))
     body = {"track_uri": duplicate, "position": 1}
-    if source != "legacy":
+    if source == "plain_date":
+        body.update(added_at=initial_date)
+    elif source != "legacy":
         body.update(added_at=None, expected_snapshot_id="reviewed")
     with patch("shuffify.routes.require_auth", return_value=routine.factory(routine.workspace)):
         reply = client.post("/api/workshop/target/locks/toggle", json=body)
     assert reply.status_code == 200, reply.json
     original = reply.json["lock"]
-    assert original.get("occurrence_snapshot_id") == (None if source == "legacy" else "reviewed")
+    assert original.get("occurrence_snapshot_id") == (
+        None if source in {"legacy", "plain_date"} else "reviewed"
+    )
     if source == "external_revision":
         target["snapshot_id"] = "external"
-    dates_after_writes["POST", "/playlists/target/items"] = [NEW, NEW, OLD, after_date]
+    sibling_date = NEW if source == "plain_date" else OLD
+    dates_after_writes["POST", "/playlists/target/items"] = [NEW, NEW, sibling_date, after_date]
 
     row, _ = routine.enqueue("drip")
     assert routine.run(row).state == "succeeded"
@@ -149,16 +160,29 @@ def test_drip_keeps_a_verified_undated_copy_only_from_its_own_revision(routine, 
 
     with Session(db.engine) as storage:
         saved = storage.get(TrackLock, original["id"])
-        if source == "verified":
+        if source in {"verified", "plain_date"}:
             assert saved.position == 3
-            if after_date is None:
-                assert saved.occurrence_added_at is None
+            assert saved.occurrence_added_at == (datetime.fromisoformat(after_date) if after_date else None)
+            if after_date in (None, sibling_date):
                 assert saved.occurrence_snapshot_id == target["snapshot_id"] != "reviewed"
             else:
-                assert saved.occurrence_added_at == datetime.fromisoformat(after_date)
                 assert saved.occurrence_snapshot_id is None
         else:
             assert saved is None
+
+    if source == "verified" and after_date == OLD:
+        # A subsequent verified prepend still knows the source row. Once both
+        # copies have known, distinct dates, the pin can follow its date again.
+        routine.world.playlists["collection"]["track_uris"] = [uri(7)]
+        dates_after_writes["POST", "/playlists/target/items"] = [NEW, NEW, NEW, OLD, NEW]
+        row, _ = routine.enqueue("drip")
+        assert routine.run(row).state == "succeeded"
+        assert target["track_uris"] == [uri(7), uri(4), uri(4), duplicate, duplicate]
+        with Session(db.engine) as storage:
+            saved = storage.get(TrackLock, original["id"])
+            assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (
+                4, datetime.fromisoformat(NEW), None,
+            )
 
 
 def test_scheduled_shuffle_refuses_a_pin_from_a_different_revision(routine):
@@ -175,4 +199,163 @@ def test_scheduled_shuffle_refuses_a_pin_from_a_different_revision(routine):
     completed = routine.run(row)
     assert completed.state == "failed"
     assert completed.journal["result"]["error_code"] == "configuration_changed"
+    assert "Remove the affected lock in Workshop" in completed.journal["result"]["message"]
     assert completed.journal["plans"] == []
+
+
+@pytest.mark.parametrize("outcome", ["same_revision", "unique_date", "lost_tie", "unproven_undated"])
+def test_restore_without_a_source_map_preserves_only_proved_pins(restoration, dates_after_writes, outcome):
+    target = restoration.world.playlists["target"]
+    duplicate = uri(1)
+    if outcome == "same_revision":
+        target.update(track_uris=[duplicate, uri(2), uri(3)], track_added_at=[None, OLD, OLD],
+                      snapshot_id="reviewed")
+        position = 0
+    else:
+        sibling = NEW if outcome == "unique_date" else OLD
+        selected_date = None if outcome == "unproven_undated" else OLD
+        target.update(track_uris=[uri(2), duplicate, duplicate], track_added_at=[OLD, selected_date, sibling],
+                      snapshot_id="reviewed")
+        dates_after_writes["PUT", "/playlists/target/items"] = [OLD, OLD, NEW]
+        position = 1
+    lock = TrackLock(
+        workspace_id=restoration.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+        position=position, occurrence_snapshot_id="reviewed",
+        occurrence_added_at=datetime.fromisoformat(OLD) if outcome in {"unique_date", "lost_tie"} else None,
+    )
+    db.session.add(lock)
+    db.session.commit()
+    pin_id = lock.id
+
+    finished, completed = restoration.run_restore(restoration.enqueue_restore())
+    assert finished and completed.state == "succeeded"
+    assert bool(restoration.world.writes) == (outcome != "same_revision")
+    assert target["track_uris"] == [duplicate, uri(2), uri(3)]
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, pin_id)
+        if outcome == "same_revision":
+            assert (saved.position, saved.occurrence_snapshot_id) == (0, "reviewed")
+        elif outcome == "unique_date":
+            assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (
+                0, datetime.fromisoformat(OLD), None,
+            )
+        else:
+            assert saved is None
+
+
+def test_workshop_already_applied_keeps_the_pin_on_the_same_revision(routine):
+    duplicate = uri(1)
+    order = [duplicate, duplicate, uri(2)]
+    routine.world.playlists["target"].update(track_uris=order, track_added_at=[OLD, None, OLD],
+                                            snapshot_id="reviewed")
+    lock = TrackLock(
+        workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+        position=1, occurrence_snapshot_id="reviewed",
+    )
+    db.session.add(lock)
+    db.session.commit()
+    pin_id = lock.id
+
+    client = routine.app.test_client()
+    with client.session_transaction() as session:
+        session.update(session_values(routine.workspace))
+    admitted = client.post("/api/workshop/target/commit", json={
+        "baseline_track_uris": order, "track_uris": order,
+    })
+    assert admitted.status_code == 202
+    worker = OperationWorker(routine.app, repository=routine.repository, handlers=COMMAND_HANDLERS,
+                             api_factory=routine.factory, heartbeat_interval=0)
+    operation_id = admitted.json["operation_id"]
+    assert worker.run_once(operation_id)
+    completed = routine.repository.get(operation_id)
+    assert completed.state == "succeeded"
+    assert completed.journal["result"]["target_status"] == "already_applied"
+    assert routine.world.writes == []
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, pin_id)
+        assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (1, None, "reviewed")
+
+
+@pytest.mark.parametrize("kind", ["raid", "drip", "rotate", "dismiss"])
+def test_incremental_worker_moves_pin_proof_on_written_linked_playlists(
+    routine, dates_after_writes, monkeypatch, request, kind,
+):
+    target = routine.world.playlists["target"]
+    if kind == "raid":
+        resource = "collection"
+        before, before_dates, position = [4, 4], [OLD, None], 1
+        after, after_dates, destination = [4, 4, 5, 7], [OLD, None, NEW, NEW], 1
+        method = "POST"
+    elif kind == "drip":
+        resource = "collection"
+        target["track_uris"] = [uri(4), uri(1), uri(2)]
+        before, before_dates, position = [7, 4, 4], [NEW, OLD, None], 2
+        after, after_dates, destination = [4, 4], [OLD, None], 1
+        monkeypatch.setattr(
+            "shuffify.services.operations.executors.drip.random.sample", lambda rows, count: rows[:count],
+        )
+        method = "DELETE"
+    elif kind == "rotate":
+        resource = "archive"
+        before, before_dates, position = [1, 6, 6], [NEW, OLD, None], 2
+        # Rotate purges the old 1, then appends a new 1. The source ordering
+        # matters even though the removed and added URI is the same.
+        after, after_dates, destination = [6, 6, 1], [OLD, None, NEW], 1
+        dates_after_writes["DELETE", "/playlists/archive/items"] = [OLD, None]
+        monkeypatch.setattr(
+            "shuffify.services.operations.executors.rotate.random.sample", lambda rows, count: rows[:count],
+        )
+        method = "POST"
+    else:
+        resource = "collection"
+        before, before_dates, position = [4, 6, 6], [NEW, OLD, None], 2
+        after, after_dates, destination = [6, 6], [OLD, None], 1
+        method = "DELETE"
+
+    linked = routine.world.playlists[resource]
+    linked.update(track_uris=[uri(value) for value in before], track_added_at=before_dates, snapshot_id="linked-before")
+    dates_after_writes[method, f"/playlists/{resource}/items"] = after_dates
+    linked_pin = TrackLock(
+        workspace_id=routine.workspace.id, spotify_playlist_id=resource, track_uri=uri(before[position]),
+        position=position, occurrence_snapshot_id="linked-before",
+    )
+    db.session.add(linked_pin)
+    target_pin = None
+    purged_pin = None
+    if kind in {"raid", "dismiss"}:
+        target_pin = TrackLock(
+            workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=target["track_uris"][0],
+            position=0, occurrence_snapshot_id=target["snapshot_id"],
+        )
+        db.session.add(target_pin)
+    if kind == "rotate":
+        purged_pin = TrackLock(
+            workspace_id=routine.workspace.id, spotify_playlist_id=resource, track_uri=uri(1),
+            position=0, occurrence_snapshot_id="linked-before",
+        )
+        db.session.add(purged_pin)
+    db.session.commit()
+    linked_id = linked_pin.id
+    target_id = target_pin.id if target_pin is not None else None
+    purged_id = purged_pin.id if purged_pin is not None else None
+    target_revision = target["snapshot_id"]
+
+    if kind == "dismiss":
+        inbox = request.getfixturevalue("inbox")
+        completed = inbox.run_dismiss(inbox.enqueue_dismiss())
+    else:
+        row, _ = routine.enqueue(kind, params={"target_size": 2} if kind == "rotate" else None)
+        completed = routine.run(row)
+    assert completed.state == "succeeded", completed.journal.get("result")
+    assert linked["track_uris"] == [uri(value) for value in after]
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, linked_id)
+        assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (
+            destination, None, linked["snapshot_id"],
+        )
+        assert saved.occurrence_snapshot_id != "linked-before"
+        if target_id is not None:
+            untouched = storage.get(TrackLock, target_id)
+            assert (untouched.position, untouched.occurrence_snapshot_id) == (0, target_revision)
+        if purged_id is not None:
+            assert storage.get(TrackLock, purged_id) is None
