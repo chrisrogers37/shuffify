@@ -10,12 +10,14 @@ from shuffify.models.activity_feed import email_enabled, insert_feed_event
 from shuffify.models.db import JobExecution, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
 from shuffify.services.activity_feed import _event_rows
+from shuffify.services.activity_mail_fence import cancel_deliveries
 
 TYPES = {
     "partial": "routine_partial", "unverified": "routine_unverified",
     "busy": "routine_busy", "unchanged": "routine_unchanged_failure",
 }
 THRESHOLDS = ("busy", "unchanged")
+MEMBERSHIP = ("opened", "support", "repeat")
 
 
 def _root(storage, workspace_id, execution_id):
@@ -25,21 +27,21 @@ def _root(storage, workspace_id, execution_id):
     ))
 
 
-def _transition(storage, root, source, action, *, at=None):
+def _transition(storage, root, source, action, *, recovered=None):
+    """Record a change proven by this slot, or by the recovery run that settled it."""
+    execution_id, at = (source.id, source.observed_at) if recovered is None else (recovered.id, recovered.completed_at)
     if action == "corrected":
-        from shuffify.services.activity_deliveries import cancel_deliveries
-
-        # Enrollment and submission hold the matching root for share. Wait for
-        # any definite provider refusal before canceling its newly retryable row.
+        # Serialize correction with enrollment and final message preparation.
+        # A definitive refusal also rechecks this root before becoming retryable.
         storage.execute(select(Event.id).where(Event.workspace_id == root.workspace_id, Event.id == root.id)
                         .with_for_update(key_share=True))
         openings = select(Event.id).where(Event.workspace_id == root.workspace_id,
                                           Event.root_id == root.id, Event.transition == "opened")
         cancel_deliveries(storage, root.workspace_id, event_ids=openings)
     return insert_feed_event(storage.connection(), workspace_id=root.workspace_id,
-                             source_kind="routine_incident", source_id=f"{root.id}.{source.id}",
-                             transition=action, type=root.type, occurred_at=at or source.observed_at,
-                             root_id=root.id, execution_id=source.id, historical=source.historical or root.historical,
+                             source_kind="routine_incident", source_id=f"{root.id}.{execution_id}",
+                             transition=action, type=root.type, occurred_at=at, root_id=root.id,
+                             execution_id=execution_id, historical=source.historical or root.historical,
                              offer_email=source.email_enabled)
 
 
@@ -74,12 +76,25 @@ def _scope(source):
     return (Slot.workspace_id == source.workspace_id, Slot.schedule_id == source.schedule_id)
 
 
+def _slot_order(row):
+    # An accepted command wins. Otherwise a final held disposition supersedes
+    # earlier retryable skip history for this workspace, routine and due.
+    return row.accepted.desc(), (row.outcome == "held").desc(), row.id
+
+
+def _canonical_slot_id():
+    candidate = aliased(Slot)
+    return select(candidate.id).where(
+        candidate.workspace_id == Slot.workspace_id, candidate.schedule_id == Slot.schedule_id,
+        candidate.due == Slot.due,
+    ).order_by(*_slot_order(candidate)).limit(1).correlate(Slot).scalar_subquery()
+
+
 def _slot(storage, source, due):
     if due is None:
         return None
-    # Accepted commands supersede skip history for the same original due.
     return storage.scalar(select(Slot).where(*_scope(source), Slot.due == due)
-                          .order_by(Slot.accepted.desc(), Slot.id).limit(1))
+                          .order_by(*_slot_order(Slot)).limit(1))
 
 
 def _previous(storage, source):
@@ -97,16 +112,11 @@ def _connected(storage, opening, member):
     if not _same_streak(member, opening):
         return False
     lower, upper = sorted((opening.due, member.due))
-    candidate = aliased(Slot)
-    canonical = select(candidate.id).where(
-        candidate.workspace_id == Slot.workspace_id, candidate.schedule_id == Slot.schedule_id,
-        candidate.due == Slot.due,
-    ).order_by(candidate.accepted.desc(), candidate.id).limit(1).correlate(Slot).scalar_subquery()
     boundary = select(Slot.id).where(
         *_scope(member), Slot.due.between(lower, upper),
         or_(Slot.outcome != member.outcome, Slot.cadence.is_distinct_from(member.cadence),
             Slot.reason.is_distinct_from(member.reason)),
-        Slot.id == canonical,
+        Slot.id == _canonical_slot_id(),
     ).limit(1)
     return storage.scalar(boundary) is None
 
@@ -115,29 +125,31 @@ def _episode(storage, source):
     """Keep historic links but attach new facts only across an uninterrupted streak."""
     children = select(Event.root_id).where(
         Event.workspace_id == source.workspace_id, Event.execution_id == source.id,
-        Event.source_kind == "routine_incident", Event.transition.in_(("opened", "support", "repeat")),
+        Event.source_kind == "routine_incident", Event.transition.in_(MEMBERSHIP),
     )
-    corrected = select(Event.root_id).where(Event.workspace_id == source.workspace_id,
-                                           Event.source_kind == "routine_incident", Event.transition == "corrected")
     child = aliased(Event)
+    corrected = select(child.id).where(
+        child.workspace_id == Event.workspace_id, child.root_id == Event.id,
+        child.source_kind == "routine_incident", child.transition == "corrected",
+    ).exists()
     settled_opening = select(child.id).where(
         child.workspace_id == Event.workspace_id, child.root_id == Event.id, child.type == TYPES["unverified"],
         child.transition == "resolved", child.execution_id == Event.execution_id,
     ).exists()
     candidates = select(Event, Slot).join(Slot, Slot.id == Event.execution_id).where(
         Event.id.in_(children), Event.workspace_id == source.workspace_id, *_scope(source),
-        Event.type == TYPES[source.outcome], Event.id.not_in(corrected), ~settled_opening,
+        Event.type == TYPES[source.outcome], ~corrected, ~settled_opening,
     ).order_by(Event.id.desc())
     return next((root for root, opening in storage.execute(candidates) if _connected(storage, opening, source)), None)
 
 
-def _add_member(storage, root, source, *, transition="repeat"):
+def _add_member(storage, root, source):
     present = storage.scalar(select(Event.id).where(
         Event.workspace_id == root.workspace_id, Event.root_id == root.id, Event.execution_id == source.id,
-        Event.transition.in_(("opened", "support", "repeat")),
+        Event.transition.in_(MEMBERSHIP),
     ).limit(1))
     if present is None:
-        _transition(storage, root, source, transition)
+        _transition(storage, root, source, "repeat")
 
 
 def _join_episodes(storage, roots, cause):
@@ -154,7 +166,7 @@ def _join_episodes(storage, roots, cause):
     for other in by_id.values():
         history = storage.execute(select(Event, Slot).join(Slot, Slot.id == Event.execution_id).where(
             Event.workspace_id == cause.workspace_id, Slot.workspace_id == cause.workspace_id,
-            Event.root_id == other.id, Event.transition.in_(("opened", "support", "repeat", "held", "resolved")),
+            Event.root_id == other.id, Event.transition.in_((*MEMBERSHIP, "held", "resolved")),
         ).order_by(Event.id))
         for event, member in history:
             if event.transition in ("held", "resolved"):
@@ -201,7 +213,7 @@ def _reconcile_openings(storage, source):
     originals = select(Slot.id).where(*_scope(source), Slot.due == source.due)
     affected = select(Event.root_id).where(
         Event.workspace_id == source.workspace_id, Event.source_kind == "routine_incident",
-        Event.execution_id.in_(originals), Event.transition.in_(("opened", "support", "repeat")),
+        Event.execution_id.in_(originals), Event.transition.in_(MEMBERSHIP),
     )
     for root in storage.scalars(select(Event).where(
         Event.workspace_id == source.workspace_id, Event.id.in_(affected),
@@ -216,13 +228,10 @@ def _reconcile_openings(storage, source):
         current = _slot(storage, original, original.due)
         valid = current and TYPES.get(current.outcome) == root.type and original.id == current.id
         if valid and current.outcome in THRESHOLDS:
-            previous = _previous(storage, current)
-            valid = previous and (previous.outcome, previous.reason, previous.cadence) == (
-                current.outcome, current.reason, current.cadence,
-            )
+            valid = _same_streak(current, _previous(storage, current))
         members = select(Event.execution_id).where(
             Event.workspace_id == root.workspace_id, Event.root_id == root.id,
-            Event.transition.in_(("opened", "support", "repeat")),
+            Event.transition.in_(MEMBERSHIP),
         )
         if valid:
             # A replaced repeat can divide an otherwise legitimate episode.
@@ -271,10 +280,7 @@ def _resolve_restored(storage, root, source):
                                                           JobExecution.id == source.recovery_execution_id))
     if recovered is not None:
         root.state = "resolved"
-        insert_feed_event(storage.connection(), workspace_id=root.workspace_id, source_kind="routine_incident",
-                          source_id=f"{root.id}.{recovered.id}", transition="resolved", type=root.type,
-                          occurred_at=recovered.completed_at, root_id=root.id, execution_id=recovered.id,
-                          historical=source.historical or root.historical)
+        _transition(storage, root, source, "resolved", recovered=recovered)
 
 
 def _project(storage, source):
@@ -301,10 +307,14 @@ def _project(storage, source):
             if source.outcome == "unverified" and source.recovery_execution_id is not None:
                 _resolve_restored(storage, root, source)
             # A held skip in a different routine can be captured and drained first.
-            for held in storage.scalars(select(Slot).where(
-                Slot.workspace_id == source.workspace_id, Slot.blocker == source.id, Slot.outcome == "held",
-            )):
-                _held(storage, held)
+            held_slots = storage.scalars(select(Slot).where(
+                Slot.workspace_id == source.workspace_id, Slot.blocker == source.id,
+                Slot.outcome == "held", Slot.id == _canonical_slot_id(),
+            )).all()
+            episode = _episode(storage, source) if held_slots else None
+            if episode is not None:
+                for held in held_slots:
+                    _transition(storage, episode, held, "held")
     elif source.outcome == "held" and source.blocker is not None:
         _held(storage, source)
     elif source.outcome == "success":
@@ -316,9 +326,11 @@ def _project(storage, source):
             _transition(storage, root, source, "resolved")
     if source.accepted and source.outcome not in ("admitted", "partial", "unverified") and source.email_enabled:
         root = _root(storage, source.workspace_id, source.id)
-        run = storage.get(JobExecution, source.id)
-        if root and not root.historical and root.state is None and run and run.status != "skipped" and email_enabled():
-            root.email_pending = True
+        if root and not root.historical and root.state is None and email_enabled():
+            # Read one column: the row also carries the run's playlist journal.
+            status = storage.scalar(select(JobExecution.status).where(JobExecution.id == source.id))
+            if status is not None and status != "skipped":
+                root.email_pending = True
     _pair(storage, source, source)
     if successor is not None:
         _pair(storage, successor, source)

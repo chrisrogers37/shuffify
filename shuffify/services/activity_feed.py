@@ -6,7 +6,7 @@ from urllib.parse import quote
 from sqlalchemy import Integer, String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
-from shuffify.enums import ActivityType, ConnectionStatus, JobType
+from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus, JobType
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.activity_feed import is_routine_run, project_source
 from shuffify.models.db import (
@@ -19,6 +19,7 @@ from shuffify.models.db import (
     Workspace,
 )
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.connection_incidents import opening_reason
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
 from shuffify.services.page_context_service import add_starter_context
 
@@ -53,9 +54,9 @@ RUN_STATUS = {
     "skipped": "The run was skipped.",
 }
 LOCAL_REPAIR = {
-    "app_rejected": ("Spotify did not accept the workspace’s app.", "/setup/3"),
-    "user_not_allowed": ("Add your Spotify account to the app’s user list, then reconnect.", "/setup/3"),
-    "access_revoked": ("Spotify access was removed. Reconnect Spotify.", "/setup/4"),
+    BrokenReason.APP_REJECTED: ("Spotify did not accept the workspace’s app.", "/setup/3"),
+    BrokenReason.USER_NOT_ALLOWED: ("Add your Spotify account to the app’s user list, then reconnect.", "/setup/3"),
+    BrokenReason.ACCESS_REVOKED: ("Spotify access was removed. Reconnect Spotify.", "/setup/4"),
 }
 TRANSITIONS = {
     "opened": "Opened for review.",
@@ -89,31 +90,46 @@ def _recorded_origin():
         JobExecution.kind.in_(("schedule_run", "raid_now", "raid_and_drip", "drip_now")),
         own_receipt, receipt["triggered_by"].as_string() == "manual",
     )
+    command = JobExecution.payload["command"]
+    manual_schedule = and_(
+        JobExecution.kind == "schedule_run", cast(JobExecution.payload["version"], String) == "1",
+        cast(command["definition"]["schedule_id"], String) == cast(JobExecution.schedule_id, String),
+        command["triggered_by"].as_string() == "manual",
+    )
     return case(
         (Event.local_only.is_(True), None),
         (JobExecution.scheduled_for.is_not(None), "scheduler"),
-        (manual_result, "manual"),
+        (or_(manual_result, manual_schedule), "manual"),
         (summary.in_(ORIGINS), summary),
         (legacy.in_(ORIGINS), legacy),
     )
 
 
-def _event_rows(workspace_id, show_spotify):
-    # Restrict both the index and every canonical join. A pruned or mismatched source
-    # cannot supply display fields or leave a visible entry, even without FK enforcement.
-    history_visible = and_(
+def history_visible():
+    """Whether the outer-joined grant allows Spotify history. No connection gives NULL, which hides it."""
+    return and_(
         SpotifyConnection.status == ConnectionStatus.OK,
         or_(WorkspaceControl.state.is_(None), WorkspaceControl.state.not_in(("withdrawn", "disconnected"))),
     )
+
+
+def _event_rows(workspace_id, show_spotify):
+    # Other commands can hold whole playlists; only routine runs carry this fact.
+    starter_attribution = case((
+        or_(JobExecution.kind.is_(None), JobExecution.kind == "schedule_run"),
+        JobExecution.payload["command"]["starter_attribution"],
+    ))
+    # Restrict both the index and every canonical join. A pruned or mismatched source
+    # cannot supply display fields or leave a visible entry, even without FK enforcement.
     child = Event.__table__.alias("connection_transition")
-    grant_ended = select(child.c.id).where(
+    grant_ended = and_(Event.type == "connection_paused", select(child.c.id).where(
         child.c.workspace_id == Event.workspace_id, child.c.root_id == Event.id, child.c.transition == "grant_ended",
-    ).exists()
+    ).exists())
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
                        SpotifyConnection.broken_reason, grant_ended.label("grant_ended"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
-                       JobExecution.payload["command"]["starter_attribution"].label("starter_attribution"),
-                       history_visible.label("history_visible"), _recorded_origin().label("origin")).join(
+                       starter_attribution.label("starter_attribution"),
+                       history_visible().label("history_visible"), _recorded_origin().label("origin")).join(
         Workspace, Workspace.id == Event.workspace_id,
     ).join(User, User.id == Workspace.user_id).outerjoin(
         SpotifyConnection, SpotifyConnection.workspace_id == Event.workspace_id,
@@ -143,7 +159,7 @@ def _event_rows(workspace_id, show_spotify):
     # Recheck the current grant alongside the source. It can have changed since
     # the request read its session. A paused (readable) account differs from withdrawal.
     visible = Event.local_only.is_(True)
-    return statement.where(or_(visible, history_visible) if show_spotify else visible)
+    return statement.where(or_(visible, history_visible()) if show_spotify else visible)
 
 
 def _run_dto(row):
@@ -189,7 +205,7 @@ def _entry(row, show_spotify):
                 value["description"] += " Choose targets and enable the routines you want to resume."
             value["href"] = "/routines"
         else:
-            reason = "access_revoked" if row.grant_ended else row.broken_reason or event.source_id.rsplit(":", 1)[-1]
+            reason = "access_revoked" if row.grant_ended else row.broken_reason or opening_reason(event)
             value["description"], value["href"] = LOCAL_REPAIR.get(reason, (
                 "Check the workspace’s Spotify connection.", "/setup/problem",
             ))
@@ -325,8 +341,11 @@ _SOURCES = {
     "activity": (ActivityLog, ActivityLog.id,
                  (ActivityLog.activity_type, ActivityLog.created_at, ActivityLog.metadata_json)),
     "execution": (JobExecution, JobExecution.id,
+                  # Slot capture reads these too. Only accepted fires need the larger journal, so it stays lazy.
                   (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at,
-                   JobExecution.starter_outcome_version)),
+                   JobExecution.scheduled_for, JobExecution.completed_at, JobExecution.state, JobExecution.status,
+                   JobExecution.result_json, JobExecution.starter_outcome_version, JobExecution.starter_incarnation,
+                   JobExecution.starter_outcome, JobExecution.starter_changed_positions)),
     "withdrawal": (SpotifyGrantErasure, SpotifyGrantErasure.generation, (SpotifyGrantErasure.observed_at,)),
 }
 
@@ -341,6 +360,9 @@ def backfill_page(storage, workspace_id, source_kind, *, after=0, watermark, lim
     """Import one owner-scoped page as history only, sharing the durable producer identity."""
     if source_kind not in _SOURCES or after < 0 or watermark < 0 or not 1 <= limit <= MAX_PAGE:
         raise ValueError("Invalid historical page")
+    # Match grant erasure's workspace-before-source lock order. Concurrent
+    # backfills can share this lock until the page's inserts commit.
+    storage.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update(read=True, key_share=True))
     model, key, fields = _SOURCES[source_kind]
     rows = storage.scalars(select(model).where(
         model.workspace_id == workspace_id, key > after, key <= watermark,

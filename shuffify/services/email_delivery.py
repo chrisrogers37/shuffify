@@ -29,6 +29,10 @@ class TransientEmailRefusal(EmailTransportError):
     """The provider explicitly rejected this submission with a temporary error."""
 
 
+class PermanentEmailRefusal(EmailTransportError):
+    """The SMTP server explicitly rejected this submission with a permanent error."""
+
+
 @dataclass(frozen=True)
 class EmailAcceptance:
     """Provider acceptance is distinct from delivery to a mailbox."""
@@ -65,15 +69,11 @@ def _resend_transport(config, sender):
     return deliver
 
 
-def activity_email_available(config):
-    # The production API accepts prospective events and verification requests.
-    # Only its worker has a transport. The split harness models this with a
-    # loopback sink shared by both roles; other local tests inject an adapter.
-    backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
-    if backend is None:
-        return config.get("CONFIG_NAME") == "production"
-    return (bool(config.get("HARNESS_ACTIVITY_MAIL_PORT"))
-            or callable(config.get("EMAIL_TRANSPORT")) or backend != "disabled")
+def _raise_smtp_refusal(code):
+    if 400 <= code < 500:
+        raise TransientEmailRefusal("SMTP temporarily refused the submission") from None
+    if 500 <= code < 600:
+        raise PermanentEmailRefusal("SMTP permanently refused the submission") from None
 
 
 def get_email_transport(config=None):
@@ -129,12 +129,11 @@ def get_email_transport(config=None):
                 try:
                     refused = smtp.send_message(mail, from_addr=sender, to_addrs=[message.recipient])
                 except smtplib.SMTPRecipientsRefused as exc:
-                    if set(exc.recipients) == {message.recipient} and 400 <= exc.recipients[message.recipient][0] < 500:
-                        raise TransientEmailRefusal("SMTP temporarily refused the recipient") from None
+                    if set(exc.recipients) == {message.recipient}:
+                        _raise_smtp_refusal(exc.recipients[message.recipient][0])
                     raise
                 except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as exc:
-                    if 400 <= exc.smtp_code < 500:
-                        raise TransientEmailRefusal("SMTP temporarily refused the message") from None
+                    _raise_smtp_refusal(exc.smtp_code)
                     raise
                 if refused != {}:
                     raise EmailTransportError("SMTP returned no acceptance for the recipient")

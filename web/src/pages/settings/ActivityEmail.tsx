@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ApiClient, ApiRequestInit } from "../../api/client";
 import { ApiRequestError } from "../../api/errors";
 import { record } from "../../api/guards";
 import { useServices } from "../../auth/SessionProvider";
@@ -23,6 +24,12 @@ function validSettings(data: unknown, workspaceId: number): data is Settings {
       && typeof t.enabled === "boolean");
 }
 
+async function requestSettings(api: ApiClient, workspaceId: number, init: ApiRequestInit) {
+  const response = await api.request<unknown>("/api/activity/email", { allowBareDto: true, ...init });
+  if (response.status !== "completed" || !validSettings(response.data, workspaceId)) throw new Error();
+  return response.data;
+}
+
 export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
   const { api } = useServices();
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -45,12 +52,8 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
     const controller = new AbortController();
     async function load() {
       try {
-        const response = await api.request<unknown>("/api/activity/email", {
-          allowBareDto: true, cache: "no-store", signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        if (response.status !== "completed" || !validSettings(response.data, workspaceId)) throw new Error();
-        setSettings(response.data);
+        const loaded = await requestSettings(api, workspaceId, { cache: "no-store", signal: controller.signal });
+        if (!controller.signal.aborted) setSettings(loaded);
       } catch {
         if (!controller.signal.aborted) setError("Activity email settings could not be loaded.");
       }
@@ -65,11 +68,9 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
     setBusy(true);
     setError("");
     try {
-      const response = await api.request<unknown>("/api/activity/email", {
-        method: "POST", allowBareDto: true, json: { workspace_id: workspaceId, ...change },
-      });
-      if (response.status !== "completed" || !validSettings(response.data, workspaceId)) throw new Error();
-      setSettings(response.data);
+      setSettings(await requestSettings(api, workspaceId, {
+        method: "POST", json: { workspace_id: workspaceId, ...change },
+      }));
       if (change.action === "replace") setAddress("");
       if (change.action !== "preference") setCode("");
     } catch (cause) {
@@ -92,7 +93,7 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
         <legend className="sh-field-label">Recipient</legend>
         <p>{settings.recipient
           ? <>{settings.alternate ? "Verified alternate address" : "Verified sign-in address"} · {settings.recipient}</>
-          : "Sign in with Google again to verify your sign-in address, or confirm an alternate address."}</p>
+          : "Enter your sign-in address or another email address below to verify it by email."}</p>
         {!settings.available && <p role="status">Activity email delivery is currently unavailable.</p>}
         {settings.pending && <div>
           <p role="status">Activity email is paused while you confirm {settings.pending}.</p>
@@ -107,7 +108,7 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
         {settings.alternate && <Button variant="secondary"
           onClick={() => void change({ action: "use_sign_in" })}>Use sign-in address</Button>}
         <form onSubmit={event => { event.preventDefault(); void change({ action: "replace", address }); }}>
-          <label>Alternate email address <Input type="email" required maxLength={254} value={address}
+          <label>{settings.recipient ? "Alternate email address" : "Email address"} <Input type="email" required maxLength={254} value={address}
             onChange={event => setAddress(event.target.value)} /></label>
           <Button type="submit" variant="secondary" disabled={!settings.available}>Send verification email</Button>
         </form>

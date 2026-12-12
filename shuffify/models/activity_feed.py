@@ -3,11 +3,13 @@
 import logging
 
 from flask import current_app, has_app_context
-from sqlalchemy import case, event, or_, select
+from sqlalchemy import and_, case, event, inspect, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.enums import ActivityType
+from shuffify.models.activity_email import ActivityEmailDelivery, activity_email_available
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
+from shuffify.models.routine_slot_fact import RoutineSlotFact
 
 
 class WorkspaceFeedEvent(db.Model):
@@ -53,8 +55,6 @@ _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
 def email_enabled():
-    from shuffify.services.email_delivery import activity_email_available
-
     return has_app_context() and activity_email_available(current_app.config)
 
 
@@ -105,27 +105,38 @@ def _execution_values(row):
                 execution_id=row.id, type=kind, occurred_at=row.started_at, local_only=False)
 
 
+def linked_run_id(activity_type, metadata):
+    """Read the run an Activity log names, or None when its retained link is absent or malformed."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    linked_id = metadata.get("execution_id" if activity_type in _RUN_LOG_TYPES else "operation_id")
+    return linked_id if type(linked_id) is int and 0 < linked_id <= 2_147_483_647 else None
+
+
+def summarizes_run(activity_type, run):
+    """Whether this kind of Activity log is an owner-visible summary of the linked run."""
+    run_log = activity_type in _RUN_LOG_TYPES and (
+        is_routine_run(run) or run.kind in ("raid_now", "drip_now", "raid_and_drip"))
+    return run_log or OPERATION_TYPES.get(run.kind) == activity_type
+
+
 def _link_summary(connection, activity, kind, linked_id):
-    if type(linked_id) is not int or not 0 < linked_id <= 2_147_483_647:
-        return None
     run = connection.execute(select(
         JobExecution.id, JobExecution.kind, JobExecution.workspace_id,
         JobExecution.schedule_id, JobExecution.started_at, JobExecution.starter_outcome_version,
     ).where(JobExecution.id == linked_id, JobExecution.workspace_id == activity.workspace_id)).one_or_none()
     values = _execution_values(run) if run is not None else None
-    if values is None:
-        return None
-    run_log = kind in _RUN_LOG_TYPES and (is_routine_run(run) or run.kind in ("raid_now", "drip_now", "raid_and_drip"))
-    if not run_log and kind != values["type"]:
+    if values is None or not summarizes_run(kind, run):
         return None
     # If an old producer wrote the run before deployment, importing its Activity
     # summary first must create the same historical root a run-first import would.
     inserted = insert_feed_event(connection, **values, historical=True)
     table = WorkspaceFeedEvent.__table__
-    statement = table.update().where(
+    run_root = and_(
         table.c.workspace_id == run.workspace_id, table.c.source_kind == "execution",
         table.c.source_id == str(run.id), table.c.transition == "recorded",
-        or_(table.c.summary_activity_id.is_(None), table.c.summary_activity_id <= activity.id),
+    )
+    statement = table.update().where(
+        run_root, or_(table.c.summary_activity_id.is_(None), table.c.summary_activity_id <= activity.id),
     )
     update = {"summary_activity_id": activity.id}
     if is_routine_run(run):
@@ -134,10 +145,7 @@ def _link_summary(connection, activity, kind, linked_id):
     connection.execute(statement.values(**update))
     # A legacy log may have been indexed before the run's durable journal
     # receipt was reconciled. Keep its old link as an alias, not another opening.
-    root = select(table.c.id).where(
-        table.c.workspace_id == run.workspace_id, table.c.source_kind == "execution",
-        table.c.source_id == str(run.id), table.c.transition == "recorded",
-    ).scalar_subquery()
+    root = select(table.c.id).where(run_root).scalar_subquery()
     connection.execute(table.update().where(
         table.c.workspace_id == run.workspace_id, table.c.source_kind == "activity",
         table.c.source_id == str(activity.id), table.c.transition == "recorded", table.c.root_id.is_(None),
@@ -172,10 +180,9 @@ def project_source(connection, row, *, historical):
     values = {"workspace_id": row.workspace_id, "historical": historical, "transition": "recorded"}
     if isinstance(row, ActivityLog):
         kind = row.activity_type if row.activity_type in _KNOWN_ACTIVITY_TYPES else "workspace_activity"
-        metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
-        if kind in _RUN_LOG_TYPES or "operation_id" in metadata:
-            key = metadata.get("execution_id") if kind in _RUN_LOG_TYPES else metadata.get("operation_id")
-            linked = _link_summary(connection, row, kind, key)
+        linked_id = linked_run_id(kind, row.metadata_json)
+        if linked_id is not None:
+            linked = _link_summary(connection, row, kind, linked_id)
             if linked is not None:
                 return linked
         if historical and connection.scalar(select(WorkspaceFeedEvent.id).where(
@@ -217,8 +224,6 @@ def _index_new_source(_mapper, connection, row):
 
 @event.listens_for(JobExecution, "after_update")
 def _capture_terminal(_mapper, connection, run):
-    from sqlalchemy import inspect
-
     if run.kind == "operation_restore" and inspect(run).attrs.state.history.has_changes():
         from shuffify.services.routine_slot_evidence import capture_verified_restoration
 
@@ -240,27 +245,22 @@ def _expire_source(_mapper, connection, row):
         return
     table = WorkspaceFeedEvent.__table__
     if isinstance(row, JobExecution):
-        from shuffify.models.routine_slot_fact import RoutineSlotFact
-
         slots = RoutineSlotFact.__table__
         connection.execute(slots.delete().where(slots.c.workspace_id == row.workspace_id, slots.c.id == row.id))
     if isinstance(row, ActivityLog):
         connection.execute(table.update().where(table.c.summary_activity_id == row.id).values(summary_activity_id=None))
     reference = table.c.execution_id if isinstance(row, JobExecution) else table.c.activity_id
-    owned_source = (table.c.workspace_id == row.workspace_id) & (reference == row.id)
-    delete_feed_sources(connection, row.workspace_id, owned_source)
+    delete_feed_sources(connection, row.workspace_id, reference == row.id)
 
 
-def delete_feed_sources(connection, workspace_id, owned_source):
-    """Expire scoped SQLite source references on installations without FK enforcement."""
+def delete_feed_sources(connection, workspace_id, source):
+    """Expire one workspace's matching references on SQLite installations without FK enforcement."""
     table = WorkspaceFeedEvent.__table__
     owned = table.c.workspace_id == workspace_id
-    from shuffify.models.activity_email import ActivityEmailDelivery
-
-    source_ids = select(table.c.id).where(owned, owned_source)
+    source_ids = select(table.c.id).where(owned, source)
     children = table.c.root_id.in_(source_ids)
     deliveries = ActivityEmailDelivery.__table__
     connection.execute(deliveries.delete().where(deliveries.c.workspace_id == workspace_id,
-                        deliveries.c.event_id.in_(select(table.c.id).where(owned, or_(owned_source, children)))))
+                        deliveries.c.event_id.in_(select(table.c.id).where(owned, or_(source, children)))))
     connection.execute(table.delete().where(owned, children))
-    connection.execute(table.delete().where(owned, owned_source))
+    connection.execute(table.delete().where(owned, source))

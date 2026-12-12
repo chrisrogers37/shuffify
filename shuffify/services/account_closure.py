@@ -23,6 +23,7 @@ from shuffify.models.db import (
     WorkspaceSettings,
     db,
 )
+from shuffify.services.activity_mail_fence import fence_mail_change
 from shuffify.services.base import lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
@@ -208,12 +209,17 @@ def _delete_page(storage, table, criterion, limit):
     return storage.execute(delete(table).where(table.c.id.in_(ids))).rowcount
 
 
+def _spotify_derived(feed):
+    """Feed rows that hold or cite Spotify history. Standalone local evidence is excluded."""
+    return or_(feed.c.local_only.is_(False), feed.c.activity_id.is_not(None), feed.c.execution_id.is_not(None))
+
+
 def _delete_feed_page(storage, table, workspace_id, limit):
     # Children of an erased opening share its retention, including locally authored
     # review transitions. Drain them first so the root FK cannot delete an unbounded
     # episode in one page. Standalone local repair evidence survives withdrawal.
     owned = table.c.workspace_id == workspace_id
-    sensitive = or_(table.c.local_only.is_(False), table.c.activity_id.is_not(None), table.c.execution_id.is_not(None))
+    sensitive = _spotify_derived(table)
     roots = select(table.c.id).where(owned, table.c.root_id.is_(None), sensitive)
     children = owned & table.c.root_id.is_not(None) & or_(sensitive, table.c.root_id.in_(roots))
     deleted = _delete_page(storage, table, children, limit)
@@ -308,6 +314,8 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     if not controls.withdrawal_is_settled(storage, workspace_id):
         return pending
 
+    fence_mail_change(storage, workspace_id)
+
     # A bounded page can delete the last evidence before the SQL scrub is
     # complete. The receipt keeps only the durable outcome bit.
     if not record.outcome_unknown and storage.scalar(select(
@@ -322,9 +330,7 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
             continue
         if table.name == "activity_email_deliveries":
             feed = db.metadata.tables["workspace_feed_events"]
-            sensitive = select(feed.c.id).where(feed.c.workspace_id == workspace_id, or_(
-                feed.c.local_only.is_(False), feed.c.activity_id.is_not(None), feed.c.execution_id.is_not(None),
-            ))
+            sensitive = select(feed.c.id).where(feed.c.workspace_id == workspace_id, _spotify_derived(feed))
             remaining -= _delete_page(storage, table, and_(table.c.workspace_id == workspace_id,
                                                           table.c.event_id.in_(sensitive)), remaining)
         elif table.name == "workspace_feed_events":
@@ -427,6 +433,7 @@ def _erase(storage, user, lifecycle):
     workspaces = _workspaces(user.id)
     for workspace_id in storage.scalars(workspaces.order_by(Workspace.id)):
         lock_workspace_inventory(workspace_id, session=storage)
+        fence_mail_change(storage, workspace_id)
     _erase_admissions(storage, user)
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
     _delete_deferred_fires(storage, schedules)

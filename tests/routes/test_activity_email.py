@@ -24,6 +24,11 @@ def choose(client, ws_id, action, **fields):
     return client.post(PATH, json={"workspace_id": ws_id, "action": action, **fields})
 
 
+def token_in(message):
+    link = next(line for line in message.body.splitlines() if line.startswith("https://"))
+    return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
+
+
 def issue(client, ws_id, sink, address):
     previous = len(sink)
     response = choose(client, ws_id, "replace", address=address)
@@ -33,8 +38,8 @@ def issue(client, ws_id, sink, address):
     with client.application.app_context():
         assert consent.drain_verification_emails()["sent"] == 1
     assert sink[-1].recipient == address
-    link = next(line for line in sink[-1].body.splitlines() if line.startswith("https://"))
-    return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
+    assert "sign in, open Settings, and paste this code under Activity email" in sink[-1].body
+    return token_in(sink[-1])
 
 
 @pytest.fixture
@@ -58,12 +63,12 @@ def test_legacy_preference_and_other_types_do_not_enroll(auth_client, db_app):
     assert choose(auth_client, workspace_id, "preference", type=["wrong"], enabled=True).status_code == 400
     now = closure.utcnow()
     assert consent.eligible_recipient(db.session, workspace_id, PARTIAL, now) is None
-    UserService.sign_in_with_google(identity(subject, email="owner@example.test"))
-    assert auth_client.get(PATH).json["recipient"] == "owner@example.test"
+    UserService.sign_in_with_google(identity(subject, email="owner@gmail.com"))
+    assert auth_client.get(PATH).json["recipient"] == "owner@gmail.com"
     assert consent.eligible_recipient(db.session, workspace_id, PARTIAL, now) is None
     current = closure.utcnow()
     snap = consent.eligible_recipient(db.session, workspace_id, PARTIAL, current)
-    assert snap.address == "owner@example.test"
+    assert snap.address == "owner@gmail.com"
     assert consent.eligible_recipient(db.session, workspace_id, "shuffle", current) is None
     assert choose(auth_client, workspace_id, "preference", type=PARTIAL, enabled=False).status_code == 200
     assert choose(auth_client, workspace_id, "preference", type=PARTIAL, enabled=True).status_code == 200
@@ -75,18 +80,20 @@ def test_legacy_preference_and_other_types_do_not_enroll(auth_client, db_app):
 def test_current_sign_in_claim_fences_address_and_verification_cycles(auth_client):
     ws = workspace_of("user123")
 
-    def sign(address, verified):
-        UserService.sign_in_with_google(identity(ws.user.google_sub, email=address, email_verified=verified))
+    def sign(address, verified, domain=None):
+        UserService.sign_in_with_google(identity(ws.user.google_sub, email=address, email_verified=verified,
+                                                hosted_domain=domain))
 
-    sign("owner@example.test", True)
+    sign("owner@example.test", True, "example.test")
     assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
     first_event = closure.utcnow()
     original = consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event)
-    for address, verified in [(None, False), ("new@example.test", False), ("new@example.test", True)]:
+    assert original.address == "owner@example.test"
+    for address, verified in [("owner@example.test", True), (None, False), ("new@example.test", False)]:
         sign(address, verified)
-        assert auth_client.get(PATH).json["recipient"] == (address if verified else None)
-        assert consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event) is None
-    sign("owner@example.test", True)
+        assert auth_client.get(PATH).json["recipient"] is None
+        assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()) is None
+    sign("owner@example.test", True, "example.test")
     new = consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow())
     assert new.recipient_version > original.recipient_version
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, first_event) is None
@@ -96,7 +103,7 @@ def test_recipient_replacement_pauses_and_cannot_cross_owner_or_replay(auth_clie
     ws = workspace_of("user123")
     other = make_workspace("second-owner")
     db.session.commit()
-    UserService.sign_in_with_google(identity(ws.user.google_sub, email="signed-in@example.test"))
+    UserService.sign_in_with_google(identity(ws.user.google_sub, email="signed-in@gmail.com"))
     choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True)
     first = issue(auth_client, ws.id, sink, "first@example.test")
     token = issue(auth_client, ws.id, sink, "second@example.test")
@@ -124,7 +131,7 @@ def test_recipient_replacement_pauses_and_cannot_cross_owner_or_replay(auth_clie
     assert choose(auth_client, ws.id, "cancel").json["recipient"] == snap.address
     assert choose(auth_client, ws.id, "confirm", token=cancelled).status_code == 400
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, active) is None
-    assert choose(auth_client, ws.id, "use_sign_in").json["recipient"] == "signed-in@example.test"
+    assert choose(auth_client, ws.id, "use_sign_in").json["recipient"] == "signed-in@gmail.com"
     assert all(s not in shuffify_logs.text for s in (first, token, cancelled, "second@example.test"))
     assert token not in repr(sink[1]) and snap.address not in repr(sink[1]) and snap.address not in repr(snap)
 
@@ -234,20 +241,20 @@ def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatc
             return consent.drain_verification_emails()["sent"]
 
     assert sorted(race(drain)) == [0, 1]
-    token = sink[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    token = token_in(sink[0])
     results = race(lambda _: choose(signed_client(), ws_id, "confirm", token=token).status_code)
     assert sorted(results) == [200, 400]
     assert len(sink) == 1
 
 
 @pytest.mark.parametrize(("paused_address", "verified"), [
-    (None, False), ("unverified@example.test", False), ("other-verified@example.test", True),
+    (None, False), ("unverified@example.test", False), ("other-verified@gmail.com", True),
 ])
 def test_restore_requires_current_verification_after_a_paused_sign_in(auth_client, controls, paused_address, verified):
     ws = workspace_of("user123")
     subject = ws.user.google_sub
-    UserService.sign_in_with_google(identity(subject, email="before-close@example.test"))
-    assert auth_client.get(PATH).json["recipient"] == "before-close@example.test"
+    UserService.sign_in_with_google(identity(subject, email="before-close@gmail.com"))
+    assert auth_client.get(PATH).json["recipient"] == "before-close@gmail.com"
     assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
 
     assert auth_client.post("/api/account/close").status_code == 200
@@ -264,10 +271,10 @@ def test_restore_requires_current_verification_after_a_paused_sign_in(auth_clien
     before_verification = closure.utcnow()
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before_verification) is None
     # An active sign-in proves the current mailbox and fences events from before this verification.
-    UserService.sign_in_with_google(identity(subject, email="current@example.test"))
-    assert auth_client.get(PATH).json["recipient"] == "current@example.test"
+    UserService.sign_in_with_google(identity(subject, email="current@gmail.com"))
+    assert auth_client.get(PATH).json["recipient"] == "current@gmail.com"
     assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before_verification) is None
-    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()).address == "current@example.test"
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()).address == "current@gmail.com"
 
 
 def test_api_without_transport_queues_and_worker_delivers_only_latest_request(auth_client, db_app, monkeypatch):
@@ -312,6 +319,45 @@ def test_worker_rechecks_claim_under_owner_lock_before_contact(auth_client, cont
     assert sink == []
 
 
+@pytest.mark.parametrize("finish", ["confirm", "cancel"])
+def test_sign_in_after_challenge_claim_preserves_pending_dispatch(auth_client, sink, monkeypatch, finish):
+    ws = workspace_of("user123")
+    subject, ws_id = ws.user.google_sub, ws.id
+    UserService.sign_in_with_google(identity(subject, email="previous@gmail.com"))
+    assert choose(auth_client, ws_id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    assert choose(auth_client, ws_id, "replace", address="next@example.test").status_code == 200
+    paused_event = closure.utcnow()
+
+    def refresh_during_submission(message):
+        db.session.expire_all()
+        assert db.session.get(Recipient, ws_id).challenge_digest is not None
+        UserService.sign_in_with_google(identity(subject, email="refreshed@gmail.com"))
+        assert consent.eligible_recipient(db.session, ws_id, PARTIAL, paused_event) is None
+        sink.append(message)
+
+    monkeypatch.setitem(auth_client.application.config, "EMAIL_TRANSPORT", refresh_during_submission)
+    assert consent.drain_verification_emails() == {"sent": 1, "unknown": 0, "canceled": 0}
+    assert consent.drain_verification_emails() == {"sent": 0, "unknown": 0, "canceled": 0}
+    assert [message.recipient for message in sink] == ["next@example.test"]
+    token = token_in(sink[0])
+    assert choose(auth_client, ws_id, finish, token=token).status_code == 200
+    assert consent.eligible_recipient(db.session, ws_id, PARTIAL, paused_event) is None
+    expected = "next@example.test" if finish == "confirm" else "refreshed@gmail.com"
+    assert consent.eligible_recipient(db.session, ws_id, PARTIAL, closure.utcnow()).address == expected
+
+
+def test_consumer_google_mailbox_is_eligible_only_after_a_challenge(auth_client, sink):
+    ws = workspace_of("user123")
+    address = "consumer@example.test"
+    UserService.sign_in_with_google(identity(ws.user.google_sub, email=address))
+    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).json["recipient"] is None
+    before = closure.utcnow()
+    token = issue(auth_client, ws.id, sink, address)
+    assert choose(auth_client, ws.id, "confirm", token=token).json["recipient"] == address
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, before) is None
+    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow()).address == address
+
+
 def test_expired_pending_confirmations_do_not_starve_other_owners(auth_client, sink):
     now = closure.utcnow()
     for index in range(6):
@@ -353,5 +399,5 @@ def test_worker_maintenance_sends_a_request_queued_by_an_api_without_transport(p
     with account_maintenance.account_maintenance(postgres_app):
         assert received.wait(timeout=5)
     assert [m.recipient for m in messages] == ["worker@example.test"]
-    token = messages[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    token = token_in(messages[0])
     assert choose(client, workspace_id, "confirm", token=token).json["recipient"] == "worker@example.test"

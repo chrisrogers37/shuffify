@@ -1,4 +1,3 @@
-import { spotifyGrantHeaders, type ApiClient } from "../../api/client.ts";
 import type {
   ActivityFeedDetail,
   ActivityFeedPage,
@@ -99,20 +98,4 @@ export function parseFeedDetail(
   )
     throw new ProtocolError("The linked activity could not be verified.", 200);
   return value as unknown as ActivityFeedDetail;
-}
-
-export async function readFeed(
-  api: ApiClient,
-  path: string,
-  signal: AbortSignal,
-  grant?: string,
-) {
-  const result = await api.request<unknown>(path, {
-    signal,
-    headers: spotifyGrantHeaders(grant),
-    cache: "no-store",
-  });
-  if (result.status !== "completed")
-    throw new ProtocolError("Activity reads cannot accept operations.", 202);
-  return result.data;
 }

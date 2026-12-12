@@ -1,20 +1,23 @@
-"""Read-only, workspace-scoped checks against retained Activity sources."""
+"""Workspace-scoped Activity operations: a read-only source audit, backlog cancellation and owner export."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import aliased, load_only
 
-from shuffify.models.activity_feed import OPERATION_TYPES, WorkspaceFeedEvent, is_routine_run
+from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
+from shuffify.models.activity_feed import OPERATION_TYPES, linked_run_id, summarizes_run
+from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
-from shuffify.services.activity_feed import FEED_TYPES, backfill_watermarks
+from shuffify.services.activity_email import settings
+from shuffify.services.activity_feed import FEED_TYPES, TRANSITIONS, _entry, _event_rows, backfill_watermarks
+from shuffify.services.activity_mail_fence import cancel_deliveries
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS
 from shuffify.services.routine_incidents import THRESHOLDS, TYPES
 from shuffify.services.routine_slot_evidence import _cadence, classify
 
-Event = WorkspaceFeedEvent
 SAMPLE_LIMIT = 10
 
 
@@ -26,19 +29,11 @@ def _activity_coverage(storage, owner, page):
     covered = {key for row in rows for key in row if key is not None}
     # Earlier summaries can share a single execution root. The live index keeps
     # its most recent receipt; match older logs using their original producer link.
-    links = {}
-    for activity in page:
-        if activity.id in covered:
-            continue
-        metadata = activity.metadata_json if isinstance(activity.metadata_json, dict) else {}
-        routine_log = activity.activity_type in ("schedule_run", "schedule_run_rolled_back")
-        key = "execution_id" if routine_log else "operation_id"
-        operation = metadata.get(key)
-        if type(operation) is int and 0 < operation <= 2_147_483_647:
-            links[activity.id] = operation
+    links = {activity.id: linked for activity in page if activity.id not in covered
+             and (linked := linked_run_id(activity.activity_type, activity.metadata_json)) is not None}
     if links:
         commands = {row.id: row for row in storage.execute(select(
-            JobExecution.id, JobExecution.kind, JobExecution.schedule_id,
+            JobExecution.id, JobExecution.kind, JobExecution.schedule_id, JobExecution.starter_outcome_version,
         ).join(Event, Event.execution_id == JobExecution.id).where(
             JobExecution.workspace_id == owner, JobExecution.id.in_(links.values()), Event.workspace_id == owner,
             Event.source_kind == "execution", Event.transition == "recorded", Event.root_id.is_(None),
@@ -46,12 +41,7 @@ def _activity_coverage(storage, owner, page):
         ))}
         for activity in page:
             command = commands.get(links.get(activity.id))
-            if command is None:
-                continue
-            routine_summary = activity.activity_type in ("schedule_run", "schedule_run_rolled_back") and (
-                is_routine_run(command) or command.kind in ("raid_now", "drip_now", "raid_and_drip")
-            )
-            if routine_summary or OPERATION_TYPES.get(command.kind) == activity.activity_type:
+            if command is not None and summarizes_run(activity.activity_type, command):
                 covered.add(activity.id)
     return covered
 
@@ -59,8 +49,10 @@ def _activity_coverage(storage, owner, page):
 def _inspect_sources(storage, owner, kind, watermark, page_size):
     if kind == "execution":
         model, key = JobExecution, JobExecution.id
-        source = select(key, JobExecution.kind, JobExecution.schedule_id).where(or_(
-            JobExecution.kind.in_(OPERATION_TYPES), JobExecution.kind.is_(None) & JobExecution.schedule_id.is_not(None),
+        source = select(key).where(or_(
+            JobExecution.kind.in_(OPERATION_TYPES),
+            JobExecution.kind.is_(None) & or_(JobExecution.schedule_id.is_not(None),
+                                              JobExecution.starter_outcome_version.is_not(None)),
         ))
     elif kind == "withdrawal":
         model, key = SpotifyGrantErasure, SpotifyGrantErasure.generation
@@ -173,56 +165,55 @@ def _inspect_scheduled(storage, owner, watermark, page_size):
     report = {"watermark": watermark, "expected_slots": 0, "expected_memberships": 0}
     for category in ("missing_slots", "mismatched_slots", "missing_memberships", "cadence_unavailable"):
         report[category], report[category + "_sample"] = 0, []
-    run = JobExecution
-    admitted = (run.kind == "schedule_run") & run.scheduled_for.is_not(None)
-    due = case((admitted, run.scheduled_for), else_=run.started_at)
-    priority = case((admitted, 0), else_=1)
-    order = (run.schedule_id, due, priority, run.id)
-    source = select(run, Slot).outerjoin(Slot, (Slot.id == run.id) & (Slot.workspace_id == owner)).where(
-        run.workspace_id == owner, run.schedule_id.is_not(None), run.id <= watermark,
-        or_(admitted,
-            run.kind.is_(None) & (run.status == "skipped")),
-    ).options(load_only(run.id, run.kind, run.workspace_id, run.schedule_id, run.scheduled_for, run.started_at,
-                        run.completed_at, run.state, run.status, run.result_json, run.journal)).order_by(*order)
+    Run = JobExecution
+    admitted = (Run.kind == "schedule_run") & Run.scheduled_for.is_not(None)
+    due = case((admitted, Run.scheduled_for), else_=Run.started_at)
+    held = Run.result_json["schedule_skip_code"].as_string() == "needs_attention"
+    priority = case((admitted, 0), (held, 1), else_=2)
+    # Load every column the classifier reads. A deferred one costs a query per run.
+    source = select(Run, Slot).outerjoin(Slot, (Slot.id == Run.id) & (Slot.workspace_id == owner)).where(
+        Run.workspace_id == owner, Run.schedule_id.is_not(None), Run.id <= watermark,
+        or_(admitted, Run.kind.is_(None) & (Run.status == "skipped")),
+    ).options(load_only(Run.id, Run.kind, Run.workspace_id, Run.schedule_id, Run.scheduled_for, Run.started_at,
+                        Run.completed_at, Run.state, Run.status, Run.result_json, Run.journal,
+                        Run.starter_outcome_version, Run.starter_incarnation, Run.starter_outcome,
+                        Run.starter_changed_positions)).order_by(Run.schedule_id, due, priority, Run.id)
     previous = None
     previous_counted = False
     # Stream one ordered source scan. Keep just one bounded batch and the
     # preceding canonical observation, including across fetch boundaries.
-    for page in storage.execute(source.execution_options(yield_per=page_size)).partitions(page_size):
-        for run, slot in page:
-            observed = _observe(storage, run, slot)
-            if observed is None:
-                continue
-            report["expected_slots"] += 1
-            if slot is None:
-                _note(report, "missing_slots", observed.id)
-            elif ((slot.schedule_id, slot.due, slot.accepted, slot.outcome, slot.reason, slot.blocker) !=
-                  (observed.schedule_id, observed.due, observed.accepted, observed.outcome,
-                   observed.reason, observed.blocker) or (observed.cadence is not None and
-                   (slot.cadence, slot.next_due) != (observed.cadence, observed.next_due))):
-                _note(report, "mismatched_slots", observed.id)
-            # An accepted command supersedes recorded skips for the same due
-            # instant. Duplicate skip sources retain their individual fact check.
-            if previous and (previous.schedule_id, previous.due) == (observed.schedule_id, observed.due):
-                continue
-            if observed.outcome in THRESHOLDS and observed.cadence is None:
-                _note(report, "cadence_unavailable", observed.id)
-            pair = (observed.outcome in THRESHOLDS and observed.cadence is not None and previous is not None and
-                    previous.schedule_id == observed.schedule_id and previous.next_due == observed.due and
-                    (previous.cadence, previous.outcome, previous.reason) ==
-                    (observed.cadence, observed.outcome, observed.reason))
-            if pair and not previous_counted:
-                _check_membership(storage, owner, previous, report)
-            previous_counted = pair or observed.outcome in ("partial", "unverified")
-            if previous_counted:
-                _check_membership(storage, owner, observed, report)
-            previous = observed
+    for run, slot in storage.execute(source.execution_options(yield_per=page_size)):
+        observed = _observe(storage, run, slot)
+        if observed is None:
+            continue
+        report["expected_slots"] += 1
+        if slot is None:
+            _note(report, "missing_slots", observed.id)
+        elif ((slot.schedule_id, slot.due, slot.accepted, slot.outcome, slot.reason, slot.blocker) !=
+              (observed.schedule_id, observed.due, observed.accepted, observed.outcome,
+               observed.reason, observed.blocker) or (observed.cadence is not None and
+               (slot.cadence, slot.next_due) != (observed.cadence, observed.next_due))):
+            _note(report, "mismatched_slots", observed.id)
+        # Accepted commands and then final held dispositions take precedence
+        # over retryable skips. Check every individual source fact above.
+        if previous and (previous.schedule_id, previous.due) == (observed.schedule_id, observed.due):
+            continue
+        if observed.outcome in THRESHOLDS and observed.cadence is None:
+            _note(report, "cadence_unavailable", observed.id)
+        pair = (observed.outcome in THRESHOLDS and observed.cadence is not None and previous is not None and
+                previous.schedule_id == observed.schedule_id and previous.next_due == observed.due and
+                (previous.cadence, previous.outcome, previous.reason) ==
+                (observed.cadence, observed.outcome, observed.reason))
+        if pair and not previous_counted:
+            _check_membership(storage, owner, previous, report)
+        previous_counted = pair or observed.outcome in ("partial", "unverified")
+        if previous_counted:
+            _check_membership(storage, owner, observed, report)
+        previous = observed
     return report
 
 
 def activity_audit(storage, owner, *, page_size=100):
-    from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
-
     if type(page_size) is not int or not 1 <= page_size <= 100:
         raise ValueError("Invalid Activity audit page size")
     bounds = backfill_watermarks(storage, owner)
@@ -258,10 +249,6 @@ def activity_audit(storage, owner, *, page_size=100):
 
 def cancel_activity_backlog(storage, owner):
     """Cancel pre-pause work before enabling the owner channel again."""
-    from sqlalchemy import update
-
-    from shuffify.services.activity_deliveries import cancel_deliveries
-
     canceled = cancel_deliveries(storage, owner)
     markers = storage.execute(update(Event).where(
         Event.workspace_id == owner, Event.email_pending.is_(True)).values(email_pending=False)).rowcount
@@ -272,10 +259,6 @@ def cancel_activity_backlog(storage, owner):
 
 def export_activity(storage, workspace, *, page_size=100):
     """Stream this feature's owner-visible records for a verified data access request."""
-    from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
-    from shuffify.services.activity_email import settings
-    from shuffify.services.activity_feed import TRANSITIONS, _entry, _event_rows
-
     if not workspace.user.is_active:
         return
     choices = settings(storage, workspace, available=False)

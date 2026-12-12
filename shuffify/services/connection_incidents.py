@@ -10,6 +10,21 @@ from shuffify.models.activity_feed import insert_feed_event
 from shuffify.models.db import Schedule, SpotifyConnection
 
 
+def _break_key(connection, reason):
+    return f"{connection.control_generation}:{connection.credential_generation}:{reason.value}"
+
+
+def opening_reason(event):
+    """Read back the reason kept in an opening's source key."""
+    return event.source_id.rsplit(":", 1)[-1]
+
+
+def _lock_connection(storage, workspace_id, *conditions):
+    return storage.scalar(select(SpotifyConnection).where(
+        SpotifyConnection.workspace_id == workspace_id, *conditions,
+    ).with_for_update(key_share=True).execution_options(populate_existing=True))
+
+
 def _open_root(storage, workspace_id):
     return storage.scalar(select(Event).where(
         Event.workspace_id == workspace_id, Event.source_kind == "connection",
@@ -26,7 +41,7 @@ def routine_affected(storage, workspace_id, control):
 def record_break(storage, connection, reason, now, *, activity_id=None):
     """One opening for a paused workspace, even when several routines lose access."""
     owner = connection.workspace_id
-    key = f"{connection.control_generation}:{connection.credential_generation}:{reason.value}"
+    key = _break_key(connection, reason)
     fact = dict(workspace_id=owner, source_kind="connection", source_id=key, type="connection_paused",
                 local_only=True, occurred_at=now)
     root = _open_root(storage, owner)
@@ -51,11 +66,11 @@ def lock_broken_grant(storage, workspace_id, control):
     """
     if control.state != "active":
         return None
-    return storage.scalar(select(SpotifyConnection).where(
-        SpotifyConnection.workspace_id == workspace_id, SpotifyConnection.status == ConnectionStatus.BROKEN,
+    return _lock_connection(
+        storage, workspace_id, SpotifyConnection.status == ConnectionStatus.BROKEN,
         SpotifyConnection.control_generation == control.generation,
         SpotifyConnection.broken_reason.in_(tuple(BrokenReason)),
-    ).with_for_update(key_share=True).execution_options(populate_existing=True))
+    )
 
 
 def record_enabled_routine(storage, broken_grant):
@@ -69,9 +84,7 @@ def record_withdrawal(storage, workspace_id, control, status, cause):
     The scrub worker fills the corresponding erasure receipt. Its existing
     projection coalesces with this local root by workspace and withdrawal generation.
     """
-    connection = storage.scalar(select(SpotifyConnection).where(
-        SpotifyConnection.workspace_id == workspace_id,
-    ).with_for_update(key_share=True).execution_options(populate_existing=True))
+    connection = _lock_connection(storage, workspace_id)
     affected = routine_affected(storage, workspace_id, control)
     fact = dict(workspace_id=workspace_id, local_only=True, occurred_at=status.changed_at)
     insert_feed_event(storage.connection(), **fact, source_kind="withdrawal", source_id=str(status.generation),

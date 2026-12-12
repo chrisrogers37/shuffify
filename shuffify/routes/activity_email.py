@@ -3,17 +3,14 @@
 from flask import current_app, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.models.activity_email import activity_email_available
 from shuffify.models.db import db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import account_closure
 from shuffify.services import activity_email as consent
-from shuffify.services.base import begin_sqlite_write
-from shuffify.services.email_delivery import activity_email_available
 
 
 def _lock_owner(workspace):
-    if db.session.get_bind().dialect.name == "sqlite":
-        begin_sqlite_write(db.session)
     owner = account_closure.lock_account(db.session, workspace.user_id)
     lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
     session_epoch = session.get(account_closure.SESSION_EPOCH_KEY)

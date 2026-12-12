@@ -309,7 +309,8 @@ def test_the_production_api_queues_incident_alerts_without_a_mail_transport(monk
 def test_activity_production_api_accepts_worker_mail_or_explicit_disable(monkeypatch, backend, available):
     from flask import Config
 
-    from shuffify.services.email_delivery import activity_email_available, get_email_transport
+    from shuffify.models.activity_email import activity_email_available
+    from shuffify.services.email_delivery import get_email_transport
 
     set_production_credentials(monkeypatch)
     set_google_sign_in(monkeypatch)

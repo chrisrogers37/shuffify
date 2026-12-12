@@ -2,6 +2,18 @@
 
 from shuffify.models.db import UTCDateTime, db
 
+UNSUBMITTED = ("pending", "retryable")
+
+
+def activity_email_available(config):
+    # The production API queues mail for its worker. The split harness shares
+    # its sink port with both roles, while unit tests can inject a transport.
+    backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
+    if backend is None:
+        return config.get("CONFIG_NAME") == "production"
+    return (bool(config.get("HARNESS_ACTIVITY_MAIL_PORT"))
+            or callable(config.get("EMAIL_TRANSPORT")) or backend != "disabled")
+
 
 class ActivityEmailRecipient(db.Model):
     __tablename__ = "activity_email_recipients"

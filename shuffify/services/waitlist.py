@@ -31,6 +31,16 @@ def normalize_email(value):
     return None
 
 
+def verified_google_email(identity, *, require_mailbox_authority=True):
+    """Return the verified address when Google, or a separate mailbox proof, attests ownership."""
+    email = normalize_email(identity.email) if identity.email_verified is True else None
+    if not email or not require_mailbox_authority:
+        return email
+    if email.endswith("@gmail.com") or (identity.hosted_domain or "").strip():
+        return email
+    return None
+
+
 def entry_insert(email, now, *, created_by_operator=False):
     insert = postgres_insert if db.engine.dialect.name == "postgresql" else sqlite_insert
     return insert(WaitlistEntry).values(email=email, created_at=now, created_by_operator=created_by_operator)

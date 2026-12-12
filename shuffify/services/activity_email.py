@@ -1,5 +1,6 @@
 """Prospective consent and verified recipients for owner Activity email."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
 from hashlib import sha256
@@ -7,6 +8,7 @@ from secrets import compare_digest, token_urlsafe
 
 from flask import current_app
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import ActivityEmailPreference as Preference
@@ -14,6 +16,7 @@ from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
 from shuffify.models.db import User, Workspace, db
 from shuffify.services import account_closure
 from shuffify.services.activity_feed import FEED_TYPES, type_options
+from shuffify.services.activity_mail_fence import cancel_deliveries, mail_lock_busy, try_mail_submission
 from shuffify.services.email_delivery import EmailMessage, EmailTransportError, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
@@ -93,8 +96,6 @@ def _recipient(storage, workspace_id, now):
 
 def invalidate_recipient(storage, recipient, now):
     """Advance the fence after any change to the effective recipient."""
-    from shuffify.services.activity_deliveries import cancel_deliveries
-
     cancel_deliveries(storage, recipient.workspace_id)
     recipient.version += 1
     recipient.effective_at = now
@@ -102,7 +103,7 @@ def invalidate_recipient(storage, recipient, now):
 
 def invalidate_sign_in_recipient(storage, user_id, now):
     for row in storage.scalars(select(Recipient).join(Workspace).where(
-            Workspace.user_id == user_id, Recipient.alternate.is_(None))):
+            Workspace.user_id == user_id, Recipient.alternate.is_(None), Recipient.pending.is_(None))):
         invalidate_recipient(storage, row, now)
 
 
@@ -116,8 +117,6 @@ def set_preference(storage, workspace_id, activity_type, enabled, now):
             storage.add(Preference(workspace_id=workspace_id, activity_type=activity_type,
                                    enabled=True, version=1, effective_at=now))
     elif preference.enabled != enabled:
-        from shuffify.services.activity_deliveries import cancel_deliveries
-
         if not enabled:
             cancel_deliveries(storage, workspace_id, activity_type=activity_type)
         preference.enabled = enabled
@@ -156,28 +155,43 @@ def request_replacement(storage, workspace_id, address, now):
     invalidate_recipient(storage, row, now)
 
 
+def _digest(token):
+    return sha256(token.encode("ascii")).hexdigest()
+
+
 def _verification_message(address, token):
     return EmailMessage(address, "Confirm your raccoon.fm email address",
-                        "Sign in to the raccoon.fm account that requested this change and confirm in Settings. "
-                        "This code expires 30 minutes after the request.\n\n"
+                        "Open this link in a browser signed in to the raccoon.fm account that requested this change, "
+                        "then choose Confirm address.\n\n"
                         f"https://raccoon.fm/settings#verify-activity-email={token}\n\n"
+                        "You can also sign in, open Settings, and paste this code under Activity email. "
+                        "The code expires 30 minutes after the request.\n\n"
                         f"Verification code: {token}\n\nIf you did not request this change, ignore this email.",
                         f"activity-verify-{token_urlsafe(22)}")
 
 
-def _submit_verification(transport, workspace_id, user_id, version, token, digest):
-    # Use the same account lock as closure, verification changes and cancellation.
-    with Session(db.engine) as storage, storage.begin():
-        owner = account_closure.lock_account(storage, user_id)
-        if not owner or not owner.is_active:
-            return "canceled"
-        address = storage.scalar(select(Recipient.pending).join(Workspace).where(
-            Recipient.workspace_id == workspace_id, Workspace.user_id == user_id, Recipient.version == version,
-            Recipient.challenge_digest == digest, Recipient.expires_at > account_closure.utcnow()))
-        if not address:
-            return "canceled"
+def _submit_verification(workspace_id, user_id, version):
+    with ExitStack() as submission:
+        with Session(db.engine) as storage, storage.begin():
+            owner = account_closure.lock_account(storage, user_id)
+            if not owner or not owner.is_active:
+                return "canceled"
+            recipient = storage.scalar(select(Recipient).join(Workspace).where(
+                Recipient.workspace_id == workspace_id, Workspace.user_id == user_id, Recipient.version == version,
+                Recipient.pending.is_not(None), Recipient.challenge_digest.is_(None),
+                Recipient.expires_at > account_closure.utcnow()).with_for_update(of=Recipient))
+            if recipient is None:
+                return "canceled"
+            transport = transport_for_owner(current_app.config)
+            if transport is None or not submission.enter_context(try_mail_submission(workspace_id)):
+                return None
+            token = token_urlsafe(32)
+            message = _verification_message(recipient.pending, token)
+            # Persist the one-shot proof immediately before submission. A
+            # pre-contact lock timeout leaves the request available next tick.
+            recipient.challenge_digest = _digest(token)
         try:
-            transport(_verification_message(address, token))
+            transport(message)
         except Exception:
             # Acceptance is unknown. Never resubmit a token for the same request.
             return "unknown"
@@ -187,8 +201,7 @@ def _submit_verification(transport, workspace_id, user_id, version, token, diges
 def drain_verification_emails(limit=5):
     """Submit one challenge per current owner request, from the worker's mail transport."""
     counts = {"sent": 0, "unknown": 0, "canceled": 0}
-    transport = transport_for_owner(current_app.config)
-    if transport is None or limit <= 0:
+    if limit <= 0 or transport_for_owner(current_app.config) is None:
         return counts
     with Session(db.engine) as storage:
         candidates = storage.execute(select(Recipient.workspace_id, Workspace.user_id, Recipient.version)
@@ -197,17 +210,13 @@ def drain_verification_emails(limit=5):
                    Recipient.expires_at > account_closure.utcnow(), User.is_active.is_(True))
             .order_by(Recipient.expires_at, Recipient.workspace_id).limit(limit)).all()
     for workspace_id, user_id, version in candidates:
-        token = token_urlsafe(32)
-        digest = sha256(token.encode("ascii")).hexdigest()
-        # A durable digest is also the submission fence: after a crash the
-        # worker cannot recover the plaintext token or submit the request twice.
-        with Session(db.engine) as storage, storage.begin():
-            claimed = storage.execute(update(Recipient).where(
-                Recipient.workspace_id == workspace_id, Recipient.version == version,
-                Recipient.pending.is_not(None), Recipient.challenge_digest.is_(None),
-                Recipient.expires_at > account_closure.utcnow()).values(challenge_digest=digest)).rowcount
-        if claimed:
-            outcome = _submit_verification(transport, workspace_id, user_id, version, token, digest)
+        try:
+            outcome = _submit_verification(workspace_id, user_id, version)
+        except OperationalError as error:
+            if not mail_lock_busy(error):
+                raise
+            continue
+        if outcome is not None:
             counts[outcome] += 1
     return counts
 
@@ -217,7 +226,7 @@ def change_recipient(storage, workspace_id, action, token, now):
     if action == "confirm":
         if not (row and row.pending and row.challenge_digest and row.expires_at and now < row.expires_at
                 and isinstance(token, str) and len(token) == 43 and token.isascii()
-                and compare_digest(row.challenge_digest, sha256(token.encode("ascii")).hexdigest())):
+                and compare_digest(row.challenge_digest, _digest(token))):
             raise ConsentError("This verification code is invalid or has expired.")
         row.alternate = row.pending
     elif action == "use_sign_in":
