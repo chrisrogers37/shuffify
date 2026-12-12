@@ -467,8 +467,11 @@ class TrackLockService:
                 new_pos = new_by_old.get(old_pos)
                 if new_pos is None or new_uri_order[new_pos] != uri:
                     continue
-                if after_dates is not None and (not dated or old_date is not None):
+                if after_dates is not None:
                     new_date = after_dates[new_pos]
+                    if dated and old_date is None and new_date not in (None, lock.occurrence_added_at):
+                        # The missing prewrite date offered no evidence for rebinding this pin.
+                        continue
             elif before_dates is not None and after_dates is not None:
                 remaining = after_slots.get(uri, [])
                 if len(before_slots[uri]) == len(remaining) == 1:
