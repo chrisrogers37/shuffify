@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { ApiClient } from "../../api/client";
 import { ApiRequestError, NetworkError, retryDeadline } from "../../api/errors";
@@ -142,7 +142,21 @@ function VisibleOffer({ surface, assertion, scope, dismiss }: {
   );
 }
 
-export function StarterOffer({ surface, fallback }: { surface: StarterSurface; fallback: ReactNode }) {
+export function StarterSetupLink({ surface }: { surface: StarterSurface }) {
+  const session = useSession();
+  const paused = session.status === "ready" && session.session.signed_in &&
+    session.session.setup.routine_starter_enabled === false;
+  return (
+    <Link
+      className={surface === "library" ? "sh-library-link" : "sh-button-secondary"}
+      to="/routines/starter"
+    >
+      Schedule a shuffle{paused && " · Setup paused"}
+    </Link>
+  );
+}
+
+export function StarterOffer({ surface }: { surface: StarterSurface }) {
   const { api } = useServices();
   const session = useSession();
   const actor = session.status === "ready" && session.session.signed_in &&
@@ -173,5 +187,5 @@ export function StarterOffer({ surface, fallback }: { surface: StarterSurface; f
 
   return actor && offer?.actor === actor
     ? <VisibleOffer surface={surface} assertion={offer.assertion} scope={offer.scope} dismiss={dismiss} />
-    : fallback;
+    : <StarterSetupLink surface={surface} />;
 }

@@ -17,15 +17,21 @@ async function mockStarter(
   page: Page,
   handlers: { eligibility?: (route: Route) => Promise<void>; visit: (route: Route) => Promise<void> },
   enabled = true,
+  returning = false,
 ) {
-  const backend = createRoutinesFixtures("starter-journey");
-  const library = createLibraryFixtures("starter-journey");
+  const backend = createRoutinesFixtures(returning ? "starter-proof" : "starter-journey");
+  const library = createLibraryFixtures(returning ? "library" : "starter-journey");
   await page.route("**/api/**", async (route) => {
     const { pathname, search } = new URL(route.request().url());
     const path = pathname + search;
     if (pathname === "/api/session") return route.fulfill({
       json: { ...session, setup: { ...session.setup, routine_starter_enabled: enabled } },
     });
+    if (!enabled && pathname === "/api/routines/starter/session") {
+      return route.fulfill({ json: {
+        success: true, scope: "b".repeat(64), available: false, unavailable_reason: "starter_paused",
+      } });
+    }
     if (path === eligibility && handlers.eligibility) return handlers.eligibility(route);
     if (path === visit) return handlers.visit(route);
     const method = route.request().method();
@@ -35,7 +41,7 @@ async function mockStarter(
   });
 }
 
-test("the disabled rollout does not start eligibility requests from either offer surface", async ({ page }) => {
+test("paused setup stays visible on both surfaces and explains the pause without reading eligibility", async ({ page }) => {
   const requests: string[] = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/routines/starter/eligibility") {
@@ -44,12 +50,34 @@ test("the disabled rollout does not start eligibility requests from either offer
   });
   await mockStarter(page, { visit: (route) => route.abort() }, false);
   await page.goto("/library");
-  const fallback = page.locator(".sh-library-intro").getByRole("link", { name: "routines", exact: true });
-  await expect(fallback).toBeVisible();
-  await fallback.click();
-  await expect(page.getByText("Choose a playlist to create your first routine.", { exact: true })).toBeVisible();
+  const setup = page.getByRole("link", { name: "Schedule a shuffle · Setup paused", exact: true });
+  await expect(setup).toBeVisible();
+  await page.goto("/routines");
+  await expect(setup).toBeVisible();
   await expect(page.getByRole("link", { name: offerName, exact: true })).toHaveCount(0);
+  await setup.click();
+  await expect(page.getByText("Scheduled shuffle setup is paused for everyone.")).toBeVisible();
   expect(requests).toEqual([]);
+});
+
+test("returning users can open starter setup from Library and an existing Routines list", async ({ page }) => {
+  await mockStarter(page, { visit: (route) => route.abort() }, true, true);
+  const setup = page.getByRole("link", { name: "Schedule a shuffle", exact: true });
+  await page.goto("/library");
+  await expect(page.getByText(/Welcome back/)).toBeVisible();
+  await expect(setup).toHaveAttribute("href", "/routines/starter");
+  await page.goto("/routines");
+  await expect(page.getByRole("region", { name: "Create a routine" }).locator(setup)).toBeVisible();
+  await setup.click();
+  await expect(page).toHaveURL(/\/routines\/starter$/u);
+  await expect(page.getByRole("heading", { name: "Set up a shuffle routine" })).toBeVisible();
+});
+
+test("enabled starter routines explain why their runs are paused", async ({ page }) => {
+  await mockStarter(page, { visit: (route) => route.abort() }, false, true);
+  await page.goto("/routines");
+  await expect(page.locator(".sh-routine-card").filter({ hasText: "Routine #1" })
+    .getByText("Scheduled shuffle runs are paused for everyone.")).toBeVisible();
 });
 
 for (const outcome of ["accepted", "unavailable", "rejected"] as const) {

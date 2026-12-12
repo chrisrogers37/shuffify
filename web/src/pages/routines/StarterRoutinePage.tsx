@@ -37,6 +37,7 @@ import {
   type StarterPlaylist,
   type StarterPreview,
   type StarterSession,
+  type StarterUnavailableReason,
 } from "./starter-client";
 import {
   readPendingStarter,
@@ -68,6 +69,12 @@ type Work =
   "load" | "preview" | "review" | "activate" | "receipt" | "registration";
 
 const routineLink = (id: number) => `/routines?routine_id=${id}`;
+const unavailableMessages: Record<StarterUnavailableReason, string> = {
+  starter_paused: "Scheduled shuffle setup is paused for everyone.",
+  scheduler_paused: "Scheduling is paused for everyone.",
+  workspace_paused: "Routines are paused in this workspace. Resume them in Settings to schedule a shuffle.",
+  spotify_unavailable: "Check your Spotify connection in Settings to schedule a shuffle.",
+};
 const problemMessage = (problem: unknown, fallback: string) =>
   problem instanceof Error ? problem.message : fallback;
 const errorCode = (problem: unknown) =>
@@ -573,6 +580,7 @@ function StarterJourney({ actor }: { actor: string }) {
 
   const canEdit = authority?.available && !pending && !accepted;
   const unavailable = authority?.available === false;
+  const unavailableReason = authority?.unavailable_reason;
   return (
     <div className="sh-container sh-starter">
       <header className="sh-starter-stack">
@@ -738,8 +746,9 @@ function StarterJourney({ actor }: { actor: string }) {
                 </Button>
               }
             >
-              Check your Spotify connection and workspace controls before
-              starting a routine.
+              {unavailableReason
+                ? unavailableMessages[unavailableReason]
+                : "Check your Spotify connection and workspace controls before starting a routine."}
             </State>
           )}
           {!unavailable &&
