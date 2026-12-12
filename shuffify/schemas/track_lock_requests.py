@@ -30,6 +30,10 @@ class TrackLockToggleRequest(BaseModel):
         default=None,
         description="Spotify added_at of the row, or null if unknown. With no lock ID, include to create only.",
     )
+    expected_snapshot_id: Optional[str] = Field(
+        default=None, min_length=1,
+        description="Spotify revision of the baseline used to select a specific playlist entry.",
+    )
 
     @property
     def create_only(self) -> bool:

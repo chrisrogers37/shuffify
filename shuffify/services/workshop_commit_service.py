@@ -74,6 +74,7 @@ class ObservedPlaylist:
             "current_tracks": list(self.tracks),
             "loaded_at": self.loaded_at,
             "representable": True,
+            "snapshot_id": self.snapshot_id,
         }
 
 
