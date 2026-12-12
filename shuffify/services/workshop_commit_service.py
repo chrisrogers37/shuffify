@@ -621,6 +621,8 @@ class WorkshopCommitService:
             "before_uris": list(pin_baseline.track_uris),
             "before_added_at": pin_baseline.track_added_at,
             "after_added_at": observed.track_added_at,
+            "before_snapshot_id": pin_baseline.snapshot_id,
+            "after_snapshot_id": observed.snapshot_id,
         }
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:

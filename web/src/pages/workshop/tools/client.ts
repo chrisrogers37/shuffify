@@ -72,7 +72,11 @@ function lock(v: unknown, target: string, uri?: string): TrackLock {
     !["standard", "super"].includes(String(v.lock_tier)) ||
     !nullable(v.created_at) ||
     !nullable(v.expires_at) ||
-    (v.added_at !== undefined && !nullable(v.added_at))
+    (v.added_at !== undefined && !nullable(v.added_at)) ||
+    (v.occurrence_snapshot_id !== undefined &&
+      (typeof v.occurrence_snapshot_id !== "string" ||
+        !v.occurrence_snapshot_id.trim() ||
+        v.added_at !== null))
   )
     return fail(
       "The lock response is incomplete or names a different playlist or track.",

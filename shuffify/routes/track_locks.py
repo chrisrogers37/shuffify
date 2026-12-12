@@ -89,6 +89,7 @@ def toggle_track_lock(
         return err
 
     expected_snapshot_id = req.expected_snapshot_id
+    observed_snapshot_id = None
     dated_create = req.create_only and req.added_at is not None and expected_snapshot_id is None
     spotify_user_id = workspace.spotify_connection.spotify_id
 
@@ -99,7 +100,10 @@ def toggle_track_lock(
         if track["uri"] != req.track_uri or occurrence_date_from_spotify(track.get("added_at")) != added_at:
             raise StalePinBaseline
 
-    def verify_dated_create(tracks):
+    def verify_dated_create(tracks, snapshot_id=None):
+        nonlocal observed_snapshot_id
+        if snapshot_id is not None:
+            observed_snapshot_id = snapshot_id
         if req.position >= len(tracks):
             raise StalePinBaseline
         verify_track(tracks[req.position])
@@ -120,6 +124,7 @@ def toggle_track_lock(
         verify_track(track)
 
     def read_tracks():
+        nonlocal observed_snapshot_id
         try:
             observed = reader.read_complete(playlist_id, spotify_user_id)
         except (IncompletePlaylistRead, UnsupportedPlaylistItems) as error:
@@ -136,6 +141,7 @@ def toggle_track_lock(
             if observed.snapshot_id != expected_snapshot_id or req.position >= len(observed.tracks):
                 raise StalePinBaseline
             verify_track(observed.tracks[req.position])
+        observed_snapshot_id = observed.snapshot_id
         return observed.tracks
 
     toggle = partial(
@@ -155,7 +161,7 @@ def toggle_track_lock(
             raise StalePinBaseline
         result = mutate_pins(
             playlist_id,
-            lambda observe: toggle(read_tracks=observe),
+            lambda observe: toggle(read_tracks=observe, snapshot_id=expected_snapshot_id or observed_snapshot_id),
             read_tracks=read_tracks,
             read_selection=read_selection if expected_snapshot_id is not None else None,
             dated_create=verify_dated_create if dated_create else None,

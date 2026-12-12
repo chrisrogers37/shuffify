@@ -69,8 +69,11 @@ def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
     captured_locks = []
     for row in locks:
         lock = _fields(row, ("position", "track_uri"))
-        if capture_pin_dates and row["occurrence_added_at"] is not None:
-            lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
+        if capture_pin_dates:
+            if row["occurrence_added_at"] is not None:
+                lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
+            if row["occurrence_snapshot_id"] is not None:
+                lock["occurrence_snapshot_id"] = row["occurrence_snapshot_id"]
         captured_locks.append(lock)
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))
@@ -257,11 +260,13 @@ def assert_revalidated(captured, current, steps=None):
             or captured.targets_for(selected) != current.targets_for(selected)
             or configuration_digest(captured, selected) != configuration_digest(current, selected)):
         raise CaptureChanged()
-    # Old commands carry only URI and slot. Fresh capture may supply date evidence
-    # before preparation, but it cannot replace evidence already bound to a shuffle.
-    if "shuffle" in selected and captured.config.dated_locks:
-        if captured.config.dated_locks != current.config.dated_locks:
-            raise CaptureChanged()
+    # Old commands carry only URI and slot. Fresh capture may supply occurrence
+    # evidence before preparation, but it cannot replace already bound evidence.
+    if "shuffle" in selected and (
+        (captured.config.dated_locks and captured.config.dated_locks != current.config.dated_locks)
+        or (captured.config.revision_locks and captured.config.revision_locks != current.config.revision_locks)
+    ):
+        raise CaptureChanged()
     return current
 
 

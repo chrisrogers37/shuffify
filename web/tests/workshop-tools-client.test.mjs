@@ -160,6 +160,32 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
   await assert.rejects(b.client.snapshot(1), /different playlist|incomplete/u);
   assert.throws(() => b.client.snapshot(0));
 });
+test("lock reads and toggles preserve undated proof and reject inconsistent evidence", async () => {
+  const legacy = {
+    id: 1, spotify_playlist_id: "target", track_uri: uri(1), position: 1,
+    lock_tier: "standard", created_at: null, expires_at: null, added_at: null,
+  };
+  const pin = { ...legacy, occurrence_snapshot_id: "opaque/revision+==" };
+  const { client } = await build((path) => response(path.endsWith("/toggle")
+    ? { lock: pin }
+    : { locks: [pin, { ...legacy, id: 2, position: 0 }] }));
+  const [verified, unverified] = await client.locks();
+  assert.equal(verified.occurrence_snapshot_id, "opaque/revision+==");
+  assert.equal(unverified.occurrence_snapshot_id, undefined);
+  const created = await client.toggleLock(uri(1), 1, undefined, null, "opaque/revision+==");
+  assert.equal(created.occurrence_snapshot_id, "opaque/revision+==");
+
+  for (const invalid of [
+    { ...pin, occurrence_snapshot_id: " " },
+    { ...pin, occurrence_snapshot_id: 123 },
+    { ...pin, added_at: "2026-01-01T00:00:00Z" },
+    { ...pin, added_at: undefined },
+  ]) {
+    const { client } = await build(() => response({ locks: [invalid] }));
+    await assert.rejects(client.locks(), /lock response is incomplete/u);
+  }
+});
+
 test("pin requests include the baseline when provided for creation or an exact ID", async () => {
   const { client, calls } = await build(() => response({ lock: null }));
   await client.toggleLock(uri(1), 0, undefined, null);

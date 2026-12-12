@@ -63,6 +63,7 @@ class CapturedLock(CapturedModel):
     position: StrictInt
     track_uri: Identifier
     occurrence_added_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    occurrence_snapshot_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RoutineConfig(CapturedModel):
@@ -76,6 +77,13 @@ class RoutineConfig(CapturedModel):
         return tuple(sorted(
             (lock.position, lock.track_uri, lock.occurrence_added_at)
             for lock in self.locks if lock.occurrence_added_at is not None
+        ))
+
+    @property
+    def revision_locks(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_snapshot_id)
+            for lock in self.locks if lock.occurrence_snapshot_id is not None
         ))
 
 

@@ -56,7 +56,9 @@ import type {
   ToolId,
   WorkshopState,
 } from "./types.ts";
-type ResolveHeldRows = (view: Pick<WorkshopState, "baseline" | "working">) => WorkshopState["locks"];
+type ResolveHeldRows = (
+  view: Pick<WorkshopState, "baseline" | "working" | "baselineSnapshotId">,
+) => WorkshopState["locks"];
 type BaselineReplacementListener = (
   previous: WorkshopState["baseline"],
   reason: "reload" | "save",
@@ -133,7 +135,9 @@ export function createWorkshopController(
     if (
       resolveHeldRows &&
       patch.locks === undefined &&
-      (patch.working || patch.baseline)
+      (patch.working ||
+        patch.baseline ||
+        next.baselineSnapshotId !== state.baselineSnapshotId)
     ) {
       next.locks = resolveHeldRows(next);
     }

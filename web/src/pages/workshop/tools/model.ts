@@ -14,14 +14,15 @@ export function requiresPinSnapshot(
   if (cached) return cached.has(key);
 
   const required = new Set<string>();
+  const unknownDateUris = new Set<string>();
   const firstByInstant = new Map<string, string>();
   for (const copy of baseline) {
-    const addedAt = copy.track.added_at;
-    if (!addedAt) {
-      required.add(copy.key);
+    const instant = stamp(copy.track.added_at);
+    if (instant === null) {
+      unknownDateUris.add(copy.uri);
       continue;
     }
-    const identity = JSON.stringify([copy.uri, stamp(addedAt) ?? addedAt]);
+    const identity = JSON.stringify([copy.uri, instant]);
     const first = firstByInstant.get(identity);
     if (first === undefined) firstByInstant.set(identity, copy.key);
     else {
@@ -29,6 +30,9 @@ export function requiresPinSnapshot(
       required.add(copy.key);
     }
   }
+  if (unknownDateUris.size)
+    for (const copy of baseline)
+      if (unknownDateUris.has(copy.uri)) required.add(copy.key);
   pinSnapshotRows.set(baseline, required);
   return required.has(key);
 }
@@ -90,6 +94,7 @@ type LockRow = { key: string; uri: string; added_at?: string | null };
 type PinCopy = { key: string; date: number | null };
 export type PinGroupKnowledge =
   | { kind: "verified"; date: number; count: number }
+  | { kind: "verified-undated" }
   | { kind: "contracted" };
 
 function pinCopies(rows: readonly LockRow[], lock: TrackLock): PinCopy[] {
@@ -120,12 +125,21 @@ export function observePinGroups(
   for (const lock of locks) {
     if (!lockActive(lock, now)) continue;
     const prior = previous.get(lock.id);
+    const fingerprint = stamp(lock.added_at);
+    // Losing an undated pin's proof does not turn it into a legacy pin.
+    if (
+      lock.occurrence_snapshot_id !== undefined ||
+      (prior?.kind === "verified-undated" && fingerprint === null)
+    ) {
+      groups.set(lock.id, { kind: "verified-undated" });
+      continue;
+    }
     if (prior?.kind === "contracted") {
       groups.set(lock.id, prior);
       continue;
     }
-    const fingerprint = stamp(lock.added_at);
-    const verified = prior && (fingerprint === null || prior.date === fingerprint)
+    const verified = prior?.kind === "verified" &&
+      (fingerprint === null || prior.date === fingerprint)
       ? prior
       : undefined;
     const copies = pinCopies(rows, lock);
@@ -158,6 +172,7 @@ export function resolveLocks(
   known: ReadonlyMap<number, string> = new Map(),
   now = Date.now(),
   groups?: ReadonlyMap<number, PinGroupKnowledge>,
+  baselineSnapshotId?: string,
 ): LockResolution {
   const out: LockResolution = {
     held: {},
@@ -176,9 +191,17 @@ export function resolveLocks(
       slotRow = atSlot?.uri === lock.track_uri ? atSlot : undefined,
       fingerprint = stamp(lock.added_at),
       group = groups?.get(lock.id),
+      occurrenceSnapshotId = lock.occurrence_snapshot_id,
       unknown = copies.some((copy) => copy.date === null);
     let keys: string[] | null;
-    if (group?.kind === "contracted") {
+    if (occurrenceSnapshotId !== undefined) {
+      keys =
+        occurrenceSnapshotId === baselineSnapshotId &&
+        lock.added_at === null &&
+        slotRow?.added_at === null
+          ? [slotRow.key]
+          : null;
+    } else if (group?.kind === "contracted" || group?.kind === "verified-undated") {
       keys = null;
     } else if (fingerprint !== null) {
       const match = copies.filter((copy) => copy.date === fingerprint);
@@ -202,7 +225,9 @@ export function resolveLocks(
     if (keys === null) {
       out.keysByLock[lock.id] = [];
       out.conflicts[lock.id] =
-        "Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
+        occurrenceSnapshotId !== undefined || group?.kind === "verified-undated"
+          ? "Shuffify cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify to confirm the undated pin."
+          : "Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
       continue;
     }
     keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);

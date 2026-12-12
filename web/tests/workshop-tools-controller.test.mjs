@@ -103,8 +103,61 @@ function assertPinConflict(h, held = {}) {
   assert.equal(h.c.permission("save").allowed, false);
 }
 
-test("same-instant copies and undated tracks need the adopted baseline snapshot", async () => {
-  const tracks = [track(1), track(2, null), track(1, "2025-12-31T19:00:00-05:00"), track(3)];
+test("verified undated pin holds beside a dated sibling through refresh, Reload and a proved move", async () => {
+  const dated = track(1);
+  const undated = track(1, null);
+  let tracks = [dated, undated];
+  let snapshotId = "before-drip";
+  let pin = null;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pin ? [pin] : [] });
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body, { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: snapshotId });
+      pin = { ...lock(), position: 1, added_at: null, occurrence_snapshot_id: snapshotId };
+      return json({ success: true, lock: pin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const assertHeld = (position) => {
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, { [position]: undated.uri });
+    const row = h.c.getSnapshot().working[position];
+    assert.equal(row.track.added_at, null);
+    assert.equal(h.t.lockFor(row.key).id, pin.id);
+    assert.equal(h.t.getSnapshot().locks.conflict, "");
+  };
+  await h.t.toggleLock(h.c.getSnapshot().working[1].key);
+  assertHeld(1);
+  await h.t.loadLocks();
+  assertHeld(1);
+  await reload(h);
+  assertHeld(1);
+
+  tracks = [track(2), dated, undated];
+  snapshotId = "after-drip";
+  pin = { ...pin, position: 2, occurrence_snapshot_id: snapshotId };
+  assert.equal(await h.c.checkCurrent(), true);
+  assertPinConflict(h);
+  await h.t.loadLocks();
+  assertPinConflict(h);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  await h.t.loadLocks();
+  assertHeld(2);
+});
+
+test("same-instant copies and each copy with an unknown-date sibling need the adopted baseline snapshot", async () => {
+  const tracks = [
+    track(1), track(2, null), track(1, "2025-12-31T19:00:00-05:00"), track(3),
+    track(2), track(4, "not-a-date"), track(4),
+  ];
   const pins = [];
   let collecting = false;
   const h = await harness((path, init) => {
@@ -133,13 +186,16 @@ test("same-instant copies and undated tracks need the adopted baseline snapshot"
     return null;
   });
   await h.t.initialize();
-  const [duplicate, undated, sibling, unique] = h.c.getSnapshot().working;
+  const [duplicate, undated, sibling, unique, dated, , datedWithMalformedSibling] =
+    h.c.getSnapshot().working;
   const sent = () => h.calls.filter(({ path }) => path.endsWith("/locks/toggle"))
     .map(({ init }) => JSON.parse(init.body));
   assert.equal(h.c.removeOccurrence(sibling.key), true);
   const draft = h.c.getSnapshot().working;
   await h.t.toggleLock(duplicate.key);
   await h.t.toggleLock(undated.key);
+  await h.t.toggleLock(dated.key);
+  await h.t.toggleLock(datedWithMalformedSibling.key);
   assert.deepEqual(sent(), []);
   assert.match(h.t.getSnapshot().locks.error, /Check current Spotify, then Reload from Spotify/);
   assert.equal(h.c.permission("collect").allowed, true);
@@ -149,6 +205,7 @@ test("same-instant copies and undated tracks need the adopted baseline snapshot"
 
   assert.equal(await h.c.checkCurrent(), true);
   await h.t.toggleLock(duplicate.key);
+  await h.t.toggleLock(dated.key);
   assert.equal(sent().length, 1);
   assert.equal(h.c.getSnapshot().working, draft);
   assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
@@ -160,10 +217,16 @@ test("same-instant copies and undated tracks need the adopted baseline snapshot"
   collecting = false;
   await h.t.toggleLock(undated.key);
   await h.t.toggleLock(duplicate.key);
+  await h.t.loadLocks();
+  await h.t.toggleLock(dated.key);
+  await h.t.loadLocks();
+  await h.t.toggleLock(datedWithMalformedSibling.key);
   assert.deepEqual(sent().slice(1), [
     { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
     { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: "observed-revision" },
     { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: dated.uri, position: 4, added_at: dated.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: datedWithMalformedSibling.uri, position: 6, added_at: datedWithMalformedSibling.track.added_at, expected_snapshot_id: "observed-revision" },
   ]);
 });
 
@@ -655,12 +718,21 @@ test("a pin whose slot no longer names its track is a visible conflict that bloc
   assert.equal(await h.t.preview(), false);
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  const secondDate = "2026-02-01T00:00:00Z";
   let toggled;
   const pins = [lock(1)];
   const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({
+        ...context(),
+        tracks: [track(1), track(2), track(1, secondDate)],
+        snapshot_id: "initial-revision",
+      });
     if (path.endsWith("/locks/toggle")) {
       toggled = JSON.parse(init.body);
-      const pin = { ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position };
+      const pin = {
+        ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position, added_at: toggled.added_at,
+      };
       if (!toggled.lock_id) pins.push(pin);
       return json({ success: true, lock: pin });
     }
@@ -674,7 +746,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.deepEqual(toggled, {
     track_uri: uri(1),
     position: 2,
-    added_at: "second",
+    added_at: secondDate,
   });
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);
@@ -1091,12 +1163,21 @@ test("a pin whose slot no longer names its track is a visible conflict that bloc
   assert.equal(await h.t.preview(), false);
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  const secondDate = "2026-02-01T00:00:00Z";
   let toggled;
   const pins = [lock(1)];
   const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({
+        ...context(),
+        tracks: [track(1), track(2), track(1, secondDate)],
+        snapshot_id: "initial-revision",
+      });
     if (path.endsWith("/locks/toggle")) {
       toggled = JSON.parse(init.body);
-      const pin = { ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position };
+      const pin = {
+        ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position, added_at: toggled.added_at,
+      };
       if (!toggled.lock_id) pins.push(pin);
       return json({ success: true, lock: pin });
     }
@@ -1110,7 +1191,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.deepEqual(toggled, {
     track_uri: uri(1),
     position: 2,
-    added_at: "second",
+    added_at: secondDate,
   });
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);

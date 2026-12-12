@@ -15,9 +15,10 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
     """Use complete observations and, when available, the writer's frozen row edits."""
     old, new = before["track_uris"], after["track_uris"]
     old_dates, new_dates = before.get(TRACK_ADDED_AT), after.get(TRACK_ADDED_AT)
-    if (old == new or old_dates is None or new_dates is None
+    snapshots = {"before_snapshot_id": before.get("snapshot_id"), "after_snapshot_id": after.get("snapshot_id")}
+    if ((old == new and sources is None) or old_dates is None or new_dates is None
             or len(old_dates) != len(old) or len(new_dates) != len(new)):
-        return {}
+        return snapshots
 
     if prepend or append or remove:
         # These writers remove every copy of the selected URIs and insert at an end.
@@ -25,7 +26,8 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
         kept = [i for i, uri in enumerate(old) if uri not in removed]
         if [*prepend, *(old[i] for i in kept), *append] == new:
             sources = [None] * len(prepend) + kept + [None] * len(append)
-    return {"before_uris": old, "before_added_at": old_dates, "after_added_at": new_dates, "sources": sources}
+    return {**snapshots, "before_uris": old, "before_added_at": old_dates,
+            "after_added_at": new_dates, "sources": sources}
 
 
 class OperationBookkeeping:

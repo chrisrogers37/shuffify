@@ -24,6 +24,7 @@ class ShuffleConfig:
     algorithm_params: dict
     locked_positions: dict[int, str]
     dated_locks: tuple[tuple[int, str, str], ...] = ()
+    revision_locks: tuple[tuple[int, str, str], ...] = ()
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):
@@ -40,6 +41,8 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 "locked_positions": sorted([position, uri] for position, uri in config.locked_positions.items())}
     if config.dated_locks:
         identity["dated_locks"] = [list(lock) for lock in config.dated_locks]
+    if config.revision_locks:
+        identity["revision_locks"] = [list(lock) for lock in config.revision_locks]
 
     def prepare():
         observed = WorkshopCommitService(runtime.api).read_complete(
@@ -59,6 +62,14 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A dated pin no longer matches its playlist row. "
+                    "Reload the playlist in Workshop and review the pin.",
+                )
+        for position, uri, revision in config.revision_locks:
+            if (observed.snapshot_id != revision or config.locked_positions.get(position) != uri
+                    or not 0 <= position < len(observed.tracks) or observed.track_uris[position] != uri):
+                raise CaptureRejected(
+                    "configuration_changed",
+                    "A revision-bound pin no longer matches its playlist row. "
                     "Reload the playlist in Workshop and review the pin.",
                 )
         tracks = [

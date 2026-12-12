@@ -199,6 +199,7 @@ def _config(runtime, name, values):
         workspace_id, target, definition.algorithm_name, params,
         {lock.position: lock.track_uri for lock in config.locks},
         dated_locks=config.dated_locks,
+        revision_locks=config.revision_locks,
     )
 
 

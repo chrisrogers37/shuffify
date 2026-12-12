@@ -1,6 +1,7 @@
 """Pin identity across verified restoration and incremental playlist writes."""
 
 from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy.orm import Session
@@ -10,6 +11,7 @@ from tests.services.operations.test_crash_recovery import uri
 from tests.services.operations.test_restore_command import restoration as restoration
 from tests.services.operations.test_routine_commands import routine as routine
 from tests.services.operations.test_unarchive_command import move as move
+from tests.workspaces import session_values
 
 OLD = "2026-01-01T00:00:00Z"
 NEW = "2026-02-01T00:00:00Z"
@@ -114,3 +116,63 @@ def test_drip_checks_the_postwrite_date_of_a_mapped_unique_row_with_no_prewrite_
             assert saved is None
         else:
             assert (saved.position, saved.occurrence_added_at) == (3, datetime.fromisoformat(OLD))
+
+
+@pytest.mark.parametrize(("source", "after_date"), [
+    ("verified", None),
+    ("verified", OLD),
+    ("legacy", None),
+    ("external_revision", None),
+])
+def test_drip_keeps_a_verified_undated_copy_only_from_its_own_revision(routine, dates_after_writes, source, after_date):
+    duplicate = uri(2)
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[duplicate, duplicate], track_added_at=[OLD, None], snapshot_id="reviewed")
+    client = routine.app.test_client()
+    with client.session_transaction() as session:
+        session.update(session_values(routine.workspace))
+    body = {"track_uri": duplicate, "position": 1}
+    if source != "legacy":
+        body.update(added_at=None, expected_snapshot_id="reviewed")
+    with patch("shuffify.routes.require_auth", return_value=routine.factory(routine.workspace)):
+        reply = client.post("/api/workshop/target/locks/toggle", json=body)
+    assert reply.status_code == 200, reply.json
+    original = reply.json["lock"]
+    assert original.get("occurrence_snapshot_id") == (None if source == "legacy" else "reviewed")
+    if source == "external_revision":
+        target["snapshot_id"] = "external"
+    dates_after_writes["POST", "/playlists/target/items"] = [NEW, NEW, OLD, after_date]
+
+    row, _ = routine.enqueue("drip")
+    assert routine.run(row).state == "succeeded"
+    assert target["track_uris"] == [uri(4), uri(4), duplicate, duplicate]
+
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, original["id"])
+        if source == "verified":
+            assert saved.position == 3
+            if after_date is None:
+                assert saved.occurrence_added_at is None
+                assert saved.occurrence_snapshot_id == target["snapshot_id"] != "reviewed"
+            else:
+                assert saved.occurrence_added_at == datetime.fromisoformat(after_date)
+                assert saved.occurrence_snapshot_id is None
+        else:
+            assert saved is None
+
+
+def test_scheduled_shuffle_refuses_a_pin_from_a_different_revision(routine):
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[uri(1), uri(1), uri(2)], track_added_at=[OLD, None, OLD], snapshot_id="reviewed")
+    db.session.add(TrackLock(
+        workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=uri(1),
+        position=1, occurrence_snapshot_id="reviewed",
+    ))
+    db.session.commit()
+    row, command = routine.enqueue("shuffle")
+    assert command.config.revision_locks == ((1, uri(1), "reviewed"),)
+    target["snapshot_id"] = "external"
+    completed = routine.run(row)
+    assert completed.state == "failed"
+    assert completed.journal["result"]["error_code"] == "configuration_changed"
+    assert completed.journal["plans"] == []

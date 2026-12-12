@@ -157,7 +157,7 @@ export function createToolsController(
     rows.map((o) => ({ key: o.key, uri: o.uri, added_at: o.track.added_at }));
   const lockResolution = (
     items: readonly TrackLock[] = state.locks.items,
-    view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
+    view: Pick<WorkshopState, "baseline" | "working" | "baselineSnapshotId"> = core.getSnapshot(),
     groups = pinGroups,
   ) => {
     return resolveLocks(
@@ -167,6 +167,7 @@ export function createToolsController(
       pinnedBaseline === view.baseline ? pinnedRows : undefined,
       undefined,
       groups,
+      view.baselineSnapshotId,
     );
   };
   // An unresolvable pin blocks preview and save until the user unlocks it.
@@ -260,7 +261,8 @@ export function createToolsController(
     }
   }
   core.onBaselineReplaced((_previous, reason) => {
-    if (reason === "save") pinGroups = new Map();
+    if (reason === "save")
+      pinGroups = new Map([...pinGroups].filter(([, group]) => group.kind === "verified-undated"));
     // Reload or save can leave the cached pins out of sync with the new rows.
     lockReadGeneration++;
     lockPending = null;

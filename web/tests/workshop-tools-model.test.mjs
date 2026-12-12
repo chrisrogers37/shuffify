@@ -2,6 +2,65 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import algorithms from "../fixtures/workshop-tools/algorithms.json" with { type: "json" };
 const uri = (n) => `spotify:track:${String(n).padStart(22, "0")}`;
+test("any unknown addition date requires a snapshot for every copy of the URI", async () => {
+  const { requiresPinSnapshot } = await import("../src/pages/workshop/tools/model.ts");
+  const date = "2026-01-01T00:00:00Z";
+  const later = "2026-01-02T00:00:00Z";
+  const copies = [
+    [1, date], [1, null], [1, later],
+    [2, "not-a-date"], [2, date],
+    [3, date], [3, "2025-12-31T19:00:00-05:00"], [3, later],
+    [4, date], [4, later],
+  ].map(([n, added_at], i) => ({ key: String(i), uri: uri(n), track: { added_at } }));
+  assert.deepEqual(
+    copies.map(({ key }) => requiresPinSnapshot(copies, key)),
+    [true, true, true, true, true, true, true, false, false, false],
+  );
+  const observed = copies.filter(({ key }) => key !== "1" && key !== "3");
+  assert.equal(requiresPinSnapshot(observed, "0"), false);
+  assert.equal(requiresPinSnapshot(observed, "4"), false);
+});
+
+test("an undated pin needs matching revision and slot evidence", async () => {
+  const { observePinGroups, resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const dated = { key: "dated", uri: uri(1), added_at: "2026-01-01T00:00:00Z" };
+  const undated = { key: "undated", uri: uri(1), added_at: null };
+  const sibling = { ...undated, key: "sibling" };
+  const baseline = [dated, undated, sibling];
+  const legacy = {
+    id: 1, track_uri: uri(1), position: 1, lock_tier: "super",
+    expires_at: null, created_at: "2026-02-01T00:00:00Z", added_at: null,
+  };
+  const pin = { ...legacy, occurrence_snapshot_id: "verified-revision" };
+  const resolve = (lock, snapshotId, rows = baseline, groups) =>
+    resolveLocks(rows, rows, [lock], new Map([[pin.id, undated.key]]), undefined, groups, snapshotId);
+
+  assert.deepEqual(resolve(pin, "verified-revision").held, { undated: true });
+  for (const result of [
+    resolve(legacy, "verified-revision"),
+    resolve(pin, undefined),
+    resolve(pin, "another-revision"),
+    resolve({ ...pin, position: 0 }, "verified-revision"),
+    resolve(pin, "verified-revision", [dated, { ...undated, added_at: "not-a-date" }, sibling]),
+  ]) {
+    assert.deepEqual(result.held, {});
+    assert.match(result.conflicts[pin.id], /cannot tell which copy/);
+  }
+
+  const groups = observePinGroups(baseline, [pin], new Map());
+  const changed = [dated, { ...undated, added_at: "2026-03-01T00:00:00Z" }];
+  assert.deepEqual(resolve(legacy, "another-revision", changed).held, { dated: true });
+  for (const unverified of [legacy, { ...legacy, added_at: "not-a-date" }]) {
+    const missingProof = observePinGroups(changed, [unverified], groups);
+    const result = resolve(unverified, "another-revision", changed, missingProof);
+    assert.deepEqual(result.held, {});
+    assert.match(result.conflicts[pin.id], /Reload from Spotify/);
+  }
+  const datedPin = { ...legacy, added_at: changed[1].added_at };
+  const recovered = observePinGroups(changed, [datedPin], groups);
+  assert.deepEqual(resolve(datedPin, "another-revision", changed, recovered).held, { undated: true });
+});
+
 test("all seven algorithms use server defaults and metadata constraints", async () => {
   const m = await import("../src/pages/workshop/tools/model.ts");
   assert.equal(algorithms.length, 7);
