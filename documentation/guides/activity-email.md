@@ -11,9 +11,26 @@ Activity belongs to the signed-in workspace. Its stable links open through sign-
 
 ## Qualify email separately
 
-The ordinary harness uses fake Google, fake Spotify and disabled mail. Run the held and unheld journeys with `scripts/harness.sh e2e -k 'verified_partial_hold or verified_partial_without_hold'`. Shut down that harness before the email run. Use a fresh harness database for each release gate.
+Use the same disposable local harness database for both gates. The fixtures empty the application tables between cases, refresh the worker's schedules and reset fake Google and Spotify. Keep the database through the harness restart so both gates exercise the same migrated schema.
 
-Set `HARNESS_ACTIVITY_MAIL_PORT` to an unused local TCP port for the second setup and for its test command. Run `scripts/harness.sh setup --quick` and `scripts/harness.sh e2e tests/e2e/activity_mail_gate.py -k test_activity_opt_in_mail_gate`. The test hosts the TLS mail receiver on 127.0.0.1. The harness pins its generated certificate and allows only local service ports. Use `scripts/harness.sh down` afterward.
+Run Activity with mail disabled first. The five cases cover the held and unheld routines and opening an older Activity link through sign-in at three screen sizes.
+
+```sh
+unset HARNESS_ACTIVITY_MAIL_PORT
+scripts/harness.sh setup --quick
+scripts/harness.sh e2e --fail-on-skip -k 'verified_partial_hold or verified_partial_without_hold or link_to_an_older_activity'
+scripts/harness.sh down
+```
+
+Restart with mail enabled and pass the mail test file explicitly. These two cases exercise delivery to the owner's default address and a verified alternate. The test hosts its TLS mail receiver on 127.0.0.1 and the harness pins its certificate. Choose an unused local port for the receiver and keep it set through the test.
+
+```sh
+export HARNESS_ACTIVITY_MAIL_PORT=8925
+scripts/harness.sh setup --quick
+scripts/harness.sh e2e tests/e2e/activity_mail_gate.py --fail-on-skip -k test_activity_opt_in_mail_gate
+scripts/harness.sh down
+unset HARNESS_ACTIVITY_MAIL_PORT
+```
 
 Enable production owner mail only after the separate release authorization. A workspace owner selects each activity type in Settings. A new verified alternative pauses delivery until confirmed or canceled. Existing accounts obtain a current default recipient through a verified Google sign-in. Re-enrollment and address changes apply prospectively.
 
