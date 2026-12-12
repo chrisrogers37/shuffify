@@ -16,51 +16,22 @@ import {
   attentionLabels,
   parseFeedDetail,
   parseFeedPage,
-  readFeed,
 } from "./feed";
 import type { useProofReadAuthority } from "../../auth/useProofReadAuthority";
-import { SelectedActivityRun } from "./ActivityPage";
-import { activityRunSelection } from "./model";
+import { useClock } from "../library/hooks";
+import { ActivityStats, SelectedActivityRun } from "./ActivityPage";
+import { activityRunSelection, hasStarterProof, readActivity } from "./model";
 import { FeedRow } from "./FeedRow";
 import { WithdrawalActivity } from "./WithdrawalActivity";
-
-function ActivityStats({ stats }: { stats: QuickStats }) {
-  return (
-    <div
-      className="sh-container sh-activity-stats"
-      role="group"
-      aria-label="Activity totals"
-    >
-      {[
-        [stats.total_shuffles, "Shuffles"],
-        [stats.active_schedule_count, "Enabled routines"],
-        [stats.total_scheduled_runs, "Routine runs"],
-        [stats.total_snapshots, "Snapshots saved"],
-      ].map(([value, label]) => (
-        <div key={label} className="sh-activity-stat">
-          <p className="sh-activity-stat-value">{value}</p>
-          <p>{label}</p>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function ReadError({ problem, retry }: { problem: Error; retry: () => void }) {
   const alert = useRef<HTMLDivElement>(null);
   const [deadline] = useState(() => retryDeadline(problem, Date.now()) ?? 0);
-  const [now, setNow] = useState(Date.now);
+  const now = useClock(deadline);
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
   useEffect(() => {
     alert.current?.focus();
-    if (deadline <= Date.now()) return;
-    const timer = setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (current >= deadline) clearInterval(timer);
-    }, 250);
-    return () => clearInterval(timer);
-  }, [deadline]);
+  }, []);
   return (
     <div role="alert" ref={alert} tabIndex={-1}>
       <State
@@ -158,7 +129,7 @@ function FeedView({
           ? `?${query}`
           : "";
       try {
-        const response = await readFeed(
+        const response = await readActivity(
           api,
           "/api/activity/feed" + path,
           controller.signal,
@@ -171,8 +142,7 @@ function FeedView({
             recheck();
             return;
           }
-          const run = result.entry?.run;
-          const visible = grant !== undefined || !(run?.starter_timezone || run?.starter_outcome);
+          const visible = grant !== undefined || !hasStarterProof(result.entry?.run);
           setEntries(result.entry && visible ? [result.entry] : []);
         } else {
           const page = parseFeedPage(response);
@@ -195,7 +165,7 @@ function FeedView({
             return [
               ...previous,
               ...page.entries.filter((item) => !ids.has(item.id) &&
-                (grant !== undefined || !(item.run?.starter_timezone || item.run?.starter_outcome))),
+                (grant !== undefined || !hasStarterProof(item.run))),
             ];
           });
           setNext(page.next_cursor);
