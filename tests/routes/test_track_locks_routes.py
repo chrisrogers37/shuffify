@@ -126,6 +126,24 @@ class TestToggleLock:
         assert data["lock"]["lock_tier"] == "standard"
 
     @patch("shuffify.routes.require_auth")
+    def test_toggle_with_stale_lock_id_is_a_409(
+        self, mock_auth, auth_client
+    ):
+        mock_auth.return_value = MagicMock()
+        resp = auth_client.post(
+            api_path("/workshop/pl1/locks/toggle"),
+            json={
+                "track_uri": "spotify:track:t1",
+                "position": 0,
+                "lock_id": 987654,
+            },
+        )
+        assert resp.status_code == 409
+        assert resp.get_json()["success"] is False
+        listing = auth_client.get(api_path("/workshop/pl1/locks"))
+        assert listing.get_json()["locks"] == []
+
+    @patch("shuffify.routes.require_auth")
     def test_toggle_upgrades_to_super(
         self, mock_auth, auth_client
     ):

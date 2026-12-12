@@ -33,6 +33,7 @@ interface ToolsState {
     phase: "idle" | "loading" | "ready" | "error" | "installing";
     items: TrackLock[];
     unknown: boolean;
+    conflict: string;
   };
   catalog: Action & {
     query: string;
@@ -73,7 +74,13 @@ export function createToolsController(
 ) {
   let state: DeepReadonly<ToolsState> = freeze({
     algorithm: { ...action(), selected: "", values: {}, errors: {} },
-    locks: { ...action(), phase: "idle", items: [], unknown: false },
+    locks: {
+      ...action(),
+      phase: "idle",
+      items: [],
+      unknown: false,
+      conflict: "",
+    },
     catalog: {
       ...action(),
       query: "",
@@ -140,8 +147,40 @@ export function createToolsController(
   const pinnedRows = new Map<number, string>();
   const lockResolution = (items: readonly TrackLock[] = state.locks.items) => {
     const view = core.getSnapshot();
-    return resolveLocks(view.baseline, view.working, items, pinnedRows);
+    return resolveLocks(
+      view.baseline,
+      view.working.map((o) => ({
+        key: o.key,
+        uri: o.uri,
+        added_at: o.track.added_at,
+      })),
+      items,
+      pinnedRows,
+    );
   };
+  // An unresolvable pin blocks preview and save until the user unlocks it.
+  let releaseConflict: (() => void) | null = null,
+    claimingConflict = false;
+  const lockConflict = () =>
+    Object.values(lockResolution().conflicts)[0] ?? "";
+  function syncConflict() {
+    const text = state.locks.phase === "ready" ? lockConflict() : "";
+    if (text && !releaseConflict && !claimingConflict) {
+      claimingConflict = true;
+      releaseConflict = core.claim({
+        owner: "workshop-tools-lock-conflict",
+        resource: `pins:${core.playlistId}`,
+        access: "write",
+        reason: text,
+      });
+      claimingConflict = false;
+    } else if (!text && releaseConflict) {
+      const fn = releaseConflict;
+      releaseConflict = null;
+      fn();
+    }
+    if (state.locks.conflict !== text) update("locks", { conflict: text });
+  }
   let deferredList: Snapshot[] | null = null;
   const lockClaim = () => {
     if (releaseLocks || claimingLocks) return;
@@ -184,9 +223,11 @@ export function createToolsController(
       });
     }
     installing = false;
+    syncConflict();
   }
   core.subscribe(() => {
     configure();
+    syncConflict();
     if (confirmedLocks) installLocks();
     if (
       initialized &&
@@ -271,6 +312,10 @@ export function createToolsController(
       !core.permission("preview").allowed
     )
       return false;
+    if (lockConflict()) {
+      update("algorithm", { error: lockConflict(), message: "" });
+      return false;
+    }
     const a = core
       .getSnapshot()
       .context?.algorithms.find(
@@ -338,7 +383,12 @@ export function createToolsController(
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
-      const value = await client.toggleLock(row.uri, position, existing?.id);
+      const value = await client.toggleLock(
+        row.uri,
+        position,
+        existing?.id,
+        row.track.added_at,
+      );
       if (!canRead()) return;
       const items = state.locks.items.filter(
         (l) => l.id !== existing?.id,

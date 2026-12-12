@@ -105,7 +105,14 @@ export function workshopPermission(
         ? [`routine:${subject ?? target}`]
         : group === "metadata"
           ? [`metadata:${target}`]
-          : [`tracks:${target}`, `history:${target}`];
+          : [
+              `tracks:${target}`,
+              `history:${target}`,
+              // An unresolvable pin blocks only what would act on it.
+              ...(["preview", "review", "save"].includes(group)
+                ? [`pins:${target}`]
+                : []),
+            ];
   const claim = state.claims.find(
     (c) => c.access === "write" && resources.includes(c.resource),
   );

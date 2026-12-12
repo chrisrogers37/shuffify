@@ -42,6 +42,11 @@ export function LockRowAction({
           {p.reason}
         </p>
       )}
+      {s.conflict && (
+        <p role="alert" className="sh-tools-error">
+          {s.conflict}
+        </p>
+      )}
       {(s.unknown || s.error) && (
         <ToolFeedback value={s} id={`row-lock-${occurrence.key}`} />
       )}
@@ -82,6 +87,11 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
         {s.items.length} active {s.items.length === 1 ? "lock" : "locks"} ·{" "}
         {s.items.filter((l) => l.lock_tier === "super").length} permanent
       </p>
+      {s.conflict && (
+        <p role="alert" className="sh-tools-error">
+          {s.conflict}
+        </p>
+      )}
       <ToolFeedback value={s} id="tools-locks" />
       <div className="sh-tools-actions">
         <Button

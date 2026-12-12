@@ -145,7 +145,7 @@ test("a pin holds its own copy of a duplicated track and the other copy stays fr
   assert.equal(h.c.getSnapshot().locks[second.key], undefined);
   assert.equal(h.t.lockFor(second.key), undefined);
 });
-test("a pin whose slot no longer names its track holds every copy rather than guessing one", async () => {
+test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
   const h = await harness((path) =>
     path.endsWith("/locks")
       ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
@@ -153,8 +153,11 @@ test("a pin whose slot no longer names its track holds every copy rather than gu
   );
   await h.t.initialize();
   const [first, , second] = h.c.getSnapshot().working;
-  assert.equal(h.c.getSnapshot().locks[first.key], true);
-  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.c.getSnapshot().locks[first.key], undefined);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.match(h.t.getSnapshot().locks.conflict, /cannot tell which copy/);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
   let toggled;
@@ -176,6 +179,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.deepEqual(toggled, {
     track_uri: uri(1),
     position: 2,
+    added_at: "second",
   });
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);
@@ -531,7 +535,7 @@ test("a pin holds its own copy of a duplicated track and the other copy stays fr
   assert.equal(h.c.getSnapshot().locks[second.key], undefined);
   assert.equal(h.t.lockFor(second.key), undefined);
 });
-test("a pin whose slot no longer names its track holds every copy rather than guessing one", async () => {
+test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
   const h = await harness((path) =>
     path.endsWith("/locks")
       ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
@@ -539,8 +543,11 @@ test("a pin whose slot no longer names its track holds every copy rather than gu
   );
   await h.t.initialize();
   const [first, , second] = h.c.getSnapshot().working;
-  assert.equal(h.c.getSnapshot().locks[first.key], true);
-  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.c.getSnapshot().locks[first.key], undefined);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.match(h.t.getSnapshot().locks.conflict, /cannot tell which copy/);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
   let toggled;
@@ -562,6 +569,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.deepEqual(toggled, {
     track_uri: uri(1),
     position: 2,
+    added_at: "second",
   });
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);

@@ -127,7 +127,7 @@ test("naive lock expiry uses server UTC rather than the browser timezone", async
     {},
   );
 });
-test("resolveLocks holds the pinned copy only, falls back to every copy when it cannot tell", async () => {
+test("resolveLocks holds the pinned copy only, reports a conflict when it cannot tell", async () => {
   const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
   const rows = [
     { key: "k", uri: "u:k" },
@@ -139,7 +139,9 @@ test("resolveLocks holds the pinned copy only, falls back to every copy when it 
   });
   assert.deepEqual(resolveLocks(rows, rows, [pin(1, 1)]).held, { o: true });
   assert.deepEqual(resolveLocks(rows, rows, [pin(1, 2)]).byKey.n.id, 1);
-  assert.deepEqual(resolveLocks(rows, rows, [pin(1, 0)]).held, { o: true, n: true });
+  const lost = resolveLocks(rows, rows, [pin(1, 0)]);
+  assert.deepEqual(lost.held, {});
+  assert.deepEqual(Object.keys(lost.conflicts), ["1"]);
   assert.deepEqual(
     resolveLocks(rows, rows, [pin(1, 0)], new Map([[1, "n"]])).held,
     { n: true },
@@ -147,4 +149,48 @@ test("resolveLocks holds the pinned copy only, falls back to every copy when it 
   assert.deepEqual(resolveLocks(rows, rows.slice(0, 2), [pin(1, 2)]).held, {});
   const expired = { ...pin(1, 1), lock_tier: "standard", expires_at: "2000-01-01T00:00:00Z" };
   assert.deepEqual(resolveLocks(rows, rows, [expired]).held, {});
+});
+test("resolveLocks follows the pinned copy's added_at when Spotify swaps duplicates", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const old = "2026-10-16T00:00:00Z", fresh = "2026-12-11T23:42:00Z";
+  // After reload the NEW copy sits at slot 2, where the pin was set.
+  const rows = [
+    { key: "k", uri: "u:k", added_at: "2026-01-01T00:00:00Z" },
+    { key: "n", uri: "u:dup", added_at: fresh },
+    { key: "o", uri: "u:dup", added_at: old },
+  ];
+  const pin = (extra) => ({
+    id: 1, track_uri: "u:dup", position: 1, lock_tier: "standard",
+    created_at: "2026-12-11T23:30:00Z", expires_at: "2027-01-10T23:30:00Z", ...extra,
+  });
+  const fp = resolveLocks(rows, rows, [pin({ added_at: old })], new Map([[1, "n"]]));
+  assert.deepEqual(fp.held, { o: true });
+  assert.deepEqual(fp.conflicts, {});
+  // Legacy pin: only the copy added before the pin was made qualifies.
+  assert.deepEqual(resolveLocks(rows, rows, [pin({})]).held, { o: true });
+  // Identical stamps and nothing to break the tie: conflict, nothing held.
+  const same = rows.map((r) => (r.uri === "u:dup" ? { ...r, added_at: old } : r));
+  const tie = resolveLocks(same, same, [pin({ added_at: old, position: 0 })]);
+  assert.deepEqual(tie.held, {});
+  assert.equal(Object.keys(tie.conflicts).length, 1);
+  // Its row is gone: nothing held, no conflict, never moved to another copy.
+  const gone = resolveLocks(rows, rows.slice(0, 2), [pin({ added_at: old })]);
+  assert.deepEqual(gone.held, {});
+  assert.deepEqual(gone.conflicts, {});
+});
+test("resolveLocks: the one copy predating a legacy pin beats a reassigned key and the slot", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const rows = [
+    { key: "a", uri: "u:dup", added_at: "2026-10-16T00:00:00Z" },
+    { key: "b", uri: "u:dup", added_at: "2026-12-11T23:42:00Z" },
+  ];
+  const pin = {
+    id: 1, track_uri: "u:dup", position: 1, lock_tier: "super", expires_at: null,
+    created_at: "2026-12-11T23:30:00Z",
+  };
+  assert.deepEqual(resolveLocks(rows, rows, [pin], new Map([[1, "b"]])).held, { a: true });
+  // The predating copy was removed from the draft: hold nothing, never the later one.
+  const gone = resolveLocks(rows, rows.slice(1), [pin], new Map([[1, "b"]]));
+  assert.deepEqual(gone.held, {});
+  assert.deepEqual(gone.conflicts, {});
 });
