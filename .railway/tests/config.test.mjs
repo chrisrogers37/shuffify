@@ -132,6 +132,8 @@ test("config plans leave alone the optional variables the app reads and the file
     for (const name of [
       "EDGE_ORIGIN_SECRET_NEXT",
       "GIT_SHA",
+      "ACTIVITY_FEED_ENABLED",
+      "ACTIVITY_EMAIL_ENABLED",
       "SCHEDULER_THREAD_POOL_SIZE",
       "SENTRY_DSN",
       "SENTRY_ENVIRONMENT",

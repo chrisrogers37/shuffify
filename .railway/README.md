@@ -54,6 +54,8 @@ the target environment before evaluating the enabled deployment plan.
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Worker in SMTP modes |
 | `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | Worker in `smtp-auth` mode |
 
+The owner manages `ACTIVITY_FEED_ENABLED` and `ACTIVITY_EMAIL_ENABLED` on the API and worker. Both default to false. The config plan preserves these settings across email modes so Activity can ship before mail. The worker owns SMTP and Resend credentials. [Activity rollout and qualification](../documentation/guides/activity-email.md)
+
 Use port `465` unless the relay specifies another implicit TLS port.
 The worker uses the selected mail transport.
 Keep actual credential values in Railway shared secrets. Start with the

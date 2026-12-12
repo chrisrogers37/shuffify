@@ -185,6 +185,11 @@ print(",".join(str(urlsplit(u).port or d) for u, d in zip(sys.argv[1:], (6379, 5
 ' "$(redis_url)" "$(database_url)")"
   fi
   ALLOW_PORTS="${URL_PORTS},${APP_PORT},${API_PORT},${FAKE_SPOTIFY_PORT},${FAKE_GOOGLE_PORT},${WORKER_CONTROL_PORT}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    [[ "${HARNESS_ACTIVITY_MAIL_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] && (( HARNESS_ACTIVITY_MAIL_PORT <= 65535 )) \
+      || die "HARNESS_ACTIVITY_MAIL_PORT must be a TCP port"
+    ALLOW_PORTS+=",$HARNESS_ACTIVITY_MAIL_PORT"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -204,7 +209,7 @@ clean_env() {
 # Fills HARNESS_CMD with the command wrapped in the harness environment.
 harness_cmd() {
   local py="$1"; shift
-  local overrides=() secrets=()
+  local overrides=() secrets=() mail=()
   while [[ "$1" != "--" ]]; do overrides+=("$1"); shift; done
   shift
 
@@ -214,6 +219,11 @@ harness_cmd() {
   allow_ports "${py}"
   mapfile -t secrets < "${STATE}/secrets.env"
   clean_env "${py}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    mail=(ACTIVITY_EMAIL_ENABLED=true EMAIL_TRANSPORT_BACKEND=smtp
+          EMAIL_FROM=activity@example.test EMAIL_SMTP_HOST=127.0.0.1 EMAIL_SMTP_PORT="${HARNESS_ACTIVITY_MAIL_PORT}"
+          SSL_CERT_FILE="${STATE}/mail-cert.pem")
+  fi
 
   # No proxy variables: harness processes have no business on the internet,
   # and the network guard would refuse the proxy's port regardless.
@@ -241,6 +251,7 @@ harness_cmd() {
     SHUFFIFY_NETGUARD_ALLOW_PORTS="${ALLOW_PORTS}"
     SHUFFIFY_NETGUARD_LOG="${VIOLATIONS}"
     "${secrets[@]}"
+    "${mail[@]}"
     "${overrides[@]}"
     "$@")
 }
@@ -509,7 +520,9 @@ start_app() {
   stop_proc app
   log "starting the API on ${API_URL}"
   require_netguard "${py}"
-  harness_cmd "${py}" -- "${py}" -m gunicorn --worker-class gthread \
+  # Match the deployed process split. The API can enqueue a challenge without transport credentials.
+  harness_cmd "${py}" EMAIL_TRANSPORT_BACKEND=disabled EMAIL_FROM= EMAIL_SMTP_HOST= EMAIL_SMTP_PORT= -- \
+    "${py}" -m gunicorn --worker-class gthread \
     --workers 1 --threads 8 --timeout 30 --bind "127.0.0.1:${API_PORT}" run:app
   # The schema check runs here for real: MIGRATE_ON_STARTUP is off, so the
   # app refuses to start unless migrate() left the schema at head.
@@ -660,6 +673,9 @@ cmd_setup() {
   py="$(python_bin)"
   install_deps "${py}"
   ensure_secrets "${py}"
+  if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
+    "${py}" -c 'from pathlib import Path; import sys; from tests.loopback_mail import create_local_identity; create_local_identity(Path(sys.argv[1]))' "${STATE}"
+  fi
   start_services "${py}"
   migrate "${py}"
   build_frontend
@@ -741,7 +757,7 @@ cmd_e2e() {
     || die "the fake Google is not answering ${FAKE_GOOGLE_URL}; run scripts/harness.sh setup first"
   local py rc=0
   py="$(python_bin)"
-  log "behaviour tests: tests/e2e against ${APP_URL} and the fakes"
+  log "behaviour tests against ${APP_URL} and the fakes"
   # The two settings that say where Playwright's browser is, when either is set,
   # and GITHUB_ACTIONS, which the browser launches read (tests/e2e/test_pages.py).
   harness_cmd "${py}" SHUFFIFY_E2E_APP_URL="${APP_URL}" SHUFFIFY_E2E_FAKE_URL="${FAKE_SPOTIFY_URL}" \
@@ -749,7 +765,7 @@ cmd_e2e() {
     ${PLAYWRIGHT_BROWSERS_PATH:+"PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH}"} \
     ${XDG_CACHE_HOME:+"XDG_CACHE_HOME=${XDG_CACHE_HOME}"} \
     ${GITHUB_ACTIONS:+"GITHUB_ACTIONS=${GITHUB_ACTIONS}"} -- \
-    "${py}" -m pytest tests/e2e -p no:cacheprovider "$@"
+    "${py}" -m pytest -o testpaths=tests/e2e -p no:cacheprovider "$@"
   # Failed tests or not, show what the network guard blocked and what the
   # fake recorded: either may be why they failed.
   "${HARNESS_CMD[@]}" || rc=$?

@@ -38,6 +38,8 @@ function configuredGitSource() {
 // patterns alone; any other service variable this file does not declare is planned for deletion. `*` matches any run
 // of characters, and the CLI refuses a pattern that matches a declared key, in any email mode.
 const ignoredVariables = [
+  "ACTIVITY_FEED_ENABLED",
+  "ACTIVITY_EMAIL_ENABLED",
   "EDGE_ORIGIN_SECRET_NEXT",
   "GIT_SHA",
   "SCHEDULER_THREAD_POOL_SIZE",

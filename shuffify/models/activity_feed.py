@@ -1,5 +1,7 @@
 """Sparse owner Activity index. A root is a feed entry; children are its transitions."""
 
+import logging
+
 from flask import current_app, has_app_context
 from sqlalchemy import and_, case, event, inspect, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
@@ -46,6 +48,9 @@ class WorkspaceFeedEvent(db.Model):
     )
 
 
+_OPENING_TYPES = frozenset({"routine_partial", "routine_unverified", "routine_busy",
+                            "routine_unchanged_failure", "connection_paused"})
+logger = logging.getLogger(__name__)
 _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
@@ -62,9 +67,13 @@ def insert_feed_event(connection, *, offer_email=True, **values):
         offer_email and not values.get("historical") and email_enabled()
         and (action == "opened" or (action == "recorded" and not values.get("state") and not values.get("root_id")))
     )
-    return connection.execute(
+    inserted = connection.execute(
         insert(table).values(**values).on_conflict_do_nothing(index_elements=_SOURCE_KEY)
     ).rowcount
+    if action == "opened" and not inserted:
+        label = values["type"] if values["type"] in _OPENING_TYPES else "other"
+        logger.info("activity_duplicate_opening_attempt type=%s", label)
+    return inserted
 
 
 def is_routine_run(row):
@@ -96,18 +105,27 @@ def _execution_values(row):
                 execution_id=row.id, type=kind, occurred_at=row.started_at, local_only=False)
 
 
+def linked_run_id(activity_type, metadata):
+    """Read the run an Activity log names, or None when its retained link is absent or malformed."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    linked_id = metadata.get("execution_id" if activity_type in _RUN_LOG_TYPES else "operation_id")
+    return linked_id if type(linked_id) is int and 0 < linked_id <= 2_147_483_647 else None
+
+
+def summarizes_run(activity_type, run):
+    """Whether this kind of Activity log is an owner-visible summary of the linked run."""
+    run_log = activity_type in _RUN_LOG_TYPES and (
+        is_routine_run(run) or run.kind in ("raid_now", "drip_now", "raid_and_drip"))
+    return run_log or OPERATION_TYPES.get(run.kind) == activity_type
+
+
 def _link_summary(connection, activity, kind, linked_id):
-    if type(linked_id) is not int or not 0 < linked_id <= 2_147_483_647:
-        return None
     run = connection.execute(select(
         JobExecution.id, JobExecution.kind, JobExecution.workspace_id,
         JobExecution.schedule_id, JobExecution.started_at, JobExecution.starter_outcome_version,
     ).where(JobExecution.id == linked_id, JobExecution.workspace_id == activity.workspace_id)).one_or_none()
     values = _execution_values(run) if run is not None else None
-    if values is None:
-        return None
-    run_log = kind in _RUN_LOG_TYPES and (is_routine_run(run) or run.kind in ("raid_now", "drip_now", "raid_and_drip"))
-    if not run_log and kind != values["type"]:
+    if values is None or not summarizes_run(kind, run):
         return None
     # If an old producer wrote the run before deployment, importing its Activity
     # summary first must create the same historical root a run-first import would.
@@ -162,11 +180,11 @@ def project_source(connection, row, *, historical):
     values = {"workspace_id": row.workspace_id, "historical": historical, "transition": "recorded"}
     if isinstance(row, ActivityLog):
         kind = row.activity_type if row.activity_type in _KNOWN_ACTIVITY_TYPES else "workspace_activity"
-        metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
-        key = metadata.get("execution_id" if kind in _RUN_LOG_TYPES else "operation_id")
-        linked = _link_summary(connection, row, kind, key)
-        if linked is not None:
-            return linked
+        linked_id = linked_run_id(kind, row.metadata_json)
+        if linked_id is not None:
+            linked = _link_summary(connection, row, kind, linked_id)
+            if linked is not None:
+                return linked
         if historical and connection.scalar(select(WorkspaceFeedEvent.id).where(
             WorkspaceFeedEvent.workspace_id == row.workspace_id, WorkspaceFeedEvent.summary_activity_id == row.id,
         ).limit(1)) is not None:
