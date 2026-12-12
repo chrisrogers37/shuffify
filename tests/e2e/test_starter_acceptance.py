@@ -104,7 +104,11 @@ def test_verified_due_shuffle_survives_browser_exit_and_matches_the_cohort(brows
         proof = card["starter_progress"]
         if proof["state"] == "verified":
             break
-        assert proof["state"] in {"pending", "waiting", "delayed", "running"}, proof
+        if proof["state"] == "unavailable":
+            # The progress read hides execution details while the worker holds the workspace lock.
+            assert proof == {"state": "unavailable", "execution_id": None, "changed_positions": None}
+        else:
+            assert proof["state"] in {"pending", "waiting", "delayed", "running"}, proof
         time.sleep(2)
     else:
         pytest.fail(f"The first scheduled shuffle did not verify by {deadline.isoformat()}: {card}")

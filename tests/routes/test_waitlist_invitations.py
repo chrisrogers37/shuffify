@@ -31,8 +31,9 @@ CLAIM = "/api/waitlist/claim"
 
 
 @pytest.fixture
-def invitations_enabled(app):
-    app.config.update(WAITLIST_INVITATIONS_ENABLED=True, PUBLIC_ORIGIN="http://localhost")
+def waitlist_entry_id(app):
+    """Production signup rules, a public origin and one waiting entry."""
+    app.config.update(CONFIG_NAME="production", PUBLIC_ORIGIN="http://localhost")
     with app.app_context():
         waitlist.join(EMAIL)
         return db.session.scalar(db.select(WaitlistEntry.id))
@@ -63,8 +64,8 @@ def _google_signup(app, monkeypatch, token, **claims):
     return client.get("/auth/google/callback", query_string={"code": "synthetic", "state": state})
 
 
-def test_operator_admission_has_no_side_effects_until_opt_in_dispatch(app, invitations_enabled):
-    entry_id = str(invitations_enabled)
+def test_operator_admission_has_no_side_effects_until_opt_in_dispatch(app, waitlist_entry_id):
+    entry_id = str(waitlist_entry_id)
     assert _cli(app, "admit", entry_id).exit_code == 0
     assert _cli(app, "admit", entry_id).exit_code == 1
     assert "active/pending" in _cli(app, "review").output
@@ -88,9 +89,9 @@ def test_operator_admission_has_no_side_effects_until_opt_in_dispatch(app, invit
         assert {row.status for row in db.session.scalars(db.select(InvitationEmailOutbox))} == {"sent"}
 
 
-def test_invitation_email_explains_both_signup_paths(app, invitations_enabled):
+def test_invitation_email_explains_both_signup_paths(app, waitlist_entry_id):
     with app.app_context():
-        invitation_id = invitations.issue(invitations_enabled)
+        invitation_id = invitations.issue(waitlist_entry_id)
         message = invitations._invitation_email(invitation_id, "https://raccoon.example")
         assert message.recipient == EMAIL
         assert f"one-time link and sign in with Google as {EMAIL}" in message.body
@@ -99,9 +100,9 @@ def test_invitation_email_explains_both_signup_paths(app, invitations_enabled):
         assert "you can ignore it" in message.body
 
 
-def test_preexisting_v1_email_link_redeems_at_google_return(app, invitations_enabled, monkeypatch):
+def test_preexisting_v1_email_link_redeems_at_google_return(app, waitlist_entry_id, monkeypatch):
     with app.app_context():
-        invitation_id = invitations.issue(invitations_enabled)
+        invitation_id = invitations.issue(waitlist_entry_id)
         old_signer = URLSafeSerializer(
             app.secret_key, salt="shuffify-waitlist-invitation-v1", signer_kwargs={"digest_method": hashlib.sha256}
         )
@@ -112,9 +113,9 @@ def test_preexisting_v1_email_link_redeems_at_google_return(app, invitations_ena
 
 
 def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
-    app, invitations_enabled, monkeypatch
+    app, waitlist_entry_id, monkeypatch
 ):
-    assert _cli(app, "admit", str(invitations_enabled)).exit_code == 0
+    assert _cli(app, "admit", str(waitlist_entry_id)).exit_code == 0
     token = _deliver(app)
     assert _google_signup(app, monkeypatch, token, email_verified=False).location == "/signin?error=claim_refused"
     assert _google_signup(app, monkeypatch, token, email="wrong@example.test").location == "/signin?error=claim_refused"
@@ -146,7 +147,7 @@ def test_verified_google_signup_consumes_link_and_erasure_follows_consumed_user(
     (EMAIL, {"hd": "   "}, False),
     (EMAIL, {"hd": "example.com", "email_verified": False}, False),
 ])
-def test_direct_google_admission(app, invitations_enabled, monkeypatch, email, claims, accepted):
+def test_direct_google_admission(app, waitlist_entry_id, monkeypatch, email, claims, accepted):
     with app.app_context():
         waitlist.join(email)
         entry = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == email))
@@ -164,9 +165,9 @@ def test_direct_google_admission(app, invitations_enabled, monkeypatch, email, c
 
 
 @pytest.mark.parametrize("state", ["revoked", "expired"])
-def test_direct_google_admission_requires_live_invitation(app, invitations_enabled, monkeypatch, state):
+def test_direct_google_admission_requires_live_invitation(app, waitlist_entry_id, monkeypatch, state):
     with app.app_context():
-        invitation = db.session.get(WaitlistInvitation, invitations.issue(invitations_enabled))
+        invitation = db.session.get(WaitlistInvitation, invitations.issue(waitlist_entry_id))
         if state == "revoked":
             invitation.revoked_at = invitations.now_utc()
         else:
@@ -175,7 +176,7 @@ def test_direct_google_admission_requires_live_invitation(app, invitations_enabl
     assert _google_signup(app, monkeypatch, None, hd="example.com").location == "/signin?error=not_admitted"
 
 
-def test_google_email_must_match_without_unicode_folding(app, invitations_enabled, monkeypatch):
+def test_google_email_must_match_without_unicode_folding(app, waitlist_entry_id, monkeypatch):
     with app.app_context():
         waitlist.join("k@example.test")
         entry = db.session.scalar(db.select(WaitlistEntry.id).where(WaitlistEntry.email == "k@example.test"))
@@ -187,7 +188,7 @@ def test_google_email_must_match_without_unicode_folding(app, invitations_enable
         assert invitations.probe(token)
 
 
-def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, invitations_enabled, monkeypatch):
+def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, waitlist_entry_id, monkeypatch):
     owner = app.test_client()
     login = owner.get("/login?legal_consent=1")
     state = parse_qs(urlsplit(login.location).query)["state"][0]
@@ -203,7 +204,7 @@ def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, invi
     assert claiming.get("/api/session").json["signed_in"] is True
 
     with app.app_context():
-        token = invitations._signer().dumps(invitations.issue(invitations_enabled))
+        token = invitations._signer().dumps(invitations.issue(waitlist_entry_id))
 
     probe = invitations.probe
 
@@ -216,9 +217,9 @@ def test_claim_finishing_after_logout_does_not_restore_the_old_session(app, invi
     assert claiming.get("/api/session").json["signed_in"] is False
 
 
-def test_smtp_acceptance_survives_a_quit_error(app, invitations_enabled, monkeypatch):
+def test_smtp_acceptance_survives_a_quit_error(app, waitlist_entry_id, monkeypatch):
     with app.app_context():
-        invitation_id = invitations.issue(invitations_enabled)
+        invitation_id = invitations.issue(waitlist_entry_id)
     app.config.update(
         EMAIL_TRANSPORT_BACKEND="smtp", EMAIL_FROM="sender@example.test", EMAIL_SMTP_HOST="mail.example.test",
     )
@@ -245,9 +246,9 @@ def test_smtp_acceptance_survives_a_quit_error(app, invitations_enabled, monkeyp
         assert db.session.get(InvitationEmailOutbox, invitation_id).status == "sent"
 
 
-def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, invitations_enabled, monkeypatch):
+def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, waitlist_entry_id, monkeypatch):
     with app.app_context():
-        invitations.issue(invitations_enabled)
+        invitations.issue(waitlist_entry_id)
     attempted = []
 
     def uncertain(message):
@@ -258,7 +259,7 @@ def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, invitati
     assert "uncertain=1" in _cli(app, "dispatch").output
     assert "uncertain=0" in _cli(app, "dispatch").output
     assert len(attempted) == 1
-    assert _cli(app, "resend", str(invitations_enabled)).exit_code == 0
+    assert _cli(app, "resend", str(waitlist_entry_id)).exit_code == 0
     token = _deliver(app)
     after_expiry = invitations.now_utc() + timedelta(days=8)
     monkeypatch.setattr(invitations, "now_utc", lambda: after_expiry)
@@ -266,7 +267,7 @@ def test_expired_and_ambiguous_delivery_do_not_retry_automatically(app, invitati
 
 
 def test_delivery_receipt_commit_failure_preserves_claim_and_continues_batch(
-    app, invitations_enabled, monkeypatch
+    app, waitlist_entry_id, monkeypatch
 ):
     with app.app_context():
         waitlist.join("second@example.test")
@@ -310,8 +311,8 @@ def test_delivery_receipt_commit_failure_preserves_claim_and_continues_batch(
     assert len(delivered) == 2
 
 
-def test_signup_commit_failure_leaves_invitation_unconsumed(app, invitations_enabled, monkeypatch):
-    assert _cli(app, "admit", str(invitations_enabled)).exit_code == 0
+def test_signup_commit_failure_leaves_invitation_unconsumed(app, waitlist_entry_id, monkeypatch):
+    assert _cli(app, "admit", str(waitlist_entry_id)).exit_code == 0
     token = _deliver(app)
     with app.app_context():
         identity = GoogleIdentity("test-sub", EMAIL, True, None, None)
@@ -331,7 +332,7 @@ def test_signup_commit_failure_leaves_invitation_unconsumed(app, invitations_ena
 
 @pytest.mark.integration
 def test_postgres_parallel_claims_can_create_only_one_workspace(postgres_app):
-    postgres_app.config.update(WAITLIST_INVITATIONS_ENABLED=True, PUBLIC_ORIGIN="http://localhost")
+    postgres_app.config.update(CONFIG_NAME="production", PUBLIC_ORIGIN="http://localhost")
     with postgres_app.app_context():
         waitlist.join(EMAIL)
         invitations.issue(db.session.scalar(db.select(WaitlistEntry.id)))
@@ -357,8 +358,8 @@ def test_postgres_parallel_claims_can_create_only_one_workspace(postgres_app):
         assert db.session.scalar(db.select(db.func.count()).select_from(Workspace)) == 1
 
 
-def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitations(app, client):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL=" Operator@example.test ")
+def test_operator_notice_is_durable_and_deduplicated_without_issuing_invitations(app, client):
+    app.config.update(WAITLIST_OPERATOR_EMAIL=" Operator@example.test ")
     for email in [EMAIL, EMAIL.upper()]:
         assert client.post("/api/waitlist", json={"email": email}).status_code == 202
     assert "transport is disabled" in _cli(app, "dispatch").output
@@ -383,7 +384,7 @@ def test_operator_notice_is_durable_and_deduplicated_without_enabling_invitation
 
 def test_missing_invitation_origin_surfaces_without_holding_operator_mail(app, client):
     app.config.update(
-        WAITLIST_ENABLED=True, WAITLIST_INVITATIONS_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test",
+        WAITLIST_OPERATOR_EMAIL="operator@example.test",
     )
     assert client.post("/api/waitlist", json={"email": EMAIL}).status_code == 202
     with app.app_context():
@@ -463,9 +464,9 @@ def test_a_lost_digest_receipt_keeps_its_entries_claimed(app, monkeypatch):
     assert len(sent) == 1
 
 
-def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, client, invitations_enabled):
+def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, client, waitlist_entry_id):
     with app.app_context():
-        first_id = invitations.issue(invitations_enabled)
+        first_id = invitations.issue(waitlist_entry_id)
         waitlist.join("second@example.test")
         second_entry = db.session.scalar(
             db.select(WaitlistEntry.id).where(WaitlistEntry.email == "second@example.test")
@@ -487,7 +488,7 @@ def test_claim_per_ip_exact_and_one_over_do_not_replace_pending_token(app, clien
         assert db.session.scalar(db.select(db.func.count()).select_from(User)) == 0
 
 
-def test_claim_refuses_a_token_that_cannot_be_encoded_and_clears_the_cookie(client, invitations_enabled):
+def test_claim_refuses_a_token_that_cannot_be_encoded_and_clears_the_cookie(client, waitlist_entry_id):
     client.set_cookie(INVITATION_COOKIE, "earlier", path=INVITATION_COOKIE_PATH)
     # JSON can carry a lone surrogate, which no signed token contains.
     response = client.post(CLAIM, data='{"token":"\\ud800"}', content_type="application/json")
@@ -506,24 +507,24 @@ def _invitation_state():
     ).all()
 
 
-def test_resend_rolling_cap_cooldown_and_reopening(app, invitations_enabled, monkeypatch):
+def test_resend_rolling_cap_cooldown_and_reopening(app, waitlist_entry_id, monkeypatch):
     now = invitations.now_utc()
     start = now
     monkeypatch.setattr(invitations, "now_utc", lambda: now)
 
     with app.app_context():
-        invitations.issue(invitations_enabled)
-        first_resend = invitations.issue(invitations_enabled, resend=True)
+        invitations.issue(waitlist_entry_id)
+        first_resend = invitations.issue(waitlist_entry_id, resend=True)
         before = _invitation_state()
         now = start + timedelta(hours=1) - timedelta(microseconds=1)
         with pytest.raises(invitations.InvitationRefused, match="one hour"):
-            invitations.issue(invitations_enabled, resend=True)
+            invitations.issue(waitlist_entry_id, resend=True)
         assert _invitation_state() == before
 
         now = start + timedelta(hours=1)
-        invitations.issue(invitations_enabled, resend=True)
+        invitations.issue(waitlist_entry_id, resend=True)
         now = start + timedelta(hours=2)
-        last_resend = invitations.issue(invitations_enabled, resend=True)
+        last_resend = invitations.issue(waitlist_entry_id, resend=True)
         assert first_resend != last_resend
         before = _invitation_state()
         assert len(before) == 4
@@ -531,15 +532,15 @@ def test_resend_rolling_cap_cooldown_and_reopening(app, invitations_enabled, mon
 
         now = start + timedelta(days=1) - timedelta(microseconds=1)
         with pytest.raises(invitations.InvitationRefused, match="rolling 24 hours"):
-            invitations.issue(invitations_enabled, resend=True)
+            invitations.issue(waitlist_entry_id, resend=True)
         assert _invitation_state() == before
 
         now = start + timedelta(days=1)
-        invitations.issue(invitations_enabled, resend=True)
+        invitations.issue(waitlist_entry_id, resend=True)
         assert len(_invitation_state()) == 5
 
 
-def test_admit_batch_default_cap_and_one_over_have_atomic_outcomes(app, invitations_enabled):
+def test_admit_batch_default_cap_and_one_over_have_atomic_outcomes(app, waitlist_entry_id):
     with app.app_context():
         for index in range(21):
             waitlist.join(f"batch-{index}@example.test")
@@ -563,7 +564,6 @@ def test_admit_batch_default_cap_and_one_over_have_atomic_outcomes(app, invitati
 @pytest.mark.integration
 @pytest.mark.parametrize("resend", [False, True], ids=["admit", "resend"])
 def test_postgres_concurrent_operator_attempts_enqueue_once(postgres_app, resend):
-    postgres_app.config["WAITLIST_INVITATIONS_ENABLED"] = True
     with postgres_app.app_context():
         waitlist.join(EMAIL)
         entry_id = db.session.scalar(db.select(WaitlistEntry.id))
@@ -591,7 +591,7 @@ def test_postgres_concurrent_operator_attempts_enqueue_once(postgres_app, resend
         assert [row.status for row in rows].count("cancelled") == int(resend)
 
 
-def test_dispatch_default_cap_leaves_one_over_pending(app, invitations_enabled):
+def test_dispatch_default_cap_leaves_one_over_pending(app, waitlist_entry_id):
     with app.app_context():
         for index in range(10):
             waitlist.join(f"dispatch-{index}@example.test")
@@ -616,7 +616,7 @@ def test_erasure_keeps_invitation_history_when_google_email_is_reassigned(postgr
         new_holder = UserService.sign_in_with_google(
             GoogleIdentity("new-holder", "new-holder@example.test", True, None, None)
         ).workspace.user
-        postgres_app.config["WAITLIST_INVITATIONS_ENABLED"] = True
+        postgres_app.config["CONFIG_NAME"] = "production"
         waitlist.join(EMAIL)
         entry_id = db.session.scalar(db.select(WaitlistEntry.id))
         invitation_id = invitations.issue(entry_id)
@@ -641,13 +641,13 @@ def test_erasure_keeps_invitation_history_when_google_email_is_reassigned(postgr
         assert _invitation_state() == []
 
 
-def test_review_caps_attempts_and_can_find_older_uncertain_receipts(app, invitations_enabled, monkeypatch):
+def test_review_caps_attempts_and_can_find_older_uncertain_receipts(app, waitlist_entry_id, monkeypatch):
     issued = []
     now = invitations.now_utc()
     monkeypatch.setattr(invitations, "now_utc", lambda: now)
     with app.app_context():
         for attempt in range(8):
-            invitation_id = invitations.issue(invitations_enabled, resend=attempt > 0)
+            invitation_id = invitations.issue(waitlist_entry_id, resend=attempt > 0)
             issued.append(invitation_id)
             if attempt == 0:
                 db.session.get(InvitationEmailOutbox, invitation_id).status = "uncertain"
@@ -661,11 +661,10 @@ def test_review_caps_attempts_and_can_find_older_uncertain_receipts(app, invitat
     assert all(invitation_id not in review.output for invitation_id in issued[:-5])
     assert "--attempt-offset 5" in review.output
 
-    args = ("review", "--entry", str(invitations_enabled))
+    args = ("review", "--entry", str(waitlist_entry_id))
     older = _cli(app, *args, "--attempt-offset", "5")
     assert older.exit_code == 0
     assert all(invitation_id in older.output for invitation_id in issued[:-5])
-    app.config["WAITLIST_INVITATIONS_ENABLED"] = False
     uncertain = _cli(app, *args, "--delivery", "uncertain")
     assert uncertain.exit_code == 0
     assert f"revoked/uncertain {issued[0]}" in uncertain.output

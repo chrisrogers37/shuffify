@@ -114,12 +114,12 @@ link visible with an explanation.
 
 For a release rollback, use a build that supports starter routines and ships
 the migration chain through the current database head. For the removal of the
-launch switch, the rollback release is `1e92c78` (#366), which uses the same
+launch switch, the rollback release is `590e2bf` (#374), which uses the same
 schema and supports both the starter calendar and verified execution records.
 Keep the additive migrations applied.
 
 If an incident requires handing off to a worker without starter support, deploy
-a schema-compatible build with the drain procedure from #366 and set its legacy
+a schema-compatible build with the drain procedure from #374 and set its legacy
 `ROUTINE_STARTER_ENABLED=false` before starting its API and worker processes.
 Stop all processes that can still admit starter work before running the check
 on the compatible build. Keep a compatible worker running to settle accepted

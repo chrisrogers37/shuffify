@@ -144,7 +144,14 @@ class Visit:
             assert self.page.url == settings_url, "the Spotify setup check needs an unconnected workspace"
         # A workspace another session already connected opens the Library at once.
         if self.page.url == settings_url:
-            self.page.get_by_role("link", name="Set up Spotify", exact=True).click()
+            setup_link = self.page.get_by_role("link", name="Set up Spotify", exact=True)
+            setup_link.wait_for()
+            # Leaving Settings cancels its outstanding reads. Wait for the optional
+            # email panel to render its response before following the onboarding link.
+            email = self.page.get_by_role("region", name="Activity email", exact=True)
+            if email.is_visible():
+                email.get_by_role("group", name="Recipient", exact=True).wait_for()
+            setup_link.click()
             self.save_app(user, review_setup)
             self.page.wait_for_url(f"{FAKE}/authorize*")
             self.page.click(f"a.user[data-user={user}]")

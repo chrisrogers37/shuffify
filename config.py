@@ -71,29 +71,19 @@ def validate_required_env_vars(config_name=None):
             raise ValueError(
                 "TOKEN_ENCRYPTION_KEY is required for the production API and worker"
             )
-        # Only the worker submits operator alerts, Activity mail and alternate-address
-        # confirmations. Each enabled audience requires its own recipient rules.
-        operator_mail = os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
-        activity_mail = os.getenv("ACTIVITY_EMAIL_ENABLED") == "true"
-        if process_role == "worker" and (operator_mail or activity_mail):
+        # Only the worker owns provider credentials and the operator recipient.
+        # A missing recipient pauses that audience independently of the transport.
+        if process_role == "worker":
             from shuffify.services.email_delivery import EmailTransportError, get_email_transport
             from shuffify.services.waitlist import normalize_email
 
             try:
-                transport = get_email_transport(os.environ)
+                get_email_transport(os.environ)
             except EmailTransportError as error:
                 raise ValueError(str(error)) from error
-            if transport is None:
-                channel = "BLOCKING_INCIDENT_ALERTS_ENABLED" if operator_mail else "ACTIVITY_EMAIL_ENABLED"
-                raise ValueError(
-                    "EMAIL_TRANSPORT_BACKEND must be configured on the production worker "
-                    f"while {channel} is true"
-                )
-            if operator_mail and not normalize_email(os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")):
-                raise ValueError(
-                    "BLOCKING_INCIDENT_OPERATOR_EMAIL must be a valid address on the production "
-                    "worker while BLOCKING_INCIDENT_ALERTS_ENABLED is true"
-                )
+            recipient = os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL")
+            if recipient and not normalize_email(recipient):
+                raise ValueError("BLOCKING_INCIDENT_OPERATOR_EMAIL must be a valid address")
         # The split Railway API sits behind Vercel, whose browser-facing HTTPS
         # origin differs from the API host. Requiring it only for the API keeps
         # private workers unchanged.
@@ -236,10 +226,6 @@ class Config:
     EDGE_ORIGIN_SECRET = os.getenv("EDGE_ORIGIN_SECRET", "")
     EDGE_ORIGIN_SECRET_NEXT = os.getenv("EDGE_ORIGIN_SECRET_NEXT", "")
 
-    WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
-    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED") == "true"
-    ACTIVITY_EMAIL_ENABLED = os.getenv("ACTIVITY_EMAIL_ENABLED") == "true"
-    WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
     WAITLIST_TELEGRAM_BOT_TOKEN = os.getenv("WAITLIST_TELEGRAM_BOT_TOKEN", "")
     WAITLIST_TELEGRAM_WEBHOOK_SECRET = os.getenv("WAITLIST_TELEGRAM_WEBHOOK_SECRET", "")
     WAITLIST_TELEGRAM_OPERATOR_ID = os.getenv("WAITLIST_TELEGRAM_OPERATOR_ID", "")
@@ -303,10 +289,6 @@ class Config:
     DEBUG = False
     PORT = int(os.getenv("PORT", 8000))
 
-    BLOCKING_INCIDENT_ALERTS_ENABLED = (
-        os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
-    )
-
     BLOCKING_INCIDENT_OPERATOR_EMAIL = os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")
 
     # Sentry observability (no-op when SENTRY_DSN is empty)
@@ -321,7 +303,7 @@ class ProdConfig(Config):
     """Production configuration."""
 
     CONFIG_NAME = "production"
-    # Only a new person needs an invitation. An empty list closes enrollment.
+    # An allowlisted subject can sign up without redeeming a waitlist invitation.
     GOOGLE_SIGNUP_SUBJECTS = frozenset(
         subject.strip() for subject in os.getenv("GOOGLE_SIGNUP_SUBJECTS", "").split(",") if subject.strip()
     )
@@ -394,11 +376,8 @@ class TestConfig(Config):
     TOKEN_ENCRYPTION_KEY = base64.urlsafe_b64encode(b"shuffify-test-token-key-32-bytes").decode()
     REDIS_URL = "redis://localhost:6379/0"
     SENTRY_DSN = ""
-    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     TESTING = True
-    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED", "true") == "true"
-    WAITLIST_ENABLED = False
-    WAITLIST_INVITATIONS_ENABLED = False
+    BLOCKING_INCIDENT_OPERATOR_EMAIL = ""
     WAITLIST_OPERATOR_EMAIL = ""
     EMAIL_TRANSPORT_BACKEND = "disabled"
     WTF_CSRF_ENABLED = False
@@ -428,8 +407,6 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
-    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED", "true") == "true"
-    BLOCKING_INCIDENT_ALERTS_ENABLED = False
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False
@@ -450,6 +427,10 @@ class HarnessConfig(Config):
             problems.append("DATABASE_URL must be a PostgreSQL (psycopg2) URL whose every libpq host is on localhost")
         if any(os.environ.get(name) for name in _LIBPQ_REDIRECT_ENV):
             problems.append(f"{'/'.join(_LIBPQ_REDIRECT_ENV)} must not be set (libpq would connect where they say)")
+        if cls.EMAIL_TRANSPORT_BACKEND != "disabled" and (
+            cls.EMAIL_TRANSPORT_BACKEND != "smtp" or cls.EMAIL_SMTP_HOST != "127.0.0.1"
+        ):
+            problems.append("Harness email must use the loopback SMTP sink")
         if not cls.REDIS_URL.startswith("redis://") or not _is_loopback_url(cls.REDIS_URL):
             problems.append("REDIS_URL must be a redis:// URL on localhost")
         if cls.SENTRY_DSN:

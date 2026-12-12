@@ -4,7 +4,7 @@ import logging
 import re
 from datetime import datetime
 
-from flask import current_app, jsonify, make_response, request, session
+from flask import jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
 from sqlalchemy.exc import NoResultFound, OperationalError
 
@@ -109,8 +109,7 @@ def session_context():
     pending = staged_app(flow) is not None
     status = connection.status if verified_app_id(connection) else ("unchecked" if pending else "none")
     return json_success(
-        "Session loaded.", signed_in=True, activity_feed_enabled=current_app.config["ACTIVITY_FEED_ENABLED"],
-        activity_email_settings_enabled=current_app.config["ACTIVITY_FEED_ENABLED"],
+        "Session loaded.", signed_in=True, activity_feed_enabled=True, activity_email_settings_enabled=True,
         user={"id": str(person.id), "display_name": person.display_name, "image_url": person.profile_image_url},
         workspace={"id": workspace.id, "name": workspace.name},
         setup={

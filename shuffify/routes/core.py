@@ -295,7 +295,7 @@ def login():
     else:
         session.pop("google_waitlist_return", None)
     invitation_token = request.cookies.get(INVITATION_COOKIE)
-    if invitation_token and current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
+    if invitation_token:
         session["google_invitation"] = {"state": state, "token": invitation_token}
     else:
         session.pop("google_invitation", None)

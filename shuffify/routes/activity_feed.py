@@ -2,7 +2,7 @@
 
 from functools import wraps
 
-from flask import current_app, request, session
+from flask import request, session
 from sqlalchemy import select
 
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
@@ -35,8 +35,6 @@ def _feed_workspace():
     """The signed-in workspace, or the response that refuses the request."""
     from shuffify import is_db_available
 
-    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-        return None, json_error("Activity feed unavailable.", 404)
     if not is_db_available():
         return None, json_error("Database is unavailable.", 503)
     workspace = get_db_workspace(allow_paused=True)

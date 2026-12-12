@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.activity_email import ActivityEmailPreference, ActivityEmailRecipient
+from shuffify.models.activity_email import ActivityEmailDelivery, ActivityEmailPreference, ActivityEmailRecipient
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -87,6 +87,13 @@ def exercise_cascade(connection):
         storage.flush()
         kept_id, deleted_id = kept.id, deleted.id
 
+        events = db.metadata.tables["workspace_feed_events"]
+        for workspace_id in (kept_id, deleted_id):
+            event_id = storage.scalar(sa.select(events.c.id).where(events.c.workspace_id == workspace_id).limit(1))
+            storage.add(ActivityEmailDelivery(workspace_id=workspace_id, event_id=event_id,
+                        activity_type="shuffle", recipient_version=1, preference_version=1, delivery_key=uuid4().hex,
+                        request_hash="0" * 64, state="pending", attempts=0, created_at=NOW, available_at=NOW))
+        storage.flush()
         before = {}
         for name in sorted(WORKSPACE_TABLES):
             owners = db.metadata.tables[name].c.workspace_id

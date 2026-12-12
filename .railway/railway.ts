@@ -47,6 +47,7 @@ const ignoredVariables = [
   "WORKER_CONTROL_TIMEOUT",
   "api/WAITLIST_OPERATOR_SUBJECTS",
   "api/WAITLIST_TELEGRAM_*",
+  "worker/BLOCKING_INCIDENT_OPERATOR_EMAIL",
 ];
 
 export default defineRailway((rawContext) => {
@@ -61,6 +62,7 @@ export default defineRailway((rawContext) => {
   const cache = redis("redis");
   const shared = {
     APP_CONFIG: "production",
+    EMAIL_TRANSPORT_BACKEND: emailMode === "smtp-auth" ? "smtp" : emailMode,
     DATABASE_URL: ctx.shared.DATABASE_URL,
     PUBLIC_ORIGIN: ctx.shared.PUBLIC_ORIGIN,
     REDIS_URL: cache.env.REDIS_URL,
@@ -69,8 +71,6 @@ export default defineRailway((rawContext) => {
     WORKER_CONTROL_TOKEN: ctx.shared.WORKER_CONTROL_TOKEN,
     SCHEDULER_ENABLED: "true",
     SCHEDULER_TIMEZONE: "UTC",
-    WAITLIST_INVITATIONS_ENABLED: emailEnabled ? ctx.shared.WAITLIST_INVITATIONS_ENABLED : "false",
-    BLOCKING_INCIDENT_ALERTS_ENABLED: emailEnabled ? ctx.shared.BLOCKING_INCIDENT_ALERTS_ENABLED : "false",
   };
   const worker = service("worker", {
     source,
@@ -86,11 +86,7 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      EMAIL_TRANSPORT_BACKEND: emailMode === "smtp-auth" ? "smtp" : emailMode,
-      ...(emailEnabled ? {
-        EMAIL_FROM: ctx.shared.EMAIL_FROM,
-        BLOCKING_INCIDENT_OPERATOR_EMAIL: ctx.shared.BLOCKING_INCIDENT_OPERATOR_EMAIL,
-      } : {}),
+      ...(emailEnabled ? { EMAIL_FROM: ctx.shared.EMAIL_FROM } : {}),
       ...(emailMode === "resend" ? { RESEND_API_KEY: ctx.shared.RESEND_API_KEY } : {}),
       ...(emailMode === "smtp" || emailMode === "smtp-auth" ? {
         EMAIL_SMTP_HOST: ctx.shared.EMAIL_SMTP_HOST,
@@ -121,10 +117,7 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      ...(emailEnabled ? {
-        WAITLIST_ENABLED: ctx.shared.WAITLIST_ENABLED,
-        WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL,
-      } : {}),
+      ...(emailEnabled ? { WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL } : {}),
       GOOGLE_CLIENT_ID: ctx.shared.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
       GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,
@@ -136,6 +129,6 @@ export default defineRailway((rawContext) => {
     },
   });
   // The SDK's ProjectDefinition does not declare the CLI's `variables` policy, so it reaches project() through a variable.
-  const definition = { resources: [cache, worker, api], variables: { ignore: emailEnabled ? ignoredVariables : [...ignoredVariables, "api/WAITLIST_ENABLED"] } };
+  const definition = { resources: [cache, worker, api], variables: { ignore: ignoredVariables } };
   return project("shuffify", definition);
 });

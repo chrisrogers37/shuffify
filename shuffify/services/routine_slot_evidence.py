@@ -10,6 +10,7 @@ from flask import current_app, has_app_context
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 
+from shuffify.models.activity_feed import email_enabled
 from shuffify.models.db import JobExecution, Schedule
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
 from shuffify.services.execution_result_service import (
@@ -131,6 +132,7 @@ def capture_slot(connection, run, *, historical):
         if (current.outcome, current.reason) != (outcome, reason):
             connection.execute(table.update().where(table.c.id == run.id, table.c.workspace_id == run.workspace_id)
                                .values(outcome=outcome, reason=reason, pending=True, observed_at=observed,
+                                       email_enabled=not historical and email_enabled(),
                                        historical=historical if current.outcome == "admitted" else current.historical))
         return
     due = run.scheduled_for if accepted else run.started_at
@@ -141,7 +143,7 @@ def capture_slot(connection, run, *, historical):
         id=run.id, workspace_id=run.workspace_id, schedule_id=run.schedule_id, due=due, next_due=successor,
         cadence=cadence, accepted=accepted, outcome=outcome, reason=reason,
         blocker=blocker if type(blocker) is int and 0 < blocker <= 2_147_483_647 else None,
-        observed_at=observed, historical=historical, pending=True,
+        observed_at=observed, historical=historical, pending=True, email_enabled=not historical and email_enabled(),
     ).on_conflict_do_nothing(index_elements=["id"]))
 
 

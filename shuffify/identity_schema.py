@@ -73,4 +73,11 @@ def startup_problem(connection, *, creates_tables):
     }:
         return _upgrade_or_rebuild(migration, "The sign-in schema requires migration for Activity email verification.",
                                    "This unstamped database lacks Activity email verification.")
+    if creates_tables:
+        for table, marker in (("workspace_feed_events", "email_pending"), ("routine_slot_facts", "email_enabled")):
+            if schema.has_table(table, schema=namespace) and marker not in {
+                column["name"] for column in schema.get_columns(table, schema=namespace)
+            }:
+                return _upgrade_or_rebuild(migration, "The Activity email queue requires migration.",
+                                           "This unstamped database lacks Activity email queue markers.")
     return None

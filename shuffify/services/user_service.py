@@ -16,7 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.db import AccountClosure, AccountErasureFence, SpotifyConnection, User, Workspace, db
+from shuffify.models.db import (
+    AccountClosure,
+    AccountErasureFence,
+    SpotifyConnection,
+    User,
+    WaitlistInvitation,
+    Workspace,
+    db,
+)
 from shuffify.services import account_closure, invitations
 from shuffify.services.auth_service import token_binding
 from shuffify.services.base import commit_failure, lock_workspace_inventory
@@ -227,13 +235,16 @@ class UserService:
         if person is None:
             config = current_app.config
             owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
-            invitations_enabled = config["WAITLIST_INVITATIONS_ENABLED"]
-            gated = config["CONFIG_NAME"] == "production" or invitations_enabled
-            if gated and not owner:
-                if not invitations_enabled:
+            if config["CONFIG_NAME"] == "production" and not owner:
+                try:
+                    invitation = invitations.lock_for_signup(invitation_token, identity)
+                except invitations.InvitationRefused:
                     db.session.rollback()
-                    raise GoogleInvitationRequired()
-                result = UserService._create(identity, now, require_invitation=True, invitation_token=invitation_token)
+                    raise GoogleInvitationRequired() from None
+                except SQLAlchemyError:
+                    db.session.rollback()
+                    raise commit_failure(UserServiceError, "check signup invitation") from None
+                result = UserService._create(identity, now, invitation=invitation)
             else:
                 result = UserService._create(identity, now)
             if result is not None:
@@ -267,7 +278,7 @@ class UserService:
     @staticmethod
     def _create(
         identity: GoogleIdentity, now: datetime, *,
-        require_invitation: bool = False, invitation_token: Optional[str] = None,
+        invitation: Optional[WaitlistInvitation] = None,
     ) -> Optional[SignInResult]:
         """Create the person and their first workspace in one transaction.
 
@@ -291,15 +302,9 @@ class UserService:
             epoch = account_closure.new_epoch()
             db.session.add(AccountClosure(user=person, changed_at=now, session_epoch=epoch))
         db.session.add(workspace)
-        if require_invitation:
-            # Keep the workspace pending until the entry lock is held, so
-            # concurrent first sign-ins use a consistent lock order.
+        if invitation is not None:
             try:
-                with db.session.no_autoflush:
-                    invitations.redeem(invitation_token, identity, person)
-            except invitations.InvitationRefused:
-                db.session.rollback()
-                raise GoogleInvitationRequired() from None
+                invitations.consume_for_signup(invitation, person)
             except IntegrityError:
                 db.session.rollback()
                 return None

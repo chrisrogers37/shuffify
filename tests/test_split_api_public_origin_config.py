@@ -210,7 +210,6 @@ def test_production_refuses_the_google_override_for_every_role(monkeypatch):
 
 
 def set_incident_alerts(monkeypatch):
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "true")
     monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "smtp")
     monkeypatch.setenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "operator@example.test")
     monkeypatch.setenv("EMAIL_FROM", "alerts@example.test")
@@ -220,8 +219,6 @@ def set_incident_alerts(monkeypatch):
 
 
 @pytest.mark.parametrize("name, value", [
-    ("EMAIL_TRANSPORT_BACKEND", None),
-    ("EMAIL_TRANSPORT_BACKEND", "disabled"),
     ("EMAIL_TRANSPORT_BACKEND", ""),
     ("EMAIL_TRANSPORT_BACKEND", "smtp-auth"),
     ("EMAIL_FROM", "not-an-address"),
@@ -231,7 +228,6 @@ def set_incident_alerts(monkeypatch):
     ("EMAIL_SMTP_PORT", "not-a-port"),
     ("EMAIL_SMTP_USERNAME", "fixture-username"),
     ("EMAIL_SMTP_PASSWORD", "fixture-password"),
-    ("BLOCKING_INCIDENT_OPERATOR_EMAIL", None),
     ("BLOCKING_INCIDENT_OPERATOR_EMAIL", "not-an-address"),
 ])
 def test_the_production_worker_refuses_incident_alerts_it_cannot_send(monkeypatch, name, value):
@@ -259,18 +255,16 @@ def test_the_production_worker_starts_with_incident_alerts_it_can_send(monkeypat
     validate_required_env_vars("production")
 
 
-@pytest.mark.parametrize("alerts_enabled", [False, True])
-def test_the_production_worker_starts_with_resend_invitations(monkeypatch, alerts_enabled):
+@pytest.mark.parametrize("recipient_configured", [False, True])
+def test_the_production_worker_starts_with_resend_invitations(monkeypatch, recipient_configured):
     set_production_credentials(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
     monkeypatch.setenv("SCHEDULER_ENABLED", "true")
-    monkeypatch.setenv("WAITLIST_INVITATIONS_ENABLED", "true")
     monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "resend")
     monkeypatch.setenv("EMAIL_FROM", "invitations@example.test")
     monkeypatch.setenv("RESEND_API_KEY", "fixture-key")
     monkeypatch.delenv("EMAIL_SMTP_HOST", raising=False)
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", str(alerts_enabled).lower())
-    if alerts_enabled:
+    if recipient_configured:
         monkeypatch.setenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "operator@example.test")
     else:
         monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
@@ -279,7 +273,7 @@ def test_the_production_worker_starts_with_resend_invitations(monkeypatch, alert
 
 
 @pytest.mark.parametrize("setting", ["RESEND_API_KEY", "EMAIL_FROM"])
-def test_alert_enabled_worker_requires_resend_credentials(monkeypatch, setting):
+def test_worker_requires_selected_resend_credentials(monkeypatch, setting):
     set_production_credentials(monkeypatch)
     set_incident_alerts(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
@@ -294,7 +288,6 @@ def test_alert_enabled_worker_requires_resend_credentials(monkeypatch, setting):
 def test_the_production_worker_starts_when_cutover_leaves_mail_disabled(monkeypatch):
     set_production_credentials(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "false")
     monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "disabled")
     monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
 
@@ -306,37 +299,32 @@ def test_the_production_api_queues_incident_alerts_without_a_mail_transport(monk
     set_google_sign_in(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://shuffify.app")
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "true")
     monkeypatch.delenv("EMAIL_TRANSPORT_BACKEND", raising=False)
     monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
 
     validate_required_env_vars("production")
 
 
-@pytest.mark.parametrize("backend", ["disabled", "resend"])
-def test_activity_email_enabled_worker_requires_a_usable_transport(monkeypatch, backend):
-    set_production_credentials(monkeypatch)
-    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
-    monkeypatch.setenv("ACTIVITY_EMAIL_ENABLED", "true")
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "false")
-    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", backend)
-    monkeypatch.setenv("EMAIL_FROM", "owner@example.test")
-    monkeypatch.delenv("RESEND_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="EMAIL_TRANSPORT_BACKEND" if backend == "disabled" else "RESEND_API_KEY"):
-        validate_required_env_vars("production")
-    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "resend")
-    monkeypatch.setenv("RESEND_API_KEY", "fixture-key")
-    monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
-    validate_required_env_vars("production")
+@pytest.mark.parametrize(("backend", "available"), [
+    (None, False), ("disabled", False), ("invalid", False), ("smtp", True), ("resend", True),
+])
+def test_activity_production_api_advertises_only_the_selected_worker_backend(monkeypatch, backend, available):
+    from flask import Config
 
+    from shuffify.models.activity_email import activity_email_available
+    from shuffify.services.activity_email import transport_for_owner
 
-def test_activity_email_enabled_production_api_can_queue_without_provider_credentials(monkeypatch):
     set_production_credentials(monkeypatch)
     set_google_sign_in(monkeypatch)
     monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://raccoon.fm")
-    monkeypatch.setenv("ACTIVITY_EMAIL_ENABLED", "true")
-    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "false")
-    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "disabled")
+    monkeypatch.delenv("EMAIL_TRANSPORT_BACKEND", raising=False)
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("EMAIL_FROM", raising=False)
+    if backend is not None:
+        monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", backend)
     validate_required_env_vars("production")
+    settings = Config("")
+    settings.from_object(runpy.run_path(config.__file__)["ProdConfig"])
+    assert activity_email_available(settings) is available
+    assert transport_for_owner(settings) is None
