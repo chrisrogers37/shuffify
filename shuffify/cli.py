@@ -51,6 +51,18 @@ def _table_names(connection):
     )
 
 
+_workspace_option = click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+
+
+def _require_workspace(workspace_id):
+    from shuffify.models.db import Workspace, db
+
+    workspace = db.session.get(Workspace, workspace_id)
+    if workspace is None:
+        raise click.ClickException("Workspace unavailable.")
+    return workspace
+
+
 def register_cli(app: Flask) -> None:
     """Attach operational CLI commands to the app."""
 
@@ -59,29 +71,26 @@ def register_cli(app: Flask) -> None:
     register_waitlist_cli(app)
 
     @app.cli.command("audit-activity")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     @click.option("--page-size", type=click.IntRange(1, 100), default=100, show_default=True)
     def audit_activity(workspace_id, page_size):
         """Dry-run source reconciliation and show owner email outcomes without personal content."""
-        from shuffify.models.db import Workspace, db
+        from shuffify.models.db import db
         from shuffify.services.activity_audit import activity_audit
 
-        if db.session.get(Workspace, workspace_id) is None:
-            raise click.ClickException("Workspace unavailable.")
+        _require_workspace(workspace_id)
         click.echo(json.dumps(activity_audit(db.session, workspace_id, page_size=page_size)))
 
     @app.cli.command("pause-activity-email")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     @click.option("--cancel-backlog", is_flag=True, help="Cancel unsubmitted work after stopping owner mail.")
     def pause_activity_email(workspace_id, cancel_backlog):
         """Inspect the rollback backlog or cancel it while owner mail is disabled."""
-        from shuffify.models.db import Workspace, db
+        from shuffify.models.db import db
         from shuffify.services.account_closure import lock_account
         from shuffify.services.activity_audit import activity_audit, cancel_activity_backlog
 
-        workspace = db.session.get(Workspace, workspace_id)
-        if workspace is None:
-            raise click.ClickException("Workspace unavailable.")
+        workspace = _require_workspace(workspace_id)
         if not cancel_backlog:
             click.echo(json.dumps(activity_audit(db.session, workspace_id)))
             return
@@ -93,7 +102,7 @@ def register_cli(app: Flask) -> None:
         click.echo(json.dumps(result))
 
     @app.cli.command("inspect-activity-delivery")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     @click.option("--delivery", "delivery_id", type=click.IntRange(min=1), required=True)
     def inspect_activity_delivery(workspace_id, delivery_id):
         """Read an intent's submission key and receipt for provider-side reconciliation."""
@@ -113,7 +122,7 @@ def register_cli(app: Flask) -> None:
                                "accepted_at": row.accepted_at.isoformat() if row.accepted_at else None}))
 
     @app.cli.command("reconcile-activity-delivery")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     @click.option("--delivery", "delivery_id", type=click.IntRange(min=1), required=True)
     @click.option("--submission-key", required=True)
     @click.option("--provider", type=click.Choice(["smtp", "resend"]), required=True)
@@ -141,28 +150,25 @@ def register_cli(app: Flask) -> None:
         click.echo(json.dumps({"state": outcome, "attempts_dispatched": 0}))
 
     @app.cli.command("export-activity")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     def export_owner_activity(workspace_id):
         """Stream Activity and email records for an authenticated owner's access request."""
-        from shuffify.models.db import Workspace, db
+        from shuffify.models.db import db
         from shuffify.services.activity_audit import export_activity
 
-        workspace = db.session.get(Workspace, workspace_id)
-        if workspace is None:
-            raise click.ClickException("Workspace unavailable.")
+        workspace = _require_workspace(workspace_id)
         for item in export_activity(db.session, workspace):
             click.echo(json.dumps(item))
 
     @app.cli.command("backfill-activity")
-    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @_workspace_option
     @click.option("--page-size", type=click.IntRange(1, 100), default=100, show_default=True)
     def backfill_activity(workspace_id, page_size):
         """Index an owner's existing Activity sources in bounded, replayable transactions."""
-        from shuffify.models.db import Workspace, db
+        from shuffify.models.db import db
         from shuffify.services.activity_feed import backfill_page, backfill_watermarks
 
-        if db.session.get(Workspace, workspace_id) is None:
-            raise click.ClickException("Workspace unavailable.")
+        _require_workspace(workspace_id)
         bounds = backfill_watermarks(db.session, workspace_id)
         db.session.commit()
         for source_kind, watermark in bounds.items():

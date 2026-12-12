@@ -4,7 +4,7 @@ import type { FeedEntry } from "../../api/contracts";
 import { ExecutionDetails } from "../../components/results/ExecutionDetails";
 import { HistoricalOperationRestoration } from "../../components/results/OperationRestoration";
 import { attentionLabels } from "./feed";
-import { dateText, exactDetail, originLabel, runTitle } from "./model";
+import { dateText, exactDetail, originLabel, playlistHref, runTitle } from "./model";
 
 export function FeedRow({
   entry,
@@ -21,8 +21,8 @@ export function FeedRow({
   const operationId = run?.id ?? entry.operation_id;
   const detail = run && exactDetail(run);
   const target = detail?.resource_ids?.target;
-  const reviewTarget = (entry.type === "routine_partial" || entry.type === "routine_unverified") &&
-    run?.schedule_id && target && /^[A-Za-z0-9]{22}$/u.test(target) ? target : null;
+  const reviewHref = (entry.type === "routine_partial" || entry.type === "routine_unverified") &&
+    run?.schedule_id && target && /^[A-Za-z0-9]{22}$/u.test(target) ? playlistHref(target) : null;
   const destination =
     run?.schedule_name ||
     activity?.playlist_name ||
@@ -73,9 +73,9 @@ export function FeedRow({
             </Link>
           </p>
         )}
-        {reviewTarget && (
+        {reviewHref && (
           <p>
-            <Link className="sh-activity-link" to={`/workshop/${reviewTarget}`}>
+            <Link className="sh-activity-link" to={reviewHref}>
               Review playlist in Workshop
             </Link>
           </p>
