@@ -427,17 +427,17 @@ export function ReviewPanel({
                 onClick={async () => {
                   if (
                     await confirm({
-                      title: "Use current Spotify as baseline?",
+                      title: "Reload from Spotify?",
                       message:
-                        "Replace this local draft and return uncommitted source staging. This does not write Spotify or reset history. Saved or uncertain operation results stay retained.",
-                      confirmLabel: "Use current order",
+                        "This will discard your unsaved Workshop edits and load the track order shown under Current Spotify.",
+                      confirmLabel: "Discard edits and reload",
                       danger: true,
                     })
                   )
                     c.adoptCurrent(current.id);
                 }}
               >
-                Use current Spotify as baseline
+                Reload from Spotify
               </Button>
             </>
           )}

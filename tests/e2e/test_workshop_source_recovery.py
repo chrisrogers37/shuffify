@@ -355,8 +355,10 @@ def test_stale_target_recovery_controls_remain_usable_in_phone_browser(alice, fa
         expect(_ui()._panel(page)).to_contain_text("Current order differs from this draft.")
         assert _ui()._uris(page) == original[1:] and fake.uris(TARGET) == current
         page.screenshot(path=tmp_path / "stale-target-phone.png", full_page=True)
-        _ui()._panel(page).get_by_role("button", name="Use current Spotify as baseline", exact=True).click()
-        page.get_by_role("dialog").get_by_role("button", name="Use current order", exact=True).click()
+        _ui()._panel(page).get_by_role("button", name="Reload from Spotify", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Reload from Spotify?")
+        expect(dialog).to_contain_text("discard your unsaved Workshop edits")
+        dialog.get_by_role("button", name="Discard edits and reload", exact=True).click()
         expect(_ui()._rows(page)).to_have_count(len(current))
         assert _ui()._uris(page) == current and fake.uris(TARGET) == current
         _ui()._close_tool(page)

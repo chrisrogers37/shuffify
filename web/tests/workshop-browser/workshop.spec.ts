@@ -237,7 +237,7 @@ test("lost admission retains exact request; inspection match cannot authorize a 
     .click();
   await expect(
     page.getByRole("button", {
-      name: "Use current Spotify as baseline",
+      name: "Reload from Spotify",
       exact: true,
     }),
   ).toBeDisabled();
@@ -551,7 +551,7 @@ test("partial result exposes exact reviewed orders and keeps adoption blocked", 
     .click();
   await expect(
     page.getByRole("button", {
-      name: "Use current Spotify as baseline",
+      name: "Reload from Spotify",
       exact: true,
     }),
   ).toBeDisabled();
