@@ -12,6 +12,8 @@ from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
+from shuffify.models.activity_email import cancel_deliveries
+from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
@@ -156,9 +158,6 @@ def withdraw_workspace(storage, workspace_id, *, cause="local_withdrawal"):
     if current.state == "withdrawn":
         return current
     status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1, current=current)
-    from shuffify.models.activity_feed import WorkspaceFeedEvent
-    from shuffify.services.activity_deliveries import cancel_deliveries
-
     sensitive = select(WorkspaceFeedEvent.id).where(
         WorkspaceFeedEvent.workspace_id == workspace_id, WorkspaceFeedEvent.local_only.is_(False),
     )

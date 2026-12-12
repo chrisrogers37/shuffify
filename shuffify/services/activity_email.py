@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import ActivityEmailPreference as Preference
 from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
+from shuffify.models.activity_email import cancel_deliveries
 from shuffify.models.db import User, Workspace, db
 from shuffify.services import account_closure
 from shuffify.services.activity_feed import FEED_TYPES, type_options
@@ -99,8 +100,6 @@ def _recipient(storage, workspace_id, now):
 
 def invalidate_recipient(storage, recipient, now):
     """Advance the fence after any change to the effective recipient."""
-    from shuffify.services.activity_deliveries import cancel_deliveries
-
     cancel_deliveries(storage, recipient.workspace_id)
     recipient.version += 1
     recipient.effective_at = now
@@ -108,7 +107,7 @@ def invalidate_recipient(storage, recipient, now):
 
 def invalidate_sign_in_recipient(storage, user_id, now):
     for row in storage.scalars(select(Recipient).join(Workspace).where(
-            Workspace.user_id == user_id, Recipient.alternate.is_(None))):
+            Workspace.user_id == user_id, Recipient.alternate.is_(None), Recipient.pending.is_(None))):
         invalidate_recipient(storage, row, now)
 
 
@@ -122,8 +121,6 @@ def set_preference(storage, workspace_id, activity_type, enabled, now):
             storage.add(Preference(workspace_id=workspace_id, activity_type=activity_type,
                                    enabled=True, version=1, effective_at=now))
     elif preference.enabled != enabled:
-        from shuffify.services.activity_deliveries import cancel_deliveries
-
         if not enabled:
             cancel_deliveries(storage, workspace_id, activity_type=activity_type)
         preference.enabled = enabled
@@ -164,9 +161,11 @@ def request_replacement(storage, workspace_id, address, now):
 
 def _verification_message(address, token):
     return EmailMessage(address, "Confirm your raccoon.fm email address",
-                        "Sign in to the raccoon.fm account that requested this change and confirm in Settings. "
-                        "This code expires 30 minutes after the request.\n\n"
+                        "Open this link in a browser signed in to the raccoon.fm account that requested this change, "
+                        "then choose Confirm address.\n\n"
                         f"https://raccoon.fm/settings#verify-activity-email={token}\n\n"
+                        "You can also sign in, open Settings, and paste this code under Activity email. "
+                        "The code expires 30 minutes after the request.\n\n"
                         f"Verification code: {token}\n\nIf you did not request this change, ignore this email.",
                         f"activity-verify-{token_urlsafe(22)}")
 

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
+from shuffify.models.activity_email import cancel_deliveries
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.activity_feed import email_enabled, insert_feed_event
 from shuffify.models.db import JobExecution, db
@@ -27,8 +28,6 @@ def _root(storage, workspace_id, execution_id):
 
 def _transition(storage, root, source, action, *, at=None):
     if action == "corrected":
-        from shuffify.services.activity_deliveries import cancel_deliveries
-
         # Enrollment and submission hold the matching root for share. Wait for
         # any definite provider refusal before canceling its newly retryable row.
         storage.execute(select(Event.id).where(Event.workspace_id == root.workspace_id, Event.id == root.id)
@@ -316,9 +315,11 @@ def _project(storage, source):
             _transition(storage, root, source, "resolved")
     if source.accepted and source.outcome not in ("admitted", "partial", "unverified") and source.email_enabled:
         root = _root(storage, source.workspace_id, source.id)
-        run = storage.get(JobExecution, source.id)
-        if root and not root.historical and root.state is None and run and run.status != "skipped" and email_enabled():
-            root.email_pending = True
+        if root and not root.historical and root.state is None and email_enabled():
+            # Read one column: the row also carries the run's playlist journal.
+            status = storage.scalar(select(JobExecution.status).where(JobExecution.id == source.id))
+            if status is not None and status != "skipped":
+                root.email_pending = True
     _pair(storage, source, source)
     if successor is not None:
         _pair(storage, successor, source)

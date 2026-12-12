@@ -92,7 +92,7 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
         <legend className="sh-field-label">Recipient</legend>
         <p>{settings.recipient
           ? <>{settings.alternate ? "Verified alternate address" : "Verified sign-in address"} · {settings.recipient}</>
-          : "Sign in with Google again to verify your sign-in address, or confirm an alternate address."}</p>
+          : "Enter your sign-in address or another email address below to verify it by email."}</p>
         {!settings.available && <p role="status">Activity email delivery is currently unavailable.</p>}
         {settings.pending && <div>
           <p role="status">Activity email is paused while you confirm {settings.pending}.</p>
@@ -107,7 +107,7 @@ export function ActivityEmail({ workspaceId }: { workspaceId: number }) {
         {settings.alternate && <Button variant="secondary"
           onClick={() => void change({ action: "use_sign_in" })}>Use sign-in address</Button>}
         <form onSubmit={event => { event.preventDefault(); void change({ action: "replace", address }); }}>
-          <label>Alternate email address <Input type="email" required maxLength={254} value={address}
+          <label>{settings.recipient ? "Alternate email address" : "Email address"} <Input type="email" required maxLength={254} value={address}
             onChange={event => setAddress(event.target.value)} /></label>
           <Button type="submit" variant="secondary" disabled={!settings.available}>Send verification email</Button>
         </form>

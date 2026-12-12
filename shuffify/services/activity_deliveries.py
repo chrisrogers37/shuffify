@@ -1,6 +1,6 @@
 """Project live feed events and deliver the selected owner mail independently of playlist work."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from hashlib import sha256
 from json import dumps
 from uuid import uuid4
@@ -10,30 +10,19 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
+from shuffify.models.activity_email import UNSUBMITTED
 from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.db import Workspace, db
-from shuffify.services.account_closure import lock_account
+from shuffify.services.account_closure import lock_account, utcnow
 from shuffify.services.activity_email import eligible_recipient, transport_for_owner
+from shuffify.services.activity_email_message import render_activity_message
 from shuffify.services.activity_feed import lookup_entry
 from shuffify.services.base import begin_sqlite_write
+from shuffify.services.email_delivery import EmailAcceptance, TransientEmailRefusal
 from shuffify.services.workspace_control import lock_control
 
-UNSUBMITTED = ("pending", "retryable")
 MAX_ATTEMPTS = 3
-
-
-def utcnow():
-    return datetime.now(timezone.utc)
-
-
-def cancel_deliveries(storage, workspace_id, *, activity_type=None, event_ids=None):
-    query = update(Delivery).where(Delivery.workspace_id == workspace_id, Delivery.state.in_(UNSUBMITTED))
-    if activity_type is not None:
-        query = query.where(Delivery.activity_type == activity_type)
-    if event_ids is not None:
-        query = query.where(Delivery.event_id.in_(event_ids))
-    return storage.execute(query.values(state="canceled").execution_options(synchronize_session=False)).rowcount
 
 
 def _owner_lock(storage, workspace_id):
@@ -57,8 +46,6 @@ def _lock_opening_root(storage, event):
 
 
 def _message(storage, event, key):
-    from shuffify.services.activity_email_message import render_activity_message
-
     if event.historical:
         return None
     if event.transition == "opened":
@@ -167,8 +154,6 @@ def _claim():
 
 
 def _deliver(claim):
-    from shuffify.services.email_delivery import EmailAcceptance, TransientEmailRefusal
-
     owner_id, event_id, delivery_id, attempt = claim
     with Session(db.engine) as storage, storage.begin():
         active = _owner_lock(storage, owner_id)
@@ -185,26 +170,26 @@ def _deliver(claim):
         result = _message(storage, event, row.delivery_key) if active and event and transport else None
         if result is None:
             row.state = "canceled"
+            return row.state
+        recipient, msg, digest = result
+        if (row.activity_type != event.type or row.request_hash != digest
+                or row.preference_version != recipient.preference_version
+                or row.recipient_version != recipient.recipient_version):
+            row.state = "canceled"
+            return row.state
+        # Hold owner/permission fences through the first external submission.
+        # A subsequent opt-out cannot recall mail already accepted.
+        try:
+            receipt = transport(msg)
+        except TransientEmailRefusal:
+            row.state = "refused" if attempt >= MAX_ATTEMPTS else "retryable"
+            row.available_at = utcnow() + timedelta(minutes=2 ** (attempt - 1))
+        except Exception:
+            return "unknown"
         else:
-            recipient, msg, digest = result
-            if (row.activity_type != event.type or row.request_hash != digest
-                    or row.preference_version != recipient.preference_version
-                    or row.recipient_version != recipient.recipient_version):
-                row.state = "canceled"
-            else:
-                # Hold owner/permission fences through the first external submission.
-                # A subsequent opt-out cannot recall mail already accepted.
-                try:
-                    receipt = transport(msg)
-                except TransientEmailRefusal:
-                    row.state = "refused" if attempt >= MAX_ATTEMPTS else "retryable"
-                    row.available_at = utcnow() + timedelta(minutes=2 ** (attempt - 1))
-                except Exception:
-                    return "unknown"
-                else:
-                    if isinstance(receipt, EmailAcceptance):
-                        row.state, row.accepted_at = "accepted", utcnow()
-                        row.provider, row.provider_receipt = receipt.provider, receipt.receipt_id
+            if isinstance(receipt, EmailAcceptance):
+                row.state, row.accepted_at = "accepted", utcnow()
+                row.provider, row.provider_receipt = receipt.provider, receipt.receipt_id
         return row.state
 
 

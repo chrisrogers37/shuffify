@@ -33,8 +33,9 @@ APP = "0123456789abcdef0123456789abcdef"
 
 
 def identity(sub="google-sub-1", *, email="person@example.com", email_verified=True, name="Person",
-             picture="https://example.com/person.png"):
-    return GoogleIdentity(sub=sub, email=email, email_verified=email_verified, name=name, picture=picture)
+             picture="https://example.com/person.png", hosted_domain=None):
+    return GoogleIdentity(sub=sub, email=email, email_verified=email_verified, name=name, picture=picture,
+                          hosted_domain=hosted_domain)
 
 
 def profile(spotify_id="spotify-1", **fields):
@@ -53,6 +54,23 @@ class TestSignInWithGoogle:
         assert result.workspace.user_id == person.id
         assert result.workspace.name == "My workspace"
         assert result.workspace.spotify_connection is None
+
+    @pytest.mark.parametrize(("address", "verified", "domain", "authoritative"), [
+        (" Listener@Gmail.Com ", True, None, True),
+        ("listener@example.com", True, "example.com", True),
+        ("listener@example.com", True, None, False),
+        ("listener@example.com", True, "  ", False),
+        ("listener@example.com", False, "example.com", False),
+        ("invalid", True, "example.com", False),
+    ])
+    def test_new_person_activity_address_requires_google_mailbox_authority(
+        self, app_ctx, address, verified, domain, authoritative,
+    ):
+        claim = identity(email=address, email_verified=verified, hosted_domain=domain)
+        created = UserService.sign_in_with_google(claim)
+        person = created.workspace.user
+        assert person.email == address and person.email_verified is verified
+        assert person.activity_email_claim_current is authoritative
 
     def test_the_first_sign_in_creates_the_workspace_s_default_settings(self, app_ctx):
         result = UserService.sign_in_with_google(identity())
