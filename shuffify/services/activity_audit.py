@@ -168,8 +168,8 @@ def _inspect_scheduled(storage, owner, watermark, page_size):
     Run = JobExecution
     admitted = (Run.kind == "schedule_run") & Run.scheduled_for.is_not(None)
     due = case((admitted, Run.scheduled_for), else_=Run.started_at)
-    held = Run.result_json["schedule_skip_code"].as_string() == "needs_attention"
-    priority = case((admitted, 0), (held, 1), else_=2)
+    skip_code = Run.result_json["schedule_skip_code"].as_string()
+    priority = case((admitted, 0), (skip_code == "needs_attention", 1), (skip_code == "busy", 2), else_=3)
     # Load every column the classifier reads. A deferred one costs a query per run.
     source = select(Run, Slot).outerjoin(Slot, (Slot.id == Run.id) & (Slot.workspace_id == owner)).where(
         Run.workspace_id == owner, Run.schedule_id.is_not(None), Run.id <= watermark,
