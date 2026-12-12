@@ -278,6 +278,9 @@ def test_accepted_work_keeps_observing_across_navigation_until_verified(alice, f
             settled["state"] == "succeeded"
             and fake.uris(TARGET) != settled["result"]["operation"]["resources"][0]["baseline_track_uris"]
         )
+        # Settings starts this read independently of the retained playlist operation.
+        if page.request.get(f"{APP}/api/session").json().get("activity_email_settings_enabled"):
+            expect(page.get_by_role("button", name="Send verification email", exact=True)).to_be_visible()
         page.get_by_role("navigation", name="Main navigation", exact=True).get_by_role(
             "link", name="Library", exact=True,
         ).click()
