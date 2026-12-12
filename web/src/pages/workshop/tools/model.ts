@@ -62,9 +62,17 @@ export function pinsWithFewerMatchingCopies(
   locks: readonly TrackLock[],
 ): number[] {
   const now = Date.now();
+  const legacyPins = locks.filter((lock) => stamp(lock.added_at) === null);
+  // Use the saved rows even if the pinned row was removed from the local draft.
+  const previous = legacyPins.length
+    ? resolveLocks(before, before, legacyPins, undefined, now)
+    : undefined;
   return locks.flatMap((lock) => {
-    const fingerprint = stamp(lock.added_at);
-    if (fingerprint === null || !lockActive(lock, now)) return [];
+    if (!lockActive(lock, now)) return [];
+    const previousKey = previous?.keysByLock[lock.id]?.[0];
+    const fingerprint = stamp(lock.added_at) ??
+      stamp(before.find((row) => row.key === previousKey)?.added_at);
+    if (fingerprint === null) return [];
     const matches = (row: LockRow) =>
       row.uri === lock.track_uri && stamp(row.added_at) === fingerprint;
     const previousCount = before.filter(matches).length;
@@ -109,7 +117,8 @@ export function resolveLocks(
       keys = null;
     } else if (fingerprint !== null) {
       const match = copies.filter((r) => stamp(r.added_at) === fingerprint);
-      if (match.length <= 1) keys = match.map((r) => r.key);
+      if (match.length === 0 && copies.some((r) => stamp(r.added_at) === null)) keys = null;
+      else if (match.length <= 1) keys = match.map((r) => r.key);
       else keys = slotRow && match.includes(slotRow) ? [slotRow.key] : null;
     } else if (copies.some((r) => stamp(r.added_at) !== null)) {
       const made = stamp(lock.created_at),
@@ -134,7 +143,7 @@ export function resolveLocks(
     if (keys === null) {
       out.keysByLock[lock.id] = [];
       out.conflicts[lock.id] =
-        "A pinned track appears more than once and Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
+        "Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
       continue;
     }
     keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);

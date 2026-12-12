@@ -179,6 +179,23 @@ test("resolveLocks follows the pinned copy's added_at when Spotify swaps duplica
   assert.deepEqual(gone.held, {});
   assert.deepEqual(gone.conflicts, {});
 });
+test("a dated pin is unresolved when its only possible copy has no date", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const unknown = { key: "unknown", uri: "u:dup", added_at: null };
+  const other = { ...unknown, key: "other", added_at: "2026-02-01T00:00:00Z" };
+  const pin = {
+    id: 1, track_uri: unknown.uri, position: 0, lock_tier: "super",
+    expires_at: null, added_at: "2026-01-01T00:00:00Z",
+  };
+  for (const rows of [[unknown], [unknown, other]]) {
+    const unresolved = resolveLocks(rows, rows, [pin]);
+    assert.deepEqual(unresolved.held, {});
+    assert.match(unresolved.conflicts[pin.id], /^Shuffify cannot tell which copy/);
+  }
+  const removed = resolveLocks([other], [other], [pin]);
+  assert.deepEqual(removed.held, {});
+  assert.deepEqual(removed.conflicts, {});
+});
 test("resolveLocks: the one copy predating a legacy pin beats a reassigned key and the slot", async () => {
   const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
   const rows = [
