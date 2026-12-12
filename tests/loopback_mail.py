@@ -21,7 +21,10 @@ class _Receiver(StreamRequestHandler):
                 self.wfile.write(b"250 localhost\r\n")
             elif verb == b"RCPT":
                 recipient = line.strip().partition(b":")[2].strip(b"<>").decode("ascii")
-                self.wfile.write(b"250 OK\r\n")
+                if sink.behavior == "refuse_recipient_permanently":
+                    self.wfile.write(b"550 Unknown recipient\r\n")
+                else:
+                    self.wfile.write(b"250 OK\r\n")
             elif verb == b"DATA":
                 sink.submissions += 1
                 if sink.behavior == "refuse":
@@ -35,6 +38,9 @@ class _Receiver(StreamRequestHandler):
                     message.extend(body[1:] if body.startswith(b"..") else body)
                 else:
                     return
+                if sink.behavior == "refuse_data_permanently":
+                    self.wfile.write(b"550 Message refused\r\n")
+                    continue
                 if sink.behavior == "disconnect_before_acceptance":
                     return
                 sink.messages.append((recipient, BytesParser(policy=policy.default).parsebytes(bytes(message))))
