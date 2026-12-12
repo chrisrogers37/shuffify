@@ -171,6 +171,12 @@ def request_close(storage, user_id, epoch):
     return lifecycle
 
 
+def lock_active_session(storage, user_id, epoch):
+    """Lock the account and verify that this session can still act for it."""
+    user = lock_account(storage, user_id)
+    return bool(user and user.is_active and epoch == epoch_of(lifecycle_for(storage, user_id)))
+
+
 def _authorize_write(storage, user_id, epoch):
     user = lock_account(storage, user_id)
     lifecycle = lifecycle_for(storage, user_id) if user else None
