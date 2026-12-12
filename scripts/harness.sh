@@ -757,14 +757,6 @@ cmd_e2e() {
     || die "the fake Google is not answering ${FAKE_GOOGLE_URL}; run scripts/harness.sh setup first"
   local py rc=0
   py="$(python_bin)"
-  # An explicit module can opt in to a separate release gate outside normal
-  # pytest discovery. Passing its parent directory too would hide that module.
-  local arg roots=(tests/e2e)
-  for arg in "$@"; do
-    case "${arg#./}" in
-      tests/e2e|tests/e2e/*|"${REPO_ROOT}"/tests/e2e/*) roots=(); break ;;
-    esac
-  done
   log "behaviour tests against ${APP_URL} and the fakes"
   # The two settings that say where Playwright's browser is, when either is set,
   # and GITHUB_ACTIONS, which the browser launches read (tests/e2e/test_pages.py).
@@ -773,7 +765,7 @@ cmd_e2e() {
     ${PLAYWRIGHT_BROWSERS_PATH:+"PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH}"} \
     ${XDG_CACHE_HOME:+"XDG_CACHE_HOME=${XDG_CACHE_HOME}"} \
     ${GITHUB_ACTIONS:+"GITHUB_ACTIONS=${GITHUB_ACTIONS}"} -- \
-    "${py}" -m pytest "${roots[@]}" -p no:cacheprovider "$@"
+    "${py}" -m pytest -o testpaths=tests/e2e -p no:cacheprovider "$@"
   # Failed tests or not, show what the network guard blocked and what the
   # fake recorded: either may be why they failed.
   "${HARNESS_CMD[@]}" || rc=$?
