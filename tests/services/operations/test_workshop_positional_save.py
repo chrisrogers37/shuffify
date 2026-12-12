@@ -9,6 +9,7 @@ import pytest
 from requests import Response
 
 from shuffify.models.db import TrackLock, WorkspaceSettings, db
+from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.operations.journal import OperationAborted, OperationDeferred
 from shuffify.services.operations.planner import advance, plan
@@ -18,6 +19,7 @@ from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyReadTransientError
 from shuffify.spotify.http_client import SpotifyHTTPClient
+from shuffify.worker import OperationWorker
 from tests.services.test_workshop_commit_service import PlaylistAPI
 from tests.workspaces import new_workspace
 
@@ -94,7 +96,7 @@ def queued(db_app):
     api._http._session.request = transport
     repository, store, scope = OperationRepository(), HistoryStore(), get_history_scope({})
 
-    def accept(desired, sources, baseline=None, added_at=None):
+    def accept(desired, sources, baseline=None, added_at=None, *, claim=True):
         command = {"playlist_id": "playlist", "baseline_track_uris": list(world.uris if baseline is None else baseline),
                    "track_uris": desired, "sources": sources}
         if added_at is not None:
@@ -103,10 +105,10 @@ def queued(db_app):
             kind="workshop_commit", workspace_id=workspace.id, targets=["playlist"],
             payload={"version": 1, "command": command, "history": store.capture(workspace.id, scope, ["playlist"])},
         )
-        return operation, repository.claim(operation_id=operation.id)
+        return operation, repository.claim(operation_id=operation.id) if claim else None
 
     yield SimpleNamespace(
-        world=world, workspace=workspace, accept=accept,
+        world=world, workspace=workspace, accept=accept, app=db_app, repository=repository, api=api,
         runtime=lambda lease: OperationRuntime(repository, lease, api_factory=lambda _user: api),
     )
     api.close()
@@ -147,25 +149,28 @@ def test_same_uri_only_swap_is_written_not_treated_as_a_no_op(queued):
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"])]
 
 
-def _large_duplicate_playlist(world):
-    size = 3_000
+def _large_duplicate_playlist(world, size=3_000):
     world.uris[:] = [X, X, *(f"spotify:track:{index:022d}" for index in range(size - 2))]
     world.stamps[:] = [STAMPS["O"], STAMPS["N"], *([STAMPS["K"]] * (size - 2))]
     return world.rows()
 
 
-def test_large_positional_save_with_one_move_preserves_the_rows(queued):
-    before = _large_duplicate_playlist(queued.world)
+def test_registered_worker_verifies_one_move_within_the_request_budget(queued):
+    before = _large_duplicate_playlist(queued.world, size=2_550)
     sources = [*range(1, len(before)), 0]
     desired = [before[source] for source in sources]
-    _, lease = queued.accept([uri for uri, _ in desired], sources, added_at=list(queued.world.stamps))
-    result = run(queued.runtime(lease))
-    assert result.state == "succeeded"
+    operation, _ = queued.accept([uri for uri, _ in desired], sources, added_at=list(queued.world.stamps), claim=False)
+    worker = OperationWorker(
+        queued.app, repository=queued.repository, handlers=COMMAND_HANDLERS,
+        api_factory=lambda _: queued.api, heartbeat_interval=0,
+    )
+    assert worker.run_once(operation.id)
+    assert queued.repository.get(operation.id).state == "succeeded"
     assert queued.world.requests == [
         ("PUT", {"range_start": 0, "insert_before": len(before), "range_length": 1, "snapshot_id": "1"}),
     ]
     assert queued.world.rows() == desired
-    assert len(queued.world.reads) + len(queued.world.requests) == 750
+    assert len(queued.world.reads) + len(queued.world.requests) == 749
 
 
 def test_large_positional_save_over_budget_aborts_before_freezing_or_writing(queued):

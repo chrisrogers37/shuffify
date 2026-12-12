@@ -64,9 +64,9 @@ def test_swapping_the_ends_of_a_large_order_takes_two_moves():
 
 
 def test_save_budget_counts_playlist_pages_and_minimum_moves():
-    assert positional_save_fits_budget([*range(1, 3_000), 0], read_page_size=50)
-    assert not positional_save_fits_budget([*range(1, 3_001), 0], read_page_size=50)
-    assert not positional_save_fits_budget([*range(2, 3_000), 0, 1], read_page_size=50)
+    assert positional_save_fits_budget([*range(1, 2_550), 0], read_page_size=50)
+    assert not positional_save_fits_budget([*range(1, 2_551), 0], read_page_size=50)
+    assert not positional_save_fits_budget([*range(2, 2_550), 0, 1], read_page_size=50)
 
 
 @pytest.mark.parametrize("sources", [[0, None], [0, 0], [1, 2]])

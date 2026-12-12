@@ -48,7 +48,8 @@ def positional_save_fits_budget(sources: Sequence[int], *, read_page_size: int) 
 
     Preparation and service readback each scan once. The journal uses paired
     scans for freezing, opening and closing dispatch, accepting the step,
-    and preflighting each move. Each scan is bracketed by two metadata reads,
+    preflighting each move, and final worker verification before publication.
+    Each scan is bracketed by two metadata reads,
     and each pair includes a final metadata check. Retries and short pages
     remain subject to the worker's existing deadlines and retry budgets.
     """
@@ -57,7 +58,7 @@ def positional_save_fits_budget(sources: Sequence[int], *, read_page_size: int) 
     scan = pages + 2
     paired_scan = 2 * scan + 1
     moves = rows - len(_stationary_sources(sources))
-    requests = 2 * scan + (4 + moves) * paired_scan + moves
+    requests = 2 * scan + (5 + moves) * paired_scan + moves
     return requests <= _POSITIONAL_REQUEST_BUDGET
 
 
