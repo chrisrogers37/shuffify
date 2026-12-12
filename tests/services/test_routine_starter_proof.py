@@ -131,7 +131,7 @@ def test_report_counts_once_across_incarnations_and_checks_exact_utc_bounds(star
 
 
 def test_grant_withdrawal_excludes_retained_rows_through_scrub_and_reconnect(starter_app, monkeypatch):
-    starter_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    starter_app.config.update(SCHEDULER_ENABLED=True)
     monkeypatch.setattr("shuffify.get_spotify_cache", lambda: None)
     owner = make_workspace("starter-withdrawal")
     other = make_workspace("unaffected-workspace")

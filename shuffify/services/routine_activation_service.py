@@ -33,7 +33,6 @@ from shuffify.services.schedule_utils import (
 )
 from shuffify.services.starter_policy import (
     STARTER_POLICY_VERSION,
-    starter_enabled,
     starter_offer_enabled,
     starter_unavailable,
 )
@@ -568,8 +567,6 @@ class RoutineActivationService:
                 return _error("routine_changed", 409, "This routine changed. Review it again.", "expected_revision")
         elif request.get("expected_revision") is not None:
             return _error("invalid_definition", 400, "A new routine has no expected revision.", "expected_revision")
-        if getattr(existing, "starter_policy_version", None) and not starter_enabled():
-            return starter_unavailable()
         if not existing and request.get("desired_enabled") is False:
             return _error("invalid_definition", 400, "Activate a new routine as enabled.", "desired_enabled")
         try:
@@ -673,11 +670,8 @@ class RoutineActivationService:
             return _error("routine_not_found", 404, "This exact routine is unavailable.", "schedule_id")
         if existing and schedule_revision(existing) != request.get("expected_revision"):
             return _error("routine_changed", 409, "This routine changed. Review it again.", "expected_revision")
-        if getattr(existing, "starter_policy_version", None):
-            if not starter_enabled():
-                return starter_unavailable()
-            if starter is None:
-                return _error("routine_changed", 409, "This routine changed. Review it again.", "intent")
+        if getattr(existing, "starter_policy_version", None) and starter is None:
+            return _error("routine_changed", 409, "This routine changed. Review it again.", "intent")
         if configuration_revision(state) != request["dependency_revision"]:
             return _error("prerequisites_changed", 409, "Playlist settings changed. Review the routine again.",
                           "dependency_revision")
@@ -866,8 +860,6 @@ class RoutineActivationService:
             if schedule_revision(schedule) != request["expected_revision"]:
                 return _error("routine_changed", 409, "This routine changed. Review it again.", "expected_revision")
             if request["desired_enabled"]:
-                if schedule.starter_policy_version and not starter_enabled():
-                    return starter_unavailable()
                 setup, state, error = _target_context(api, workspace, target_id)
                 if error:
                     return error

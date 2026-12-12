@@ -43,7 +43,7 @@ def provider(monkeypatch):
 
 @pytest.fixture
 def enabled(db_app):
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    db_app.config.update(SCHEDULER_ENABLED=True)
 
 
 def _offer(client, surface):
@@ -71,9 +71,9 @@ def _add_disabled_routine(workspace):
     db.session.commit()
 
 
-def test_paused_starter_has_no_offer_or_spotify_preflight(auth_client, db_app, provider):
+def test_paused_scheduler_has_no_offer_or_spotify_preflight(auth_client, db_app, provider):
     _, auth = provider
-    db_app.config.update(ROUTINE_STARTER_ENABLED=False, SCHEDULER_ENABLED=True)
+    db_app.config["SCHEDULER_ENABLED"] = False
     for surface in ("library", "routines"):
         offer = _offer(auth_client, surface)
         assert offer["status"] == "unavailable"
@@ -146,12 +146,10 @@ def test_starter_session_uses_only_local_identity_and_scopes_each_workspace(auth
     provider[1].assert_not_called()
 
 
-def test_starter_session_preserves_scope_on_rollout_pause_and_breakage(auth_client, db_app, enabled, provider):
+def test_starter_session_preserves_scope_on_pause_and_breakage(auth_client, db_app, enabled, provider):
     active = auth_client.get(SESSION).json
     unavailable = {**active, "available": False}
-    db_app.config["ROUTINE_STARTER_ENABLED"] = False
-    assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "starter_paused"}
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=False)
+    db_app.config["SCHEDULER_ENABLED"] = False
     assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "scheduler_paused"}
     db_app.config["SCHEDULER_ENABLED"] = True
 
@@ -289,15 +287,13 @@ def test_assertion_is_fresh_and_bound_to_this_workspace_grant_and_surface(
     auth.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["rollout", "scheduler", "pause", "disconnect", "control_generation"])
+@pytest.mark.parametrize("change", ["scheduler", "pause", "disconnect", "control_generation"])
 def test_visit_rechecks_operational_state(auth_client, db_app, enabled, provider, change):
     _, auth = provider
     evidence = _evidence(auth_client)
     auth.reset_mock()
     workspace = workspace_of("user123")
-    if change == "rollout":
-        db_app.config["ROUTINE_STARTER_ENABLED"] = False
-    elif change == "scheduler":
+    if change == "scheduler":
         db_app.config["SCHEDULER_ENABLED"] = False
     elif change == "pause":
         set_workspace_paused(db.session, workspace.id, True)
@@ -338,7 +334,7 @@ def test_two_surfaces_enroll_one_workspace_concurrently(postgres_repository, pro
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_DATABASE_URI", engine.url.render_as_string(hide_password=False))
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_ENGINE_OPTIONS", {"execution_options": engine.get_execution_options()})
     app = create_app("testing")
-    app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    app.config.update(SCHEDULER_ENABLED=True)
     arrivals = Barrier(2, timeout=5)
     record = contexts.record_starter_visit
 

@@ -26,7 +26,7 @@ from shuffify.services.operations.repository import (
 )
 from shuffify.services.routine_policy import RoutineCronTrigger, uses_advanced_cron
 from shuffify.services.schedule_utils import NAMED_WEEKDAYS, serialize_timing
-from shuffify.services.starter_policy import STARTER_POLICY_VERSION, starter_enabled
+from shuffify.services.starter_policy import STARTER_POLICY_VERSION
 from shuffify.services.workspace_control import WorkspaceAdmissionBlocked, read_control
 
 logger = logging.getLogger(__name__)
@@ -276,8 +276,6 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
     if not current.is_enabled:
         return "schedule_disabled"
     starter = getattr(current, "starter_policy_version", None) is not None
-    if starter and not starter_enabled():
-        return "starter_disabled"
     revalidate_due = revalidate_due or starter
     control = read_control(storage, current.workspace_id)
     if control.state != "active":
