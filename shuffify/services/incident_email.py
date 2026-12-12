@@ -20,8 +20,6 @@ from shuffify.services.waitlist import normalize_email
 def drain_incident_alerts(limit):
     """Try a bounded number of pending alerts and return counts by outcome."""
     counts = {"sent": 0, "unknown": 0}
-    if not current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
-        return counts
     with Session(db.engine) as storage, storage.begin():
         prune_expired_alerts(storage, alert_queue_time(storage))
 

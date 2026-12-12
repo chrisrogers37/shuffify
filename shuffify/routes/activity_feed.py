@@ -2,7 +2,7 @@
 
 from functools import wraps
 
-from flask import current_app, request
+from flask import request
 from sqlalchemy import select
 
 from shuffify.enums import ConnectionStatus
@@ -35,8 +35,6 @@ def _feed_reader(view):
     def read(**params):
         from shuffify import is_db_available
 
-        if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-            return json_error("Activity feed unavailable.", 404)
         if not is_db_available():
             return json_error("Database is unavailable.", 503)
         workspace = get_db_workspace(allow_paused=True)
@@ -94,8 +92,6 @@ def review_feed_entry(entry_id):
     from shuffify.services.routine_incidents import review_partial
     from shuffify.services.workspace_control import lock_control
 
-    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-        return json_error("Activity feed unavailable.", 404)
     if not is_db_available():
         return json_error("Database is unavailable.", 503)
     workspace = get_db_workspace(allow_paused=True)

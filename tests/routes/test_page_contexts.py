@@ -79,10 +79,9 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
     assert "private@example.invalid" not in response.get_data(as_text=True)
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_session_advertises_the_configured_activity_reader(auth_client, db_app, monkeypatch, enabled):
-    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", enabled)
-    assert auth_client.get("/api/session").json["activity_feed_enabled"] is enabled
+def test_signed_in_session_advertises_activity_and_optional_email(auth_client):
+    session = auth_client.get("/api/session").json
+    assert session["activity_feed_enabled"] and session["activity_email_settings_enabled"]
 
 
 def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, db_app):
@@ -105,7 +104,6 @@ def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, d
 ])
 def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, db_app, monkeypatch, path):
     context_api.get_user_playlists.return_value = []
-    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", True)
     old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
     workspace = workspace_of("user123")
     execution_id = None

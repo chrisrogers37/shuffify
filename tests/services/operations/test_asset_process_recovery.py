@@ -33,7 +33,6 @@ from shuffify.spotify.auth import TokenInfo
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_creation_executor import CreationWorld
 app = create_app('testing')
-app.config['BLOCKING_INCIDENT_ALERTS_ENABLED'] = True
 statefile, mode, operation_id = Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 world = CreationWorld(ignored_private=True)
 saved = json.loads(statefile.read_text())

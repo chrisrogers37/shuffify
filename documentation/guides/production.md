@@ -104,11 +104,7 @@ Google's Testing audience permits authorization with the basic
 
 Visitors join the public waitlist at [raccoon.fm/#waitlist](https://raccoon.fm/#waitlist). An authorized owner can review requests, invite an address directly, or resend an existing invitation on the [waitlist review page](https://raccoon.fm/ops/waitlist). An approved Gmail or Google Workspace user can also sign in directly while their invitation is active. Other recipients open the link in their invitation email. Each new account sets up its own Spotify connection.
 
-The API closes new enrollment when the subject allowlist is blank and
-invitation signup is disabled. Waitlist intake has its own switch.
-Verify delivery through the [operator delivery gate](../plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
-before opening intake or releasing invitations. Use the
-[blocking incident guide](blocking-incidents.md) to review uncertain results.
+Joining the public waitlist records a request. Account creation requires an allowlisted Google subject or an active invitation for the verified address. The worker uses its configured transport for approved invitations, optional owner Activity email, and operator alerts. An operator alert needs its own recipient. [Blocking incident delivery](blocking-incidents.md) · [Owner Activity email](activity-email.md)
 
 ## Interactive Spotify reads
 

@@ -129,7 +129,7 @@ The Railway infrastructure definition and setup instructions are in [.railway/RE
 | Frontend build | `RAILWAY_API_URL`; optional `CONTACT_ADDRESS` override |
 | Frontend middleware (Production) | `EDGE_ORIGIN_SECRET`, the same value as the API's |
 
-On the production API, new Google accounts need an invitation through `GOOGLE_SIGNUP_SUBJECTS`. Existing users can sign in with an empty list. [Google invitation setup](documentation/guides/production.md#inviting-a-google-account)
+New accounts need an allowlisted Google subject or an active operator invitation for their verified address. Joining the public waitlist records a request. Returning owners can sign in with an empty subject allowlist. [Google invitation setup](documentation/guides/production.md#inviting-a-google-account)
 
 Keep the OAuth callback on the public frontend origin. API rewrites preserve the same-origin session and CSRF flow. Public legal content receives its contact address at build time. Store credentials in the hosting platforms and keep environment files out of Git and build artifacts.
 

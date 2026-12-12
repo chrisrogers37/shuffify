@@ -51,7 +51,6 @@ def record(owner, *, at=None):
 @pytest.fixture
 def enabled(db_app, monkeypatch):
     sink = Sink()
-    monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", sink)
     with db_app.app_context():
         yield sink
@@ -88,7 +87,7 @@ def test_historical_and_disabled_captures_never_send(enabled, monkeypatch, db_ap
     owner = make_workspace()
     enroll(owner)
     with monkeypatch.context() as m:
-        m.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", False)
+        m.delitem(db_app.config, "EMAIL_TRANSPORT")
         record(owner.id)
     source = record(owner.id)
     Event.query.filter_by(activity_id=source.id).delete()
@@ -118,7 +117,7 @@ def test_pending_eligibility_changes_cancel_without_submission(enabled, reason, 
         monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", "smtp")
         monkeypatch.setitem(db_app.config, "EMAIL_SMTP_HOST", "different-host")
     else:
-        monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", False)
+        monkeypatch.delitem(db_app.config, "EMAIL_TRANSPORT")
     db.session.commit()
     delivery.reconcile_activity_email()
     delivery.drain_activity_deliveries()
@@ -202,7 +201,7 @@ def test_delayed_projection_preserves_disabled_terminal_source_and_opening_only(
     for kind in ("schedule_run", "routine_partial"):
         enroll(owner, kind)
     with monkeypatch.context() as m:
-        m.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", False)
+        m.delitem(db_app.config, "EMAIL_TRANSPORT")
         finish(db.session, accepted(db.session, schedule, 0), "partial")
     finish(db.session, accepted(db.session, schedule, 1), "partial")
     drain()
@@ -217,7 +216,6 @@ def test_concurrent_postgres_delivery_workers_submit_once(postgres_app, monkeypa
     from tests.services.operations.test_repository import race
 
     sink = Sink()
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink)
     with postgres_app.app_context():
         owner = make_workspace()
@@ -315,7 +313,6 @@ def test_inflight_acceptance_survives_an_optout_that_cancels_the_next_message(po
         assert finish_contact.wait(4)
         return EmailAcceptance("smtp")
 
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", transport)
     with postgres_app.app_context():
         owner = make_workspace()
@@ -425,7 +422,6 @@ def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app,
     sink = Sink()
     delivery_entered, release_delivery = ThreadEvent(), ThreadEvent()
     correction_pid = Queue()
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink)
     with postgres_app.app_context():
         schedule, _, _ = two_busy_episodes(1 if stage == "enrollment" else 2)

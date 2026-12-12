@@ -25,10 +25,7 @@ the incident code.
 
 ## Queue and delivery
 
-`BLOCKING_INCIDENT_ALERTS_ENABLED` defaults to false. While disabled, the
-first event per code is logged in each process in a rolling 15-minute
-window. With alerts enabled, the database serializes checks per code across
-workspaces and commits the first pending intent in an independent transaction.
+The database serializes checks per code across workspaces and commits the first pending intent in an independent transaction.
 Each process uses a one-connection pool on the direct PostgreSQL endpoint for
 incident writes. Pool checkout and connection establishment each have a
 two-second timeout. Each report has a two-second wall-clock deadline across
@@ -46,14 +43,7 @@ logging policies apply independently.
 
 Operator alerts keep their own privacy-safe queue rows and use the same
 `EmailMessage` and `get_email_transport()` adapter as waitlist email. Set the
-recipient with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. When incident alerts are enabled,
-the production worker checks this address and the configured Resend or SMTP
-transport at startup. With alerts disabled, the worker can still deliver
-waitlist invitations through the configured transport. With alerting enabled and a
-shared transport configured, the operation worker's email thread drains up to
-five alerts about every 30 seconds. To drain by hand, run
-`flask drain-incident-alerts --limit 25`. Sending requires alerting to be
-enabled and a configured recipient and transport. The command reports counts
+recipient on the worker with `BLOCKING_INCIDENT_OPERATOR_EMAIL`. A production worker validates any configured recipient and provider credentials at startup. An empty recipient leaves incidents pending while the other audiences can use the transport. The worker drains up to five alerts about every 30 seconds. To drain by hand, run `flask drain-incident-alerts --limit 25`. Delivery requires a recipient and transport. The command reports counts
 only. A delivery claim is persisted as
 `unknown` before contacting the adapter. A confirmed adapter return is
 recorded as `sent`. A process crash, provider exception, or failed receipt
@@ -61,7 +51,7 @@ write can leave an unknown outcome for operator review. The drain sends only
 pending alerts whose codes it recognizes, so an unconfirmed attempt cannot be
 automatically replayed and newer codes can wait for a compatible worker.
 
-Alert rows expire 30 days after creation. Enqueue and enabled drain runs
+Alert rows expire 30 days after creation. Enqueue and drain runs
 prune expired rows in pages of up to 100. Expired pending alerts are ineligible
 for delivery. Operators can reconcile an unknown row using its ID, code and
 creation time in `blocking_incident_alerts` and the adapter delivery ID

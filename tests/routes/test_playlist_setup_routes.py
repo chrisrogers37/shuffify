@@ -269,7 +269,6 @@ def test_field_errors_answer_invalid_changes(auth_client, api, workspace):
 def test_setup_candidate_reads_distinguish_playlist_refusals_from_account_and_provider_failures(
     db_app, auth_client, api, operation, playlist_id, phase, failure, status, code, incident,
 ):
-    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     changes = [{"op": operation, "playlist_id": playlist_id}]
     _, body = reviewed_body(auth_client, api, changes)
     api.calls.clear()

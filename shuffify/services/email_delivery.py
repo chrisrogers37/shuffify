@@ -64,6 +64,17 @@ def _resend_transport(config, sender):
     return deliver
 
 
+def activity_email_available(config):
+    # The production API accepts prospective events and verification requests.
+    # Only its worker has a transport. The split harness models this with a
+    # loopback sink shared by both roles; other local tests inject an adapter.
+    backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
+    if backend is None:
+        return config.get("CONFIG_NAME") == "production"
+    return (bool(config.get("HARNESS_ACTIVITY_MAIL_PORT"))
+            or callable(config.get("EMAIL_TRANSPORT")) or backend != "disabled")
+
+
 def get_email_transport(config=None):
     """Validate settings and return a delivery callable without contacting the provider."""
     if config is None:
@@ -72,7 +83,7 @@ def get_email_transport(config=None):
     if callable(injected):
         return injected
     backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
-    if backend == "disabled":
+    if backend is None or backend == "disabled":
         return None
     if backend not in {"resend", "smtp"}:
         raise EmailTransportError("EMAIL_TRANSPORT_BACKEND must be resend or smtp")

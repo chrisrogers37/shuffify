@@ -36,17 +36,11 @@ class RecipientSnapshot:
     preference_version: int
 
 
-def owner_email_enabled(config):
-    return config["ACTIVITY_FEED_ENABLED"] and config["ACTIVITY_EMAIL_ENABLED"]
-
-
 def transport_for_owner(config):
-    if owner_email_enabled(config):
-        try:
-            return get_email_transport(config)
-        except EmailTransportError:
-            return None
-    return None
+    try:
+        return get_email_transport(config)
+    except EmailTransportError:
+        return None
 
 
 def verified_sign_in(user):

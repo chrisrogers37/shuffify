@@ -8,6 +8,7 @@ from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import account_closure
 from shuffify.services import activity_email as consent
 from shuffify.services.base import begin_sqlite_write
+from shuffify.services.email_delivery import activity_email_available
 
 
 def _lock_owner(workspace):
@@ -26,9 +27,7 @@ def activity_email_settings():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please sign in to an active account.", 401)
-    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-        return json_error("Activity email settings are unavailable.", 404)
-    available = consent.owner_email_enabled(current_app.config)
+    available = activity_email_available(current_app.config)
     if request.method == "POST":
         payload = request.get_json(silent=True)
         requested_workspace = payload.get("workspace_id") if isinstance(payload, dict) else None

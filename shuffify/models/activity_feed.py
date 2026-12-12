@@ -53,8 +53,9 @@ _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
 def email_enabled():
-    return bool(has_app_context() and current_app.config.get("ACTIVITY_FEED_ENABLED")
-                and current_app.config.get("ACTIVITY_EMAIL_ENABLED"))
+    from shuffify.services.email_delivery import activity_email_available
+
+    return has_app_context() and activity_email_available(current_app.config)
 
 
 def insert_feed_event(connection, *, offer_email=True, **values):

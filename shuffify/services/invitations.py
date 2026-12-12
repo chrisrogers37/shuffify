@@ -95,7 +95,6 @@ def issue(entry_id, *, resend=False, idempotent=False):
 
 def issue_address(email):
     """Resolve or add an address and issue its first invitation in one transaction."""
-    _require_enabled()
     try:
         db.session.execute(
             entry_insert(email, now_utc(), created_by_operator=True).on_conflict_do_nothing(
@@ -111,18 +110,12 @@ def issue_address(email):
     return invitation_id
 
 
-def _require_enabled():
-    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-        raise InvitationRefused("Waitlist invitations are disabled")
-
-
 def admit_batch(entry_ids):
     """Admit a bounded set of explicit waitlist IDs in one transaction."""
     return _issue_batch(entry_ids, resend=False)
 
 
 def _issue_batch(entry_ids, *, resend, idempotent=False):
-    _require_enabled()
     if not 1 <= len(entry_ids) <= ADMIT_BATCH_LIMIT:
         raise InvitationRefused(f"Provide between 1 and {ADMIT_BATCH_LIMIT} waitlist entry IDs")
     if len(set(entry_ids)) != len(entry_ids):
@@ -255,10 +248,7 @@ def dispatch(limit):
     counts = {"sent": 0, "uncertain": 0, "cancelled": 0}
     origin = current_app.config["PUBLIC_ORIGIN"].rstrip("/")
     _dispatch_operator_digests(limit, transport, counts)
-    if current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-        if not origin:
-            raise InvitationRefused("PUBLIC_ORIGIN is required to dispatch invitations")
-        _dispatch_invitations(limit, origin, transport, counts)
+    _dispatch_invitations(limit, origin, transport, counts)
     if counts["uncertain"]:
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
     return counts
@@ -308,6 +298,8 @@ def _dispatch_invitations(limit, origin, transport, counts):
         .order_by(outbox.updated_at, outbox.invitation_id)
         .limit(limit)
     ).all()
+    if pending and not origin:
+        raise InvitationRefused("PUBLIC_ORIGIN is required to dispatch invitations")
     for invitation_id in pending:
         claimed = db.session.execute(
             db.update(outbox)

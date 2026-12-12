@@ -47,7 +47,6 @@ EXTERNAL_URL = {"url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
 def test_playlist_read_refusals_stay_quiet_and_outages_queue_spotify_incidents(
     db_app, auth_client, monkeypatch, path, body, spotify_call, forbidden_status, failure, status, incident,
 ):
-    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     workspace = workspace_of("user123")
     db.session.add(PlaylistPair(
         workspace_id=workspace.id, production_playlist_id="target", archive_playlist_id="archive",

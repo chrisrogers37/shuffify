@@ -226,15 +226,10 @@ class UserService:
         if person is None:
             config = current_app.config
             owner = identity.sub in config.get("GOOGLE_SIGNUP_SUBJECTS", ())
-            invitations_enabled = config["WAITLIST_INVITATIONS_ENABLED"]
-            gated = config["CONFIG_NAME"] == "production" or invitations_enabled
-            if gated and not owner:
-                if not invitations_enabled:
-                    db.session.rollback()
-                    raise GoogleInvitationRequired()
-                result = UserService._create(identity, now, require_invitation=True, invitation_token=invitation_token)
-            else:
-                result = UserService._create(identity, now)
+            require_invitation = config["CONFIG_NAME"] == "production" and not owner
+            result = UserService._create(
+                identity, now, require_invitation=require_invitation, invitation_token=invitation_token,
+            )
             if result is not None:
                 return result
             # A concurrent signup won. The failed insert rolled back our

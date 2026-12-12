@@ -86,10 +86,6 @@ class _Reporter:
         log_incident(incident, outcome)
 
     def report(self, incident, *, request_finished=False):
-        if not current_app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
-            self.log_once(incident, "observed")
-            return
-
         try:
             if request_finished and db.engine.dialect.name == "sqlite":
                 # Finish Flask's scoped DB work before opening the alert transaction.

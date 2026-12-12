@@ -76,8 +76,6 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     db_app.config.update(
         CONFIG_NAME="production",
         PUBLIC_ORIGIN=PUBLIC_ORIGIN,
-        WAITLIST_ENABLED=True,
-        WAITLIST_INVITATIONS_ENABLED=False,
         WAITLIST_OPERATOR_EMAIL="",
         EMAIL_TRANSPORT=messages.append,
         GOOGLE_SIGNUP_SUBJECTS=frozenset({"original-owner"}),
@@ -95,19 +93,12 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     joined = invited_owner.post(api_path("/waitlist"), json={"email": email})
     assert (joined.status_code, joined.json["accepted"]) == (202, True)
     assert sign_in(invited_owner, "invited-owner", email=email)["notice"]["code"] == "invitation_required"
-    assert invited_owner.post(claim_path, json={"token": "fake-token"}).status_code == 404
+    assert invited_owner.post(claim_path, json={"token": "fake-token"}).status_code == 400
     assert User.query.count() == Workspace.query.count() == 1
     entry = WaitlistEntry.query.filter_by(email=email).one()
     assert WaitlistInvitation.query.count() == 0
-    refused = db_app.test_cli_runner().invoke(args=["waitlist", "admit", str(entry.id)])
-    assert refused.exit_code == 1
-    assert WaitlistInvitation.query.count() == 0
     assert messages == []
-
-    # Admitting a private batch does not depend on leaving public intake open.
-    db_app.config.update(WAITLIST_ENABLED=False, WAITLIST_INVITATIONS_ENABLED=True)
-    assert invited_owner.get(api_path("/waitlist")).json["open"] is False
-    assert invited_owner.post(api_path("/waitlist"), json={"email": email}).status_code == 404
+    assert invited_owner.get(api_path("/waitlist")).json["open"] is True
     token = receive_invitation(db_app, entry, messages)
 
     assert outsider.post(claim_path, json={"token": token}).status_code == 200
@@ -141,7 +132,6 @@ def test_invitation_enrolls_independent_byo_owner_and_denies_outsider(db_app):
     assert SpotifyConnection.query.count() == 1
     connect(invited_owner, OTHER_APP, "spotify-invited")
 
-    db_app.config["WAITLIST_INVITATIONS_ENABLED"] = False
     assert sign_in(invited_owner, "invited-owner", email=email)["signed_in"] is True
     assert invited_owner.get(api_path("/session")).json["setup"]["spotify_connected"] is True
 
