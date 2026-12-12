@@ -189,7 +189,7 @@ export function createToolsClient(api: ApiClient, target: string) {
           track_uri: uri,
           position,
           ...(lockId !== undefined ? { lock_id: lockId } : {}),
-          ...(addedAt ? { added_at: addedAt } : {}),
+          added_at: addedAt ?? null,
         },
       });
       return v.lock === null ? null : lock(v.lock, target, uri);

@@ -558,3 +558,82 @@ def test_expired_stale_slot_does_not_block_a_verified_new_pin(auth_client):
     assert sorted(locks, key=lambda lock: lock["position"]) == [replacement, second.get_json()["lock"]]
     with auth_client.application.app_context():
         assert db.session.get(TrackLock, expired_id) is None
+
+
+@pytest.mark.parametrize("case", ["dated", "undated", "relocated"])
+@pytest.mark.parametrize("permanent", [False, True])
+def test_explicit_create_cannot_cycle_an_active_pin(auth_client, case, permanent):
+    track_uri = uri(1)
+    added_at = None if case == "undated" else "2026-10-16T00:00:00Z"
+    endpoint = api_path("/workshop/pl1/locks")
+    url = f"{endpoint}/toggle"
+    original = {"track_uri": track_uri, "position": 0, "added_at": added_at}
+    dates = [added_at, None] if case == "relocated" else [added_at]
+    api = _observed_copies(track_uri, dates)
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        pin = auth_client.post(url, json=original).get_json()["lock"]
+        if permanent:
+            pin = auth_client.post(url, json={**original, "lock_id": pin["id"]}).get_json()["lock"]
+        request = original
+        if case == "relocated":
+            api.get_playlist_items_raw.return_value["items"].reverse()
+            request = {**original, "added_at": None}
+        reply = auth_client.post(url, json=request)
+        assert reply.status_code == 409
+        assert auth_client.get(endpoint).get_json()["locks"] == [pin]
+
+
+def test_create_conflicts_when_a_same_date_pin_has_lost_its_slot(auth_client):
+    track_uri = uri(1)
+    added_at = "2026-10-16T00:00:00Z"
+    endpoint = api_path("/workshop/pl1/locks")
+    body = {"track_uri": track_uri, "position": 2, "added_at": added_at}
+    api = _observed_copies(track_uri, ["2026-10-17T00:00:00Z", added_at, added_at])
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        pin = auth_client.post(f"{endpoint}/toggle", json=body).get_json()["lock"]
+        api.get_playlist_items_raw.return_value["items"].reverse()
+        reply = auth_client.post(f"{endpoint}/toggle", json={**body, "position": 0})
+        assert reply.status_code == 409
+        assert auth_client.get(endpoint).get_json()["locks"] == [pin]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_relocation_only_clears_an_expired_destination_pin(auth_client, expired):
+    track_uri = uri(1)
+    first_date, second_date = "2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"
+    endpoint = api_path("/workshop/pl1/locks")
+    url = f"{endpoint}/toggle"
+    first = {"track_uri": track_uri, "position": 0, "added_at": first_date}
+    second = {"track_uri": track_uri, "position": 1, "added_at": second_date}
+    api = _observed_copies(track_uri, [first_date, second_date])
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first_pin = auth_client.post(url, json=first).get_json()["lock"]
+        second_pin = auth_client.post(url, json=second).get_json()["lock"]
+        if expired:
+            with auth_client.application.app_context():
+                db.session.get(TrackLock, second_pin["id"]).expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                db.session.commit()
+
+        api.get_playlist_items_raw.return_value["items"].reverse()
+        reply = auth_client.post(url, json={**second, "position": 0})
+        if not expired:
+            assert reply.status_code == 409
+            locks = auth_client.get(endpoint).get_json()["locks"]
+            assert sorted(locks, key=lambda lock: lock["position"]) == [first_pin, second_pin]
+            return
+
+        assert reply.status_code == 200
+        replacement = reply.get_json()["lock"]
+        assert replacement["id"] != second_pin["id"]
+        assert replacement["position"] == 0
+        assert replacement["added_at"] == second_pin["added_at"]
+        stale = auth_client.post(url, json={**second, "position": 0, "lock_id": second_pin["id"]})
+        assert stale.status_code == 409
+        locks = auth_client.get(endpoint).get_json()["locks"]
+        assert sorted(locks, key=lambda lock: lock["position"]) == [replacement, {**first_pin, "position": 1}]
+
+    with auth_client.application.app_context():
+        assert db.session.get(TrackLock, second_pin["id"]) is None

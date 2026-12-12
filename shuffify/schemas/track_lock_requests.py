@@ -23,13 +23,17 @@ class TrackLockToggleRequest(BaseModel):
     lock_id: Optional[int] = Field(
         default=None,
         ge=1,
-        description="The pin being cycled; omit to pin this row afresh",
+        description="The existing pin to cycle",
     )
 
     added_at: Optional[datetime] = Field(
         default=None,
-        description="Spotify added_at of the row being pinned, to tell copies apart",
+        description="Spotify added_at of the row, or null if unknown. With no lock ID, include to create only.",
     )
+
+    @property
+    def create_only(self) -> bool:
+        return self.lock_id is None and "added_at" in self.model_fields_set
 
     @field_validator("track_uri")
     @classmethod

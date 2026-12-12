@@ -97,12 +97,11 @@ def toggle_track_lock(
                 "Could not confirm the current track rows. Reload from Spotify and try again."
             ) from error
 
-    # A dated creation can need a read to clear a stale slot. Serialize
+    # An occurrence-aware creation can need a read to resolve existing pins. Serialize
     # with playlist writers before toggle_lock takes the configuration lock.
-    may_need_read = req.added_at is not None and req.lock_id is None
     target_lock = (
         playlist_lock(playlist_id, timeout_s=MUTATION_TIMEOUT_S)
-        if may_need_read else nullcontext(True)
+        if req.create_only else nullcontext(True)
     )
     try:
         with target_lock as acquired:
@@ -115,6 +114,7 @@ def toggle_track_lock(
                 req.position,
                 lock_id=req.lock_id,
                 added_at=req.added_at,
+                create_only=req.create_only,
                 read_tracks=read_tracks,
             )
 
