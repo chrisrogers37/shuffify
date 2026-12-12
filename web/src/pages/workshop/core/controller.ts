@@ -56,6 +56,10 @@ import type {
   WorkshopState,
 } from "./types.ts";
 type ResolveHeldRows = (view: Pick<WorkshopState, "baseline" | "working">) => WorkshopState["locks"];
+type BaselineReplacementListener = (
+  previous: WorkshopState["baseline"],
+  reason: "reload" | "save",
+) => void;
 
 let reviewIssued = 0,
   observationIssued = 0;
@@ -73,7 +77,7 @@ export function createWorkshopController(
     operations = options.operations ?? getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, operations),
     listeners = new Set<() => void>(),
-    baselineReplacementListeners = new Set<() => void>(),
+    baselineReplacementListeners = new Set<BaselineReplacementListener>(),
     tools = new Map<ToolId | "named-drafts", object>();
   let state: WorkshopState = {
     phase: "idle",
@@ -146,12 +150,13 @@ export function createWorkshopController(
       }
     }
   }
-  function replaceBaseline(patch: Partial<WorkshopState>) {
+  function replaceBaseline(patch: Partial<WorkshopState>, reason: "reload" | "save") {
     atomic(() => {
       if (baselineReplacementListeners.size) {
+        const previous = state.baseline;
         resolveHeldRows = null;
         update({ ...patch, locks: {} });
-        baselineReplacementListeners.forEach((fn) => fn());
+        baselineReplacementListeners.forEach((fn) => fn(previous, reason));
       } else update(patch);
     });
   }
@@ -981,7 +986,7 @@ export function createWorkshopController(
       }
     }
     atomic(() => {
-      if (commitSaved) replaceBaseline(patch);
+      if (commitSaved) replaceBaseline(patch, "save");
       else update(patch);
       if (
         receipt.review.kind === "commit" &&
@@ -1054,14 +1059,17 @@ export function createWorkshopController(
     atomic(() => {
       discardStaging();
       const rows = observedOccurrences(state.working, o.tracks);
-      replaceBaseline({
-        baseline: rows,
-        working: rows,
-        revision: state.revision + 1,
-        review: null,
-        notice:
-          "This view now uses the inspected Spotify order. No Spotify write or history reset was made.",
-      });
+      replaceBaseline(
+        {
+          baseline: rows,
+          working: rows,
+          revision: state.revision + 1,
+          review: null,
+          notice:
+            "This view now uses the inspected Spotify order. No Spotify write or history reset was made.",
+        },
+        "reload",
+      );
     });
     return true;
   }
@@ -1282,7 +1290,7 @@ export function createWorkshopController(
       };
     },
     atomic,
-    onBaselineReplaced: (fn: () => void) => {
+    onBaselineReplaced: (fn: BaselineReplacementListener) => {
       baselineReplacementListeners.add(fn);
     },
     getSnapshot: () => state,

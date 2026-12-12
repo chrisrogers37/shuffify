@@ -53,6 +53,27 @@ export interface LockResolution {
 }
 const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
+type LockRow = { key: string; uri: string; added_at?: string | null };
+
+/** A smaller group of same-date copies cannot prove which pinned row survived. */
+export function pinsWithFewerMatchingCopies(
+  before: readonly LockRow[],
+  after: readonly LockRow[],
+  locks: readonly TrackLock[],
+): number[] {
+  const now = Date.now();
+  return locks.flatMap((lock) => {
+    const fingerprint = stamp(lock.added_at);
+    if (fingerprint === null || !lockActive(lock, now)) return [];
+    const matches = (row: LockRow) =>
+      row.uri === lock.track_uri && stamp(row.added_at) === fingerprint;
+    const previousCount = before.filter(matches).length;
+    if (previousCount < 2) return [];
+    const remainingCount = after.filter(matches).length;
+    return remainingCount > 0 && remainingCount < previousCount ? [lock.id] : [];
+  });
+}
+
 /**
  * Find each pin's saved row before checking whether it is still in the draft.
  * The URI and added_at identify a dated pin. When dates tie, use the saved
@@ -60,11 +81,12 @@ const stamp = (value: string | null | undefined) =>
  * An ambiguous pin holds nothing and is reported as a conflict.
  */
 export function resolveLocks(
-  baseline: readonly { key: string; uri: string; added_at?: string | null }[],
+  baseline: readonly LockRow[],
   working: readonly { key: string; uri: string }[],
   locks: readonly TrackLock[],
   known: ReadonlyMap<number, string> = new Map(),
   now = Date.now(),
+  reloadConflicts?: ReadonlySet<number>,
 ): LockResolution {
   const out: LockResolution = {
     held: {},
@@ -83,7 +105,9 @@ export function resolveLocks(
       slotRow = atSlot?.uri === lock.track_uri ? atSlot : undefined,
       fingerprint = stamp(lock.added_at);
     let keys: string[] | null;
-    if (fingerprint !== null) {
+    if (reloadConflicts?.has(lock.id)) {
+      keys = null;
+    } else if (fingerprint !== null) {
       const match = copies.filter((r) => stamp(r.added_at) === fingerprint);
       if (match.length <= 1) keys = match.map((r) => r.key);
       else keys = slotRow && match.includes(slotRow) ? [slotRow.key] : null;

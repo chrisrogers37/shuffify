@@ -13,6 +13,7 @@ import {
   externalIntent,
   parameterDefaults,
   parameterErrors,
+  pinsWithFewerMatchingCopies,
   resolveLocks,
 } from "./model.ts";
 import type { ExternalResult, Snapshot, TrackLock } from "./types.ts";
@@ -147,20 +148,21 @@ export function createToolsController(
     claimingLocks = false;
   // The row each pin was last set on in this draft; saved slots decide the rest.
   const pinnedRows = new Map<number, string>();
+  const reloadConflicts = new Set<number>();
   let pinnedBaseline: WorkshopState["baseline"] | undefined;
+  const lockRows = (rows: WorkshopState["baseline"]) =>
+    rows.map((o) => ({ key: o.key, uri: o.uri, added_at: o.track.added_at }));
   const lockResolution = (
     items: readonly TrackLock[] = state.locks.items,
     view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
   ) => {
     return resolveLocks(
-      view.baseline.map((o) => ({
-        key: o.key,
-        uri: o.uri,
-        added_at: o.track.added_at,
-      })),
+      lockRows(view.baseline),
       view.working,
       items,
       pinnedBaseline === view.baseline ? pinnedRows : undefined,
+      undefined,
+      reloadConflicts,
     );
   };
   // An unresolvable pin blocks preview and save until the user unlocks it.
@@ -218,6 +220,9 @@ export function createToolsController(
           core.setLocks((view) => lockResolution(items, view).held)
         ) {
           confirmedLocks = null;
+          for (const id of reloadConflicts) {
+            if (!items.some((pin) => pin.id === id)) reloadConflicts.delete(id);
+          }
           const conflict = lockConflict(items);
           syncConflictClaim(conflict);
           update("locks", {
@@ -247,7 +252,18 @@ export function createToolsController(
       installing = false;
     }
   }
-  core.onBaselineReplaced(() => {
+  core.onBaselineReplaced((previous, reason) => {
+    if (reason === "save") {
+      reloadConflicts.clear();
+    } else {
+      const ambiguousPins = pinsWithFewerMatchingCopies(
+        lockRows(previous),
+        lockRows(core.getSnapshot().baseline),
+        state.locks.items,
+      );
+      // A second Reload only sees the reduced group. Keep the evidence by pin ID.
+      for (const id of ambiguousPins) reloadConflicts.add(id);
+    }
     // Reload or save can leave the cached pins out of sync with the new rows.
     lockReadGeneration++;
     lockPending = null;
