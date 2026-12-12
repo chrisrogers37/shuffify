@@ -187,6 +187,8 @@ def _claims(person: dict, grant: dict) -> dict:
               "exp": now + TOKEN_LIFETIME, "nonce": grant["nonce"]}
     if "email" in scopes:
         claims.update(email=person["email"], email_verified=person["email_verified"])
+        if person.get("hd"):
+            claims["hd"] = person["hd"]
     if "profile" in scopes:
         claims["name"] = person["name"]
         if person.get("picture"):

@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shuffify.models.db import InvitationEmailOutbox, WaitlistEntry, WaitlistInvitation, WaitlistOperatorEmailOutbox, db
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.email_delivery import EmailMessage, get_email_transport
-from shuffify.services.waitlist import entry_insert, normalize_email, signed_up
+from shuffify.services.waitlist import entry_insert, normalize_email, signed_up, verified_google_email
 
 INVITATION_LIFETIME = timedelta(days=7)
 ADMIT_BATCH_LIMIT = 10
@@ -181,14 +181,10 @@ def _issue_one(entry_id, *, resend, idempotent):
 
 def redeem(token, identity, person):
     """Attach a claim to a new person in the caller's signup transaction."""
-    email = normalize_email(identity.email) if identity.email_verified is True else None
+    # A valid invitation token proves mailbox access for third-party consumer addresses.
+    email = verified_google_email(identity, require_mailbox_authority=token is None)
     if email is None:
         raise InvitationRefused("Invitation required")
-    if token is None:
-        # Google controls Gmail and attests managed mailboxes with the hd claim.
-        # A third-party consumer address still needs proof from the mailbox.
-        if not (email.endswith("@gmail.com") or (identity.hosted_domain or "").strip()):
-            raise InvitationRefused("Invitation required")
     invitation_id = _read_token(token)
     if token is not None and invitation_id is None:
         raise InvitationRefused("Invitation required")
