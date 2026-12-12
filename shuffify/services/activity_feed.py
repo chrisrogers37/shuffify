@@ -322,6 +322,9 @@ def backfill_page(storage, workspace_id, source_kind, *, after=0, watermark, lim
     """Import one owner-scoped page as history only, sharing the durable producer identity."""
     if source_kind not in _SOURCES or after < 0 or watermark < 0 or not 1 <= limit <= MAX_PAGE:
         raise ValueError("Invalid historical page")
+    # Match grant erasure's workspace-before-source lock order. Concurrent
+    # backfills can share this lock until the page's inserts commit.
+    storage.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update(read=True, key_share=True))
     model, key, fields = _SOURCES[source_kind]
     rows = storage.scalars(select(model).where(
         model.workspace_id == workspace_id, key > after, key <= watermark,
