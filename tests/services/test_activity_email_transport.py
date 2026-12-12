@@ -7,7 +7,12 @@ import pytest
 
 from shuffify.services import email_delivery
 from shuffify.services.activity_email_message import render_activity_message
-from shuffify.services.email_delivery import EmailAcceptance, EmailTransportError, TransientEmailRefusal
+from shuffify.services.email_delivery import (
+    EmailAcceptance,
+    EmailTransportError,
+    PermanentEmailRefusal,
+    TransientEmailRefusal,
+)
 from tests.loopback_mail import loopback_mail
 
 
@@ -34,6 +39,7 @@ def test_only_owner_presentation_and_first_party_destinations_go_into_mail():
 
 @pytest.mark.parametrize(("mode", "accepted", "error"), [
     ("accept", 1, None), ("refuse", 0, TransientEmailRefusal),
+    ("refuse_data_permanently", 0, PermanentEmailRefusal), ("refuse_recipient_permanently", 0, PermanentEmailRefusal),
     ("disconnect_before_acceptance", 0, smtplib.SMTPServerDisconnected),
     ("disconnect_after_acceptance", 1, smtplib.SMTPServerDisconnected),
 ])
@@ -46,7 +52,7 @@ def test_smtp_reply_and_actual_loopback_acceptance(tmp_path, monkeypatch, mode, 
                 deliver(message())
         else:
             assert deliver(message()) == EmailAcceptance("smtp")
-        assert sink.submissions == 1
+        assert sink.submissions == int(mode != "refuse_recipient_permanently")
         assert len(sink.messages) == accepted
         if accepted:
             recipient, mail = sink.messages[0]

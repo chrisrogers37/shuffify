@@ -64,6 +64,9 @@ class ActivityEmailDelivery(db.Model):
 
 def cancel_deliveries(storage, workspace_id, *, activity_type=None, event_ids=None):
     """Cancel a workspace's unsubmitted mail in the caller's transaction."""
+    from shuffify.services.activity_mail_fence import fence_mail_change
+
+    fence_mail_change(storage, workspace_id)
     query = update(ActivityEmailDelivery).where(ActivityEmailDelivery.workspace_id == workspace_id,
                                                 ActivityEmailDelivery.state.in_(UNSUBMITTED))
     if activity_type is not None:

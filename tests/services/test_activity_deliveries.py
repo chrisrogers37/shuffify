@@ -12,11 +12,12 @@ from shuffify.models.activity_feed import project_source
 from shuffify.models.db import ActivityLog, JobExecution, Workspace, db
 from shuffify.services import activity_deliveries as delivery
 from shuffify.services import activity_email as consent
-from shuffify.services.email_delivery import EmailAcceptance, TransientEmailRefusal
+from shuffify.services.email_delivery import EmailAcceptance, PermanentEmailRefusal, TransientEmailRefusal
 from shuffify.services.workspace_control import withdraw_workspace
 from tests.routes.test_spotify_app import postgres_app as postgres_app
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
 from tests.services.test_routine_incidents import MON, accepted, drain, events, finish, make_schedule, skip
+from tests.services.test_scheduler_state_lock import threaded_app as threaded_app
 from tests.workspaces import make_workspace
 
 
@@ -145,13 +146,18 @@ def test_definitive_transient_refusals_have_a_budget_and_stable_request(enabled,
 
 
 @pytest.mark.parametrize("failure", ["no_receipt", "exception", "claim_crash", "receipt_commit"])
-def test_ambiguous_submissions_stay_unknown_through_restart(enabled, failure):
+def test_ambiguous_submissions_stay_unknown_through_restart(enabled, failure, db_app, monkeypatch):
     owner = make_workspace()
     enroll(owner)
     record(owner.id)
     assert delivery.reconcile_activity_email() == 1
     if failure == "claim_crash":
-        assert delivery._claim()
+        def die_before_sending(_):
+            raise SystemExit()
+
+        monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", die_before_sending)
+        with pytest.raises(SystemExit):
+            delivery.drain_activity_deliveries()
     else:
         if failure == "no_receipt":
             enabled.reply = None
@@ -236,7 +242,7 @@ def test_concurrent_postgres_delivery_workers_submit_once(postgres_app, monkeypa
 
 
 @pytest.mark.parametrize("change", ["opt_out", "replacement", "closure"])
-def test_owner_change_after_durable_claim_precedes_any_provider_submission(enabled, change):
+def test_owner_change_after_reservation_precedes_any_provider_submission(enabled, change):
     from shuffify.services import account_closure
 
     owner = make_workspace()
@@ -244,7 +250,7 @@ def test_owner_change_after_durable_claim_precedes_any_provider_submission(enabl
     record(owner.id)
     delivery.reconcile_activity_email()
     claim = delivery._claim()
-    assert claim and rows()[0].state == "unknown"
+    assert claim and rows()[0].state == "pending"
     if change == "closure":
         account_closure.request_close(db.session, owner.user_id, None)
     elif change == "opt_out":
@@ -299,20 +305,37 @@ def test_stale_retryable_mail_is_canceled_when_consent_is_revoked(enabled):
     assert sum(delivery.drain_activity_deliveries().values()) == 0 and len(enabled.messages) == 1
 
 
+def wait_for_blocked_transaction(pid):
+    import time
+
+    from sqlalchemy import text
+
+    deadline = time.monotonic() + 5
+    with db.engine.connect() as observer:
+        while not observer.scalar(text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}):
+            assert time.monotonic() < deadline, "the competing transaction never reached its fence"
+            time.sleep(0.01)
+
+
 @pytest.mark.integration
-def test_inflight_acceptance_survives_an_optout_that_cancels_the_next_message(postgres_app, monkeypatch):
+@pytest.mark.parametrize("change", ["opt_out", "withdraw"])
+def test_inflight_acceptance_survives_revocation_that_cancels_the_next_message(postgres_app, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
     from threading import Event as ThreadEvent
+
+    from sqlalchemy import text
 
     from shuffify.services.account_closure import lock_account
 
-    provider_entered, finish_contact, optout_entered = ThreadEvent(), ThreadEvent(), ThreadEvent()
+    provider_entered, finish_contact = ThreadEvent(), ThreadEvent()
+    revoker_pid = Queue()
     submitted = []
 
     def transport(message):
         submitted.append(message)
         provider_entered.set()
-        assert finish_contact.wait(4)
+        assert finish_contact.wait(8)
         return EmailAcceptance("smtp")
 
     monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
@@ -329,23 +352,27 @@ def test_inflight_acceptance_survives_an_optout_that_cancels_the_next_message(po
         with postgres_app.app_context():
             return delivery.drain_activity_deliveries(limit=1)
 
-    def optout():
+    def revoke():
         with postgres_app.app_context():
-            optout_entered.set()
+            revoker_pid.put(db.session.scalar(text("SELECT pg_backend_pid()")))
             lock_account(db.session, user_id)
-            consent.set_preference(db.session, owner_id, "shuffle", False, delivery.utcnow())
+            if change == "opt_out":
+                consent.set_preference(db.session, owner_id, "shuffle", False, delivery.utcnow())
+            else:
+                withdraw_workspace(db.session, owner_id)
             db.session.commit()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         attempt = pool.submit(send)
         assert provider_entered.wait(4)
-        change = pool.submit(optout)
+        revoked = pool.submit(revoke)
         try:
-            assert optout_entered.wait(4)
+            with postgres_app.app_context():
+                wait_for_blocked_transaction(revoker_pid.get(timeout=4))
         finally:
             finish_contact.set()
         assert attempt.result(timeout=4)["accepted"] == 1
-        change.result(timeout=4)
+        revoked.result(timeout=4)
     with postgres_app.app_context():
         assert [row.state for row in rows()] == ["accepted", "canceled"]
         assert sum(delivery.drain_activity_deliveries().values()) == 0
@@ -413,7 +440,6 @@ def test_corrected_streak_member_keeps_supported_opening_eligible(enabled):
 @pytest.mark.integration
 @pytest.mark.parametrize("stage", ["enrollment", "inflight_refusal"])
 def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app, monkeypatch, stage):
-    import time
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
     from threading import Event as ThreadEvent
@@ -456,7 +482,7 @@ def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app,
         with postgres_app.app_context():
             if stage == "enrollment":
                 return delivery.reconcile_activity_email()
-            return delivery.drain_activity_deliveries(limit=1)["retryable"]
+            return sum(delivery.drain_activity_deliveries(limit=1).values())
 
     def correct():
         with postgres_app.app_context():
@@ -469,14 +495,119 @@ def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app,
         assert delivery_entered.wait(5)
         correcting = pool.submit(correct)
         try:
-            pid = correction_pid.get(timeout=5)
-            deadline = time.monotonic() + 5
-            with db.engine.connect() as observer:
-                while not observer.scalar(text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}):
-                    assert time.monotonic() < deadline, "projection never reached the locked opening"
-                    time.sleep(0.01)
+            wait_for_blocked_transaction(correction_pid.get(timeout=5))
         finally:
             release_delivery.set()
         assert sending.result(timeout=5) == 1
         correcting.result(timeout=5)
         assert [row.state for row in rows()] == ["accepted", "canceled"]
+
+
+def test_abandoned_reservation_expires_without_spending_a_provider_attempt(enabled, monkeypatch):
+    owner = make_workspace()
+    enroll(owner)
+    record(owner.id)
+    delivery.reconcile_activity_email()
+    stale = delivery._claim()
+    assert stale and rows()[0].attempts == 0
+    monkeypatch.setattr(delivery, "utcnow", lambda: stale[-1] + timedelta(seconds=1))
+    assert delivery.drain_activity_deliveries()["accepted"] == 1
+    assert delivery._deliver(stale) == "canceled"
+    assert len(enabled.messages) == rows()[0].attempts == 1
+
+
+def test_definitive_permanent_refusal_stops_after_one_submission(enabled):
+    owner = make_workspace()
+    enroll(owner)
+    record(owner.id)
+    delivery.reconcile_activity_email()
+    enabled.reply = PermanentEmailRefusal()
+    assert delivery.drain_activity_deliveries()["refused"] == 1
+    assert not any(delivery.drain_activity_deliveries().values())
+    assert rows()[0].state == "refused"
+    assert len(enabled.messages) == rows()[0].attempts == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("verification", [False, True])
+def test_owner_lock_timeout_keeps_unsent_mail_available(postgres_app, monkeypatch, verification):
+    from sqlalchemy.orm import Session
+
+    from shuffify.models.activity_email import ActivityEmailRecipient
+    from shuffify.services import credential_refresher
+    from shuffify.services.account_closure import lock_account
+
+    sink = Sink()
+    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink)
+    monkeypatch.setattr(credential_refresher, "LOCK_TIMEOUT_SECONDS", 0.1)
+    with postgres_app.app_context():
+        owner = make_workspace()
+        enroll(owner)
+        workspace_id, user_id = owner.id, owner.user_id
+        if verification:
+            consent.request_replacement(db.session, workspace_id, "alternate@example.test", delivery.utcnow())
+            db.session.commit()
+            drain_mail = consent.drain_verification_emails
+        else:
+            record(workspace_id)
+            delivery.reconcile_activity_email()
+            drain_mail = delivery.drain_activity_deliveries
+        with Session(db.engine) as other, other.begin():
+            lock_account(other, user_id)
+            assert not any(drain_mail().values()) and not sink.messages
+            if verification:
+                assert db.session.get(ActivityEmailRecipient, workspace_id).challenge_digest is None
+            else:
+                row, = rows()
+                assert (row.state, row.attempts, row.submitted_at) == ("pending", 0, None)
+                retry_at = row.available_at
+                monkeypatch.setattr(delivery, "utcnow", lambda: retry_at)
+        assert drain_mail()["sent" if verification else "accepted"] == 1
+        assert not any(drain_mail().values())
+        assert len(sink.messages) == 1 and JobExecution.query.count() == 0
+
+
+@pytest.mark.parametrize("app_fixture", ["threaded_app", pytest.param("postgres_app", marks=pytest.mark.integration)])
+@pytest.mark.parametrize("verification", [False, True])
+def test_slow_mail_leaves_workspace_available_for_spotify_dispatch(app_fixture, verification, request, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event as ThreadEvent
+
+    from shuffify.services.workspace_control import nonblocking_workspace_dispatch, reserve_operation_dispatch
+
+    app = request.getfixturevalue(app_fixture)
+    entered, release = ThreadEvent(), ThreadEvent()
+
+    def slow_mail(_):
+        entered.set()
+        assert release.wait(6)
+        return EmailAcceptance("smtp")
+
+    monkeypatch.setitem(app.config, "ACTIVITY_FEED_ENABLED", True)
+    monkeypatch.setitem(app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(app.config, "EMAIL_TRANSPORT", slow_mail)
+    with app.app_context():
+        owner = make_workspace()
+        enroll(owner)
+        workspace_id = owner.id
+        if verification:
+            consent.request_replacement(db.session, workspace_id, "alternate@example.test", delivery.utcnow())
+            db.session.commit()
+        else:
+            record(workspace_id)
+            assert delivery.reconcile_activity_email() == 1
+
+    def drain_mail():
+        with app.app_context():
+            return consent.drain_verification_emails() if verification else delivery.drain_activity_deliveries()
+
+    with app.app_context(), ThreadPoolExecutor(max_workers=1) as workers:
+        sending = workers.submit(drain_mail)
+        try:
+            assert entered.wait(5)
+            with nonblocking_workspace_dispatch(), reserve_operation_dispatch(db.engine, workspace_id):
+                assert not release.is_set()
+        finally:
+            release.set()
+        assert sending.result(timeout=5)["sent" if verification else "accepted"] == 1

@@ -28,8 +28,8 @@ def _root(storage, workspace_id, execution_id):
 
 def _transition(storage, root, source, action, *, at=None):
     if action == "corrected":
-        # Enrollment and submission hold the matching root for share. Wait for
-        # any definite provider refusal before canceling its newly retryable row.
+        # Serialize correction with enrollment and final message preparation.
+        # A definitive refusal also rechecks this root before becoming retryable.
         storage.execute(select(Event.id).where(Event.workspace_id == root.workspace_id, Event.id == root.id)
                         .with_for_update(key_share=True))
         openings = select(Event.id).where(Event.workspace_id == root.workspace_id,
