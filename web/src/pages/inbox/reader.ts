@@ -18,7 +18,7 @@ function identity(session: SessionStore) {
     !state.session.setup.spotify_connected
   )
     return null;
-  return JSON.stringify([state.session.user.id, state.session.workspace.id]);
+  return JSON.stringify([state.session.user.id, state.session.workspace.id, state.session.setup.spotify_grant_scope]);
 }
 
 type Page = {
@@ -37,6 +37,9 @@ function httpStatus(error: unknown) {
 function isDenied(error: unknown) {
   const status = httpStatus(error);
   return status === 401 || status === 403;
+}
+function isGrantChanged(error: unknown) {
+  return error instanceof ApiRequestError && error.error.error_code === "session_changed";
 }
 
 export function createInboxReader(api: ApiClient, session: SessionStore) {
@@ -79,6 +82,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
     const state = session.getSnapshot();
     if (state.status !== "ready" || !state.session.signed_in) return;
     const { user, workspace } = state.session;
+    const grant = state.session.setup.spotify_grant_scope;
     const forget = () => {
       if (!request.signal.aborted) latest = null;
     };
@@ -107,10 +111,10 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       failed(message);
     }
     async function stale(message: string) {
-      const cached = latest?.after === after ? latest.data : null;
+      const cached = grant !== null && latest?.after === after ? latest.data : null;
       if (!cached) return failed(message);
       try {
-        const account = await readAccount(api, request.signal, forget);
+        const account = await readAccount(api, request.signal, forget, grant ?? undefined);
         if (request.signal.aborted) return;
         // The same status response must authorize the workspace that supplied the rows.
         if (account.workspace_id !== cached.workspace_id || account.user_id !== user.id)
@@ -120,6 +124,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
         return failed(message, cached);
       } catch (error) {
         if (request.signal.aborted) return;
+        if (isGrantChanged(error)) return accessChanged(workspaceChanged);
         accessRetry = retryDeadline(error, Date.now()) ?? 0;
         if (isDenied(error)) return accessChanged(deniedMessage);
       }
@@ -131,7 +136,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       // Defer the read through effect cleanup on a superseded route entry.
       await Promise.resolve();
       if (request.signal.aborted) return;
-      const data = await loadInbox(api, after, request.signal, forget);
+      const data = await loadInbox(api, after, request.signal, forget, grant ?? undefined);
       if (request.signal.aborted) return;
       if (data.workspace_id !== workspace.id) return accessChanged(workspaceChanged);
       if (after !== null && !data.destinations.length) {
@@ -142,6 +147,7 @@ export function createInboxReader(api: ApiClient, session: SessionStore) {
       publish({ ...initial, after, data });
     } catch (error) {
       if (request.signal.aborted) return;
+      if (isGrantChanged(error)) return accessChanged(workspaceChanged);
       if (isDenied(error)) return accessChanged(deniedMessage);
       summaryRetry = retryDeadline(error, Date.now()) ?? 0;
       const status = httpStatus(error);

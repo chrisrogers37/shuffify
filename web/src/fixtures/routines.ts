@@ -20,6 +20,7 @@ export const routinesScenarios = [
   "starter-existing-unviable",
   "starter-blocked",
   "starter-stale",
+  "starter-proof",
 ] as const;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -82,8 +83,20 @@ export function createRoutinesFixtures(scenario: string) {
     { id: "choose2", name: "Evening collection", owned: true, image_url: null },
   ];
   const existingStarter = scenario === "starter-existing" || scenario === "starter-existing-unviable";
-  if (scenario === "routines-empty" || (starter && !existingStarter)) list.routines = [];
+  if (scenario === "routines-empty" || (starter && !existingStarter && scenario !== "starter-proof")) list.routines = [];
   if (existingStarter) list.routines = list.routines.slice(0, 1);
+  if (scenario === "starter-proof") {
+    const states = ["verified", "skipped", "unchanged"] as const;
+    list.routines.forEach((row, index) => {
+      row.schedule.job_type = row.definition.job_type = "shuffle";
+      row.registration.starter_timing = { state: "pending", scheduled_for: null };
+      row.starter_progress = {
+        state: states[index]!,
+        execution_id: 34 + index,
+        changed_positions: index === 0 ? 4 : null,
+      };
+    });
+  }
   if (scenario === "starter-stale") starterPlaylists.unshift({ id: "stale", name: "Old playlist" });
   if (scenario === "routines-restored") {
     const row = list.routines[1]!;
@@ -202,13 +215,20 @@ export function createRoutinesFixtures(scenario: string) {
           },
           503,
         );
+      if (scenario === "starter-proof" && url.searchParams.get("routine_id") !== "3") {
+        const bounded = structuredClone(list);
+        delete bounded.routines[2]!.starter_progress;
+        return json(bounded);
+      }
       return json(list);
     }
     if (route === "/api/schedules/latest-results")
       return json({
         success: true,
         results: Object.fromEntries(
-          list.routines.map((row) => [row.schedule_id, null]),
+          list.routines.map((row) => [row.schedule_id, scenario === "starter-proof"
+            ? { status: "success", triggered_by: "manual" }
+            : null]),
         ),
       });
     if (route.endsWith("/routines/context")) {
@@ -247,7 +267,9 @@ export function createRoutinesFixtures(scenario: string) {
       row.state = row.schedule.is_enabled ? "active" : "paused";
       row.state_label = row.schedule.is_enabled ? "Active" : "Paused";
       row.schedule_revision = "e".repeat(64);
-      return json({ success: true, ...row });
+      const changed = { ...row };
+      delete changed.starter_progress;
+      return json({ success: true, ...changed });
     }
     const schedule =
       /^\/api\/schedules\/(\d+)(?:\/(history|run-context|run))?$/u.exec(route);

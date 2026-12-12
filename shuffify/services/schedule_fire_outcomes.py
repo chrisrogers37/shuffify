@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule
+from shuffify.models.db import DeferredScheduleFire, JobExecution, Schedule, SpotifyConnection
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS
 from shuffify.services.scheduled_admission import (
     GRACE_SECONDS,
@@ -15,6 +15,10 @@ from shuffify.services.scheduled_admission import (
     ineligible_fire,
     utc,
 )
+from shuffify.services.starter_policy import STARTER_POLICY_VERSION
+from shuffify.services.starter_provenance import STARTER_OUTCOME_VERSION, starter_incarnation
+from shuffify.services.workspace_control import require_current_grant, require_retained_grant
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
 
 def _record_skip(storage, schedule, due, result, now):
@@ -24,15 +28,39 @@ def _record_skip(storage, schedule, due, result, now):
         JobExecution.schedule_id == schedule.id, JobExecution.workspace_id == schedule.workspace_id,
         history_skip_for(due),
     ).limit(1))
-    if already_recorded is None:
-        storage.add(JobExecution(
-            workspace_id=schedule.workspace_id, schedule_id=schedule.id,
-            started_at=due, completed_at=now, status="skipped",
-            error_message=SCHEDULE_SKIP_REASONS[result.code], result_json={
-                "schedule_skip_code": result.code, "blocking_operation_id": result.blocking_operation_id,
-                "metadata": {"triggered_by": "scheduler"},
-            },
-        ))
+    if already_recorded is not None:
+        return
+    row = JobExecution(
+        workspace_id=schedule.workspace_id, schedule_id=schedule.id,
+        started_at=due, completed_at=now, status="skipped",
+        error_message=SCHEDULE_SKIP_REASONS[result.code], result_json={
+            "schedule_skip_code": result.code, "blocking_operation_id": result.blocking_operation_id,
+            "metadata": {"triggered_by": "scheduler"},
+        },
+    )
+    if schedule.starter_policy_version == STARTER_POLICY_VERSION:
+        grant = storage.execute(select(
+            SpotifyConnection.id, SpotifyConnection.credential_generation, SpotifyConnection.control_generation,
+        ).where(SpotifyConnection.workspace_id == schedule.workspace_id)).one_or_none()
+        if grant is None:
+            return
+        authorize = require_retained_grant if result.code == "app_broken" else require_current_grant
+        try:
+            authorize(*grant, storage=storage, workspace_id=schedule.workspace_id)
+        except SpotifyDispatchBlocked:
+            return
+        row.control_generation = grant.control_generation
+        row.starter_outcome_version = STARTER_OUTCOME_VERSION
+        row.starter_outcome = "skipped"
+        row.starter_incarnation = starter_incarnation(schedule.id, schedule.created_at)
+        row.payload = {"version": 1, "command": {"triggered_by": "scheduler", "starter_attribution": {
+            "policy_version": schedule.starter_policy_version,
+            "schedule_id": schedule.id,
+            "schedule_created_at": utc(schedule.created_at).isoformat(),
+            "target_label": schedule.target_playlist_name or schedule.target_playlist_id,
+            "timezone": schedule.timezone,
+        }}}
+    storage.add(row)
 
 
 def process_scheduled_fire(repository, schedule_id, expected_cadence, scheduled_for, *, clock, is_leader,

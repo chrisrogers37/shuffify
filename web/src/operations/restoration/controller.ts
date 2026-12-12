@@ -3,7 +3,7 @@ import { terminalOperationStates } from "../../api/contracts.ts";
 import type { JsonValue, Operation } from "../../api/contracts.ts";
 import { ApiRequestError, retryDeadline } from "../../api/errors.ts";
 import { confirmedWorkspace } from "../../auth/workspace.ts";
-import type { SessionStore } from "../../auth/session-store.ts";
+import type { SessionState, SessionStore } from "../../auth/session-store.ts";
 import { getAdmissionRegistry } from "../admissions.ts";
 import type { AdmissionRegistry, AdmissionRequest } from "../admissions.ts";
 import { getOperationStore } from "../store.ts";
@@ -23,6 +23,19 @@ interface Options {
   key?: () => string;
 }
 
+function retainedGrant(snapshot: SessionState) {
+  return snapshot.status === "ready" && snapshot.session.signed_in
+    ? snapshot.session.setup.spotify_grant_scope ?? null
+    : null;
+}
+
+function matchesRestorationScope(
+  snapshot: SessionState, actor: string, workspaceId: number | null, grant: string | null,
+) {
+  return workspaceId !== null && confirmedWorkspace(snapshot, actor) === workspaceId &&
+    retainedGrant(snapshot) === grant;
+}
+
 export function createRestorationController(
   api: ApiClient,
   session: SessionStore,
@@ -30,6 +43,8 @@ export function createRestorationController(
   parentId: number,
   options: Options = {},
   workspaceId = confirmedWorkspace(session.getSnapshot(), actor),
+  grant = retainedGrant(session.getSnapshot()),
+  browserScope = grant ?? undefined,
 ) {
   if (!actor.trim() || !Number.isSafeInteger(parentId) || parentId <= 0)
     throw new TypeError(
@@ -60,9 +75,7 @@ export function createRestorationController(
     listeners.forEach((listener) => listener());
   };
   const current = () => state.attempts.at(-1);
-  const inScope = () =>
-    workspaceId !== null &&
-    confirmedWorkspace(session.getSnapshot(), actor) === workspaceId;
+  const inScope = () => matchesRestorationScope(session.getSnapshot(), actor, workspaceId, grant);
   let scopeRevision = 0;
   let resumeAdmission: (() => void) | undefined;
   // Keep an in-flight POST receipt with its review. Resume observation only in its workspace.
@@ -171,6 +184,7 @@ export function createRestorationController(
           latest.key,
           { child: latestChild, parent },
           actor,
+          browserScope,
         );
       update({
         parent: freeze(parent),
@@ -259,6 +273,7 @@ export function createRestorationController(
     const request: AdmissionRequest = {
       key: latest.key,
       feature: "restoration",
+      ...(browserScope === undefined ? {} : { browserScope }),
       label: `Restore operation #${parentId}`,
       resources: context.resources.map((resource) => ({
         resource: `playlist:${resource.playlist_id}`,
@@ -276,7 +291,7 @@ export function createRestorationController(
     });
     try {
       const reply = retry
-        ? await admissions.retry(latest.key, actor)
+        ? await admissions.retry(latest.key, actor, undefined, browserScope)
         : await admissions.submitRestoration(
             { parent, context, request },
             actor,
@@ -348,6 +363,8 @@ function createWorkspace(
   session: SessionStore,
   actor: string,
   workspaceId: number | null,
+  grant: string | null,
+  browserScope: string | undefined,
 ) {
   const parents = new Map<number, RestorationController>();
   const listeners = new Set<() => void>();
@@ -362,7 +379,7 @@ function createWorkspace(
       let controller = parents.get(parentId);
       if (!controller) {
         controller = createRestorationController(
-          api, session, actor, parentId, {}, workspaceId,
+          api, session, actor, parentId, {}, workspaceId, grant, browserScope,
         );
         parents.set(parentId, controller);
         controller.subscribe(publish);
@@ -371,9 +388,7 @@ function createWorkspace(
       return controller;
     },
     getSnapshot: () =>
-      workspaceId !== null && confirmedWorkspace(session.getSnapshot(), actor) === workspaceId
-        ? snapshot
-        : empty,
+      matchesRestorationScope(session.getSnapshot(), actor, workspaceId, grant) ? snapshot : empty,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -390,10 +405,14 @@ export function getRestorationWorkspace(
   api: ApiClient,
   session: SessionStore,
   actor: string,
+  scope: string | null = null,
 ) {
   if (!actor.trim()) throw new TypeError("An original actor is required.");
-  const workspaceId = confirmedWorkspace(session.getSnapshot(), actor);
-  const key = JSON.stringify([actor, workspaceId]);
+  const snapshot = session.getSnapshot();
+  const workspaceId = confirmedWorkspace(snapshot, actor);
+  const grant = retainedGrant(snapshot);
+  const browserScope = scope ?? grant ?? undefined;
+  const key = JSON.stringify([actor, workspaceId, grant, browserScope]);
   let scopes = workspaces.get(api);
   if (!scopes) {
     scopes = new Map();
@@ -401,7 +420,7 @@ export function getRestorationWorkspace(
   }
   let workspace = scopes.get(key);
   if (!workspace) {
-    workspace = createWorkspace(api, session, actor, workspaceId);
+    workspace = createWorkspace(api, session, actor, workspaceId, grant, browserScope);
     scopes.set(key, workspace);
   }
   return workspace;

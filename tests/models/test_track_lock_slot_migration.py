@@ -14,7 +14,7 @@ OLD = "uq_track_lock_workspace_playlist_track"
 def test_slot_constraint_upgrade_and_downgrade():
     migration = ScriptDirectory(
         str(Path(__file__).resolve().parents[2] / "migrations")
-    ).get_revision("301000000002").module
+    ).get_revision("121000000001").module
     engine = sa.create_engine("sqlite://")
     with engine.begin() as conn:
         conn.exec_driver_sql(

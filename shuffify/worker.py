@@ -21,6 +21,12 @@ from shuffify.services.operations.control import has_open_read_retry, propagate_
 from shuffify.services.operations.journal import NeedsAttention, OperationAborted, OperationDeferred, ReadRetryExhausted
 from shuffify.services.operations.repository import LeaseLost, OperationRepository, ParkedWorkspace
 from shuffify.services.operations.runtime import OperationResult, OperationRuntime
+from shuffify.services.operations.starter_proof import (
+    durable_starter_rollback,
+    has_durable_starter_terminal,
+    is_scheduled_starter,
+    starter_readback_candidate,
+)
 from shuffify.services.workspace_control import (
     ended_before_write,
     nonblocking_workspace_dispatch,
@@ -341,7 +347,8 @@ class OperationWorker:
             return False
         document = row.journal or {}
         terminal = document.get("runtime", {}).get("terminal_finalization")
-        if terminal is not None and terminal.get("done"):
+        if (terminal is not None and terminal.get("done")
+                and (not is_scheduled_starter(row) or has_durable_starter_terminal(document, terminal["state"]))):
             state, result = terminal["state"], terminal["result"]
         elif self._has_dispatched(document):
             state = "needs_attention"
@@ -494,7 +501,7 @@ class OperationWorker:
             "bookkeeping": [], "error_code": "verified_step_publication_failed", "retryable": False,
         }}
 
-    def _finish(self, lease, runtime, state, *, result):
+    def _finish(self, lease, runtime, state, *, result, starter_changed_positions=None):
         """Finalize local effects, then publish history and the settled result together.
 
         A terminal candidate is durable before any callback. Persistence errors
@@ -504,7 +511,9 @@ class OperationWorker:
         try:
             if runtime is not None:
                 runtime.ensure_lease()
-                state, result = self._finalize(runtime, state, result)
+                state, result = self._finalize(
+                    runtime, state, result, starter_changed_positions=starter_changed_positions,
+                )
                 retained = state == "failed" and bool(runtime.get_journal().get("boundaries", {}).get("accepted"))
                 if state in {"succeeded", "rolled_back"} or state == "failed" and retained:
                     from shuffify.services.operations.history import HistoryError
@@ -548,8 +557,19 @@ class OperationWorker:
         from shuffify.spotify.exceptions import SpotifyAuthError, SpotifyForbiddenError, SpotifyNotFoundError
 
         try:
+            state, result = terminal["state"], terminal["result"]
+            starter_target = starter_changed = None
+            if state in {"succeeded", "rolled_back"} and is_scheduled_starter(runtime.operation):
+                document = runtime.get_journal()
+                if has_durable_starter_terminal(document, state):
+                    self._finish(lease, runtime, state, result=result)
+                    return
+                if state == "succeeded":
+                    candidate = starter_readback_candidate(runtime.operation, document)
+                    starter_target, starter_changed = candidate or (None, None)
             try:
-                recovered = runtime.journal.verify_terminal()
+                recovered = (runtime.journal.verify_terminal() if starter_target is None
+                             else runtime.journal.verify_terminal(final_snapshot_resource=starter_target))
             except ReadRetryExhausted:
                 changed = self._attention(terminal["result"], invalidate_all=True)
                 self._save_terminal(runtime, "needs_attention", changed, done=False)
@@ -578,7 +598,6 @@ class OperationWorker:
                 self._finish(lease, runtime, "needs_attention", result=changed)
                 return
 
-            state, result = terminal["state"], terminal["result"]
             if (recovered["state"] == "needs_attention"
                     or state == "succeeded" and (runtime.journal.doc.get("phase") != "forward"
                                                   or not self._all_acknowledged(runtime.journal.doc))):
@@ -598,7 +617,8 @@ class OperationWorker:
                     document.update(status="succeeded", phase="forward",
                                     recovery={"available": False, "action": None, "reason": None})
                     runtime.checkpoint(document)
-            self._finish(lease, runtime, state, result=result)
+            self._finish(lease, runtime, state, result=result,
+                         starter_changed_positions=starter_changed)
         except (LeaseLost, OperationDeferred, SpotifyDispatchBlocked, TerminalPending):
             raise
         except Exception as error:
@@ -625,20 +645,32 @@ class OperationWorker:
             raise ValueError("A terminal finalizer must return a result object.")
         return json.loads(json.dumps(result, allow_nan=False))
 
-    def _save_terminal(self, runtime, state, result, *, done):
+    def _save_terminal(self, runtime, state, result, *, done, starter_changed_positions=None):
+        terminal = {"state": state, "result": self._json_result(result), "done": done}
+        if done and state == "succeeded" and starter_changed_positions is not None:
+            runtime.save_starter_terminal(terminal, starter_changed_positions)
+            return
         document = runtime.get_journal()
-        document.setdefault("runtime", {})["terminal_finalization"] = {
-            "state": state, "result": self._json_result(result), "done": done,
-        }
+        if (done and state == "rolled_back" and is_scheduled_starter(runtime.operation)
+                and document.get("phase") == "compensating" and document.get("status") == "rolled_back"):
+            runtime.save_starter_terminal(terminal)
+            return
+        document.setdefault("runtime", {})["terminal_finalization"] = terminal
         # Do not use forward Runtime.local_step/control: failed and aborted
         # journals still require their independent, DB-only terminal receipts.
         self.repository.checkpoint(runtime.lease, document)
 
-    def _finalize(self, runtime, state, result):
-        marker = runtime.get_journal().get("runtime", {}).get("terminal_finalization")
+    def _finalize(self, runtime, state, result, *, starter_changed_positions=None):
+        document = runtime.get_journal()
+        marker = document.get("runtime", {}).get("terminal_finalization")
         if marker is not None and marker["state"] == state:
             result = self._json_result(marker["result"])
             if marker["done"]:
+                if (state == "rolled_back" and is_scheduled_starter(runtime.operation)
+                        and not durable_starter_rollback(document)):
+                    # A recovered terminal marker from older code gains the
+                    # receipt after fresh reconciliation, under the current grant.
+                    self._save_terminal(runtime, state, result, done=True)
                 return state, result
         else:
             self._save_terminal(runtime, state, result, done=False)
@@ -661,7 +693,7 @@ class OperationWorker:
                 report_failure(logger.warning, error, "Operation %s local finalization needs review (%s)",
                                runtime.operation.id, type(error).__name__)
                 state, result = "needs_attention", self._finalization_attention(original)
-        self._save_terminal(runtime, state, result, done=True)
+        self._save_terminal(runtime, state, result, done=True, starter_changed_positions=starter_changed_positions)
         return state, result
 
     @staticmethod

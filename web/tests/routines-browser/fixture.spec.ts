@@ -12,6 +12,29 @@ test("recorded routines fixture stays local and preserves exact-ID filters", asy
   await expect(page.locator(".sh-routine-card")).toHaveCount(1);
   expect(network).toEqual([]);
 });
+test("scheduled progress stays separate from manual history and links to the same owned result", async ({ page }) => {
+  await page.goto("/routines?scenario=starter-proof&routine_id=1");
+  const verified = page.locator("#routine-1");
+  const skipped = page.locator("#routine-2");
+  const unchanged = page.locator("#routine-3");
+  await expect(verified).toContainText("Scheduled shuffle verified · 4 positions changed");
+  await expect(skipped).toContainText("Scheduled shuffle skipped");
+  const check = unchanged.getByRole("link", { name: "Check scheduled result" });
+  await expect(check).toHaveAttribute("href", "/routines?routine_id=3");
+  await check.click();
+  await expect(unchanged).toContainText("Scheduled shuffle left the order unchanged");
+  await expect(unchanged.getByRole("heading")).toBeFocused();
+  await expect(page.getByText("Last run: success", { exact: true })).toHaveCount(0);
+  await verified.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(verified.locator(".sh-badge")).toHaveText("Paused");
+  await expect(unchanged).toContainText("Scheduled shuffle left the order unchanged");
+  const link = verified.getByRole("link", { name: "View scheduled run #34" });
+  await expect(link).toHaveAttribute("href", "/activity?execution_id=34");
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("region", { name: "Selected run #34" }))
+    .toContainText("Scheduled shuffle verified · 4 positions changed");
+});
 test("fixture empty and failure branches remain deliberate and retry through reads", async ({
   page,
 }) => {

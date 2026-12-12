@@ -4,7 +4,7 @@ export type SessionState =
   | { status: "ready"; session: SessionContext }
   | { status: "error"; error: Error };
 export function createSessionStore(
-  fetchSession: () => Promise<SessionContext>,
+  fetchSession: (signal?: AbortSignal) => Promise<SessionContext>,
 ) {
   let state: SessionState = { status: "pending" };
   let pending: Promise<void> | undefined;
@@ -33,22 +33,26 @@ export function createSessionStore(
       });
     return pending;
   };
+  function readSession(signal?: AbortSignal, isCurrent = () => true) {
+    const started = ++generation;
+    return fetchSession(signal).then((session) => {
+      if (started !== generation || signal?.aborted || !isCurrent()) return null;
+      update({ status: "ready", session });
+      return session;
+    });
+  }
   function revalidateOrThrow(): Promise<SessionContext | null> {
     if (pending)
       return pending.then(() => {
         if (state.status === "error") throw state.error;
         return state.status === "ready" ? state.session : null;
       });
-    const started = generation;
-    revalidating ??= fetchSession()
-      .then((session) => {
-        if (started !== generation) return null;
-        update({ status: "ready", session });
-        return session;
-      })
-      .finally(() => {
-        if (started === generation) revalidating = undefined;
+    if (!revalidating) {
+      const request = readSession().finally(() => {
+        if (revalidating === request) revalidating = undefined;
       });
+      revalidating = request;
+    }
     return revalidating;
   }
   return {
@@ -66,7 +70,18 @@ export function createSessionStore(
       update({ status: "pending" });
       return load();
     },
-    revalidate: () => revalidateOrThrow().catch(() => null),
+    /** A scoped caller needs a fresh read and may be gone before it finishes. */
+    revalidate: async (signal?: AbortSignal, isCurrent = () => true) => {
+      try {
+        if (!signal) return await revalidateOrThrow();
+        if (pending) await pending;
+        if (signal.aborted || !isCurrent()) return null;
+        revalidating = undefined;
+        return await readSession(signal, isCurrent);
+      } catch {
+        return null;
+      }
+    },
     revalidateOrThrow,
     consumeNotice: () => {
       if (state.status === "ready" && state.session.notice)

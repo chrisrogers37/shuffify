@@ -90,7 +90,7 @@ function VisibleOffer({ surface, assertion, scope, dismiss }: {
     }
 
     function refreshEligibility() {
-      void readStarterEligibility(api, surface, refresh.signal).then((reply) => {
+      void readStarterEligibility(api, surface, { signal: refresh.signal }).then((reply) => {
         if (refresh.signal.aborted) return;
         if (reply.status !== "eligible" || reply.scope !== scope) {
           if (mounted) dismiss(assertion);

@@ -1,4 +1,4 @@
-import type { ApiClient } from "../../api/client.ts";
+import { spotifyGrantHeaders, type ApiClient } from "../../api/client.ts";
 import { ProtocolError } from "../../api/errors.ts";
 import { id, record } from "../../api/guards.ts";
 
@@ -45,8 +45,14 @@ function parseStatus(value: unknown): AccountStatus {
   };
 }
 
-export async function readAccount(api: ApiClient, signal?: AbortSignal, onUnauthorized?: () => void) {
-  const response = await api.request<unknown>("/api/account/status", { allowBareDto: true, cache: "no-store", ...(signal ? { signal } : {}), ...(onUnauthorized ? { onUnauthorized } : {}) });
+export async function readAccount(api: ApiClient, signal?: AbortSignal, onUnauthorized?: () => void, grant?: string) {
+  const response = await api.request<unknown>("/api/account/status", {
+    allowBareDto: true,
+    cache: "no-store",
+    headers: spotifyGrantHeaders(grant),
+    ...(signal ? { signal } : {}),
+    ...(onUnauthorized ? { onUnauthorized } : {}),
+  });
   if (response.status !== "completed") throw new ProtocolError("The account status is unavailable.");
   return parseStatus(response.data);
 }

@@ -3,6 +3,19 @@ import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: 
 import signedOut from "../../fixtures/valid/session-signed-out.json" with { type: "json" };
 import { parseActivityContext } from "../pages/activity/model.ts";
 const seed = parseActivityContext(initial);
+const compactedRun = {
+  ...seed.executions[5]!,
+  id: 34,
+  schedule_id: null,
+  job_type: "shuffle",
+  triggered_by: "scheduler",
+  schedule_name: "Captured morning playlist",
+  starter_timezone: "America/Los_Angeles",
+  starter_outcome_version: 1,
+  starter_outcome: "verified",
+  starter_changed_positions: 4,
+  result_detail: { detail_status: "unavailable", version: null, steps: null },
+} as const;
 export const activityScenarios = [
   "activity-empty",
   "activity-failure",
@@ -29,7 +42,7 @@ export function createActivityFixtures(scenario: string) {
       active_schedule_count: 0,
     };
   }
-  if (scenario === "activity-large") {
+  if (scenario === "activity-large" || scenario === "starter-proof") {
     context.stats.total_scheduled_runs = 24;
     context.activities = Array.from({ length: 100 }, (_, i) => ({
       ...structuredClone(seed.activities[i % seed.activities.length]!),
@@ -53,7 +66,8 @@ export function createActivityFixtures(scenario: string) {
       scenario === "activity-auth-loss"
     )
       return json(signed ? signedIn : signedOut);
-    if (path !== "/api/activity") return null;
+    const url = new URL(path, "https://fixture.invalid");
+    if (url.pathname !== "/api/activity") return null;
     if (method !== "GET")
       return json(
         {
@@ -64,6 +78,21 @@ export function createActivityFixtures(scenario: string) {
         },
         405,
       );
+    if (url.searchParams.has("execution_id")) {
+      const id = Number(url.searchParams.get("execution_id"));
+      const execution = id === compactedRun.id ? compactedRun
+        : id === 35 ? {
+            ...compactedRun, id, status: "skipped", starter_outcome: "skipped", starter_changed_positions: null,
+            scheduled_skip: { scheduled_for: compactedRun.started_at, reason: "The scheduler missed the time window for this run." },
+          }
+        : id === 36 ? { ...compactedRun, id, starter_outcome: "unchanged", starter_changed_positions: null }
+        : id === 37 ? {
+            ...compactedRun, id, starter_outcome_version: undefined, starter_outcome: undefined,
+            starter_changed_positions: undefined,
+          }
+        : context.executions.find((run) => run.id === id) ?? null;
+      return json({ success: true, execution });
+    }
     calls++;
     if (
       calls === 1 &&
