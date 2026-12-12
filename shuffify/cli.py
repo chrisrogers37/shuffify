@@ -205,17 +205,6 @@ def register_cli(app: Flask) -> None:
             raise click.ClickException("Incident alert database operation failed") from None
         click.echo(json.dumps(counts))
 
-    @app.cli.command("check-starter-rollback")
-    @click.option("--disable", is_flag=True, help="Persistently pause starter schedules and cancel deferred slots.")
-    def check_starter_rollback(disable):
-        """Refuse an older worker until starter admissions are closed and compatible work has settled."""
-        from shuffify.services.starter_rollback import prepare_rollback
-
-        result = prepare_rollback(disable=disable)
-        click.echo(json.dumps(result))
-        if not result["ready"]:
-            raise click.ClickException("Keep compatible workers in service until starter work settles.")
-
     @app.cli.command("report-starter-cohort")
     @click.option("--as-of", type=click.DateTime(formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"]))
     def report_starter_cohort(as_of):

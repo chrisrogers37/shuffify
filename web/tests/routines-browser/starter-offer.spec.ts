@@ -29,7 +29,7 @@ async function mockStarter(
     });
     if (!enabled && pathname === "/api/routines/starter/session") {
       return route.fulfill({ json: {
-        success: true, scope: "b".repeat(64), available: false, unavailable_reason: "starter_paused",
+        success: true, scope: "b".repeat(64), available: false, unavailable_reason: "scheduler_paused",
       } });
     }
     if (path === eligibility && handlers.eligibility) return handlers.eligibility(route);
@@ -56,7 +56,7 @@ test("paused setup stays visible on both surfaces and explains the pause without
   await expect(setup).toBeVisible();
   await expect(page.getByRole("link", { name: offerName, exact: true })).toHaveCount(0);
   await setup.click();
-  await expect(page.getByText("Scheduled shuffle setup is paused for everyone.")).toBeVisible();
+  await expect(page.getByText("Scheduling is paused for everyone.")).toBeVisible();
   expect(requests).toEqual([]);
 });
 
@@ -78,6 +78,31 @@ test("enabled starter routines explain why their runs are paused", async ({ page
   await page.goto("/routines");
   await expect(page.locator(".sh-routine-card").filter({ hasText: "Routine #1" })
     .getByText("Scheduled shuffle runs are paused for everyone.")).toBeVisible();
+});
+
+test("a first visit can finish after a full page navigation", async ({ page }) => {
+  let start = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const respond = new Promise<void>((resolve) => { release = resolve; });
+  await mockStarter(page, {
+    visit: async (route) => {
+      start();
+      await respond;
+      await route.fulfill({
+        json: { success: true, surface: "library", eligible_at: new Date().toISOString() },
+      });
+    },
+  });
+  const saved = page.waitForResponse((reply) => new URL(reply.url()).pathname === visit);
+  try {
+    await page.goto("/library");
+    await started;
+    await page.goto("/");
+  } finally {
+    release();
+  }
+  expect((await saved).ok()).toBe(true);
 });
 
 for (const outcome of ["accepted", "unavailable", "rejected"] as const) {

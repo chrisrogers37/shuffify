@@ -42,7 +42,6 @@ from shuffify.services.scheduled_admission import (
     starter_first_outcomes,
     utc,
 )
-from shuffify.services.starter_policy import starter_enabled
 from shuffify.services.worker_control import valid_ids
 
 logger = logging.getLogger(__name__)
@@ -375,8 +374,6 @@ class WorkerScheduler:
         with self._state_lock:
             request, generation = self._requested, self._generation
         specs = {}
-        with self.app.app_context():
-            offer_enabled = starter_enabled()
         with Session(self.repository.engine) as storage:
             eligible = storage.execute(
                 select(Schedule, WorkspaceControl.changed_at)
@@ -386,8 +383,6 @@ class WorkerScheduler:
                     WorkspaceControl.state.is_(None) | (WorkspaceControl.state == "active"),
                 )
             ).all()
-            if not offer_enabled:
-                eligible = [(row, active_since) for row, active_since in eligible if row.starter_policy_version is None]
             pending = storage.execute(select(
                 DeferredScheduleFire.schedule_id, DeferredScheduleFire.cadence, DeferredScheduleFire.scheduled_for,
                 DeferredScheduleFire.blocking_operation_id,
@@ -705,7 +700,7 @@ class WorkerScheduler:
                 )
             )
         if first_settled or result.code in {
-            "cadence_changed", "eligibility_changed", "schedule_missing", "schedule_disabled", "starter_disabled",
+            "cadence_changed", "eligibility_changed", "schedule_missing", "schedule_disabled",
         }:
             self.request_refresh()
         return result

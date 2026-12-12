@@ -484,8 +484,6 @@ jobs:
 
       - name: Scheduled starter acceptance
         timeout-minutes: 8
-        env:
-          HARNESS_ROUTINE_STARTER_ENABLED: "true"
         run: |
           scripts/harness.sh setup --quick
           scripts/harness.sh e2e -m starter_acceptance --fail-on-skip

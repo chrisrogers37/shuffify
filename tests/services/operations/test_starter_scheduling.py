@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from shuffify.enums import BrokenReason, ConnectionStatus
 from shuffify.models.db import DeferredScheduleFire, Schedule, db
 from shuffify.scheduler import get_schedule_registration
-from shuffify.services.operations.commands.routine_capture import CaptureRejected, capture_schedule, recapture
+from shuffify.services.operations.commands.routine_capture import capture_schedule, recapture
 from shuffify.services.operations.commands.routine_schemas import ScheduleRunCommand
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
@@ -27,7 +27,7 @@ from shuffify.services.scheduled_admission import (
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.worker_control import WorkerControlClient
 from tests.services.operations.test_repository import postgres_repository as postgres_repository
-from tests.services.operations.test_scheduled_admission import NOW, submit
+from tests.services.operations.test_scheduled_admission import NOW
 from tests.services.operations.test_scheduled_admission import schedule as schedule
 from tests.services.operations.test_scheduler_recovery import executions, runtime
 from tests.services.operations.test_scheduler_recovery import scheduler_clock as scheduler_clock
@@ -88,23 +88,7 @@ def test_starter_changes_fingerprint_and_worker_revision_without_changing_public
     assert stored_definition(schedule) == original_definition
 
 
-def test_default_off_gates_stale_due_and_expired_starter_work(schedule, db_app, scheduler_clock):
-    _save_starter(schedule)
-    repository = OperationRepository()
-    assert submit(repository, schedule).code == "starter_disabled"
-    skipped = process_scheduled_fire(
-        repository, schedule.id, build_cadence(schedule).fingerprint, NOW,
-        clock=lambda: NOW + timedelta(days=2), is_leader=lambda: True, default_timezone="UTC",
-    )
-    assert skipped.code == "starter_disabled"
-    with runtime(db_app, repository, scheduler_clock) as worker:
-        assert worker.ready.wait(2)
-        assert _registration(worker.registration_snapshot([schedule.id]), schedule.id) is None
-    assert executions(repository) == []
-
-
 def test_crossing_due_between_scan_and_install_keeps_first_slot(schedule, db_app, scheduler_clock, monkeypatch):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     repository = OperationRepository()
     scanned, install, firing, finish, admitted = (Event() for _ in range(5))
@@ -156,7 +140,6 @@ def test_crossing_due_between_scan_and_install_keeps_first_slot(schedule, db_app
 
 
 def test_startup_recovers_first_at_inclusive_grace_after_delayed_commit_once(schedule, db_app, scheduler_clock):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     scheduler_clock[0] = NOW + timedelta(seconds=1)
     _save_starter(schedule)
     assert schedule.definition_changed_at < NOW
@@ -175,7 +158,6 @@ def test_startup_recovers_first_at_inclusive_grace_after_delayed_commit_once(sch
 
 
 def test_pool_checkout_timeout_retries_the_exact_first_slot(schedule, db_app, scheduler_clock):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     repository = OperationRepository()
     admitted = Event()
@@ -198,7 +180,7 @@ def test_pool_checkout_timeout_retries_the_exact_first_slot(schedule, db_app, sc
 
 
 def test_expired_first_slots_and_history_retry_leave_live_capacity(schedule, db_app, scheduler_clock, monkeypatch):
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_THREAD_POOL_SIZE=1)
+    db_app.config.update(SCHEDULER_THREAD_POOL_SIZE=1)
     _save_starter(schedule)
     expired_due = NOW - timedelta(days=30, hours=2)
     expired = {}
@@ -266,7 +248,6 @@ def test_expired_first_slots_and_history_retry_leave_live_capacity(schedule, db_
 
 
 def test_recurring_slot_is_due_while_submitted_and_deferred(schedule, db_app, scheduler_clock):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     repository = OperationRepository()
     schedule_id = schedule.id
@@ -318,7 +299,6 @@ def test_recurring_slot_is_due_while_submitted_and_deferred(schedule, db_app, sc
 
 
 def test_long_outage_records_one_history_skip_and_exposes_next_future(schedule, db_app, scheduler_clock, monkeypatch):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     scheduler_clock[0] = NOW + timedelta(days=30, hours=2)
     repository = OperationRepository()
@@ -350,7 +330,6 @@ def test_long_outage_records_one_history_skip_and_exposes_next_future(schedule, 
 
 @pytest.mark.parametrize("change", ["pause_resume", "timing_edit", "definition_edit"])
 def test_superseded_first_slot_never_enters_queue_or_history(schedule, db_app, scheduler_clock, change):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     cadence = build_cadence(schedule)
     scheduler_clock[0] = NOW + timedelta(hours=2)
@@ -379,7 +358,7 @@ def test_superseded_first_slot_never_enters_queue_or_history(schedule, db_app, s
         assert executions(repository) == []
 
 
-def test_manual_gate_replays_accepted_intent_and_keeps_original_attribution(schedule, db_app):
+def test_manual_replay_keeps_accepted_intent_and_keeps_original_attribution(schedule, db_app):
     _save_starter(schedule)
     repository = OperationRepository()
     owner, schedule_id = schedule.workspace_id, schedule.id
@@ -394,10 +373,6 @@ def test_manual_gate_replays_accepted_intent_and_keeps_original_attribution(sche
             intent={"schedule_id": schedule_id}, command_factory=factory,
         )
 
-    with pytest.raises(CaptureRejected, match="temporarily unavailable") as rejected:
-        enqueue("blocked")
-    assert rejected.value.code == "starter_unavailable"
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     accepted = enqueue("accepted")
     command = ScheduleRunCommand.model_validate(accepted.payload["command"])
     assert command.triggered_by == "manual"
@@ -405,7 +380,6 @@ def test_manual_gate_replays_accepted_intent_and_keeps_original_attribution(sche
         "policy_version": 1, "schedule_id": schedule_id, "schedule_created_at": schedule.created_at.isoformat(),
         "target_label": "The reviewed playlist", "timezone": "UTC",
     }
-    db_app.config["ROUTINE_STARTER_ENABLED"] = False
     assert enqueue("accepted").id == accepted.id
     with Session(db.engine) as storage:
         assert recapture(storage, owner, command).starter_attribution == command.starter_attribution
@@ -423,7 +397,6 @@ def test_manual_gate_replays_accepted_intent_and_keeps_original_attribution(sche
 
 @pytest.mark.integration
 def test_postgres_persists_exact_first_slot_history_and_keeps_it_settled(postgres_repository, db_app):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     schedule_id = make_schedule(postgres_repository).id
     with Session(postgres_repository.engine) as storage, storage.begin():
         schedule = storage.get(Schedule, schedule_id)
@@ -452,7 +425,6 @@ def test_postgres_persists_exact_first_slot_history_and_keeps_it_settled(postgre
 
 
 def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(schedule, db_app):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     connection = schedule.workspace.spotify_connection
     connection.status = ConnectionStatus.BROKEN
@@ -473,7 +445,6 @@ def test_broken_connection_settles_exact_first_slot_but_not_an_ordinary_slot(sch
 
 
 def test_deleting_a_starter_detaches_its_versioned_missed_slot(schedule, db_app):
-    db_app.config["ROUTINE_STARTER_ENABLED"] = True
     _save_starter(schedule)
     repository = OperationRepository()
     outcome = process_scheduled_fire(
@@ -491,7 +462,7 @@ def test_deleting_a_starter_detaches_its_versioned_missed_slot(schedule, db_app)
 
 @pytest.mark.parametrize("deferred", [False, True])
 def test_same_worker_reacquires_before_fenced_first_callback_returns(schedule, db_app, scheduler_clock, deferred):
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_THREAD_POOL_SIZE=2)
+    db_app.config.update(SCHEDULER_THREAD_POOL_SIZE=2)
     _save_starter(schedule)
     repository = OperationRepository()
     if deferred:

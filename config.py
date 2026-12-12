@@ -226,7 +226,6 @@ class Config:
     EDGE_ORIGIN_SECRET = os.getenv("EDGE_ORIGIN_SECRET", "")
     EDGE_ORIGIN_SECRET_NEXT = os.getenv("EDGE_ORIGIN_SECRET_NEXT", "")
 
-    ROUTINE_STARTER_ENABLED = os.getenv("ROUTINE_STARTER_ENABLED", "true") == "true"
     WAITLIST_TELEGRAM_BOT_TOKEN = os.getenv("WAITLIST_TELEGRAM_BOT_TOKEN", "")
     WAITLIST_TELEGRAM_WEBHOOK_SECRET = os.getenv("WAITLIST_TELEGRAM_WEBHOOK_SECRET", "")
     WAITLIST_TELEGRAM_OPERATOR_ID = os.getenv("WAITLIST_TELEGRAM_OPERATOR_ID", "")
@@ -378,7 +377,6 @@ class TestConfig(Config):
     REDIS_URL = "redis://localhost:6379/0"
     SENTRY_DSN = ""
     TESTING = True
-    ROUTINE_STARTER_ENABLED = False
     BLOCKING_INCIDENT_OPERATOR_EMAIL = ""
     WAITLIST_OPERATOR_EMAIL = ""
     EMAIL_TRANSPORT_BACKEND = "disabled"
@@ -409,7 +407,6 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
-    ROUTINE_STARTER_ENABLED = os.getenv("HARNESS_ROUTINE_STARTER_ENABLED") == "true"
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False

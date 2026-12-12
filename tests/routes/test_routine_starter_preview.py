@@ -24,7 +24,7 @@ def _item(letter, name=None):
 
 @pytest.fixture
 def spotify(db_app, monkeypatch):
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    db_app.config.update(SCHEDULER_ENABLED=True)
     api = Mock(spec=["get_playlist", "get_playlist_items_raw"])
     auth = Mock(return_value=api)
     monkeypatch.setattr("shuffify.routes.require_auth", auth)
@@ -191,7 +191,7 @@ def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_a
     api, _ = spotify
 
     def read_items(*_args, **_kwargs):
-        db_app.config["ROUTINE_STARTER_ENABLED"] = False
+        db_app.config["SCHEDULER_ENABLED"] = False
         return api.get_playlist_items_raw.return_value
 
     api.get_playlist_items_raw.side_effect = read_items
@@ -201,14 +201,12 @@ def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_a
     assert "example" not in response.json and "candidates" not in response.json
 
 
-@pytest.mark.parametrize("refusal", ["rollout", "scheduler", "paused", "withdrawn", "unsigned", "malformed"])
+@pytest.mark.parametrize("refusal", ["scheduler", "paused", "withdrawn", "unsigned", "malformed"])
 def test_preview_refuses_before_spotify_preflight(auth_client, db_app, spotify, refusal):
     _, auth = spotify
     client, url = auth_client, PREVIEW
     workspace_id = workspace_of("user123").id
-    if refusal == "rollout":
-        db_app.config["ROUTINE_STARTER_ENABLED"] = False
-    elif refusal == "scheduler":
+    if refusal == "scheduler":
         db_app.config["SCHEDULER_ENABLED"] = False
     elif refusal == "paused":
         set_workspace_paused(db.session, workspace_id, True)

@@ -32,9 +32,8 @@ def starter_grant(workspace):
 
 
 def _starter_blocker(storage, workspace_id, grant, control=None):
-    blocker = starter_policy.starter_offer_blocker()
-    if blocker is not None:
-        return blocker
+    if not starter_policy.starter_offer_enabled():
+        return "scheduler_paused"
     if (control or read_control(storage, workspace_id)).state != "active":
         return "workspace_paused"
     try:

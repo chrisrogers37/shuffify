@@ -12,7 +12,6 @@ from typing import Dict, Tuple
 from shuffify.enums import IntervalValue, ScheduleType
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.schedule_utils import schedule_revision
-from shuffify.services.starter_policy import starter_enabled
 from shuffify.services.worker_control import MAX_IDS, WorkerControlClient
 
 
@@ -67,7 +66,7 @@ def get_schedule_registrations(schedules, *, include_starter_timing=False):
                 ):
                     active_since = control.changed_at if control is not None else None
                     candidate = job.get('next_run_at')
-                    if starter and starter_enabled():
+                    if starter:
                         timing = job.get('starter_timing')
                         if (
                             isinstance(timing, dict)
@@ -78,7 +77,7 @@ def get_schedule_registrations(schedules, *, include_starter_timing=False):
                             status = 'registered'
                             if timing['state'] != 'due' and _eligible_instant(candidate, active_since):
                                 next_run = candidate
-                    elif not starter and _eligible_instant(candidate, active_since):
+                    elif _eligible_instant(candidate, active_since):
                         next_run, status = candidate, 'registered'
         result[row.id] = {'status': status, 'next_run_at': next_run, 'effective_timezone': zone}
         if starter and include_starter_timing:
