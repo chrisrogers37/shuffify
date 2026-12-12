@@ -7,6 +7,7 @@ from shuffify.models.db import db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import account_closure
 from shuffify.services import activity_email as consent
+from shuffify.services.activity_mail_fence import fence_account_mail
 
 
 @api_bp.route("/activity/email", methods=["GET", "POST"])
@@ -25,6 +26,7 @@ def activity_email_settings():
             return json_error("Reload Settings for the current workspace.", 409)
         try:
             epoch = session.get(account_closure.SESSION_EPOCH_KEY)
+            fence_account_mail(db.session, workspace.user_id)
             if not account_closure.lock_active_session(db.session, workspace.user_id, epoch):
                 raise consent.ConsentError("This account cannot change Activity email settings.", 409)
             now = account_closure.utcnow()

@@ -1,9 +1,11 @@
 """Sparse owner Activity index. A root is a feed entry; children are its transitions."""
 
+from flask import current_app, has_app_context
 from sqlalchemy import and_, case, event, inspect, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.enums import ActivityType
+from shuffify.models.activity_email import ActivityEmailDelivery, owner_email_enabled
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact
 
@@ -22,6 +24,7 @@ class WorkspaceFeedEvent(db.Model):
     # Local entries contain only authored account/repair facts, even after withdrawal.
     local_only = db.Column(db.Boolean, nullable=False, default=False)
     historical = db.Column(db.Boolean, nullable=False, default=False)
+    email_pending = db.Column(db.Boolean, nullable=False, server_default=db.false())
     activity_id = db.Column(db.Integer, db.ForeignKey("activity_log.id", ondelete="CASCADE"), index=True)
     summary_activity_id = db.Column(db.Integer, db.ForeignKey("activity_log.id", ondelete="SET NULL"), index=True)
     execution_id = db.Column(db.Integer, db.ForeignKey("job_executions.id", ondelete="CASCADE"), index=True)
@@ -32,6 +35,8 @@ class WorkspaceFeedEvent(db.Model):
         db.ForeignKeyConstraint(["workspace_id", "root_id"], ["workspace_feed_events.workspace_id",
                                 "workspace_feed_events.id"], name="fk_feed_own_root", ondelete="CASCADE"),
         db.CheckConstraint("state IS NULL OR state IN ('open','reviewed','resolved')", name="ck_feed_state"),
+        db.Index("ix_workspace_feed_email_pending", "id", postgresql_where=email_pending.is_(True),
+                 sqlite_where=email_pending.is_(True)),
         db.Index("ix_feed_timeline", "workspace_id", "root_id", "occurred_at", "id"),
         db.Index("ix_feed_local_timeline", "workspace_id", "root_id", "occurred_at", "id",
                  postgresql_where=local_only.is_(True), sqlite_where=local_only.is_(True)),
@@ -44,10 +49,19 @@ class WorkspaceFeedEvent(db.Model):
 _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
-def insert_feed_event(connection, **values):
+def email_enabled():
+    return has_app_context() and owner_email_enabled(current_app.config)
+
+
+def insert_feed_event(connection, *, offer_email=True, **values):
     """Append once in the caller's transaction. Never dispatch a business operation."""
     table = WorkspaceFeedEvent.__table__
     insert = postgresql.insert if connection.dialect.name == "postgresql" else sqlite.insert
+    action = values["transition"]
+    values["email_pending"] = bool(
+        offer_email and not values.get("historical") and email_enabled()
+        and (action == "opened" or (action == "recorded" and not values.get("state") and not values.get("root_id")))
+    )
     return connection.execute(
         insert(table).values(**values).on_conflict_do_nothing(index_elements=_SOURCE_KEY)
     ).rowcount
@@ -163,7 +177,10 @@ def project_source(connection, row, *, historical):
         values = _execution_values(row)
         if values is None:
             return 0
-        inserted = insert_feed_event(connection, **values, historical=historical)
+        # The routine projector decides whether a scheduled result is an ordinary
+        # completion, a grouped repeat, or a new incident with its own opening.
+        scheduled = row.scheduled_for is not None or (row.schedule_id is not None and row.status == "skipped")
+        inserted = insert_feed_event(connection, **values, historical=historical, offer_email=not scheduled)
         if row.schedule_id is not None:
             from shuffify.services.routine_slot_evidence import capture_slot
 
@@ -222,7 +239,10 @@ def delete_feed_sources(connection, workspace_id, source):
     """Expire one workspace's matching references on SQLite installations without FK enforcement."""
     table = WorkspaceFeedEvent.__table__
     owned = table.c.workspace_id == workspace_id
-    connection.execute(table.delete().where(
-        owned, table.c.root_id.in_(select(table.c.id).where(owned, source)),
-    ))
+    source_ids = select(table.c.id).where(owned, source)
+    children = table.c.root_id.in_(source_ids)
+    deliveries = ActivityEmailDelivery.__table__
+    connection.execute(deliveries.delete().where(deliveries.c.workspace_id == workspace_id,
+                        deliveries.c.event_id.in_(select(table.c.id).where(owned, or_(source, children)))))
+    connection.execute(table.delete().where(owned, children))
     connection.execute(table.delete().where(owned, source))

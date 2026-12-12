@@ -23,6 +23,7 @@ from shuffify.models.db import (
     WorkspaceSettings,
     db,
 )
+from shuffify.services.activity_mail_fence import fence_account_mail
 from shuffify.services.base import lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
@@ -39,6 +40,7 @@ _SIGN_IN_LOCK = 0x5368756666696679
 _SPOTIFY_HISTORY = {
     "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log", "workspace_feed_events",
     "pending_raid_tracks", "track_locks", "routine_activation_receipts", "routine_slot_facts",
+    "activity_email_deliveries",
     "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
 
@@ -134,6 +136,7 @@ def _delete_deferred_fires(storage, schedules):
 
 
 def request_close(storage, user_id, epoch):
+    fence_account_mail(storage, user_id)
     user, lifecycle = _authorize_write(storage, user_id, epoch)
     if lifecycle is not None and lifecycle.requested_at is not None:
         return lifecycle
@@ -213,12 +216,17 @@ def _delete_page(storage, table, criterion, limit):
     return storage.execute(delete(table).where(table.c.id.in_(ids))).rowcount
 
 
+def _spotify_derived(feed):
+    """Feed rows that hold or cite Spotify history. Standalone local evidence is excluded."""
+    return or_(feed.c.local_only.is_(False), feed.c.activity_id.is_not(None), feed.c.execution_id.is_not(None))
+
+
 def _delete_feed_page(storage, table, workspace_id, limit):
     # Children of an erased opening share its retention, including locally authored
     # review transitions. Drain them first so the root FK cannot delete an unbounded
     # episode in one page. Standalone local repair evidence survives withdrawal.
     owned = table.c.workspace_id == workspace_id
-    sensitive = or_(table.c.local_only.is_(False), table.c.activity_id.is_not(None), table.c.execution_id.is_not(None))
+    sensitive = _spotify_derived(table)
     roots = select(table.c.id).where(owned, table.c.root_id.is_(None), sensitive)
     children = owned & table.c.root_id.is_not(None) & or_(sensitive, table.c.root_id.in_(roots))
     deleted = _delete_page(storage, table, children, limit)
@@ -285,6 +293,7 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
         if record is not None and record.local_erased_at is not None:
             return None
 
+    fence_account_mail(storage, user_id)
     # Close and restore take these locks in the same order. Recheck after
     # waiting for them because the worker's candidate may already be stale.
     user = lock_account(storage, user_id)
@@ -325,7 +334,12 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     for table in reversed(db.metadata.sorted_tables):
         if table.name not in _SPOTIFY_HISTORY:
             continue
-        if table.name == "workspace_feed_events":
+        if table.name == "activity_email_deliveries":
+            feed = db.metadata.tables["workspace_feed_events"]
+            sensitive = select(feed.c.id).where(feed.c.workspace_id == workspace_id, _spotify_derived(feed))
+            remaining -= _delete_page(storage, table, and_(table.c.workspace_id == workspace_id,
+                                                          table.c.event_id.in_(sensitive)), remaining)
+        elif table.name == "workspace_feed_events":
             remaining -= _delete_feed_page(storage, table, workspace_id, remaining)
         else:
             remaining -= _delete_page(storage, table, table.c.workspace_id == workspace_id, remaining)
@@ -554,6 +568,7 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
             # Purge takes the signup lock before the account lock. Settlement
             # needs only the per-account lock and cannot erase an identity.
             if purge_at is not None:
+                fence_account_mail(storage, user_id)
                 lock_sign_in(storage)
             user = lock_account(storage, user_id)
             lifecycle = lifecycle_for(storage, user_id) if user else None

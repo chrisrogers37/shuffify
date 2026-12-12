@@ -12,6 +12,7 @@ WORKSPACE_TABLES = {
     "routine_slot_facts",
     "activity_email_recipients",
     "activity_email_preferences",
+    "activity_email_deliveries",
     "spotify_grant_erasures",
     "workshop_sessions",
     "upstream_sources",
@@ -47,7 +48,7 @@ def test_each_product_table_requires_its_workspace_and_goes_with_it(name):
 
     assert column.nullable is False
     expected = {"workspaces.id"}
-    if name == "workspace_feed_events":
+    if name in {"workspace_feed_events", "activity_email_deliveries"}:
         expected.add("workspace_feed_events.workspace_id")  # A child transition also belongs to its root
     assert {key.target_fullname for key in column.foreign_keys} == expected
     assert all(key.ondelete == "CASCADE" for key in column.foreign_keys)
