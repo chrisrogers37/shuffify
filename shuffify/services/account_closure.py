@@ -23,7 +23,7 @@ from shuffify.models.db import (
     WorkspaceSettings,
     db,
 )
-from shuffify.services.activity_mail_fence import fence_mail_change
+from shuffify.services.activity_mail_fence import fence_account_mail
 from shuffify.services.base import lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.user_settings_service import UserSettingsService
@@ -136,6 +136,7 @@ def _delete_deferred_fires(storage, schedules):
 
 
 def request_close(storage, user_id, epoch):
+    fence_account_mail(storage, user_id)
     user, lifecycle = _authorize_write(storage, user_id, epoch)
     if lifecycle is not None and lifecycle.requested_at is not None:
         return lifecycle
@@ -292,6 +293,7 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
         if record is not None and record.local_erased_at is not None:
             return None
 
+    fence_account_mail(storage, user_id)
     # Close and restore take these locks in the same order. Recheck after
     # waiting for them because the worker's candidate may already be stale.
     user = lock_account(storage, user_id)
@@ -319,8 +321,6 @@ def _erase_grant_page(storage, workspace_id, user_id, limit):
     pending = _grant_details(record, identifiers)
     if not controls.withdrawal_is_settled(storage, workspace_id):
         return pending
-
-    fence_mail_change(storage, workspace_id)
 
     # A bounded page can delete the last evidence before the SQL scrub is
     # complete. The receipt keeps only the durable outcome bit.
@@ -439,7 +439,6 @@ def _erase(storage, user, lifecycle):
     workspaces = _workspaces(user.id)
     for workspace_id in storage.scalars(workspaces.order_by(Workspace.id)):
         lock_workspace_inventory(workspace_id, session=storage)
-        fence_mail_change(storage, workspace_id)
     _erase_admissions(storage, user)
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(workspaces))
     _delete_deferred_fires(storage, schedules)
@@ -569,6 +568,7 @@ def maintain_page(storage, *, after_id=0, grant_after_id=0, limit=MAX_PAGE):
             # Purge takes the signup lock before the account lock. Settlement
             # needs only the per-account lock and cannot erase an identity.
             if purge_at is not None:
+                fence_account_mail(storage, user_id)
                 lock_sign_in(storage)
             user = lock_account(storage, user_id)
             lifecycle = lifecycle_for(storage, user_id) if user else None
