@@ -169,7 +169,7 @@ def _checked_message(storage, owner_id, event_id, key, reservation=None):
         if (row.activity_type == event.type and row.request_hash == digest
                 and row.preference_version == recipient.preference_version
                 and row.recipient_version == recipient.recipient_version):
-            return row, message
+            return row, (recipient.user_id, message)
     return row, None
 
 
@@ -177,20 +177,22 @@ def _deliver(claim):
     owner_id, event_id, key, reservation = claim
     with ExitStack() as submission:
         with Session(db.engine) as storage, storage.begin():
-            row, msg = _checked_message(storage, owner_id, event_id, key, reservation)
+            row, prepared = _checked_message(storage, owner_id, event_id, key, reservation)
             if row is None:
                 return "canceled"
             transport = transport_for_owner(current_app.config)
-            if msg is None or transport is None:
+            if prepared is None or transport is None:
                 row.state = "canceled"
                 return row.state
-            if not submission.enter_context(try_mail_submission(owner_id)):
+            user_id, msg = prepared
+            if not submission.enter_context(try_mail_submission(user_id)):
                 return None
             row.state = "unknown"
             row.attempts += 1
             row.submitted_at = utcnow()
             attempt = row.attempts
-        # The uncertainty fence is durable. Only the mail fence spans I/O.
+        # The committed attempt may now finish even if Spotify reports a failure.
+        # Only the independent mail fence spans provider I/O.
         try:
             receipt = transport(msg)
         except TransientEmailRefusal:
@@ -209,8 +211,8 @@ def _deliver(claim):
     try:
         with Session(db.engine) as storage, storage.begin():
             if state == "retryable":
-                row, msg = _checked_message(storage, owner_id, event_id, key)
-                if msg is None or transport_for_owner(current_app.config) is None:
+                row, prepared = _checked_message(storage, owner_id, event_id, key)
+                if prepared is None or transport_for_owner(current_app.config) is None:
                     state = "canceled"
             else:
                 row = storage.scalar(select(Delivery).where(Delivery.workspace_id == owner_id,

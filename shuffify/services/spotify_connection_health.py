@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, object_session
 from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus
 from shuffify.models.db import Schedule, SpotifyConnection, db
 from shuffify.services.activity_log_service import ActivityLogService
-from shuffify.services.activity_mail_fence import fence_mail_change
+from shuffify.services.activity_mail_fence import cancel_spotify_deliveries
 from shuffify.services.connection_incidents import record_break, resolve_connection, routine_affected
 from shuffify.services.credential_refresher import bound_lock_wait
 from shuffify.services.workspace_control import lock_control, withdraw_workspace
@@ -98,11 +98,11 @@ class SpotifyConnectionHealth:
         activity_id = None
         changed = connection.broken_reason != reason
         if changed:
-            fence_mail_change(storage, connection.workspace_id)
             connection.broken_reason = reason
         if changed and connection.status != ConnectionStatus.BROKEN:
             connection.status = ConnectionStatus.BROKEN
             connection.status_changed_at = now
+            cancel_spotify_deliveries(storage, connection.workspace_id)
             activity_id = ActivityLogService.log(
                 connection.workspace_id, ActivityType.SPOTIFY_APP_BROKEN, _DESCRIPTIONS[reason],
                 metadata={"reason": reason.value}, commit=False, session=storage,

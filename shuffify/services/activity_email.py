@@ -186,7 +186,7 @@ def _submit_verification(workspace_id, user_id, version):
             if recipient is None:
                 return "canceled"
             transport = transport_for_owner(current_app.config)
-            if transport is None or not submission.enter_context(try_mail_submission(workspace_id)):
+            if transport is None or not submission.enter_context(try_mail_submission(user_id)):
                 return None
             token = token_urlsafe(32)
             message = _verification_message(recipient.pending, token)
