@@ -861,6 +861,9 @@ class DurableJournal:
                     if self._verdict(resource, observed, before) != CURRENT:
                         return self._attention("external_edit", {resource: observed})
                     item["snapshot_before"] = observed.get("snapshot_id")
+                    if self._is_move(item) and not (isinstance(item["snapshot_before"], str) and item["snapshot_before"]):
+                        # A positional write is only safe against the exact playlist version just verified.
+                        return self._attention("external_edit", {resource: observed})
                 try:
                     check_deadline()
                 except SpotifyDeadlineError as error:
@@ -872,7 +875,7 @@ class DurableJournal:
                 self._prior_dispatch = prior_dispatch
                 try:
                     with self.observe():
-                        response = self.dispatch(item["method"], item["path"], deepcopy(item["body"]))
+                        response = self.dispatch(item["method"], item["path"], self._wire_body(item))
                     self._ack(step, item, response)
                 except SpotifyDispatchBlocked as error:
                     if isinstance(error, SpotifyDispatchBlockedBeforeSend):
@@ -1063,6 +1066,17 @@ class DurableJournal:
             return True
 
     @staticmethod
+    def _is_move(item):
+        return item["path"].endswith("/items") and item["method"] == "PUT" and "range_start" in item["body"]
+
+    def _wire_body(self, item):
+        """The frozen body, plus for a positional move the snapshot its preflight verified."""
+        body = deepcopy(item["body"])
+        if self._is_move(item):
+            body["snapshot_id"] = item.get("snapshot_before")
+        return body
+
+    @staticmethod
     def _dispatch_evidence(item):
         return {key: item[key] for key in DISPATCH_FIELDS if key in item}
 
@@ -1078,7 +1092,7 @@ class DurableJournal:
         if self.active_batch is None:
             raise JournalError("A Spotify write has no frozen batch")
         step, item = self.active_batch
-        if (method, path, body) != (item["method"], item["path"], item["body"]):
+        if (method, path, body) != (item["method"], item["path"], self._wire_body(item)):
             raise JournalError("The HTTP mutation differs from its frozen batch")
         if item["attempts"] and step["resource"] is not None:
             before, observed = self._before_batch(step, item)

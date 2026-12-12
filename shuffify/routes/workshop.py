@@ -138,7 +138,8 @@ def workshop_commit(playlist_id, workspace=None):
     command = WorkshopCommitCommand(playlist_id=playlist_id,
                                      baseline_track_uris=commit_request.baseline_track_uris,
                                      track_uris=commit_request.track_uris,
-                                     sources=commit_request.sources)
+                                     sources=commit_request.sources,
+                                     baseline_added_at=commit_request.baseline_added_at)
 
     def build(storage):
         binding, _mapping = capture_direct_history(workspace, playlist_id, "workshop_commit", storage=storage)

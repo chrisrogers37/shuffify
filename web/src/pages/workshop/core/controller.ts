@@ -30,6 +30,7 @@ import {
   verifiedRestore,
 } from "./client.ts";
 import {
+  commitBaselineAddedAt,
   commitSources,
   freeze,
   moveOccurrence,
@@ -529,6 +530,7 @@ export function createWorkshopController(
       update({ notice: message });
       throw Error(message);
     }
+    const rowSources = commitSources(state.baseline, state.working);
     const captured = freeze({
       ...snapshotReviewBase(),
       kind: "commit" as const,
@@ -536,7 +538,8 @@ export function createWorkshopController(
       body: {
         baseline_track_uris: uris(state.baseline),
         track_uris: uris(state.working),
-        ...commitSources(state.baseline, state.working),
+        ...rowSources,
+        ...commitBaselineAddedAt(state.baseline, rowSources.sources),
       },
     });
     update({ reviewing: true, notice: "" });
@@ -699,6 +702,9 @@ export function createWorkshopController(
                   track_uris: [...review.body.track_uris],
                   ...(review.body.sources
                     ? { sources: [...review.body.sources] }
+                    : {}),
+                  ...(review.body.baseline_added_at
+                    ? { baseline_added_at: [...review.body.baseline_added_at] }
                     : {}),
                 }
               : review.kind === "privacy"

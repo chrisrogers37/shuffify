@@ -36,8 +36,6 @@ _TRACK_URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
 _LOCK_WAIT_SECONDS = 2.0
 _BATCH_SIZE = 100
 _READ_PAGE_SIZE = 50
-# Every positional move is one Spotify request, so a larger rearrangement is refused rather than rewritten.
-MAX_POSITIONAL_MOVES = 200
 
 
 def _owner_id(playlist):
@@ -139,6 +137,7 @@ class WorkshopCommitService:
         baseline_track_uris: list[str],
         track_uris: list[str],
         sources: list | None = None,
+        baseline_added_at: list | None = None,
     ) -> WorkshopTargetResult:
         try:
             with playlist_lock(playlist_id, timeout_s=_LOCK_WAIT_SECONDS) as acquired:
@@ -146,6 +145,7 @@ class WorkshopCommitService:
                     return self._busy()
                 prepared = self.prepare_commit(
                     playlist_id, workspace, baseline_track_uris, track_uris, sources=sources,
+                    baseline_added_at=baseline_added_at,
                 )
                 return self.apply_prepared(prepared, workspace, session)
         except SpotifyForbiddenError as error:
@@ -168,12 +168,15 @@ class WorkshopCommitService:
             )
 
     def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris, sources=None, *,
-                       positional=False):
+                       positional=False, baseline_added_at=None):
         """Read and calculate a complete JSON action without performing any effects.
 
         The lock is owned by the caller. Each occurrence's track representation
         is frozen separately, including added_at; URI-indexed reconstruction
-        would lose the provenance of duplicates.
+        would lose the provenance of duplicates. ``baseline_added_at`` is the
+        ordered added_at of the rows the draft was loaded from; a pure
+        duplicate permutation is checked against it, since its URIs alone cannot
+        show that two copies were swapped meanwhile. Absent means a legacy draft.
         """
         baseline, desired = tuple(baseline_track_uris), tuple(track_uris)
         try:
@@ -195,7 +198,7 @@ class WorkshopCommitService:
             "snapshot_id": observed.snapshot_id, "metadata": deepcopy(observed.metadata),
         }
         if positional and self._needs_positional_move(baseline, desired, sources):
-            return self._prepare_positional(prepared, observed, baseline, desired, sources)
+            return self._prepare_positional(prepared, observed, baseline, desired, sources, baseline_added_at)
         if observed.track_uris == desired:
             prepared["initial_outcome"] = "already_applied"
         elif observed.track_uris != baseline:
@@ -220,34 +223,39 @@ class WorkshopCommitService:
             and sorted(sources) == list(range(len(sources)))
         )
 
-    def _prepare_positional(self, prepared, observed, baseline, desired, sources):
+    def _prepare_positional(self, prepared, observed, baseline, desired, sources, baseline_added_at=None):
         """Decide, from the fresh rows' own (uri, added_at), whether positional moves are needed.
 
         Equal URI lists do not mean equal rows: a swap of two copies leaves the URIs unchanged.
         """
         fresh = fingerprints(observed.tracks)
+        stale = asdict(WorkshopTargetResult(
+            "not_written",
+            "Spotify changed since this draft was loaded. Your draft is "
+            "still here. Review the current playlist before saving.",
+            409, "stale_draft", True, extra=observed.response_fields(),
+        ))
+        if baseline_added_at is not None:
+            loaded = list(zip(baseline, baseline_added_at))
+            if len(baseline_added_at) != len(baseline):
+                prepared["initial_result"] = stale
+            elif fresh != loaded:
+                # The rows are not the ones this draft was loaded from, even if their URIs match.
+                if verify_occurrences(loaded, sources, fresh):
+                    prepared["initial_outcome"] = "already_applied"
+                else:
+                    prepared["initial_result"] = stale
+            if prepared["initial_result"] is not None or prepared["initial_outcome"] is not None:
+                return prepared
         if observed.track_uris == baseline:
             if verify_occurrences(fresh, sources, fresh):
                 prepared["initial_outcome"] = "already_applied"
-                return prepared
-            if len(plan_moves(sources)) > MAX_POSITIONAL_MOVES:
-                prepared["initial_result"] = asdict(WorkshopTargetResult(
-                    "not_written",
-                    "This reorder is too large to save without resetting when tracks were added. "
-                    "Your draft is still here; reorder fewer tracks and save again.",
-                    409, "too_many_moves",
-                ))
                 return prepared
             prepared.update(mode="move", initial_outcome="saved", changed=True)
         elif observed.track_uris == desired:
             prepared["initial_outcome"] = "already_applied"
         else:
-            prepared["initial_result"] = asdict(WorkshopTargetResult(
-                "not_written",
-                "Spotify changed since this draft was loaded. Your draft is "
-                "still here. Review the current playlist before saving.",
-                409, "stale_draft", True, extra=observed.response_fields(),
-            ))
+            prepared["initial_result"] = stale
         return prepared
 
     def apply_prepared(self, prepared, workspace, session, *, execution=None):

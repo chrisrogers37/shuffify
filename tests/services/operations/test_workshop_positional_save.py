@@ -85,9 +85,11 @@ def queued(db_app):
     api._http._session.request = transport
     repository, store, scope = OperationRepository(), HistoryStore(), get_history_scope({})
 
-    def accept(desired, sources, baseline=None):
+    def accept(desired, sources, baseline=None, added_at=None):
         command = {"playlist_id": "playlist", "baseline_track_uris": list(world.uris if baseline is None else baseline),
                    "track_uris": desired, "sources": sources}
+        if added_at is not None:
+            command["baseline_added_at"] = added_at
         operation = repository.enqueue(
             kind="workshop_commit", workspace_id=workspace.id, targets=["playlist"],
             payload={"version": 1, "command": command, "history": store.capture(workspace.id, scope, ["playlist"])},
@@ -117,8 +119,8 @@ def test_two_positional_writes_reorder_duplicates_and_keep_every_added_at(queued
     assert "moved in place" in result.result["message"]
     assert result.result["confirmed_batches"] == result.result["total_batches"] == 2
     assert [body for _, body in queued.world.requests] == [
-        {"range_start": 4, "insert_before": 0, "range_length": 1},
-        {"range_start": 2, "insert_before": 1, "range_length": 1},
+        {"range_start": 4, "insert_before": 0, "range_length": 1, "snapshot_id": "1"},
+        {"range_start": 2, "insert_before": 1, "range_length": 1, "snapshot_id": "2"},
     ]
     assert all(method == "PUT" for method, _ in queued.world.requests)
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"]), (K, STAMPS["K"]),
@@ -131,7 +133,8 @@ def test_same_uri_only_swap_is_written_not_treated_as_a_no_op(queued):
     _operation, lease = queued.accept([X, X], [1, 0])
     result = run(queued.runtime(lease))
     assert result.result["target_status"] == "saved"
-    assert queued.world.requests == [("PUT", {"range_start": 1, "insert_before": 0, "range_length": 1})]
+    assert queued.world.requests == [
+        ("PUT", {"range_start": 1, "insert_before": 0, "range_length": 1, "snapshot_id": "1"})]
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"])]
 
 
@@ -221,3 +224,75 @@ def test_dispatched_same_uri_move_is_never_inferred_from_content(snapshot):
     acknowledgements, reason = reconcile_resource(resource, batches, observed)
     assert acknowledgements == []
     assert reason in {"snapshot_ambiguous", "external_edit"}
+
+
+def test_each_positional_put_carries_the_snapshot_its_preflight_verified(queued):
+    _operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3], added_at=[
+        STAMPS[name] for name in "KOHIN"])
+    assert run(queued.runtime(lease)).state == "succeeded"
+    snapshots = [body["snapshot_id"] for _, body in queued.world.requests]
+    # The second write names the version the first one produced, not the version before both.
+    assert len(snapshots) == 2 and snapshots[0] != snapshots[1]
+    assert snapshots[1] == str(int(snapshots[0]) + 1)
+    assert [{k: v for k, v in body.items() if k != "snapshot_id"} for _, body in queued.world.requests] == [
+        {"range_start": 4, "insert_before": 0, "range_length": 1},
+        {"range_start": 2, "insert_before": 1, "range_length": 1},
+    ]
+
+
+def test_a_copy_swap_between_preview_and_save_is_refused_without_writes(queued):
+    queued.world.uris[:] = [K, X, X]
+    queued.world.stamps[:] = [STAMPS["K"], STAMPS["N"], STAMPS["O"]]  # copies swapped since the draft loaded [K, O, N]
+    _operation, lease = queued.accept([X, X, K], [1, 2, 0], added_at=[STAMPS["K"], STAMPS["O"], STAMPS["N"]])
+    with pytest.raises(OperationAborted) as raised:
+        run(queued.runtime(lease))
+    assert raised.value.result["error_code"] == "stale_draft"
+    assert raised.value.result["target_status"] == "not_written"
+    assert queued.world.requests == []
+
+
+def test_an_exact_independent_application_is_already_applied(queued):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["N"], STAMPS["O"]]
+    _operation, lease = queued.accept([X, X], [1, 0], added_at=[STAMPS["N"], STAMPS["O"]][::-1])
+    result = run(queued.runtime(lease))
+    assert result.result["target_status"] == "already_applied"
+    assert queued.world.requests == []
+
+
+def test_unknown_metadata_must_still_match(queued):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]
+    _operation, lease = queued.accept([X, X], [1, 0], added_at=[None, None])
+    with pytest.raises(OperationAborted) as raised:
+        run(queued.runtime(lease))
+    assert raised.value.result["error_code"] == "stale_draft"
+    assert queued.world.requests == []
+
+
+def test_legacy_commands_without_baseline_added_at_keep_working(queued):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]
+    _operation, lease = queued.accept([X, X], [1, 0])  # no baseline_added_at: queued before this existed
+    assert run(queued.runtime(lease)).result["target_status"] == "saved"
+    assert len(queued.world.requests) == 1
+
+
+def test_baseline_added_at_must_match_the_baseline_length():
+    from shuffify.schemas.requests import WorkshopCommitRequest
+
+    with pytest.raises(ValueError):
+        WorkshopCommitRequest(baseline_track_uris=[X, X], track_uris=[X, X], baseline_added_at=["a"])
+
+
+def test_a_positional_save_does_not_advertise_restore(queued):
+    from shuffify.services.operations.restoration import RestoreUnavailable, capture_restore
+
+    queued.world.fail_after = 1
+    operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3])
+    with pytest.raises(OperationAborted):
+        run(queued.runtime(lease))
+    queued.runtime(lease).journal.compensate()
+    row = OperationRepository().get(operation.id) if hasattr(OperationRepository, "get") else operation
+    with pytest.raises(RestoreUnavailable):
+        capture_restore(row, queued.workspace.id)
