@@ -74,7 +74,7 @@ function sharedDate(copies: readonly PinCopy[]) {
 }
 
 /**
- * Keep each pin's last complete group count. A verified loss with survivors
+ * Keep the minimum number of matching copies already seen for each pin. A verified loss with survivors
  * makes the pin unresolved until the pin is replaced or a save is confirmed.
  */
 export function observePinGroups(
@@ -96,15 +96,14 @@ export function observePinGroups(
       ? prior
       : undefined;
     const copies = pinCopies(rows, lock);
-    if (copies.some((copy) => copy.date === null)) {
-      if (verified) groups.set(lock.id, verified);
-      continue;
-    }
     // Legacy candidates can agree on the date even when the saved slot is stale.
     const date = fingerprint ?? verified?.date ??
       sharedDate(legacyCandidates(copies, stamp(lock.created_at)));
     if (date === null) continue;
-    const count = copies.filter((copy) => copy.date === date).length;
+    const observed = copies.filter((copy) => copy.date === date).length;
+    const incomplete = copies.some((copy) => copy.date === null);
+    // Missing dates can hide additional matches but cannot undo a match we saw.
+    const count = incomplete ? Math.max(observed, verified?.count ?? 0) : observed;
     if (count === 0) continue;
     groups.set(lock.id, verified && count < verified.count
       ? { kind: "contracted" }

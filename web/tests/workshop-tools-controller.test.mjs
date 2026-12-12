@@ -103,12 +103,13 @@ function assertPinConflict(h, held = {}) {
   assert.equal(h.c.permission("save").allowed, false);
 }
 
-async function sameDateReload(pinKind, { slotMatches = true } = {}) {
+async function sameDateReload(pinKind, { slotMatches = true, partialInitial = false } = {}) {
   const date = "2026-01-01T00:00:00Z";
   const original = track(1, date);
   const sibling = { ...original, name: "Sibling copy" };
   const other = track(2, date);
   const before = slotMatches ? [original, other, sibling] : [other, original, sibling];
+  if (partialInitial) before.push({ ...sibling, added_at: null });
   let observed = before;
   const pin = { ...lock(), added_at: pinKind === "dated" ? date : null };
   const h = await harness((path) => {
@@ -311,6 +312,14 @@ for (const pinKind of ["dated", "legacy"]) {
       assertPinConflict(h);
     });
   }
+  test(`Reload keeps the observed ${pinKind} matches from an initially partial read`, async () => {
+    const h = await sameDateReload(pinKind, { partialInitial: true });
+    const later = { ...h.original, added_at: "2026-11-01T00:00:00Z" };
+    await h.observe([h.sibling, later]);
+    assertPinConflict(h);
+    await reload(h);
+    assertPinConflict(h);
+  });
   test(`Reload resolves the ${pinKind} pin when copies have distinct dates`, async () => {
     const original = track(1, "2026-10-16T02:39:41Z");
     const newer = track(1, "2026-12-11T23:42:00Z");
