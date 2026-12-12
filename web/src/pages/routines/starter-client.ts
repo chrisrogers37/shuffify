@@ -70,14 +70,14 @@ function playlist(value: unknown): value is StarterPlaylist {
   );
 }
 
+type StarterReadOptions = Pick<ApiRequestInit, "signal" | "onUnauthorized">;
+
 export async function readStarterEligibility(
   api: ApiClient,
   surface: StarterSurface,
-  signal?: AbortSignal,
+  options: StarterReadOptions = {},
 ): Promise<StarterEligibility> {
-  const value = await completed(api, `${base}/eligibility?surface=${surface}`, {
-    signal: signal ?? null,
-  });
+  const value = await completed(api, `${base}/eligibility?surface=${surface}`, options);
   if (value.status === "unavailable" || value.status === "no_candidate")
     return { success: true, status: value.status };
   if (
@@ -114,11 +114,9 @@ export function recordStarterVisit(
 
 export async function readStarterSession(
   api: ApiClient,
-  signal?: AbortSignal,
+  options: StarterReadOptions = {},
 ): Promise<StarterSession> {
-  const value = await completed(api, base + "/session", {
-    signal: signal ?? null,
-  });
+  const value = await completed(api, base + "/session", options);
   if (
     (value.scope === null ||
       (typeof value.scope === "string" && value.scope.length > 0)) &&
@@ -161,11 +159,9 @@ function example(value: unknown): value is NonNullable<StarterPreview["example"]
 export async function readStarterPreview(
   api: ApiClient,
   target: string,
-  signal?: AbortSignal,
+  options: StarterReadOptions = {},
 ): Promise<StarterPreview> {
-  const value = await completed(api, targetPath(target) + "/starter-preview", {
-    signal: signal ?? null,
-  });
+  const value = await completed(api, targetPath(target) + "/starter-preview", options);
   if (
     playlist(value.playlist) &&
     value.playlist.id === target &&
@@ -188,13 +184,13 @@ export async function readStarterReceipt(
   api: ApiClient,
   target: string,
   key: string,
-  signal?: AbortSignal,
+  options: StarterReadOptions = {},
 ): Promise<StarterReceipt> {
   const query = new URLSearchParams({ request_key: key });
   const value = await completed(
     api,
     targetPath(target) + "/activation-receipt?" + query,
-    { signal: signal ?? null },
+    options,
   );
   if (value.status === "unresolved") return { status: value.status };
   if (value.status === "rejected" && typeof value.error_code === "string")

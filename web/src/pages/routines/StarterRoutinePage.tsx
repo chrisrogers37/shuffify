@@ -86,7 +86,7 @@ export function StarterRoutinePage() {
 }
 
 function StarterJourney({ actor }: { actor: string }) {
-  const { api } = useServices();
+  const { api, session } = useServices();
   const client = useMemo(() => createRoutineClient(api), [api]);
   const heading = useRef<HTMLHeadingElement>(null);
   const task = useRef<{ view: AbortController; reads: AbortController } | null>(null);
@@ -149,13 +149,18 @@ function StarterJourney({ actor }: { actor: string }) {
     }
   }
 
-  function readSignal(signal: AbortSignal) {
+  function readOptions(signal: AbortSignal) {
     signal.throwIfAborted();
-    return task.current?.reads.signal;
+    return {
+      signal: task.current?.reads.signal ?? null,
+      onUnauthorized: () => {
+        if (!signal.aborted) void session.refresh();
+      },
+    };
   }
 
   async function currentSession(signal: AbortSignal) {
-    const current = await readStarterSession(api, readSignal(signal));
+    const current = await readStarterSession(api, readOptions(signal));
     signal.throwIfAborted();
     if (scope.current !== current.scope) {
       scope.current = current.scope;
@@ -196,7 +201,7 @@ function StarterJourney({ actor }: { actor: string }) {
     setPreview(null);
     setReview(null);
     setAnother(false);
-    const answer = await readStarterPreview(api, targetId, readSignal(signal));
+    const answer = await readStarterPreview(api, targetId, readOptions(signal));
     signal.throwIfAborted();
     setPreview(answer);
   }
@@ -212,7 +217,7 @@ function StarterJourney({ actor }: { actor: string }) {
     setAnother(false);
     if (!current.available) return;
     // The Routines offer requires an empty list. The picker must still work after a routine is added.
-    const eligibility = await readStarterEligibility(api, "library", readSignal(signal));
+    const eligibility = await readStarterEligibility(api, "library", readOptions(signal));
     signal.throwIfAborted();
     if (eligibility.status === "eligible" && eligibility.scope !== current.scope) {
       throw new ProtocolError("Your starter session changed. Check your connection again.");
@@ -258,7 +263,8 @@ function StarterJourney({ actor }: { actor: string }) {
   }
 
   async function refreshRegistration(answer: Accepted, signal: AbortSignal) {
-    const list = await client.list(null, readSignal(signal));
+    const options = readOptions(signal);
+    const list = await client.list(null, options.signal ?? undefined, options.onUnauthorized);
     signal.throwIfAborted();
     const exact = list.routines.find(
       (row) =>
@@ -285,7 +291,7 @@ function StarterJourney({ actor }: { actor: string }) {
     const canRetryOriginal = current.available && original.current?.body.request_key === saved.key;
     let receipt;
     try {
-      receipt = await readStarterReceipt(api, saved.target, saved.key, readSignal(signal));
+      receipt = await readStarterReceipt(api, saved.target, saved.key, readOptions(signal));
     } catch (problem) {
       signal.throwIfAborted();
       if (
@@ -435,7 +441,7 @@ function StarterJourney({ actor }: { actor: string }) {
       newCandidates.length ||
       (answer.candidate_schedule_ids.length && !another)
     ) {
-      const fresh = await readStarterPreview(api, target, readSignal(signal));
+      const fresh = await readStarterPreview(api, target, readOptions(signal));
       signal.throwIfAborted();
       setPreview({
         ...fresh,

@@ -39,10 +39,10 @@ export function createRoutineClient(api: ApiClient, grant?: string) {
     headers: spotifyGrantHeaders(grant),
   });
   return {
-    list: async (routineId: number | null = null, signal?: AbortSignal) =>
+    list: async (routineId: number | null = null, signal?: AbortSignal, onUnauthorized?: () => void) =>
       parseRoutines(await completed<RoutinesContext>(
         routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
-        proofRead(signal),
+        { ...proofRead(signal), ...(onUnauthorized ? { onUnauthorized } : {}) },
       )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(

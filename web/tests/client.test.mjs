@@ -1022,3 +1022,22 @@ test("HTTP 401 invalidates session even when its JSON envelope is broken", async
   await assert.rejects(client.request("/api/context"), ProtocolError);
   assert.equal(unauthorized, 1);
 });
+
+test("an older read cannot invalidate a newer in-flight session check", async () => {
+  const previous = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  const wire = scriptedTransport([() => previous.promise, () => fresh.promise]);
+  let unauthorized = 0;
+  const client = createApiClient({
+    transport: wire.transport,
+    onUnauthorized: () => { unauthorized += 1; },
+  });
+  const oldRead = client.request("/api/context");
+  const currentSession = client.getSession();
+  previous.resolve(response(apiError("unauthorized"), 401));
+  await assert.rejects(oldRead, { name: "UnauthorizedError" });
+  assert.equal(unauthorized, 0);
+
+  fresh.resolve(response(signedIn));
+  assert.deepEqual(await currentSession, signedIn);
+});

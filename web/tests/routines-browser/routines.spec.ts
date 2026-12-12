@@ -1014,30 +1014,55 @@ test("the first offer enrolls before click, and lost activation reconciles by th
   expect(state.unexpected).toEqual([]);
 });
 
-test("leaving the starter during its session read does not cancel the request or publish its result", async ({ page }) => {
-  await setup(page, "/routines", "starter-journey");
-  let finishRead!: () => void;
-  let observeRead!: () => void;
-  const started = new Promise<void>((resolve) => { observeRead = resolve; });
-  const release = new Promise<void>((resolve) => { finishRead = resolve; });
-  const failures: string[] = [];
-  page.on("requestfailed", (request) => failures.push(request.url()));
-  await page.route("**/api/routines/starter/session", async (route) => {
-    observeRead();
-    await release;
-    await route.fallback();
+for (const status of [200, 401]) {
+  test(`leaving starter setup discards a late scoped session response (${status})`, async ({ page }) => {
+    await setup(page, "/routines", "starter-journey");
+    let finishRead!: () => void;
+    let observeRead!: () => void;
+    const started = new Promise<void>((resolve) => { observeRead = resolve; });
+    const release = new Promise<void>((resolve) => { finishRead = resolve; });
+    const failures: string[] = [];
+    page.on("requestfailed", (request) => failures.push(request.url()));
+    await page.route("**/api/routines/starter/session", async (route) => {
+      observeRead();
+      await release;
+      if (status === 200) return route.fallback();
+      await route.fulfill({
+        status,
+        json: { success: false, category: "error", error_code: "unauthorized", message: "The session ended." },
+      });
+    });
+    await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+    await started;
+
+    let finishDestination!: () => void;
+    let observeDestination!: () => void;
+    const startedDestination = new Promise<void>((resolve) => { observeDestination = resolve; });
+    const releaseDestination = new Promise<void>((resolve) => { finishDestination = resolve; });
+    let destinationReads = 0;
+    await page.route("**/api/session", async (route) => {
+      destinationReads += 1;
+      observeDestination();
+      await releaseDestination;
+      await route.fallback();
+    });
+
+    const completed = page.waitForResponse("**/api/routines/starter/session");
+    await page.getByRole("link", { name: "Back to Routines" }).click();
+    await startedDestination;
+    finishRead();
+    const late = await completed;
+    expect(late.status()).toBe(status);
+    await late.json();
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    finishDestination();
+    await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Schedule your first shuffle" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Choose a playlist" })).toHaveCount(0);
+    expect(destinationReads).toBe(1);
+    expect(failures).toEqual([]);
   });
-  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
-  await started;
-  const completed = page.waitForResponse("**/api/routines/starter/session");
-  await page.getByRole("link", { name: "Back to Routines" }).click();
-  finishRead();
-  expect((await completed).ok()).toBe(true);
-  await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Schedule your first shuffle" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Choose a playlist" })).toHaveCount(0);
-  expect(failures).toEqual([]);
-});
+}
 
 test("returning after a new login hides the old preview even if it was still loading", async ({
   context,

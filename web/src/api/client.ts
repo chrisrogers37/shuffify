@@ -266,7 +266,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
   ): Promise<ApiResult<T>> {
     assertApiPath(path);
     const sessionBeforeSend = currentWriteSession();
-    const { json, allowBareDto, onUnauthorized = options.onUnauthorized, ...fetchInit } = init;
+    const sessionReadBeforeSend = sessionRead;
+    const { json, allowBareDto, onUnauthorized, ...fetchInit } = init;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -303,7 +304,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
         );
       throw new NetworkError(method, error);
     }
-    if (response.status === 401) onUnauthorized?.();
+    if (response.status === 401 && !init.signal?.aborted) {
+      if (onUnauthorized) onUnauthorized();
+      else if (sessionReadBeforeSend === sessionRead) options.onUnauthorized?.();
+    }
     const invalid = (message: string, cause?: unknown) =>
       new ProtocolError(message, response.status, { cause, retryAfterMs: retryHint(response) });
     let data: unknown;
