@@ -997,7 +997,9 @@ def test_development_refuses_prior_consent_schema_before_creating_tables(consent
         assert result.exit_code == 0, result.output
         monkeypatch.delenv(MIGRATION_STEP_VAR)
         with create_app("development").app_context():
-            person = UserService.sign_in_with_google(identity(sub=subject, email="verified@example.test"))
+            person = UserService.sign_in_with_google(identity(
+                sub=subject, email="verified@example.test", hosted_domain="example.test",
+            ))
             assert person.workspace.id == workspace_id
             assert verified_sign_in(person.workspace.user) == "verified@example.test"
 
@@ -1010,6 +1012,6 @@ def test_fresh_development_database_accepts_first_verified_sign_in(consent_datab
 
     configure_development_database(monkeypatch, consent_database_app)
     with create_app("development").app_context():
-        result = UserService.sign_in_with_google(identity(email="new@example.test"))
+        result = UserService.sign_in_with_google(identity(email="new@example.test", hosted_domain="example.test"))
         assert result.is_new
         assert verified_sign_in(result.workspace.user) == "new@example.test"
