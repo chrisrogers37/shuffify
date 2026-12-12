@@ -33,7 +33,10 @@ def render_activity_message(entry, recipient, delivery_id):
         raise ValueError("Missing Activity event timezone")
     stamp = occurred.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [title, stamp]
-    if entry.get("activity"):
+    if entry["type"] == "connection_paused":
+        # The current repair reason may change after enrollment.
+        lines.append("Check your workspace’s Spotify connection in Activity.")
+    elif entry.get("activity"):
         # Legacy ActivityLog descriptions are free text. Use its structured
         # playlist name instead of forwarding an old error or a pasted URL.
         name = _display_name(entry["activity"].get("playlist_name"))

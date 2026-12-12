@@ -317,17 +317,22 @@ def wait_for_blocked_transaction(pid):
             time.sleep(0.01)
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("change", ["opt_out", "withdraw"])
-def test_inflight_acceptance_survives_revocation_that_cancels_the_next_message(postgres_app, monkeypatch, change):
+@pytest.mark.parametrize("app_fixture", ["threaded_app", pytest.param("postgres_app", marks=pytest.mark.integration)])
+@pytest.mark.parametrize("change", ["opt_out", "closure"])
+def test_explicit_revocation_waits_without_blocking_dispatch(app_fixture, change, request, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
     from threading import Event as ThreadEvent
 
     from sqlalchemy import text
 
-    from shuffify.services.account_closure import lock_account
+    from shuffify.routes import activity_email as settings_route
+    from shuffify.services import account_closure
+    from shuffify.services.activity_mail_fence import fence_account_mail
+    from shuffify.services.workspace_control import nonblocking_workspace_dispatch, reserve_operation_dispatch
+    from tests.workspaces import session_values
 
+    app = request.getfixturevalue(app_fixture)
     provider_entered, finish_contact = ThreadEvent(), ThreadEvent()
     revoker_pid = Queue()
     submitted = []
@@ -338,42 +343,52 @@ def test_inflight_acceptance_survives_revocation_that_cancels_the_next_message(p
         assert finish_contact.wait(8)
         return EmailAcceptance("smtp")
 
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
-    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", transport)
-    with postgres_app.app_context():
+    def observe_fence(storage, user_id):
+        postgres = storage.get_bind().dialect.name == "postgresql"
+        revoker_pid.put(storage.scalar(text("SELECT pg_backend_pid()")) if postgres else None)
+        return fence_account_mail(storage, user_id)
+
+    monkeypatch.setattr(settings_route if change == "opt_out" else account_closure, "fence_account_mail", observe_fence)
+    monkeypatch.setitem(app.config, "ACTIVITY_FEED_ENABLED", True)
+    monkeypatch.setitem(app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(app.config, "EMAIL_TRANSPORT", transport)
+    with app.app_context():
         owner = make_workspace()
         enroll(owner)
-        owner_id, user_id = owner.id, owner.user_id
+        owner_id, browser = owner.id, session_values(owner, access_token=None)
         record(owner_id)
         record(owner_id)
         assert delivery.reconcile_activity_email() == 2
 
     def send():
-        with postgres_app.app_context():
+        with app.app_context():
             return delivery.drain_activity_deliveries(limit=1)
 
     def revoke():
-        with postgres_app.app_context():
-            revoker_pid.put(db.session.scalar(text("SELECT pg_backend_pid()")))
-            lock_account(db.session, user_id)
+        with app.test_client() as client:
+            with client.session_transaction() as session:
+                session.update(browser)
             if change == "opt_out":
-                consent.set_preference(db.session, owner_id, "shuffle", False, delivery.utcnow())
-            else:
-                withdraw_workspace(db.session, owner_id)
-            db.session.commit()
+                return client.post("/api/activity/email", json={"workspace_id": owner_id, "action": "preference",
+                                                                "type": "shuffle", "enabled": False}).status_code
+            return client.post("/api/account/close").status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         attempt = pool.submit(send)
         assert provider_entered.wait(4)
         revoked = pool.submit(revoke)
         try:
-            with postgres_app.app_context():
-                wait_for_blocked_transaction(revoker_pid.get(timeout=4))
+            with app.app_context():
+                pid = revoker_pid.get(timeout=4)
+                if pid is not None:
+                    wait_for_blocked_transaction(pid)
+                with nonblocking_workspace_dispatch(), reserve_operation_dispatch(db.engine, owner_id):
+                    assert not revoked.done()
         finally:
             finish_contact.set()
         assert attempt.result(timeout=4)["accepted"] == 1
-        revoked.result(timeout=4)
-    with postgres_app.app_context():
+        assert revoked.result(timeout=4) == 200
+    with app.app_context():
         assert [row.state for row in rows()] == ["accepted", "canceled"]
         assert sum(delivery.drain_activity_deliveries().values()) == 0
     assert len(submitted) == 1
@@ -439,7 +454,7 @@ def test_corrected_streak_member_keeps_supported_opening_eligible(enabled):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("stage", ["enrollment", "inflight_refusal"])
-def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app, monkeypatch, stage):
+def test_late_bridge_serializes_enrollment_and_invalidates_definitive_refusal(postgres_app, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
     from threading import Event as ThreadEvent
@@ -495,7 +510,10 @@ def test_late_bridge_waits_for_concurrent_enrollment_or_submission(postgres_app,
         assert delivery_entered.wait(5)
         correcting = pool.submit(correct)
         try:
-            wait_for_blocked_transaction(correction_pid.get(timeout=5))
+            if stage == "enrollment":
+                wait_for_blocked_transaction(correction_pid.get(timeout=5))
+            else:
+                correcting.result(timeout=5)
         finally:
             release_delivery.set()
         assert sending.result(timeout=5) == 1
@@ -611,3 +629,95 @@ def test_slow_mail_leaves_workspace_available_for_spotify_dispatch(app_fixture, 
         finally:
             release.set()
         assert sending.result(timeout=5)["sent" if verification else "accepted"] == 1
+
+
+@pytest.mark.parametrize("app_fixture", ["threaded_app", pytest.param("postgres_app", marks=pytest.mark.integration)])
+@pytest.mark.parametrize("revoked", [False, True])
+def test_provider_failure_commits_while_mail_is_in_flight(app_fixture, revoked, request, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event as ThreadEvent
+
+    from shuffify.enums import BrokenReason, ConnectionStatus
+    from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+    from shuffify.services.workspace_control import nonblocking_workspace_dispatch, read_control, reserve_grant_dispatch
+    from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
+    from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyGrantRevoked
+
+    app = request.getfixturevalue(app_fixture)
+    entered, release = ThreadEvent(), ThreadEvent()
+    submitted = []
+
+    def refuse_after_release(message):
+        submitted.append(message)
+        entered.set()
+        assert release.wait(10)
+        raise TransientEmailRefusal("not accepted")
+
+    monkeypatch.setitem(app.config, "ACTIVITY_FEED_ENABLED", True)
+    monkeypatch.setitem(app.config, "ACTIVITY_EMAIL_ENABLED", True)
+    monkeypatch.setitem(app.config, "EMAIL_TRANSPORT", refuse_after_release)
+
+    def grant(workspace):
+        conn = workspace.spotify_connection
+        return workspace.id, conn.id, conn.credential_generation, conn.control_generation
+
+    with app.app_context():
+        schedule = make_schedule(db.session)
+        owner = db.session.get(Workspace, schedule.workspace_id)
+        workspace_id = owner.id
+        enroll(owner)
+        enroll(owner, "connection_paused")
+        observe = SpotifyConnectionHealth.failure_hook(owner.spotify_connection)
+        affected, unaffected = grant(owner), grant(make_workspace("unrelated"))
+        record(workspace_id)
+        record(workspace_id)
+        assert delivery.reconcile_activity_email() == 2
+        claim = delivery._claim()
+        # Reserve the second message too. The authoritative transition must cancel it.
+        stale_claim = delivery._claim()
+        assert stale_claim
+
+    def attempt():
+        with app.app_context():
+            return delivery._deliver(claim)
+
+    def report_failure():
+        with app.app_context():
+            observe(SpotifyGrantRevoked("invalid grant") if revoked else SpotifyAppRejected("invalid client"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool, app.app_context():
+        sending = pool.submit(attempt)
+        try:
+            assert entered.wait(5)
+            pool.submit(report_failure).result(timeout=5)
+            with nonblocking_workspace_dispatch(), reserve_grant_dispatch(*unaffected):
+                assert not release.is_set()
+            with nonblocking_workspace_dispatch(), pytest.raises(SpotifyDispatchBlocked):
+                with reserve_grant_dispatch(*affected):
+                    pytest.fail("The affected grant allowed a write")
+            assert [row.state for row in rows()] == ["unknown", "canceled"]
+            assert delivery._deliver(stale_claim) == "canceled"
+            root, = events(db.session, "opened")
+            assert root.type == "connection_paused" and root.local_only
+            if revoked:
+                assert read_control(db.session, workspace_id).state == "withdrawn"
+                assert events(db.session, "grant_ended")[0].root_id == root.id
+            else:
+                conn = db.session.get(Workspace, workspace_id).spotify_connection
+                assert (conn.status, conn.broken_reason) == (ConnectionStatus.BROKEN, BrokenReason.APP_REJECTED)
+            assert delivery.reconcile_activity_email() == 1
+        finally:
+            release.set()
+        assert sending.result(timeout=5) == "canceled"
+        assert [row.state for row in rows()] == ["canceled", "canceled", "pending"]
+        # Changing the displayed repair reason cannot invalidate the one local opening.
+        if not revoked:
+            from shuffify.spotify.exceptions import SpotifyUserNotAllowed
+
+            observe(SpotifyUserNotAllowed("not allowed"))
+        sink = Sink()
+        monkeypatch.setitem(app.config, "EMAIL_TRANSPORT", sink)
+        assert delivery.drain_activity_deliveries()["accepted"] == 1
+        assert len(submitted) == len(sink.messages) == 1
+        assert "Check your workspace" in sink.messages[0].body
+        assert not any(delivery.drain_activity_deliveries().values())

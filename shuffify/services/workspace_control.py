@@ -12,10 +12,9 @@ from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
-from shuffify.services.activity_mail_fence import cancel_deliveries
+from shuffify.services.activity_mail_fence import cancel_spotify_deliveries, fence_account_mail
 from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
 from shuffify.services.connection_incidents import (
     lock_broken_grant,
@@ -158,10 +157,7 @@ def withdraw_workspace(storage, workspace_id, *, cause="local_withdrawal"):
     if current.state == "withdrawn":
         return current
     status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1, current=current)
-    sensitive = select(WorkspaceFeedEvent.id).where(
-        WorkspaceFeedEvent.workspace_id == workspace_id, WorkspaceFeedEvent.local_only.is_(False),
-    )
-    cancel_deliveries(storage, workspace_id, event_ids=sensitive)
+    cancel_spotify_deliveries(storage, workspace_id)
     record_withdrawal(storage, workspace_id, current, status, cause)
     storage.execute(update(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id).values(
         client_id=None, encrypted_refresh_token=None, status=ConnectionStatus.UNCHECKED,
@@ -203,6 +199,9 @@ def cancel_queued(storage, workspace_id, now, result, *, operation_id=None):
 
 
 def disconnect_workspace(storage, workspace_id):
+    user_id = storage.scalar(select(Workspace.user_id).where(Workspace.id == workspace_id))
+    if user_id is not None:
+        fence_account_mail(storage, user_id)
     current = lock_control(storage, workspace_id)
     if current.state == "disconnected" and can_start_connect(storage, workspace_id, current):
         # A reconnect can already have started while the workspace is disconnected.
