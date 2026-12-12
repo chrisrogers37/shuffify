@@ -223,6 +223,54 @@ test("a stale same-date pin preserves the draft until same-tab Reload and uses t
   });
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
+test("Refresh locks cannot make a stale same-date pin safe to change by ID", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+
+  const copy = workshopTrack(1, "2026-01-01T07:00:00-05:00");
+  let pinTier = "standard";
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: [{
+      id: 42, spotify_playlist_id: "target", track_uri: copy.uri,
+      position: 2, added_at: copy.added_at, lock_tier: pinTier,
+      created_at: "2026-02-02T12:00:00Z",
+      expires_at: pinTier === "super" ? null : "2099-01-01T00:00:00Z",
+    }] } }),
+  );
+  const sent: unknown[] = [];
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: {
+      success: false, error_code: "stale_pin_baseline", category: "error",
+      message: "The selected copy could not be confirmed.",
+    } });
+  });
+
+  const refresh = panel(page).getByRole("button", { name: "Refresh locks", exact: true });
+  await refresh.click();
+  const upgrade = panel(page).getByRole("button", { name: "Lock permanently", exact: true });
+  await upgrade.click();
+  await expect(panel(page)).toContainText("The selected copy could not be confirmed.");
+  expect(sent).toEqual([{
+    track_uri: copy.uri, position: 2, lock_id: 42, added_at: copy.added_at,
+    expected_snapshot_id: "fixture-target-initial",
+  }]);
+
+  pinTier = "super";
+  await refresh.click();
+  const unlock = panel(page).getByRole("button", { name: "Unlock", exact: true });
+  await expect(unlock).toBeDisabled();
+  await expect(panel(page)).toContainText("Check current Spotify, then Reload from Spotify");
+  await expect(panel(page).getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
+  await unlock.dispatchEvent("click");
+  await close(page);
+  const oldRow = page.locator("[data-occurrence]").nth(2);
+  await oldRow.getByRole("button", { name: /^Actions/ }).click();
+  await expect(oldRow.getByRole("button", { name: "Unlock", exact: true })).toBeDisabled();
+  await expect(oldRow.getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
+  expect(sent).toHaveLength(1);
+});
 test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
   const calls = await start(page);
   const original = workshopTrack(1);
@@ -532,9 +580,26 @@ test("active lock read failure blocks editing until explicit retry and supports 
     .getByRole("button", { name: "Lock for 30 days", exact: true });
   await lock.focus();
   await page.keyboard.press("Enter");
-  await expect(page.locator("[data-occurrence]").nth(2)).toContainText("Held");
+  const rows = page.locator("[data-occurrence]");
+  await expect(rows.first()).toContainText("Held");
+  await expect(rows.nth(2)).not.toContainText("Held");
   await page.keyboard.press("Escape");
   await expect(actions).toBeFocused();
+  const siblingActions = rows.nth(2).getByRole("button", { name: /^Actions for / });
+  await siblingActions.focus();
+  await page.keyboard.press("Enter");
+  const siblingLock = rows.nth(2).getByRole("button", { name: "Lock for 30 days", exact: true });
+  await expect(siblingLock).toBeEnabled();
+  await siblingLock.focus();
+  await page.keyboard.press("Enter");
+  await expect(rows.nth(2)).toContainText("Held");
+  await page.keyboard.press("Escape");
+  await expect(siblingActions).toBeFocused();
+  const toggles = calls.filter((call) => call.path.endsWith("/locks/toggle"));
+  expect(toggles.map((call) => JSON.parse(call.body!))).toEqual([
+    { track_uri: workshopTrack(1).uri, position: 0, added_at: "2026-01-01T12:00:00Z" },
+    { track_uri: workshopTrack(1).uri, position: 2, added_at: "2026-02-01T12:00:00Z" },
+  ]);
   await open(page, "Shuffle options");
   await page
     .getByRole("button", { name: "Preview shuffle", exact: true })

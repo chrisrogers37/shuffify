@@ -17,6 +17,7 @@ from shuffify.models.db import TrackLock, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.playlist_lock import playlist_lock
+from shuffify.services.track_lock_service import TrackLockService, occurrence_date_from_spotify
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.worker import OperationWorker
 from tests.mutable_spotify import MutableSpotify, uri
@@ -376,6 +377,15 @@ class TestToggleRowIdentity:
             TrackLockToggleRequest(**base, lock_id=0)
 
 
+def _seed_pin(client, track_uri, position, added_at):
+    with client.session_transaction() as session:
+        workspace_id = session["workspace_id"]
+    with client.application.app_context():
+        return TrackLockService.toggle_lock(
+            workspace_id, "pl1", track_uri, position, added_at=occurrence_date_from_spotify(added_at),
+        )
+
+
 @pytest.mark.parametrize("old_row", ["moved", "removed", "unknown_date"])
 def test_pin_newer_copy_after_authorized_observation(auth_client, old_row):
     api = MagicMock(spec=SpotifyAPI)
@@ -396,10 +406,7 @@ def test_pin_newer_copy_after_authorized_observation(auth_client, old_row):
     }
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
-        assert first.status_code == 200
-        api.get_playlist.assert_not_called()
-        first_pin = first.get_json()["lock"]
+        first_pin = _seed_pin(auth_client, duplicate, 0, old)
         second = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": newer})
         locks = auth_client.get(endpoint).get_json()["locks"]
 
@@ -438,13 +445,12 @@ def test_mismatched_or_unauthorized_observation_cannot_replace_a_pin(auth_client
     }
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
-        assert first.status_code == 200
+        first = _seed_pin(auth_client, duplicate, 0, old)
         reply = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": new})
         locks = auth_client.get(endpoint).get_json()["locks"]
 
     assert reply.status_code == (409 if authorized else 403)
-    assert locks == [first.get_json()["lock"]]
+    assert locks == [first]
     if not authorized:
         api.get_playlist_items_raw.assert_not_called()
 
@@ -504,6 +510,8 @@ def _observed_copies(track_uri, dates):
 def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch, action):
     monkeypatch.setattr("shuffify.services.track_lock_service.MUTATION_TIMEOUT_S", 0.01)
     original = [uri(1), uri(2), uri(3)]
+    if action == "collect":
+        original = [uri(1), uri(1), uri(2), uri(3), uri(3)]
     with backend_app.app_context():
         workspace = make_workspace()
         add_link(workspace, "collection", target="target")
@@ -518,6 +526,20 @@ def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch
     endpoint = api_path("/workshop/target/locks")
     pin = {"track_uri": uri(1), "position": 0, "added_at": "2026-10-02T00:00:00Z"}
     web_api = MagicMock(spec=SpotifyAPI)
+    if action == "collect":
+        read_page = provider.get_playlist_items_raw
+
+        def distinct_second_copy(playlist_id, limit=50, offset=0):
+            page = read_page(playlist_id, limit=limit, offset=offset)
+            if playlist_id == "target" and offset <= 1 < offset + len(page["items"]):
+                page["items"][1 - offset]["added_at"] = "2026-10-07T00:00:00Z"
+            return page
+
+        provider.get_playlist_items_raw = distinct_second_copy
+    else:
+        web_api.get_playlist.side_effect = provider.get_playlist
+        web_api.get_playlist_items_raw.side_effect = provider.get_playlist_items_raw
+
     if action == "save":
         accepted = client.post(api_path("/workshop/target/commit"), json={
             "baseline_track_uris": original,
@@ -555,13 +577,23 @@ def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch
                 assert reply.status_code == 200, reply.json
                 assert locks == [reply.json["lock"]]
                 observation = client.post(f"{endpoint}/toggle", json={**pin, "added_at": "2026-10-03T00:00:00Z"})
-                assert (observation.status_code, observation.json["error_code"]) == (409, "playlist_busy")
+                assert (observation.status_code, observation.json["error_code"]) == (409, "stale_pin_baseline")
+                sibling = client.post(f"{endpoint}/toggle", json={
+                    **pin, "position": 1, "added_at": "2026-10-07T00:00:00Z",
+                })
+                assert sibling.status_code == 200, sibling.json
+                ambiguous = client.post(f"{endpoint}/toggle", json={
+                    "track_uri": uri(3), "position": 3, "added_at": "2026-10-04T00:00:00Z",
+                })
+                assert (ambiguous.status_code, ambiguous.json["error_code"]) == (409, "stale_pin_baseline")
                 snapshot = client.post(f"{endpoint}/toggle", json={
-                    "track_uri": uri(2), "position": 1, "added_at": "2026-10-03T00:00:00Z",
+                    "track_uri": uri(2), "position": 2, "added_at": "2026-10-03T00:00:00Z",
                     "expected_snapshot_id": "0",
                 })
                 assert (snapshot.status_code, snapshot.json["error_code"]) == (409, "playlist_busy")
-                assert client.get(endpoint).json["locks"] == locks
+                assert sorted(client.get(endpoint).json["locks"], key=lambda lock: lock["position"]) == [
+                    *locks, sibling.json["lock"],
+                ]
                 collection = client.post(api_path("/workshop/collection/locks/toggle"), json=pin)
                 assert (collection.status_code, collection.json["error_code"]) == (409, "playlist_busy")
             else:
@@ -572,6 +604,8 @@ def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch
                     with patch("shuffify.services.track_lock_service.playlist_lock", return_value=nullcontext(True)):
                         other_process = client.post(f"{endpoint}/toggle", json=pin)
                     assert (other_process.status_code, other_process.json["error_code"]) == (409, "playlist_busy")
+            web_api.get_playlist.assert_not_called()
+            web_api.get_playlist_items_raw.assert_not_called()
         finally:
             release_write.set()
         assert worker.result(timeout=30)
@@ -582,9 +616,6 @@ def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch
         if action != "collect":
             retry = client.post(f"{endpoint}/toggle", json={**pin, "position": after.index(uri(1))})
             assert retry.status_code == 200, retry.json
-
-    web_api.get_playlist.assert_not_called()
-    web_api.get_playlist_items_raw.assert_not_called()
 
 
 @pytest.mark.parametrize("action", ["save", "collect"])
@@ -604,6 +635,9 @@ def test_deferred_started_operation_reserves_pin_configuration(backend_app, acti
         accepted = client.post(api_path("/playlist/target/raid-now"), json={})
     assert accepted.status_code == 202, accepted.json
 
+    api = MagicMock(spec=SpotifyAPI)
+    endpoint = api_path("/workshop/target/locks")
+    pin = {"track_uri": uri(1), "position": 0, "added_at": "2026-10-02T00:00:00Z"}
     with backend_app.app_context():
         repository = OperationRepository()
         row = repository.get(accepted.json["operation_id"])
@@ -611,19 +645,22 @@ def test_deferred_started_operation_reserves_pin_configuration(backend_app, acti
         with repository.target_locks(lease.targets) as acquired:
             assert acquired
             assert repository.begin_execution(lease, row) is None
+            if action == "collect":
+                with patch("shuffify.routes.require_auth", return_value=api):
+                    preparing = client.post(f"{endpoint}/toggle", json=pin)
+                assert (preparing.status_code, preparing.json["error_code"]) == (409, "playlist_busy")
             repository.checkpoint(lease, {"version": 1, "read_retry": {"resource": "target"}})
             deferred = repository.defer(lease, delay_seconds=60)
         assert deferred.state == "running" and deferred.lease_owner is None
         with playlist_lock("target", timeout_s=0) as acquired:
             assert acquired
 
-    api = MagicMock(spec=SpotifyAPI)
-    endpoint = api_path("/workshop/target/locks")
     with patch("shuffify.routes.require_auth", return_value=api):
-        reply = client.post(f"{endpoint}/toggle", json={"track_uri": uri(1), "position": 0, "added_at": None})
+        reply = client.post(f"{endpoint}/toggle", json=pin)
         assert (reply.status_code, reply.json["error_code"]) == (409, "playlist_busy")
         assert client.get(endpoint).json["locks"] == []
     api.get_playlist.assert_not_called()
+    api.get_playlist_items_raw.assert_not_called()
 
 
 def test_pin_requiring_observation_waits_for_target_writer(auth_client, db_app, monkeypatch):
@@ -636,9 +673,7 @@ def test_pin_requiring_observation_waits_for_target_writer(auth_client, db_app, 
     api = _observed_copies(track_uri, [new, old])
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        first = auth_client.post(url, json={**body, "added_at": old})
-        assert first.status_code == 200
-        pin = first.json["lock"]
+        pin = _seed_pin(auth_client, track_uri, 0, old)
         with held_target(db_app, "pl1", playlist_lock):
             refused = auth_client.post(url, json={**body, "added_at": new})
             assert refused.status_code == 409
@@ -663,8 +698,7 @@ def test_sqlite_discards_observation_if_a_writer_finishes_during_the_read(auth_c
     api = _observed_copies(track_uri, [new, old])
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
-        assert first.status_code == 200
+        first = _seed_pin(auth_client, track_uri, 0, old)
         accepted = auth_client.post(api_path("/workshop/pl1/commit"), json={
             "baseline_track_uris": [track_uri], "track_uris": [uri(2)],
         })
@@ -681,7 +715,7 @@ def test_sqlite_discards_observation_if_a_writer_finishes_during_the_read(auth_c
         api.get_playlist_items_raw.side_effect = finish_writer
         refused = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": new})
         assert (refused.status_code, refused.json["error_code"]) == (409, "playlist_busy")
-        assert auth_client.get(endpoint).json["locks"] == [first.json["lock"]]
+        assert auth_client.get(endpoint).json["locks"] == [first]
     api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
 
 
@@ -695,20 +729,22 @@ def test_pin_at_empty_slot_checks_for_a_pin_on_the_observed_copy(auth_client, ex
     api = _observed_copies(track_uri, [current_date, original_date])
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        original = auth_client.post(f"{endpoint}/toggle", json={
-            "track_uri": track_uri, "position": 0,
-            **({} if existing_pin == "legacy" else {"added_at": original_date}),
-        })
-        assert original.status_code == 200
-        api.get_playlist_items_raw.assert_not_called()
+        first_pin = _seed_pin(auth_client, track_uri, 0, None if existing_pin == "legacy" else original_date)
+        if existing_pin == "same_date_copy":
+            missing_baseline = auth_client.post(f"{endpoint}/toggle", json={
+                "track_uri": track_uri, "position": 1, "added_at": original_date,
+            })
+            assert (missing_baseline.status_code, missing_baseline.json["error_code"]) == (409, "stale_pin_baseline")
+            api.reset_mock()
 
         second = auth_client.post(f"{endpoint}/toggle", json={
             "track_uri": track_uri, "position": 1, "added_at": original_date,
+            **({"expected_snapshot_id": "fresh"} if existing_pin == "same_date_copy" else {}),
         })
         locks = auth_client.get(endpoint).get_json()["locks"]
 
-    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
-    first_pin = original.get_json()["lock"]
+    assert api.get_playlist_items_raw.call_count == (2 if existing_pin == "same_date_copy" else 1)
+    api.get_playlist_items_raw.assert_called_with("pl1", limit=50, offset=0)
     if existing_pin == "same_date_copy":
         assert second.status_code == 200
         second_pin = second.get_json()["lock"]
@@ -746,10 +782,9 @@ def test_expired_stale_slot_does_not_block_a_verified_new_pin(auth_client):
     url = f"{endpoint}/toggle"
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        first = auth_client.post(url, json={"track_uri": track_uri, "position": 0, "added_at": old})
-        second = auth_client.post(url, json={"track_uri": track_uri, "position": 1, "added_at": sibling})
-        assert first.status_code == second.status_code == 200
-        expired_id = first.get_json()["lock"]["id"]
+        first = _seed_pin(auth_client, track_uri, 0, old)
+        second = _seed_pin(auth_client, track_uri, 1, sibling)
+        expired_id = first["id"]
         with auth_client.application.app_context():
             db.session.get(TrackLock, expired_id).expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
             db.session.commit()
@@ -763,7 +798,7 @@ def test_expired_stale_slot_does_not_block_a_verified_new_pin(auth_client):
     assert reply.status_code == 200
     replacement = reply.get_json()["lock"]
     assert replacement["id"] != expired_id
-    assert sorted(locks, key=lambda lock: lock["position"]) == [replacement, second.get_json()["lock"]]
+    assert sorted(locks, key=lambda lock: lock["position"]) == [replacement, second]
     with auth_client.application.app_context():
         assert db.session.get(TrackLock, expired_id) is None
 
@@ -780,13 +815,14 @@ def test_explicit_create_cannot_cycle_an_active_pin(auth_client, case, permanent
     api = _observed_copies(track_uri, dates)
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        pin = auth_client.post(url, json=original).get_json()["lock"]
+        pin = auth_client.post(url, json={**original, "expected_snapshot_id": "fresh"}).get_json()["lock"]
         if permanent:
             pin = auth_client.post(url, json={**original, "lock_id": pin["id"]}).get_json()["lock"]
-        request = original
+        request = {**original, "expected_snapshot_id": "fresh"}
         if case == "relocated":
             api.get_playlist_items_raw.return_value["items"].reverse()
-            request = {**original, "added_at": None}
+            api.get_playlist.return_value["snapshot_id"] = "after"
+            request = {**original, "added_at": None, "expected_snapshot_id": "after"}
         reply = auth_client.post(url, json=request)
         assert reply.status_code == 409
         assert auth_client.get(endpoint).get_json()["locks"] == [pin]
@@ -800,10 +836,11 @@ def test_create_conflicts_when_a_same_date_pin_has_lost_its_slot(auth_client):
     api = _observed_copies(track_uri, ["2026-10-17T00:00:00Z", added_at, added_at])
 
     with patch("shuffify.routes.require_auth", return_value=api):
-        pin = auth_client.post(f"{endpoint}/toggle", json=body).get_json()["lock"]
+        pin = auth_client.post(f"{endpoint}/toggle", json={**body, "expected_snapshot_id": "fresh"}).get_json()["lock"]
         api.get_playlist_items_raw.return_value["items"].reverse()
-        reply = auth_client.post(f"{endpoint}/toggle", json={**body, "position": 0})
-        assert reply.status_code == 409
+        api.get_playlist.return_value["snapshot_id"] = "after"
+        reply = auth_client.post(f"{endpoint}/toggle", json={**body, "position": 0, "expected_snapshot_id": "after"})
+        assert (reply.status_code, reply.json["error_code"]) == (409, "conflict")
         assert auth_client.get(endpoint).get_json()["locks"] == [pin]
 
 

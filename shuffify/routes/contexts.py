@@ -68,7 +68,12 @@ from shuffify.services.workshop_commit_service import (
 )
 from shuffify.services.workspace_control import lock_claim_control, require_current_grant
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusyCancel
-from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
+from shuffify.spotify.exceptions import (
+    SpotifyError,
+    SpotifyRateLimitError,
+    SpotifyReadTransientError,
+    spotify_failure_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -341,12 +346,17 @@ def routine_starter_visit(workspace=None):
 
 def _workshop_pin_snapshot(api, playlist_id, spotify_id, tracks):
     """Only certify cached Workshop positions when they agree with one fresh Spotify revision."""
+    # Opening a playlist with distinct tracks reuses the cached pages. A user
+    # selecting an undated track can obtain its revision with Check current Spotify.
+    if len({row["uri"] for row in tracks}) == len(tracks):
+        return None
     keys = [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in tracks]
     if all(date is not None for _, date in keys) and len(set(keys)) == len(keys):
         return None
     try:
         observed = WorkshopCommitService(api).read_complete(playlist_id, spotify_id)
-    except (IncompletePlaylistRead, UnsupportedPlaylistItems, SpotifyDispatchBusyCancel):
+    except (IncompletePlaylistRead, UnsupportedPlaylistItems, SpotifyDispatchBusyCancel,
+            SpotifyRateLimitError, SpotifyReadTransientError):
         return None
     if keys == [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in observed.tracks]:
         return observed.snapshot_id

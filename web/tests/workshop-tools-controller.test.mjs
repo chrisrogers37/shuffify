@@ -167,6 +167,76 @@ test("same-instant copies and undated tracks need the adopted baseline snapshot"
   ]);
 });
 
+for (const refreshFirst of [false, true]) {
+  test(`a stale same-date pin ID is rejected ${refreshFirst ? "after" : "before"} Refresh locks`, async () => {
+    const date = "2026-01-01T00:00:00Z";
+    const first = { ...track(1, date), name: "First copy" };
+    const second = { ...first, name: "Second copy" };
+    const current = [track(2), first, second];
+    let livePin = refreshFirst ? null : { ...lock(1, "super"), id: 41, added_at: date };
+    const sent = [];
+    const h = await harness((path, init) => {
+      if (path === "/api/workshop/target")
+        return json({ ...context(), tracks: [first, second], snapshot_id: "before-drip" });
+      if (path.endsWith("/current-state"))
+        return json({
+          success: true, representable: true, loaded_at: "now", snapshot_id: "after-drip",
+          current_tracks: current, current_track_uris: current.map((row) => row.uri),
+        });
+      if (path.endsWith("/locks")) return json({ success: true, locks: livePin ? [livePin] : [] });
+      if (path.endsWith("/locks/toggle")) {
+        const body = JSON.parse(init.body);
+        sent.push(body);
+        if (body.expected_snapshot_id !== "after-drip")
+          return json({
+            success: false, error_code: "stale_pin_baseline", category: "error",
+            message: "The selected copy could not be confirmed.",
+          }, 409);
+        livePin = livePin.lock_tier === "standard"
+          ? { ...livePin, lock_tier: "super", expires_at: null }
+          : null;
+        return json({ success: true, lock: livePin });
+      }
+      return null;
+    });
+    await h.t.initialize();
+    const draft = h.c.getSnapshot().working;
+    const oldSecond = draft[1];
+    livePin = { ...lock(), id: 42, position: 1, added_at: date };
+    assert.equal(h.t.lockFor(oldSecond.key), undefined);
+    if (refreshFirst) await h.t.loadLocks();
+    const selected = draft[refreshFirst ? 1 : 0];
+    const staleId = refreshFirst ? 42 : 41;
+    assert.equal(h.t.lockFor(selected.key).id, staleId);
+    await h.t.toggleLock(selected.key);
+    assert.deepEqual(sent, [{
+      track_uri: uri(1), position: refreshFirst ? 1 : 0, lock_id: staleId,
+      added_at: date, expected_snapshot_id: "before-drip",
+    }]);
+    assert.equal(livePin.lock_tier, "standard");
+    assert.equal(h.c.getSnapshot().baselineSnapshotId, undefined);
+
+    await h.t.loadLocks();
+    await h.t.toggleLock(oldSecond.key);
+    assert.equal(sent.length, 1);
+    assert.match(h.t.getSnapshot().locks.error, /Check current Spotify, then Reload from Spotify/);
+    assert.equal(h.c.getSnapshot().working, draft);
+
+    await reload(h);
+    const reloadedFirst = h.c.getSnapshot().working[1];
+    assert.equal(reloadedFirst.track.name, first.name);
+    assert.equal(h.t.lockFor(reloadedFirst.key).id, 42);
+    await h.t.toggleLock(reloadedFirst.key);
+    assert.equal(livePin.lock_tier, "super");
+    await h.t.toggleLock(reloadedFirst.key);
+    assert.equal(livePin, null);
+    assert.deepEqual(sent.slice(1), Array.from({ length: 2 }, () => ({
+      track_uri: uri(1), position: 1, lock_id: 42, added_at: date,
+      expected_snapshot_id: "after-drip",
+    })));
+  });
+}
+
 async function sameDateReload(pinKind, { slotMatches = true, partialInitial = false } = {}) {
   const date = "2026-01-01T00:00:00Z";
   const original = track(1, date);

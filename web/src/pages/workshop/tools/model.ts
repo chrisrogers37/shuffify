@@ -3,21 +3,34 @@ import type { Occurrence } from "../core/types.ts";
 import type { ExternalIntent, Snapshot, TrackLock } from "./types.ts";
 
 export const pinSnapshotRequiredMessage =
-  "Choose Check current Spotify, then Reload from Spotify before locking this copy. Your edits stay until you confirm reload.";
+  "Choose Check current Spotify, then Reload from Spotify before changing the lock for this copy. Your edits stay until you confirm reload.";
 
+const pinSnapshotRows = new WeakMap<readonly Occurrence[], ReadonlySet<string>>();
 export function requiresPinSnapshot(
   baseline: readonly Occurrence[],
-  row: Occurrence,
+  key: string,
 ): boolean {
-  const addedAt = row.track.added_at;
-  if (!addedAt) return true;
-  const instant = stamp(addedAt) ?? addedAt;
-  return baseline.some(
-    (other) =>
-      other.key !== row.key &&
-      other.uri === row.uri &&
-      (stamp(other.track.added_at) ?? other.track.added_at) === instant,
-  );
+  const cached = pinSnapshotRows.get(baseline);
+  if (cached) return cached.has(key);
+
+  const required = new Set<string>();
+  const firstByInstant = new Map<string, string>();
+  for (const copy of baseline) {
+    const addedAt = copy.track.added_at;
+    if (!addedAt) {
+      required.add(copy.key);
+      continue;
+    }
+    const identity = JSON.stringify([copy.uri, stamp(addedAt) ?? addedAt]);
+    const first = firstByInstant.get(identity);
+    if (first === undefined) firstByInstant.set(identity, copy.key);
+    else {
+      required.add(first);
+      required.add(copy.key);
+    }
+  }
+  pinSnapshotRows.set(baseline, required);
+  return required.has(key);
 }
 
 export function parameterDefaults(

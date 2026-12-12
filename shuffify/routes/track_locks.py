@@ -88,7 +88,8 @@ def toggle_track_lock(
     if err:
         return err
 
-    expected_snapshot_id = req.expected_snapshot_id if req.lock_id is None else None
+    expected_snapshot_id = req.expected_snapshot_id
+    dated_create = req.create_only and req.added_at is not None and expected_snapshot_id is None
     spotify_user_id = workspace.spotify_connection.spotify_id
 
     reader = WorkshopCommitService(api)
@@ -96,6 +97,17 @@ def toggle_track_lock(
     def verify_track(track):
         added_at = occurrence_date_from_spotify(req.added_at.isoformat()) if req.added_at is not None else None
         if track["uri"] != req.track_uri or occurrence_date_from_spotify(track.get("added_at")) != added_at:
+            raise StalePinBaseline
+
+    def verify_dated_create(tracks):
+        if req.position >= len(tracks):
+            raise StalePinBaseline
+        verify_track(tracks[req.position])
+        selected_date = occurrence_date_from_spotify(tracks[req.position].get("added_at"))
+        dates = [
+            occurrence_date_from_spotify(track.get("added_at")) for track in tracks if track["uri"] == req.track_uri
+        ]
+        if None in dates or dates.count(selected_date) != 1:
             raise StalePinBaseline
 
     def read_selection():
@@ -111,7 +123,7 @@ def toggle_track_lock(
         try:
             observed = reader.read_complete(playlist_id, spotify_user_id)
         except (IncompletePlaylistRead, UnsupportedPlaylistItems) as error:
-            if expected_snapshot_id is not None:
+            if expected_snapshot_id is not None or dated_create:
                 raise StalePinBaseline from error
             raise TrackLockConflict(
                 "Could not confirm the current track rows. Reload from Spotify and try again."
@@ -134,15 +146,20 @@ def toggle_track_lock(
         req.position,
         lock_id=req.lock_id,
         added_at=req.added_at,
-        create_only=req.create_only or expected_snapshot_id is not None,
+        create_only=req.create_only or (req.lock_id is None and expected_snapshot_id is not None),
+        verify_pin_position=req.lock_id is not None and expected_snapshot_id is not None,
     )
 
     try:
+        if req.create_only and req.added_at is None and expected_snapshot_id is None:
+            raise StalePinBaseline
         result = mutate_pins(
             playlist_id,
             lambda observe: toggle(read_tracks=observe),
             read_tracks=read_tracks,
             read_selection=read_selection if expected_snapshot_id is not None else None,
+            dated_create=verify_dated_create if dated_create else None,
+            workspace_id=workspace.id,
         )
         if result is None:
             log_activity(

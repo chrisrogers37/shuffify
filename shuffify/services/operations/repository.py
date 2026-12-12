@@ -438,8 +438,14 @@ class OperationRepository:
             begin_sqlite_write(session)
         return session.execute(self._started_overlap(targets, completed_since=completed_since)
                                .with_only_columns(JobExecution.kind, JobExecution.targets, JobExecution.payload,
-                                                  JobExecution.lease_owner, JobExecution.lease_expires_at)
+                                                  JobExecution.lease_owner, JobExecution.lease_expires_at,
+                                                  JobExecution.id, JobExecution.workspace_id)
                                .limit(2).with_for_update(read=True, nowait=True)).all()
+
+    def prepared_before_observation(self, session, operation_id, plan_key, playlist_id):
+        """Read a resource's frozen observation while its operation row is fenced."""
+        observation = JobExecution.journal["runtime"]["prepared"][plan_key]["before"][playlist_id]
+        return session.scalar(select(observation).where(JobExecution.id == operation_id))
 
     def begin_execution(self, lease, row):
         """Open the journal under the target locks, or wait for unfinished work on any target."""

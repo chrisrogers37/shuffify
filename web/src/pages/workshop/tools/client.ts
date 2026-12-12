@@ -191,7 +191,7 @@ export function createToolsClient(api: ApiClient, target: string) {
           position,
           ...(lockId !== undefined ? { lock_id: lockId } : {}),
           added_at: addedAt ?? null,
-          ...(lockId === undefined && expectedSnapshotId !== undefined
+          ...(expectedSnapshotId !== undefined
             ? { expected_snapshot_id: expectedSnapshotId }
             : {}),
         },

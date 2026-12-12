@@ -160,15 +160,17 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
   await assert.rejects(b.client.snapshot(1), /different playlist|incomplete/u);
   assert.throws(() => b.client.snapshot(0));
 });
-test("pin requests distinguish an undated create from cycling an existing pin", async () => {
+test("pin requests include the baseline when provided for creation or an exact ID", async () => {
   const { client, calls } = await build(() => response({ lock: null }));
   await client.toggleLock(uri(1), 0, undefined, null);
   await client.toggleLock(uri(1), 2, undefined, null, "opaque/revision+==");
-  await client.toggleLock(uri(1), 0, 7, "2026-10-16T00:00:00Z", "unused-revision");
+  await client.toggleLock(uri(1), 0, 7, "2026-10-16T00:00:00Z");
+  await client.toggleLock(uri(1), 2, 8, "2026-10-16T00:00:00Z", "opaque/revision+==");
   assert.deepEqual(calls.map(({ body }) => body), [
     { track_uri: uri(1), position: 0, added_at: null },
     { track_uri: uri(1), position: 2, added_at: null, expected_snapshot_id: "opaque/revision+==" },
     { track_uri: uri(1), position: 0, lock_id: 7, added_at: "2026-10-16T00:00:00Z" },
+    { track_uri: uri(1), position: 2, lock_id: 8, added_at: "2026-10-16T00:00:00Z", expected_snapshot_id: "opaque/revision+==" },
   ]);
 });
 test("DB-only tools require completed responses and preserve exact DELETE identity", async () => {

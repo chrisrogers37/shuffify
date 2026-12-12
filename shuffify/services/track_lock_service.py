@@ -82,7 +82,22 @@ def _defer_row_observation():
     raise _RowObservationRequired
 
 
-def mutate_pins(playlist_id, mutate, *, read_selection=None, read_tracks=None):
+def _collect_rows(repository, operation, playlist_id):
+    from shuffify.services.operations.commands.routine_facts import plan_key
+    from shuffify.services.operations.planner import TRACK_ADDED_AT
+
+    before = repository.prepared_before_observation(db.session, operation.id, plan_key("raid"), playlist_id)
+    if not isinstance(before, dict) or not isinstance(before.get("snapshot_id"), str) or not before["snapshot_id"]:
+        raise PlaylistBusyError
+    uris, dates = before.get("track_uris"), before.get(TRACK_ADDED_AT)
+    if not isinstance(uris, list) or not isinstance(dates, list) or len(uris) != len(dates):
+        raise PlaylistBusyError
+    return [{"uri": uri, "added_at": date} for uri, date in zip(uris, dates, strict=True)]
+
+
+def mutate_pins(
+    playlist_id, mutate, *, read_selection=None, read_tracks=None, dated_create=None, workspace_id=None,
+):
     """Serialize pin changes with writers and read-only Collect reservations."""
     from shuffify.services.operations.commands.routine_schemas import is_read_only_collect_reservation
     from shuffify.services.operations.repository import OperationRepository
@@ -104,12 +119,15 @@ def mutate_pins(playlist_id, mutate, *, read_selection=None, read_tracks=None):
                         if not check_only:
                             return mutate(observe)
                         return None
-                    if not observed and not check_only and len(active) == 1:
-                        if is_read_only_collect_reservation(active[0], playlist_id):
-                            try:
-                                return mutate(_defer_row_observation)
-                            except _RowObservationRequired:
-                                raise PlaylistBusyError from None
+                    if not observed and len(active) == 1 and is_read_only_collect_reservation(active[0], playlist_id):
+                        if check_only:
+                            if dated_create is None or active[0].workspace_id != workspace_id:
+                                raise PlaylistBusyError
+                            dated_create(_collect_rows(repository, active[0], playlist_id))
+                        try:
+                            return mutate(_defer_row_observation)
+                        except _RowObservationRequired:
+                            raise PlaylistBusyError from None
                     raise PlaylistBusyError
                 except OperationalError as error:
                     sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xff
@@ -121,6 +139,15 @@ def mutate_pins(playlist_id, mutate, *, read_selection=None, read_tracks=None):
 
         # Hold execution across Spotify reads, releasing the configuration lock
         # and DB transaction so the Spotify dispatch guard can take its own.
+        if dated_create is not None:
+            # A verified Collect can prove uniqueness from its prepared target
+            # read. Otherwise verify the current playlist under execution.
+            created = attempt(check_only=True)
+            if created is not None:
+                return created
+            rows = read_tracks()
+            dated_create(rows)
+            return attempt(lambda: rows, observed=True)
         if read_selection is not None:
             attempt(check_only=True)
             read_selection()
@@ -157,6 +184,7 @@ class TrackLockService:
         added_at: Optional[datetime] = None,
         *,
         create_only: bool = False,
+        verify_pin_position: bool = False,
         read_tracks: Optional[Callable[[], Sequence[dict]]] = None,
     ) -> Optional[Dict]:
         """
@@ -167,6 +195,8 @@ class TrackLockService:
         ``added_at`` is the row's Spotify added_at, kept so the pin finds
         the same copy after a refresh. An explicit ID must name an active pin
         for that URI and agree with its stored date when both dates are known.
+        With a verified playlist revision, the ID must also match the selected
+        slot and its stored date, including an unknown date.
         A creation needs a fresh observation when a sibling pin might
         already hold the requested row or a stale pin occupies its slot.
 
@@ -182,9 +212,15 @@ class TrackLockService:
         if lock_id is not None:
             existing = query.filter_by(id=lock_id).first()
             if existing is None or existing.is_expired:
+                if verify_pin_position:
+                    raise StalePinBaseline
                 raise TrackLockConflict(
                     "That pin changed or was removed. Refresh locks and try again."
                 )
+            if verify_pin_position and (
+                existing.position != position or existing.occurrence_added_at != occurrence_date
+            ):
+                raise StalePinBaseline
             if (
                 occurrence_date is not None
                 and existing.occurrence_added_at is not None

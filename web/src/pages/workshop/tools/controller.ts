@@ -431,7 +431,7 @@ export function createToolsController(
     if (position < 0 || !view.working.some((o) => o.key === key)) return;
     const row = view.baseline[position]!,
       existing = lockResolution().byKey[key];
-    const needsSnapshot = !existing && requiresPinSnapshot(view.baseline, row);
+    const needsSnapshot = requiresPinSnapshot(view.baseline, key);
     const expectedSnapshotId = needsSnapshot ? view.baselineSnapshotId : undefined;
     if (needsSnapshot && !expectedSnapshotId) {
       update("locks", { error: pinSnapshotRequiredMessage, message: "", operationId: null });

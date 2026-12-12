@@ -23,9 +23,8 @@ export function LockRowAction({
     baselineRow = workshop.baseline.find((row) => row.key === occurrence.key),
     needsReload =
       baselineRow &&
-      !lock &&
       !workshop.baselineSnapshotId &&
-      requiresPinSnapshot(workshop.baseline, baselineRow),
+      requiresPinSnapshot(workshop.baseline, occurrence.key),
     reason = !baselineRow
       ? "Save this track to the playlist first."
       : p.reason || (needsReload ? pinSnapshotRequiredMessage : ""),
@@ -82,7 +81,7 @@ export function LockRowAction({
     </div>
   );
 }
-export function LocksTool({ controller: c }: WorkshopToolContext) {
+export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
   const { t, state, workshop } = useTools(c),
     s = state.locks,
     p = c.permission("locks"),
@@ -144,7 +143,13 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
         {s.items.map((lock) => {
           const keys = t.keysFor(lock.id),
             rows = workshop.working.filter((o) => keys.includes(o.key)),
-            track = t.knownTrack(lock.track_uri);
+            row = rows[0],
+            track = t.knownTrack(lock.track_uri),
+            needsReload =
+              row &&
+              !workshop.baselineSnapshotId &&
+              requiresPinSnapshot(workshop.baseline, row.key),
+            reloadHint = needsReload ? `lock-reload-${lock.id}` : undefined;
           return (
             <li key={lock.id} className="sh-tools-card">
               <h4>{track?.name ?? lock.track_uri}</h4>
@@ -156,17 +161,28 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
                   ? ` · positions ${workshop.working.flatMap((o, i) => (keys.includes(o.key) ? [i + 1] : [])).join(", ")}`
                   : ""}
               </p>
-              {rows[0] && (
+              {row && (
                 <Button
                   variant="secondary"
                   busy={s.busy}
-                  aria-disabled={!p.allowed || s.unknown || wait > 0}
+                  aria-disabled={!p.allowed || s.unknown || wait > 0 || needsReload}
+                  aria-describedby={reloadHint}
                   onClick={() => {
-                    void t.toggleLock(rows[0]!.key);
+                    void t.toggleLock(row.key);
                   }}
                 >
                   {lockAction(lock)}
                 </Button>
+              )}
+              {needsReload && (
+                <>
+                  <p id={reloadHint} className="sh-tools-muted">
+                    {pinSnapshotRequiredMessage}
+                  </p>
+                  <Button variant="secondary" onClick={() => openReview()}>
+                    Open Spotify comparison
+                  </Button>
+                </>
               )}
             </li>
           );

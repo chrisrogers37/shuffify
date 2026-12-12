@@ -173,7 +173,8 @@ class RaidAndDripCommand(DirectRoutineCommand):
 
 def is_read_only_collect_reservation(operation, playlist_id):
     """Recognize a live, pure Collect and its read-only playlist roles."""
-    kind, targets, payload, owner, expires_at = operation
+    kind, targets, payload = operation.kind, operation.targets, operation.payload
+    owner, expires_at = operation.lease_owner, operation.lease_expires_at
     schema = {"raid_now": RaidNowCommand, "schedule_run": ScheduleRunCommand}.get(kind)
     if (
         schema is None or owner is None or expires_at is None or expires_at <= datetime.now(timezone.utc)
