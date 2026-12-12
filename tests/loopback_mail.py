@@ -72,6 +72,7 @@ def create_local_identity(tmp_path):
 @contextmanager
 def listen_mail(cert, key, *, port=0):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(cert, key)
     with _MailServer(("127.0.0.1", port), _Receiver) as sink:
         sink.socket = tls.wrap_socket(sink.socket, server_side=True)
