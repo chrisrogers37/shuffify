@@ -245,9 +245,8 @@ class SchedulerService:
                 if db.session.get_bind().dialect.name == "sqlite":
                     # SQLite dev databases can have foreign keys disabled; a bulk
                     # delete also bypasses ORM callbacks. Expire both links and history.
-                    feed = WorkspaceFeedEvent.__table__
-                    owned = (feed.c.workspace_id == workspace_id) & feed.c.execution_id.in_(execution_ids)
-                    delete_feed_sources(db.session.connection(), workspace_id, owned)
+                    source = WorkspaceFeedEvent.__table__.c.execution_id.in_(execution_ids)
+                    delete_feed_sources(db.session.connection(), workspace_id, source)
                 PlaylistSnapshot.query.filter(
                     PlaylistSnapshot.job_execution_id.in_(execution_ids)
                 ).update({PlaylistSnapshot.job_execution_id: None}, synchronize_session="fetch")

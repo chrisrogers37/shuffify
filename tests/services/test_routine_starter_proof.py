@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import event, false, text
 from sqlalchemy.orm import Session
 
+from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import JobExecution, RoutineStarterVisit, db
 from shuffify.services import account_closure, routine_starter_report, signed_digest
 from shuffify.services.routine_starter_eligibility import (
@@ -145,15 +146,23 @@ def test_grant_withdrawal_excludes_retained_rows_through_scrub_and_reconnect(sta
     db.session.commit()
     assert db.session.get(RoutineStarterVisit, visit_id) is not None
     assert db.session.get(JobExecution, proof_id) is not None
-    for retained_rows in (2, 1, 0):
+    feed_id = db.session.query(WorkspaceFeedEvent.id).filter_by(execution_id=proof_id).scalar()
+    assert feed_id is not None
+    evidence = ((RoutineStarterVisit, visit_id), (JobExecution, proof_id), (WorkspaceFeedEvent, feed_id))
+    remaining = len(evidence)
+    for _ in range(10):
         report = starter_cohort_report(db.engine, as_of=MATURE, page_size=1)
         assert (report["eligible_workspaces"], report["verified_workspaces"]) == (1, 0)
-        assert sum(db.session.get(model, key) is not None for model, key in (
-            (RoutineStarterVisit, visit_id), (JobExecution, proof_id),
-        )) == retained_rows
         result = account_closure.maintain_page(db.session, limit=1)
-        assert result["grants_pending"] == int(retained_rows > 0)
-        assert result["grants_erased"] == int(retained_rows == 0)
+        retained = sum(db.session.get(model, key) is not None for model, key in evidence)
+        assert remaining - retained in (0, 1)
+        remaining = retained
+        if result["grants_erased"]:
+            assert remaining == 0
+            break
+        assert result["grants_pending"] == 1
+    else:
+        pytest.fail("Bounded cleanup did not finish erasing the retired grant")
     assert db.session.get(RoutineStarterVisit, other_visit_id) is not None
 
     disconnected = read_control(db.session, owner_id)

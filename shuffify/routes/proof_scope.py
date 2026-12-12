@@ -18,10 +18,11 @@ def spotify_grant_scope(workspace):
 
 
 def proof_read_scope_changed(workspace):
-    scope = request.headers.get("X-Spotify-Grant-Scope")
-    if scope is None:
-        return False
-    current = spotify_grant_scope(workspace)
+    return "X-Spotify-Grant-Scope" in request.headers and proof_scope_mismatch(spotify_grant_scope(workspace))
+
+
+def proof_scope_mismatch(current):
+    scope = request.headers["X-Spotify-Grant-Scope"]
     return current is None or not DIGEST.fullmatch(scope) or not compare_digest(scope, current)
 
 

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-import type { ActivityContext, ActivityExecution } from "../../api/contracts";
+import type { ActivityContext, ActivityExecution, QuickStats } from "../../api/contracts";
 import { ApiRequestError, retryDeadline } from "../../api/errors";
 import { useServices } from "../../auth/SessionProvider";
 import type { useProofReadAuthority } from "../../auth/useProofReadAuthority";
@@ -21,6 +21,7 @@ import {
   exactDetail,
   filterEvents,
   filterRuns,
+  hasStarterProof,
   loadActivity,
   loadActivityRun,
   operations,
@@ -38,6 +39,28 @@ const categories = [
   ["running", "In progress"],
   ["unavailable", "Step details unavailable"],
 ] as const;
+
+export function ActivityStats({ stats }: { stats: QuickStats }) {
+  return (
+    <div
+      className="sh-container sh-activity-stats"
+      role="group"
+      aria-label="Activity totals"
+    >
+      {[
+        [stats.total_shuffles, "Shuffles"],
+        [stats.active_schedule_count, "Enabled routines"],
+        [stats.total_scheduled_runs, "Routine runs"],
+        [stats.total_snapshots, "Snapshots saved"],
+      ].map(([value, label]) => (
+        <div key={label} className="sh-activity-stat">
+          <p className="sh-activity-stat-value">{value}</p>
+          <p>{label}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function focusRun(id: number) {
   const row = document.getElementById(`run-${id}`);
@@ -219,7 +242,7 @@ export function ActivityPage({ authority, actor }: {
         if (active && !signal.aborted) {
           const context = grant !== undefined ? value : {
             ...value,
-            executions: value.executions.filter((run) => !run.starter_timezone && !run.starter_outcome),
+            executions: value.executions.filter((run) => !hasStarterProof(run)),
           };
           setFeed({ scope: signal, attempt, context });
         }
@@ -368,23 +391,7 @@ export function ActivityPage({ authority, actor }: {
       ) : (
         context && (
           <>
-            <div
-              className="sh-container sh-activity-stats"
-              role="group"
-              aria-label="Activity totals"
-            >
-              {[
-                [context.stats.total_shuffles, "Shuffles"],
-                [context.stats.active_schedule_count, "Enabled routines"],
-                [context.stats.total_scheduled_runs, "Routine runs"],
-                [context.stats.total_snapshots, "Snapshots saved"],
-              ].map(([value, label]) => (
-                <div key={label} className="sh-activity-stat">
-                  <p className="sh-activity-stat-value">{value}</p>
-                  <p>{label}</p>
-                </div>
-              ))}
-            </div>
+            <ActivityStats stats={context.stats} />
             <section
               className="sh-container sh-activity-section"
               aria-labelledby="activity-runs-heading"

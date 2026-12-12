@@ -2,32 +2,33 @@
 
 from functools import wraps
 
-from flask import current_app, request
+from flask import current_app, request, session
 from sqlalchemy import select
 
-from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.routes import api_bp, get_db_workspace, json_error, json_success, no_store
-from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error
+from shuffify.routes.proof_scope import proof_read_scope_error, proof_scope_mismatch
 from shuffify.services import DashboardService, activity_feed
+from shuffify.services.routine_starter_eligibility import starter_browser_scope
 
 
 def _access(workspace_id):
-    row = db.session.execute(
-        select(SpotifyConnection.status, SpotifyConnection.control_generation, WorkspaceControl.state)
+    # Read scalar columns so a previously loaded connection cannot supply the grant.
+    return db.session.execute(
+        select(Workspace.id, Workspace.user_id, SpotifyConnection.id.label("connection_id"),
+               SpotifyConnection.status, SpotifyConnection.credential_generation, SpotifyConnection.control_generation,
+               WorkspaceControl.state, WorkspaceControl.generation,
+               activity_feed.history_visible().label("history_visible"))
         .select_from(Workspace).join(User, Workspace.user_id == User.id)
         .outerjoin(SpotifyConnection, SpotifyConnection.workspace_id == Workspace.id)
         .outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id)
         .where(Workspace.id == workspace_id, User.is_active.is_(True))
     ).one_or_none()
-    if row is None:
-        return None
-    return {
-        "workspace_id": workspace_id,
-        "show_spotify_history": row.status == ConnectionStatus.OK and row.state not in ("withdrawn", "disconnected"),
-        "grant_generation": row.control_generation or 0,
-    }
+
+
+def _show_history(access):
+    return bool(access.history_visible)
 
 
 def _feed_workspace():
@@ -50,17 +51,23 @@ def _feed_reader(view):
         workspace, refusal = _feed_workspace()
         if refusal is not None:
             return refusal
-        if proof_read_scope_changed(workspace):
-            return proof_read_scope_error()
         access = _access(workspace.id)
         if access is None:
             return json_error("Activity is unavailable for this account.", 403)
-        payload = view(workspace.id, access["show_spotify_history"], **params)
+        show_history = _show_history(access)
+        if "X-Spotify-Grant-Scope" in request.headers:
+            grant = (access.connection_id, access.credential_generation, access.control_generation)
+            sid = getattr(session, "sid", None)
+            expected = starter_browser_scope(access, grant, sid) if show_history and sid else None
+            if proof_scope_mismatch(expected):
+                return proof_read_scope_error()
+        payload = view(workspace.id, show_history, **params)
         if not isinstance(payload, dict):
             return payload
         if access != _access(workspace.id):
-            return json_error("Workspace access changed. Reload Activity.", 409)
-        return json_success("Activity loaded.", **access, **payload)
+            return proof_read_scope_error()
+        return json_success("Activity loaded.", workspace_id=access.id, show_spotify_history=show_history,
+                            grant_generation=access.control_generation or 0, **payload)
 
     return no_store(read)
 
@@ -112,7 +119,7 @@ def review_feed_entry(entry_id):
     lock_account(db.session, workspace.user_id)
     lock_control(db.session, workspace.id, shared=True)
     access = _access(workspace.id)
-    if not access or not access["show_spotify_history"] or not review_partial(db.session, workspace.id, entry_id):
+    if access is None or not _show_history(access) or not review_partial(db.session, workspace.id, entry_id):
         return json_error("This activity is unavailable.", 404)
     db.session.commit()
     return json_success("Marked reviewed.", workspace_id=workspace.id, entry_id=entry_id, state="reviewed")
