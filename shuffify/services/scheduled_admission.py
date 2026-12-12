@@ -178,12 +178,12 @@ def history_skip_for(due):
     )
 
 
-def held_skip_for(schedule, due):
-    """A final hold skip belongs to one schedule incarnation and original slot."""
+def recorded_disposition(schedule, due, code):
+    """Match a specific skipped outcome for this schedule incarnation and original slot."""
     stamp = JobExecution.result_json["schedule_created_at"].as_string()
     return and_(
         JobExecution.workspace_id == schedule.workspace_id, JobExecution.schedule_id == schedule.id,
-        history_skip_for(due), JobExecution.result_json["schedule_skip_code"].as_string() == "needs_attention",
+        history_skip_for(due), JobExecution.result_json["schedule_skip_code"].as_string() == code,
         # Older schedulers lacked the stamp. A recorded fire must postdate this
         # definition's creation; ordinary schedule deletion removes its old skips.
         or_(stamp == utc(schedule.created_at).isoformat(), and_(stamp.is_(None), due >= utc(schedule.created_at))),
@@ -314,7 +314,8 @@ def ineligible_fire(storage, current, expected_cadence, due, default_timezone, r
         ).limit(1)
     ) is not None:
         return "first_already_settled"
-    if storage.scalar(select(JobExecution.id).where(held_skip_for(current, due)).limit(1)) is not None:
+    held = select(JobExecution.id).where(recorded_disposition(current, due, "needs_attention")).limit(1)
+    if storage.scalar(held) is not None:
         return "needs_attention"
     return "app_broken" if status != ConnectionStatus.OK else None
 
