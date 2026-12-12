@@ -455,24 +455,30 @@ export function parseActivityRunContext(value: unknown, expectedId: number): Act
   return value as unknown as ActivityRunContext;
 }
 
+/** Starter proof is visible only to a session that identifies its Spotify grant. */
+export function hasStarterProof(run: ActivityExecution | null | undefined): boolean {
+  return !!(run?.starter_timezone || run?.starter_outcome);
+}
+
+export async function readActivity(
+  api: ApiClient, path: string, signal?: AbortSignal, grant?: string,
+): Promise<unknown> {
+  const result = await api.request<unknown>(path, {
+    cache: "no-store", signal: signal ?? null, headers: spotifyGrantHeaders(grant),
+  });
+  if (result.status !== "completed")
+    throw new ProtocolError("Activity reads cannot accept operations.", 202);
+  return result.data;
+}
 export async function loadActivityRun(
   api: ApiClient, selection: string, signal?: AbortSignal, grant?: string,
 ): Promise<ActivityExecution | null> {
   if (!/^[1-9][0-9]{0,9}$/u.test(selection) || Number(selection) > 2_147_483_647)
     return null;
   const executionId = Number(selection);
-  const result = await api.request<unknown>(`/api${activityRunHref(executionId)}`, {
-    cache: "no-store", signal: signal ?? null, headers: spotifyGrantHeaders(grant),
-  });
-  if (result.status !== "completed")
-    throw new ProtocolError("Activity reads cannot accept operations.", 202);
-  return parseActivityRunContext(result.data, executionId).execution;
+  const data = await readActivity(api, `/api${activityRunHref(executionId)}`, signal, grant);
+  return parseActivityRunContext(data, executionId).execution;
 }
 export async function loadActivity(api: ApiClient, signal?: AbortSignal, grant?: string): Promise<ActivityContext> {
-  const result = await api.request<unknown>("/api/activity", {
-    cache: "no-store", signal: signal ?? null, headers: spotifyGrantHeaders(grant),
-  });
-  if (result.status !== "completed")
-    throw new ProtocolError("Activity reads cannot accept operations.", 202);
-  return parseActivityContext(result.data);
+  return parseActivityContext(await readActivity(api, "/api/activity", signal, grant));
 }

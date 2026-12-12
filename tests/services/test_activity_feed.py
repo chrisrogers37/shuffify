@@ -210,8 +210,17 @@ def test_concurrent_postgres_backfills_record_one_historical_identity(postgres_r
     def import_page():
         with Session(engine) as storage, storage.begin():
             upper = backfill_watermarks(storage, owner_id)["activity"]
+            locks = []
+
+            def record_lock(_connection, _cursor, sql, _params, _context, _many):
+                if "FOR KEY SHARE" in sql or "FOR SHARE" in sql:
+                    locks.append(sql)
+
+            event.listen(storage.connection(), "before_cursor_execute", record_lock)
             start.wait(timeout=10)
             result = backfill_page(storage, owner_id, "activity", watermark=upper)
+            assert "workspaces" in locks[0] and "FOR KEY SHARE" in locks[0]
+            assert "activity_log" in locks[1] and "FOR SHARE" in locks[1]
             return result["inserted"]
 
     with ThreadPoolExecutor(max_workers=2) as workers:

@@ -162,6 +162,10 @@ def request_replacement(storage, workspace_id, address, now):
     invalidate_recipient(storage, row, now)
 
 
+def _digest(token):
+    return sha256(token.encode("ascii")).hexdigest()
+
+
 def _verification_message(address, token):
     return EmailMessage(address, "Confirm your raccoon.fm email address",
                         "Open this link in a browser signed in to the raccoon.fm account that requested this change, "
@@ -192,7 +196,7 @@ def _submit_verification(workspace_id, user_id, version):
             message = _verification_message(recipient.pending, token)
             # Persist the one-shot proof immediately before submission. A
             # pre-contact lock timeout leaves the request available next tick.
-            recipient.challenge_digest = sha256(token.encode("ascii")).hexdigest()
+            recipient.challenge_digest = _digest(token)
         try:
             transport(message)
         except Exception:
@@ -229,7 +233,7 @@ def change_recipient(storage, workspace_id, action, token, now):
     if action == "confirm":
         if not (row and row.pending and row.challenge_digest and row.expires_at and now < row.expires_at
                 and isinstance(token, str) and len(token) == 43 and token.isascii()
-                and compare_digest(row.challenge_digest, sha256(token.encode("ascii")).hexdigest())):
+                and compare_digest(row.challenge_digest, _digest(token))):
             raise ConsentError("This verification code is invalid or has expired.")
         row.alternate = row.pending
     elif action == "use_sign_in":
