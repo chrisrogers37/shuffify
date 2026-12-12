@@ -4,6 +4,7 @@ import copy
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 from jsonschema import Draft7Validator
@@ -14,6 +15,8 @@ from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistNotFoundError, PlaylistService
 from shuffify.services.auth_notice import AUTH_NOTICE_CODES, CONNECT_NOTICE, CONNECT_NOTICE_CODES
 from shuffify.services.operations.repository import ACTIVE_STATES, TERMINAL_STATES
+from shuffify.spotify.api import SpotifyAPI
+from tests.mutable_spotify import uri
 from tests.paths import api_path
 from tests.routes.test_core_routes import set_flow
 from tests.workspaces import workspace_of
@@ -49,16 +52,16 @@ def test_typescript_and_python_share_valid_and_invalid_examples(case):
 @pytest.fixture
 def page_reads(monkeypatch):
     playlists = [
-        {"id": key, "name": name, "images": [], "tracks": {"total": 2},
+        {"id": key, "name": name, "images": [], "tracks": {"total": 2}, "snapshot_id": "revision",
          "owner": {"id": "user123"}, "public": False,
          "external_urls": {"spotify": f"https://open.spotify.com/playlist/{key}"}}
         for key, name in [("first", "Morning Mix"), ("second", "Evening Mix"), ("hidden", "Hidden Mix")]
     ]
     tracks = [{
-        "id": "example-track", "name": "Example Song", "uri": "spotify:track:example-track",
+        "id": uri(1).rsplit(":", 1)[1], "name": "Example Song", "uri": uri(1),
         "duration_ms": 123000, "is_local": False, "added_at": None,
         "artists": ["Example Artist"], "artist_urls": [None], "album_name": "Example Album",
-        "album_image_url": None, "track_url": "https://open.spotify.com/track/example-track",
+        "album_image_url": None, "track_url": f"https://open.spotify.com/track/{uri(1).rsplit(':', 1)[1]}",
     }] * 2
     calls = []
 
@@ -80,7 +83,13 @@ def page_reads(monkeypatch):
                 return copy.deepcopy(playlist)
         raise PlaylistNotFoundError("Playlist not found.")
 
-    monkeypatch.setattr("shuffify.routes.require_auth", lambda: object())
+    api = create_autospec(SpotifyAPI, instance=True)
+    api.get_playlist.side_effect = lambda key, **kwargs: next(row for row in playlists if row["id"] == key)
+    api.get_playlist_items_raw.return_value = {
+        "items": [{"item": {"uri": row["uri"]}, "added_at": row["added_at"]} for row in tracks],
+        "offset": 0, "total": len(tracks), "next": None,
+    }
+    monkeypatch.setattr("shuffify.routes.require_auth", lambda: api)
     monkeypatch.setattr(PlaylistService, "get_user_playlists", list_playlists)
     monkeypatch.setattr(PlaylistService, "get_playlist", load_playlist)
     monkeypatch.setattr(PlaylistService, "validate_user_can_edit", editable_playlist)
@@ -189,6 +198,7 @@ def test_workshop_keeps_duplicate_occurrences_and_returns_missing_as_404(auth_cl
     payload = check_response(auth_client.get(api_path("/workshop/first")), "workshop-context")
     assert len(payload["tracks"]) == 2
     assert payload["tracks"][0]["uri"] == payload["tracks"][1]["uri"]
+    assert payload["snapshot_id"] == "revision"
     check_response(auth_client.get(api_path("/workshop/missing")), "api-error", 404)
     with auth_client.session_transaction() as session:
         assert session["google_sub"] == "google-user123"

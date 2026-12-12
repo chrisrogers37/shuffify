@@ -28,12 +28,15 @@ from shuffify.services.live_review_scope import (
     InvalidSettings,
     direct_parts,
     direct_scope,
+    observed_shuffle_part,
     read_inputs,
     routine_parts,
     schedule_scope,
 )
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.services.scheduler_service import ScheduleNotFoundError, SchedulerService
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, pin_slots_need_observation
+from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 
 logger = logging.getLogger(__name__)
@@ -88,7 +91,7 @@ def _resources(steps, ids, names):
 def _rows(steps, workspace_id, target_id, link_message):
     """The fresh rows ``steps`` read; a Drip step needs a linked collection."""
     try:
-        rows = read_inputs(steps, workspace_id, target_id)
+        rows = read_inputs(steps, workspace_id, target_id, include_pin_rows=True)
     except SQLAlchemyError:
         logger.warning("Executor review settings could not be read", exc_info=True)
         db.session.rollback()
@@ -118,6 +121,7 @@ class LiveExecutorContextService:
 
     def __init__(self, api):
         self.playlists = PlaylistService(api)
+        self.workshop = WorkshopCommitService(api)
 
     def direct(self, kind, target_id, workspace, extras):
         """(payload, status) reviewing a Collect, Drip or Raid + Drip of ``target_id``."""
@@ -187,6 +191,19 @@ class LiveExecutorContextService:
         parts = _configured(lambda: routine_parts(schedule, steps, rows))
         scope = _configured(lambda: schedule_scope(schedule.id, schedule.job_type, target_id, parts))
         ids, names = self._playlists(workspace, target_id, rows)
+        pins = rows.get("pins", ())
+        if pin_slots_need_observation(pins):
+            try:
+                observed = self.workshop.read_complete(target_id, workspace.spotify_connection.spotify_id)
+            except Exception as error:
+                raise read_failure(error) from None
+            try:
+                slots = ObservedPinRows(observed.tracks, observed.snapshot_id).resolve_locks(pins)
+            except TrackLockConflict as error:
+                raise DirectFailure(409, "configuration_changed", str(error)) from None
+            parts["shuffle"] = _configured(lambda: observed_shuffle_part(parts["shuffle"], slots, observed.snapshot_id))
+            scope = _configured(lambda: schedule_scope(schedule.id, schedule.job_type, target_id, parts))
+            names["inbox"] = names["target"] = playlist_name(observed.name)
         job_type = str(schedule.job_type)
         algorithm = schedule.algorithm_name if "shuffle" in steps else None
         rotate = parts.get("rotate")

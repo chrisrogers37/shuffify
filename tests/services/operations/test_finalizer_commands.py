@@ -8,7 +8,7 @@ import requests
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, RaidPlaylistLink, db
+from shuffify.models.db import ActivityLog, JobExecution, PendingRaidTrack, RaidPlaylistLink, TrackLock, db
 from shuffify.services.operations.commands.finalizer_capture import capture_append, capture_raids, capture_restore
 from shuffify.worker import OperationWorker
 from tests.services.operations.test_crash_recovery import Crash, uri
@@ -99,6 +99,34 @@ def test_finalizer_accepts_one_source_step_without_changing_saved_target(cleanup
         assert cleanup.world.playlists["archive"]["track_uris"] == [uri(1), uri(1), uri(2), uri(6), uri(1), uri(2)]
     else:
         assert cleanup.world.playlists["archive"]["track_uris"] == [uri(6)]
+
+
+@pytest.mark.parametrize("kind", ["raids", "append", "restore"])
+def test_finalizer_carries_source_pin_and_leaves_target_pin_alone(cleanup, kind):
+    resource = "collection" if kind == "raids" else "archive"
+    source = cleanup.world.playlists[resource]
+    source["track_uris"] = [uri(1), uri(6), uri(6), uri(2)]
+    target = cleanup.world.playlists["target"]
+    pins = [
+        TrackLock(workspace_id=cleanup.workspace.id, spotify_playlist_id=name, track_uri=track,
+                  position=position, occurrence_snapshot_id=revision)
+        for name, track, position, revision in (
+            (resource, uri(6), 2, source["snapshot_id"]), ("target", uri(1), 0, target["snapshot_id"]),
+        )
+    ]
+    db.session.add_all(pins)
+    db.session.commit()
+    source_id, target_id = (pin.id for pin in pins)
+    before_target = target["snapshot_id"]
+
+    completed = cleanup.run_cleanup(cleanup.enqueue_cleanup(kind))
+    assert completed.state == "succeeded", completed.journal["result"]
+    with Session(db.engine) as storage:
+        source_pin, target_pin = storage.get(TrackLock, source_id), storage.get(TrackLock, target_id)
+        assert (source_pin.position, source_pin.occurrence_snapshot_id) == (
+            2 if kind == "append" else 1, source["snapshot_id"],
+        )
+        assert (target_pin.position, target_pin.occurrence_snapshot_id) == (0, before_target)
 
 
 def test_owned_binding_change_after_admission_refuses_before_authentication(cleanup):

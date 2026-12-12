@@ -110,13 +110,14 @@ def context():
         )
 
 
-def commit(ctx, baseline=None, desired=None):
+def commit(ctx, baseline=None, desired=None, sources=None):
     return ctx.service.commit(
         "playlist",
         ctx.workspace,
         ctx.session,
         [A, B] if baseline is None else baseline,
         [B, A] if desired is None else desired,
+        sources=sources,
     ).to_dict()
 
 
@@ -138,7 +139,29 @@ def test_saved_order_is_read_back_before_history_and_locks(context):
     assert len(context.api.reads) == 6
     assert context.snapshots.create_snapshot.call_args.kwargs["track_uris"] == [A, B]
     context.locks.safe_reconcile_positions.assert_called_once_with(
-        7, "playlist", [B, A]
+        7, "playlist", [B, A], sources=None, before_uris=[A, B],
+        before_added_at=[None, None], after_added_at=[None, None],
+        before_snapshot_id="1", after_snapshot_id="2",
+    )
+
+
+def test_saved_row_identity_reaches_the_lock_reconcile(context):
+    old_dates = ["2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"]
+    new_dates = ["2026-12-11T23:42:00Z"] * 3
+
+    def attach_observed_dates(page):
+        dates = old_dates if not context.api.writes else new_dates
+        for item, date in zip(page["items"], dates):
+            item["added_at"] = date
+        return page
+
+    context.api.page_transform = attach_observed_dates
+    result = commit(context, desired=[B, A, C], sources=[1, 0, None])
+    assert result["target_status"] == "saved"
+    context.locks.safe_reconcile_positions.assert_called_once_with(
+        7, "playlist", [B, A, C], sources=[1, 0, None], before_uris=[A, B],
+        before_added_at=old_dates, after_added_at=new_dates,
+        before_snapshot_id="1", after_snapshot_id="2",
     )
 
 

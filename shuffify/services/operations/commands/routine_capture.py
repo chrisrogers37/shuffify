@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import or_, select
 
+from shuffify.enums import JOB_STEPS
 from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, Workspace
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.live_review_scope import (
@@ -14,10 +15,12 @@ from shuffify.services.live_review_scope import (
     direct_parts,
     direct_scope,
     link_ref,
+    observed_shuffle_part,
     pair_ref,
     routine_parts,
     schedule_scope,
 )
+from shuffify.services.track_lock_service import pin_slots_need_observation
 
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -55,7 +58,7 @@ def _fields(row, names):
     return {name: deepcopy(row[name]) for name in names}
 
 
-def _config(storage, workspace_id, target, now):
+def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
     links = _read(storage, RaidPlaylistLink, RaidPlaylistLink.workspace_id == workspace_id,
                   RaidPlaylistLink.target_playlist_id == target)
     pairs = _read(storage, PlaylistPair, PlaylistPair.workspace_id == workspace_id,
@@ -64,13 +67,28 @@ def _config(storage, workspace_id, target, now):
                     UpstreamSource.target_playlist_id == target)
     locks = _read(storage, TrackLock, TrackLock.workspace_id == workspace_id, TrackLock.spotify_playlist_id == target,
                   or_(TrackLock.expires_at.is_(None), TrackLock.expires_at > now))
+    # Only mixed pin sets use observed occurrence matching during a routine run.
+    capture_legacy_times = capture_pin_dates and any(
+        row["occurrence_snapshot_id"] is not None or row["occurrence_added_at"] is not None for row in locks
+    )
+    captured_locks = []
+    for row in locks:
+        lock = _fields(row, ("position", "track_uri"))
+        if capture_pin_dates:
+            if row["occurrence_snapshot_id"] is not None:
+                lock["occurrence_snapshot_id"] = row["occurrence_snapshot_id"]
+            if row["occurrence_added_at"] is not None:
+                lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
+            elif row["occurrence_snapshot_id"] is None and capture_legacy_times:
+                lock["created_at"] = row["created_at"].isoformat()
+        captured_locks.append(lock)
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))
         if links else None,
         "pair": _fields(pairs[0], ("id", "archive_playlist_id", "archive_playlist_name")) if pairs else None,
         "sources": [_fields(row, ("id", "source_type", "source_playlist_id", "source_name", "search_query",
                                    "raid_count", "source_url")) for row in sources],
-        "locks": [_fields(row, ("position", "track_uri")) for row in locks],
+        "locks": captured_locks,
     }
     return config, links[0]["target_playlist_name"] if links else None
 
@@ -99,7 +117,10 @@ def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, trigg
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",
                                     "algorithm_params", "source_playlist_ids"))
         definition["schedule_id"] = row["id"]
-        config, _ = _config(storage, workspace_id, row["target_playlist_id"], _now(now))
+        config, _ = _config(
+            storage, workspace_id, row["target_playlist_id"], _now(now),
+            capture_pin_dates="shuffle" in JOB_STEPS.get(row["job_type"], ()),
+        )
     attribution = None
     incarnation = row["created_at"].astimezone(timezone.utc).isoformat()
     if original is not None:
@@ -178,21 +199,28 @@ def command_parts(command, steps=None):
     return {step: _part(command, step) for step in _steps(command, steps)}
 
 
-def command_scope(command):
-    parts = command_parts(command)
+def _scope(command, parts):
     if isinstance(command, ScheduleRunCommand):
         definition = command.definition
         return schedule_scope(definition.schedule_id, definition.job_type, command.playlist_id, parts)
     return direct_scope(command.review_kind, command.playlist_id, parts)
 
 
-def require_review(command):
-    """Compare captured parts with the original reviewed scope before preparation."""
+def command_scope(command):
+    return _scope(command, command_parts(command))
+
+
+def require_review(command, *, pins=None, snapshot_id=None):
+    """Compare captured settings and observed pin rows with the reviewed scope."""
     if command.reviewed is None:
         return None
     try:
         parts = command_parts(command)
-        actual = command_scope(command)
+        if "shuffle" in parts and pin_slots_need_observation(command.config.locks):
+            if pins is None:
+                raise ReviewChanged()
+            parts["shuffle"] = observed_shuffle_part(parts["shuffle"], pins, snapshot_id)
+        actual = _scope(command, parts)
     except InvalidSettings:
         raise ReviewChanged() from None
     if actual != command.reviewed["reviewed_scope"]:
@@ -230,6 +258,9 @@ def configuration_digest(command, steps=None):
             parts[step] = {"valid": True, "part": _part(command, step)}
         except InvalidSettings:
             parts[step] = {"valid": False, "raw": _raw_part(command, step)}
+        if step == "shuffle":
+            # Every saved claim matters, even when two legacy rows share a slot.
+            parts[step]["saved_locks"] = sorted([lock.position, lock.track_uri] for lock in command.config.locks)
     return fingerprint({"purpose": "shuffify.operation.routine-config.v1", "kind": command.kind,
                         "playlist_id": command.playlist_id, "schedule_id": command.definition.schedule_id,
                         "job_type": command.definition.job_type, "parts": parts})
@@ -243,6 +274,21 @@ def assert_revalidated(captured, current, steps=None):
             or captured.definition.schedule_id != current.definition.schedule_id
             or captured.targets_for(selected) != current.targets_for(selected)
             or configuration_digest(captured, selected) != configuration_digest(current, selected)):
+        raise CaptureChanged()
+    # Old commands carry only URI and slot. Fresh capture may supply occurrence
+    # evidence before preparation, but it cannot replace already bound evidence.
+    if "shuffle" in selected and (
+        (captured.config.dated_locks and captured.config.dated_locks != current.config.dated_locks)
+        or (captured.config.revision_locks and captured.config.revision_locks != current.config.revision_locks)
+        or (
+            captured.config.revision_lock_dates
+            and captured.config.revision_lock_dates != current.config.revision_lock_dates
+        )
+        or (
+            captured.config.legacy_lock_creation_times
+            and captured.config.legacy_lock_creation_times != current.config.legacy_lock_creation_times
+        )
+    ):
         raise CaptureChanged()
     return current
 

@@ -5,7 +5,10 @@ Provides common operations used across multiple algorithms to avoid
 code duplication and ensure consistent behavior.
 """
 
-from typing import Any, Dict, List, Tuple
+from collections import deque
+from typing import Any, Dict, List, Tuple, TypeVar
+
+Row = TypeVar("Row")
 
 
 def extract_uris(tracks: List[Dict[str, Any]]) -> List[str]:
@@ -38,6 +41,25 @@ def split_keep_first(uris: List[str], keep_first: int) -> Tuple[List[str], List[
     return uris[:keep_first], uris[keep_first:]
 
 
+def split_locked_indices(
+    tracks: List[Dict[str, Any]],
+    locked_positions: Dict[int, str],
+) -> Tuple[Dict[int, str], List[int]]:
+    """
+    Validate position pins and return the indices left free to move.
+
+    A pin names one slot and the URI expected there. It is honoured only
+    when that exact slot still holds that URI; it is never transferred to
+    another copy of the same URI.
+    """
+    validated = {}
+    for pos, uri in (locked_positions or {}).items():
+        pos = int(pos)
+        if 0 <= pos < len(tracks) and tracks[pos].get("uri") == uri:
+            validated[pos] = uri
+    return validated, [i for i in range(len(tracks)) if i not in validated]
+
+
 def split_locked_tracks(
     tracks: List[Dict[str, Any]],
     locked_positions: Dict[int, str],
@@ -57,29 +79,38 @@ def split_locked_tracks(
     """
     if not locked_positions:
         return {}, list(tracks)
+    validated, free = split_locked_indices(tracks, locked_positions)
+    return validated, [tracks[i] for i in free]
 
-    validated = {}
-    locked_indices = set()
-    for pos, uri in locked_positions.items():
-        pos = int(pos)
-        if 0 <= pos < len(tracks):
-            track_uri = tracks[pos].get("uri")
-            if track_uri == uri:
-                validated[pos] = uri
-                locked_indices.add(pos)
 
-    unlocked = [t for i, t in enumerate(tracks) if i not in locked_indices]
-    return validated, unlocked
+def assign_occurrence_sources(tracks: List[Dict[str, Any]], uris: List[str]) -> List[int]:
+    """
+    Say which input row fills each slot of a URI result.
+
+    Rows with the same URI are taken in their original order, so an algorithm
+    that returns only URIs never relabels one copy as another. Raises
+    ValueError unless ``uris`` is a rearrangement of the input.
+    """
+    if len(uris) != len(tracks):
+        raise ValueError("An order must keep every row.")
+    queues: Dict[str, deque[int]] = {}
+    for i, track in enumerate(tracks):
+        queues.setdefault(track.get("uri"), deque()).append(i)
+    sources = []
+    for uri in uris:
+        if not queues.get(uri):
+            raise ValueError("An order must be a rearrangement of the input.")
+        sources.append(queues[uri].popleft())
+    return sources
 
 
 def reassemble_with_locks(
-    shuffled_uris: List[str],
-    locked_positions: Dict[int, str],
+    shuffled_uris: List[Row],
+    locked_positions: Dict[int, Row],
     total_length: int,
-) -> List[str]:
+) -> List[Row]:
     """
-    Reassemble a full URI list by placing locked tracks at their
-    positions and filling remaining slots with shuffled URIs.
+    Reassemble URIs or source indices, leaving held rows at their positions.
 
     Args:
         shuffled_uris: URIs from the shuffle algorithm (unlocked only).

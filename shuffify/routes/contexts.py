@@ -58,11 +58,22 @@ from shuffify.services.routine_starter_eligibility import (
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.starter_policy import starter_offer_enabled
+from shuffify.services.track_lock_service import occurrence_date_from_spotify
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
+from shuffify.services.workshop_commit_service import (
+    IncompletePlaylistRead,
+    UnsupportedPlaylistItems,
+    WorkshopCommitService,
+)
 from shuffify.services.workspace_control import lock_claim_control, require_current_grant
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusyCancel
-from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
+from shuffify.spotify.exceptions import (
+    SpotifyError,
+    SpotifyRateLimitError,
+    SpotifyReadTransientError,
+    spotify_failure_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +344,25 @@ def routine_starter_visit(workspace=None):
     return json_success("Starter visit recorded.", **visit)
 
 
+def _workshop_pin_snapshot(api, playlist_id, spotify_id, tracks):
+    """Only certify cached Workshop positions when they agree with one fresh Spotify revision."""
+    # Opening a playlist with distinct tracks reuses the cached pages. A user
+    # selecting an undated track can obtain its revision with Check current Spotify.
+    if len({row["uri"] for row in tracks}) == len(tracks):
+        return None
+    keys = [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in tracks]
+    if all(date is not None for _, date in keys) and len(set(keys)) == len(keys):
+        return None
+    try:
+        observed = WorkshopCommitService(api).read_complete(playlist_id, spotify_id)
+    except (IncompletePlaylistRead, UnsupportedPlaylistItems, SpotifyDispatchBusyCancel,
+            SpotifyRateLimitError, SpotifyReadTransientError):
+        return None
+    if keys == [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in observed.tracks]:
+        return observed.snapshot_id
+    return None
+
+
 @api_bp.route("/workshop/<playlist_id>")
 @require_auth_and_db
 def workshop_context(playlist_id, api=None, workspace=None):
@@ -359,8 +389,10 @@ def workshop_context(playlist_id, api=None, workspace=None):
     sources, _pairs = load_schedule_context(workspace)
     data = playlist.to_dict()
     tracks = data.pop("tracks")
+    snapshot_id = _workshop_pin_snapshot(api, playlist_id, workspace.spotify_connection.spotify_id, tracks)
     return json_success(
         "Workshop loaded.", playlist=data, tracks=tracks, algorithms=ShuffleService.list_algorithms(),
+        **({"snapshot_id": snapshot_id} if snapshot_id else {}),
         upstream_sources=sources,
         previous={"id": previous["id"], "name": previous["name"]} if previous else None,
         next={"id": following["id"], "name": following["name"]} if following else None,

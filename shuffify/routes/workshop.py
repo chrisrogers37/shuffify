@@ -82,7 +82,7 @@ def workshop_preview_shuffle(playlist_id, api=None, workspace=None, body=None):
 
     algorithm = ShuffleService.get_algorithm(shuffle_request.algorithm)
     params = shuffle_request.get_algorithm_params()
-    shuffled_uris = ShuffleService.execute(
+    shuffled = ShuffleService.execute_occurrences(
         shuffle_request.algorithm, tracks, params,
         locked_positions=shuffle_request.locked_positions,
     )
@@ -94,7 +94,8 @@ def workshop_preview_shuffle(playlist_id, api=None, workspace=None, body=None):
 
     return jsonify({
         "success": True,
-        "shuffled_uris": shuffled_uris,
+        "shuffled_uris": shuffled.uris,
+        "shuffled_sources": shuffled.sources,
         "algorithm_name": algorithm.name,
     })
 
@@ -136,13 +137,15 @@ def workshop_commit(playlist_id, workspace=None):
         )
     command = WorkshopCommitCommand(playlist_id=playlist_id,
                                      baseline_track_uris=commit_request.baseline_track_uris,
-                                     track_uris=commit_request.track_uris)
+                                     track_uris=commit_request.track_uris,
+                                     sources=commit_request.sources,
+                                     baseline_added_at=commit_request.baseline_added_at)
 
     def build(storage):
         binding, _mapping = capture_direct_history(workspace, playlist_id, "workshop_commit", storage=storage)
         return command, binding
 
-    return enqueue_command(workspace, "workshop_commit", command.model_dump(mode="json"), build)
+    return enqueue_command(workspace, "workshop_commit", command.model_dump(mode="json", exclude_none=True), build)
 
 
 @api_bp.route("/workshop/<playlist_id>/current-state")

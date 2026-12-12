@@ -5,6 +5,7 @@ stays raw so admission cannot turn an executor's empty/gated/error path into a
 different action. Reserved targets are derived, never trusted from a payload.
 """
 
+from datetime import datetime, timezone
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, model_validator
@@ -61,6 +62,9 @@ class CapturedSource(CapturedModel):
 class CapturedLock(CapturedModel):
     position: StrictInt
     track_uri: Identifier
+    occurrence_added_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    occurrence_snapshot_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    created_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RoutineConfig(CapturedModel):
@@ -68,6 +72,33 @@ class RoutineConfig(CapturedModel):
     pair: CapturedPair | None
     sources: list[CapturedSource]
     locks: list[CapturedLock]
+
+    @property
+    def legacy_lock_creation_times(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted((lock.position, lock.track_uri, lock.created_at)
+                            for lock in self.locks if lock.created_at is not None))
+
+    @property
+    def dated_locks(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_added_at)
+            for lock in self.locks if lock.occurrence_added_at is not None and lock.occurrence_snapshot_id is None
+        ))
+
+    @property
+    def revision_locks(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_snapshot_id)
+            for lock in self.locks if lock.occurrence_snapshot_id is not None
+        ))
+
+    @property
+    def revision_lock_dates(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_added_at)
+            for lock in self.locks
+            if lock.occurrence_snapshot_id is not None and lock.occurrence_added_at is not None
+        ))
 
 
 class RoutineCommand(ReviewedCommand):
@@ -160,3 +191,26 @@ class DripNowCommand(DirectRoutineCommand):
 class RaidAndDripCommand(DirectRoutineCommand):
     kind = "raid_and_drip"
     review_kind = "raid_and_drip"
+
+
+def is_read_only_collect_reservation(operation, playlist_id):
+    """Recognize a live, pure Collect and its read-only playlist roles."""
+    kind, targets, payload = operation.kind, operation.targets, operation.payload
+    owner, expires_at = operation.lease_owner, operation.lease_expires_at
+    schema = {"raid_now": RaidNowCommand, "schedule_run": ScheduleRunCommand}.get(kind)
+    if (
+        operation.state != "running"
+        or schema is None or owner is None or expires_at is None or expires_at <= datetime.now(timezone.utc)
+        or not isinstance(payload, dict) or payload.get("version") != 1
+    ):
+        return False
+    try:
+        command = schema.model_validate(payload.get("command"))
+    except ValueError:
+        return False
+    collection = command.config.link
+    return (
+        command.steps == ("raid",)
+        and command.reserved_targets == targets
+        and (collection is None or collection.raid_playlist_id != playlist_id)
+    )

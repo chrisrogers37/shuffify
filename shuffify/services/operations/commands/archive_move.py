@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.db import PlaylistPair, Workspace
 from shuffify.schemas.workshop_finalize_requests import PlaylistID, TrackURI
-from shuffify.services.operations.bookkeeping import OperationBookkeeping
+from shuffify.services.operations.bookkeeping import OperationBookkeeping, verified_lock_rows
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.operations.executors.unarchive import UnarchiveConfig, execute_unarchive, prepare_unarchive
 from shuffify.services.operations.history import HistoryError
@@ -158,10 +158,14 @@ class UnarchiveHandler:
                 try:
                     recapture(storage, runtime.workspace.id, command)
                     book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
-                    locks = {
-                        resource: book.reconcile_locks(resource, after["track_uris"])
-                        for resource, after in value["after"].items()
-                    }
+                    locks = {}
+                    for resource, after in value["after"].items():
+                        edits = ({"append": command.track_uris} if resource == command.playlist_id
+                                 else {"remove": command.track_uris})
+                        locks[resource] = book.reconcile_locks(
+                            resource, after["track_uris"],
+                            **verified_lock_rows(value["before"][resource], after, **edits),
+                        )
                     activity = book.optional(
                         lambda: book.activity(
                             "unarchive_tracks",

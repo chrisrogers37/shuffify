@@ -1,5 +1,7 @@
 """Local bookkeeping and its receipt commit once under the operation's lease fence."""
 
+from datetime import datetime, timezone
+
 import pytest
 
 from shuffify.enums import SnapshotType
@@ -122,6 +124,35 @@ def test_lock_reconciliation_is_receipted_and_uses_the_explicit_session(local_op
     assert result == 1
     db.session.expire_all()
     assert [(lock.track_uri, lock.position) for lock in TrackLock.query.all()] == [("kept", 1)]
+
+
+def test_lock_reconciliation_rebinds_the_surviving_pin_to_the_verified_replacement_date(local_operation):
+    repository, lease, workspace_id = local_operation
+    original = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    replacement = "2026-12-11T23:42:00Z"
+    pin = TrackLock(
+        workspace_id=workspace_id, spotify_playlist_id="playlist", track_uri="kept", position=1,
+        lock_tier="super", occurrence_added_at=original,
+    )
+    db.session.add(pin)
+    db.session.commit()
+    pin_id = pin.id
+
+    def reconcile(session):
+        return OperationBookkeeping(session, workspace_id, lease.operation_id).reconcile_locks(
+            "playlist", ["kept", "kept", "new"],
+            sources=[1, 0, None], before_uris=["kept", "kept"],
+            before_added_at=[original.isoformat(), "2026-12-10T00:00:00Z"],
+            after_added_at=[replacement] * 3,
+        )
+
+    assert repository.local_step(lease, "locks", reconcile) == 1
+    assert repository.local_step(lease, "locks", lambda _: pytest.fail("Pin already rebound")) == 1
+    db.session.expire_all()
+    pin = db.session.get(TrackLock, pin_id)
+    assert pin.position == 1
+    assert pin.lock_tier == "super"
+    assert pin.occurrence_added_at == datetime.fromisoformat(replacement)
 
 
 def test_optional_failure_uses_savepoint_and_durably_records_fallback(local_operation):

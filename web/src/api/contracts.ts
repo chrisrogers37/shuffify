@@ -478,6 +478,7 @@ export interface RecentlyLoadedPlaylist {
 export interface WorkshopContext extends SuccessEnvelope {
   playlist: WorkshopPlaylist;
   tracks: WorkshopTrack[];
+  snapshot_id?: string;
   algorithms: Algorithm[];
   upstream_sources: { [playlist_id: string]: UpstreamSource[] };
   previous: PlaylistRef | null;

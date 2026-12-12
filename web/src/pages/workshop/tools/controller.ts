@@ -6,15 +6,21 @@ import {
 } from "../../../api/errors.ts";
 import type { WorkshopController } from "../core/controller.ts";
 import { freeze } from "../core/occurrences.ts";
-import type { DeepReadonly } from "../core/types.ts";
+import type { DeepReadonly, WorkshopState } from "../core/types.ts";
 import { createToolsClient } from "./client.ts";
 import type { ToolsClient } from "./client.ts";
 import {
-  activeLockMap,
   externalIntent,
+  observePinGroups,
   parameterDefaults,
   parameterErrors,
+  pinCompleteDatesRequiredMessage,
+  pinSnapshotRequiredMessage,
+  pinTierChangeNeedsCompleteDates,
+  requiresPinSnapshot,
+  resolveLocks,
 } from "./model.ts";
+import type { PinGroupKnowledge } from "./model.ts";
 import type { ExternalResult, Snapshot, TrackLock } from "./types.ts";
 interface Action {
   busy: boolean;
@@ -33,6 +39,7 @@ interface ToolsState {
     phase: "idle" | "loading" | "ready" | "error" | "installing";
     items: TrackLock[];
     unknown: boolean;
+    conflict: string;
   };
   catalog: Action & {
     query: string;
@@ -73,7 +80,13 @@ export function createToolsController(
 ) {
   let state: DeepReadonly<ToolsState> = freeze({
     algorithm: { ...action(), selected: "", values: {}, errors: {} },
-    locks: { ...action(), phase: "idle", items: [], unknown: false },
+    locks: {
+      ...action(),
+      phase: "idle",
+      items: [],
+      unknown: false,
+      conflict: "",
+    },
     catalog: {
       ...action(),
       query: "",
@@ -127,15 +140,64 @@ export function createToolsController(
   const waiting = (key: keyof ToolsState) => Date.now() < state[key].retryUntil;
   let algorithmRevision = 0,
     previewTicket = 0,
+    lockReadGeneration = 0,
     queryTicket = 0,
     externalTicket = 0,
     listTicket = 0;
   let lockPending: Promise<void> | null = null,
     releaseLocks: (() => void) | null = null,
     confirmedLocks: TrackLock[] | null = null,
+    refreshAfterToggle = false,
     installing = false,
     initialized = false,
     claimingLocks = false;
+  // The row each pin was last set on in this draft; saved slots decide the rest.
+  const pinnedRows = new Map<number, string>();
+  let pinGroups = new Map<number, PinGroupKnowledge>();
+  let pinnedBaseline: WorkshopState["baseline"] | undefined;
+  const lockRows = (rows: WorkshopState["baseline"]) =>
+    rows.map((o) => ({ key: o.key, uri: o.uri, added_at: o.track.added_at }));
+  const lockResolution = (
+    items: readonly TrackLock[] = state.locks.items,
+    view: Pick<WorkshopState, "baseline" | "working" | "baselineSnapshotId"> = core.getSnapshot(),
+    groups = pinGroups,
+  ) => {
+    return resolveLocks(
+      lockRows(view.baseline),
+      view.working,
+      items,
+      pinnedBaseline === view.baseline ? pinnedRows : undefined,
+      undefined,
+      groups,
+      view.baselineSnapshotId,
+    );
+  };
+  // An unresolvable pin blocks preview and save until the user unlocks it.
+  let releaseConflict: (() => void) | null = null,
+    claimingConflict = false;
+  const lockConflict = (items?: readonly TrackLock[]) =>
+    Object.values(lockResolution(items).conflicts)[0] ?? "";
+  function syncConflictClaim(text: string) {
+    if (text && !releaseConflict && !claimingConflict) {
+      claimingConflict = true;
+      releaseConflict = core.claim({
+        owner: "workshop-tools-lock-conflict",
+        resource: `pins:${core.playlistId}`,
+        access: "write",
+        reason: text,
+      });
+      claimingConflict = false;
+    } else if (!text && releaseConflict) {
+      const fn = releaseConflict;
+      releaseConflict = null;
+      fn();
+    }
+  }
+  function syncConflict() {
+    const text = state.locks.phase === "ready" ? lockConflict() : "";
+    syncConflictClaim(text);
+    if (state.locks.conflict !== text) update("locks", { conflict: text });
+  }
   let deferredList: Snapshot[] | null = null;
   const lockClaim = () => {
     if (releaseLocks || claimingLocks) return;
@@ -157,30 +219,73 @@ export function createToolsController(
     if (!confirmedLocks || installing || !canRead()) return;
     installing = true;
     const items = confirmedLocks;
-    release();
-    if (core.permission("locks").allowed && core.setLocks(activeLockMap(items))) {
-      confirmedLocks = null;
-      update("locks", {
-        items,
-        phase: "ready",
-        unknown: false,
-        busy: false,
-        error: "",
-        message: "Track locks are up to date.",
+    try {
+      core.atomic(() => {
+        release();
+        const view = core.getSnapshot();
+        const groups = observePinGroups(
+          lockRows(view.baseline),
+          items,
+          pinGroups,
+          undefined,
+          view.baselineSnapshotId,
+        );
+        if (
+          core.permission("locks").allowed &&
+          core.setLocks((view) => lockResolution(items, view, groups).held)
+        ) {
+          confirmedLocks = null;
+          pinGroups = groups;
+          const conflict = lockConflict(items);
+          syncConflictClaim(conflict);
+          update("locks", {
+            items,
+            phase: "ready",
+            unknown: false,
+            busy: false,
+            error: "",
+            conflict,
+            message: "Track locks are up to date.",
+          });
+          if (refreshAfterToggle) {
+            refreshAfterToggle = false;
+            void loadLocks();
+          }
+        } else {
+          lockClaim();
+          update("locks", {
+            phase: "installing",
+            busy: false,
+            message:
+              "Lock confirmation is retained until the other target change settles.",
+          });
+        }
       });
-    } else {
-      lockClaim();
-      update("locks", {
-        phase: "installing",
-        busy: false,
-        message:
-          "Lock confirmation is retained until the other target change settles.",
-      });
+    } finally {
+      installing = false;
     }
-    installing = false;
   }
+  core.onBaselineReplaced((_previous, reason) => {
+    if (reason === "save")
+      pinGroups = new Map([...pinGroups].filter(([, group]) => group.kind === "snapshot-bound"));
+    // Reload or save can leave the cached pins out of sync with the new rows.
+    lockReadGeneration++;
+    lockPending = null;
+    confirmedLocks = null;
+    refreshAfterToggle = false;
+    pinnedRows.clear();
+    pinnedBaseline = undefined;
+    lockClaim();
+    update("locks", {
+      items: [],
+      busy: false,
+      phase: waiting("locks") ? "error" : "idle",
+    });
+    void loadLocks();
+  });
   core.subscribe(() => {
     configure();
+    syncConflict();
     if (confirmedLocks) installLocks();
     if (
       initialized &&
@@ -201,13 +306,15 @@ export function createToolsController(
     }
   }
   async function loadLocks() {
-    if (lockPending || !canRead() || waiting("locks"))
+    if (lockPending || state.locks.busy || !canRead() || waiting("locks"))
       return lockPending ?? Promise.resolve();
     lockClaim();
+    const generation = ++lockReadGeneration;
     update("locks", { busy: true, phase: "loading", error: "", message: "" });
     lockPending = (async () => {
       try {
         const items = await client.locks();
+        if (generation !== lockReadGeneration) return;
         if (!canRead()) {
           // Keep the claim. The ready notification will start a fresh read.
           update("locks", { phase: "idle", busy: false });
@@ -216,10 +323,11 @@ export function createToolsController(
         confirmedLocks = items;
         installLocks();
       } catch (e) {
+        if (generation !== lockReadGeneration) return;
         error("locks", e);
         update("locks", { phase: "error", busy: false });
       } finally {
-        lockPending = null;
+        if (generation === lockReadGeneration) lockPending = null;
       }
     })();
     return lockPending;
@@ -265,6 +373,10 @@ export function createToolsController(
       !core.permission("preview").allowed
     )
       return false;
+    if (lockConflict()) {
+      update("algorithm", { error: lockConflict(), message: "" });
+      return false;
+    }
     const a = core
       .getSnapshot()
       .context?.algorithms.find(
@@ -293,7 +405,7 @@ export function createToolsController(
       if (ticket !== previewTicket) return false;
       if (
         revision !== algorithmRevision ||
-        !core.applyPreview(input, result.uris)
+        !core.applyPreview(input, result.uris, result.sources)
       ) {
         update("algorithm", {
           message:
@@ -321,22 +433,62 @@ export function createToolsController(
       !core.permission("locks").allowed
     )
       return;
-    const rows = core.getSnapshot().working,
-      index = rows.findIndex((o) => o.key === key),
-      row = rows[index];
-    if (!row) return;
+    const view = core.getSnapshot();
+    const position = view.baseline.findIndex((o) => o.key === key);
+    if (position < 0 || !view.working.some((o) => o.key === key)) return;
+    const resolution = lockResolution();
+    const overlap = resolution.overlappingRows[key];
+    if (overlap) {
+      update("locks", { error: overlap, message: "", operationId: null });
+      return;
+    }
+    const row = view.baseline[position]!,
+      existing = resolution.byKey[key];
+    if (existing && pinTierChangeNeedsCompleteDates(view.baseline, existing)) {
+      update("locks", { error: pinCompleteDatesRequiredMessage, message: "", operationId: null });
+      return;
+    }
+    const needsSnapshot =
+      existing?.occurrence_snapshot_id !== undefined || requiresPinSnapshot(view.baseline, key);
+    const expectedSnapshotId = needsSnapshot ? view.baselineSnapshotId : undefined;
+    if (needsSnapshot && !expectedSnapshotId) {
+      update("locks", { error: pinSnapshotRequiredMessage, message: "", operationId: null });
+      return;
+    }
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
-      const value = await client.toggleLock(row.uri, index);
+      const value = await client.toggleLock(
+        row.uri,
+        position,
+        existing?.id,
+        row.track.added_at,
+        expectedSnapshotId,
+      );
       if (!canRead()) return;
       const items = state.locks.items.filter(
-        (l) => l.track_uri !== row.uri,
+        (l) => l.id !== existing?.id,
       ) as TrackLock[];
-      if (value) items.push(value);
+      if (existing) pinnedRows.delete(existing.id);
+      if (value) {
+        if (!existing) pinGroups.delete(value.id);
+        if (pinnedBaseline !== view.baseline) pinnedRows.clear();
+        pinnedBaseline = view.baseline;
+        items.push(value);
+        pinnedRows.set(value.id, key);
+      }
+      // A dated creation can relocate or retire a sibling pin. Its reply
+      // acknowledges the selected row; refresh to pick up sibling changes.
+      refreshAfterToggle = !existing && !!row.track.added_at;
       confirmedLocks = items;
       installLocks();
     } catch (e) {
+      if (
+        needsSnapshot &&
+        e instanceof ConflictError &&
+        e.error.error_code === "stale_pin_baseline"
+      )
+        core.invalidateBaselineSnapshot(view.baseline);
       error("locks", e);
       if (isOutcomeUnknown(e))
         update("locks", {
@@ -346,10 +498,10 @@ export function createToolsController(
         });
       else release();
     } finally {
-      update("locks", { busy: false });
+      if (!lockPending) update("locks", { busy: false });
     }
   }
-  async function unlockAll() {
+  async function removeLocks(selection: "all" | { lockId: number }) {
     if (
       state.locks.busy ||
       state.locks.unknown ||
@@ -357,22 +509,43 @@ export function createToolsController(
       waiting("locks") ||
       !core.permission("locks").allowed
     )
-      return;
+      return false;
+    if (selection !== "all") {
+      const lock = state.locks.items.find((item) => item.id === selection.lockId);
+      if (
+        !lock ||
+        (!lockResolution().conflicts[lock.id] &&
+          !pinTierChangeNeedsCompleteDates(core.getSnapshot().baseline, lock))
+      )
+        return false;
+    }
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
-      await client.unlockAll();
-      if (!canRead()) return;
-      confirmedLocks = [];
-      installLocks();
+      if (selection === "all") {
+        await client.unlockAll();
+        if (!canRead()) return false;
+        pinnedRows.clear();
+        confirmedLocks = [];
+        installLocks();
+      } else {
+        const { lockId } = selection;
+        await client.removeLock(lockId);
+        pinnedRows.delete(lockId);
+        pinGroups.delete(lockId);
+        update("locks", { phase: "idle", busy: false });
+        await loadLocks();
+      }
+      return true;
     } catch (e) {
       error("locks", e);
       if (isOutcomeUnknown(e))
         update("locks", {
           unknown: true,
-          message: "Unlocking may have completed. Refresh locks to confirm.",
+          message: "Lock removal may have completed. Refresh locks to confirm.",
         });
       else release();
+      return false;
     } finally {
       update("locks", { busy: false });
     }
@@ -662,7 +835,8 @@ export function createToolsController(
     setParameter,
     preview,
     toggleLock,
-    unlockAll,
+    unlockAll: () => removeLocks("all"),
+    removeLock: (lockId: number) => removeLocks({ lockId }),
     setQuery,
     search,
     addTrack,
@@ -678,6 +852,8 @@ export function createToolsController(
     closeSnapshot,
     confirmingSnapshot,
     deleteSnapshot,
+    lockFor: (key: string) => lockResolution().byKey[key],
+    getLockResolution: () => lockResolution(),
     knownTrack: (uri: string) => allTracks().find((t) => t.uri === uri),
   };
 }

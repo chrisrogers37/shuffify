@@ -83,6 +83,8 @@ export interface ResourceClaim {
 export interface PreviewInput {
   readonly draftRevision: number;
   readonly lockRevision: number;
+  /** Occurrence keys of the draft rows, in the order previewed. */
+  readonly keys: readonly string[];
   readonly track_uris: readonly string[];
   readonly locked_positions: Readonly<Record<number, string>>;
 }
@@ -94,6 +96,10 @@ export interface OrderSummary {
 export interface CommitBody {
   readonly baseline_track_uris: readonly string[];
   readonly track_uris: readonly string[];
+  /** Per saved slot, the baseline index of its row (null when added); lets pins follow their own row. */
+  readonly sources?: readonly (number | null)[];
+  /** Baseline rows' added_at for validating source indexes when the baseline has duplicate URIs. */
+  readonly baseline_added_at?: readonly (string | null)[];
 }
 export interface ReviewBinding {
   version: 1;
@@ -172,6 +178,7 @@ export interface CurrentObservation {
   readonly id: number;
   readonly track_uris: readonly string[];
   readonly tracks: readonly DeepReadonly<WorkshopTrack>[];
+  readonly snapshot_id?: string;
   readonly loaded_at: string;
   readonly representable: true;
 }
@@ -189,6 +196,9 @@ export interface TargetResult {
   total_batches: number;
   retryable: boolean;
   saved_track_uris?: string[];
+  /** Undefined for a URI-only receipt, null when observed rows contradict it. */
+  saved_tracks?: CurrentObservation["tracks"] | null;
+  snapshot_id?: string;
   playlist_state?: JsonRecord;
   /** Keep all rich worker facts, including target effects when history fails. */
   facts: JsonRecord;
@@ -235,6 +245,7 @@ export interface WorkshopState {
   readonly context: WorkshopContext | null;
   readonly error: Error | null;
   readonly baseline: readonly Occurrence[];
+  readonly baselineSnapshotId: string | undefined;
   readonly working: readonly Occurrence[];
   readonly revision: number;
   readonly configRevision: number;

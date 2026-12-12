@@ -1,5 +1,58 @@
 import type { Algorithm } from "../../../api/contracts.ts";
+import type { Occurrence } from "../core/types.ts";
 import type { ExternalIntent, Snapshot, TrackLock } from "./types.ts";
+
+export const pinSnapshotRequiredMessage =
+  "Choose Check current Spotify, then Reload from Spotify before changing the lock for this copy. Your edits stay until you confirm reload.";
+export const pinCompleteDatesRequiredMessage =
+  "Check current Spotify, then Reload from Spotify to refresh the dates for every copy before changing this lock.";
+
+const pinSnapshotRows = new WeakMap<
+  readonly Occurrence[],
+  { required: ReadonlySet<string>; unknownDateUris: ReadonlySet<string> }
+>();
+function pinSnapshotRequirements(baseline: readonly Occurrence[]) {
+  const cached = pinSnapshotRows.get(baseline);
+  if (cached) return cached;
+
+  const required = new Set<string>();
+  const unknownDateUris = new Set<string>();
+  const firstByInstant = new Map<string, string>();
+  for (const copy of baseline) {
+    const instant = stamp(copy.track.added_at);
+    if (instant === null) {
+      unknownDateUris.add(copy.uri);
+      continue;
+    }
+    const identity = JSON.stringify([copy.uri, instant]);
+    const first = firstByInstant.get(identity);
+    if (first === undefined) firstByInstant.set(identity, copy.key);
+    else {
+      required.add(first);
+      required.add(copy.key);
+    }
+  }
+  if (unknownDateUris.size)
+    for (const copy of baseline)
+      if (unknownDateUris.has(copy.uri)) required.add(copy.key);
+  const requirements = { required, unknownDateUris };
+  pinSnapshotRows.set(baseline, requirements);
+  return requirements;
+}
+
+export function requiresPinSnapshot(baseline: readonly Occurrence[], key: string): boolean {
+  return pinSnapshotRequirements(baseline).required.has(key);
+}
+
+export function pinTierChangeNeedsCompleteDates(
+  baseline: readonly Occurrence[],
+  lock: TrackLock,
+): boolean {
+  return lock.occurrence_snapshot_id === undefined &&
+    stamp(lock.added_at) !== null &&
+    pinSnapshotRequirements(baseline).unknownDateUris.has(lock.track_uri);
+}
+
 export function parameterDefaults(
   algorithm: Algorithm,
 ): Record<string, string> {
@@ -34,20 +87,232 @@ export function parameterErrors(
   }
   return errors;
 }
-export function activeLockMap(
-  locks: readonly Pick<TrackLock, "track_uri" | "lock_tier" | "expires_at">[],
-  now = Date.now(),
-): Record<string, boolean> {
-  return Object.fromEntries(
-    locks
-      .filter(
-        (l) =>
-          l.lock_tier === "super" ||
-          l.expires_at === null ||
-          (snapshotDate(l.expires_at)?.getTime() ?? 0) > now,
-      )
-      .map((l) => [l.track_uri, true]),
+const lockActive = (
+  l: Pick<TrackLock, "lock_tier" | "expires_at">,
+  now: number,
+) =>
+  l.lock_tier === "super" ||
+  l.expires_at === null ||
+  (snapshotDate(l.expires_at)?.getTime() ?? 0) > now;
+export interface LockResolution {
+  /** Draft rows held, by occurrence key. */
+  held: Record<string, boolean>;
+  /** The pin holding each held row. */
+  byKey: Record<string, TrackLock>;
+  /** The rows each pin holds (never more than one). */
+  keysByLock: Record<number, string[]>;
+  /** Pins whose row cannot be told from another copy; they hold nothing. */
+  conflicts: Record<number, string>;
+  /** Saved rows claimed by more than one pin. */
+  overlappingRows: Record<string, string>;
+}
+const stamp = (value: string | null | undefined) =>
+  snapshotDate(value ?? null)?.getTime() ?? null;
+function compatiblePinDates(
+  pinned: string | null | undefined,
+  observed: string | null | undefined,
+): boolean {
+  const pinnedDate = stamp(pinned);
+  const observedDate = stamp(observed);
+  if ((pinned !== null && pinnedDate === null) ||
+      (observed !== null && observedDate === null))
+    return false;
+  return pinned === null || observed === null || pinnedDate === observedDate;
+}
+
+type LockRow = { key: string; uri: string; added_at?: string | null };
+type PinCopy = { key: string; date: number | null; position: number };
+export type PinGroupKnowledge =
+  | {
+      kind: "verified";
+      date: number;
+      count: number;
+      uniqueOnSnapshot?: { snapshotId: string; position: number };
+    }
+  | { kind: "snapshot-bound" }
+  | { kind: "contracted" };
+
+function pinCopies(rows: readonly LockRow[], lock: TrackLock): PinCopy[] {
+  return rows.flatMap((row, position) =>
+    row.uri === lock.track_uri ? [{ key: row.key, date: stamp(row.added_at), position }] : [],
   );
+}
+
+function legacyCandidates(copies: readonly PinCopy[], made: number | null) {
+  return copies.filter(({ date }) => made !== null && date !== null && date <= made);
+}
+
+function sharedDate(copies: readonly PinCopy[]) {
+  const date = copies[0]?.date ?? null;
+  return copies.every((copy) => copy.date === date) ? date : null;
+}
+
+/**
+ * Keep the minimum number of matching copies already seen for each pin. A verified loss with survivors
+ * makes the pin unresolved until the pin is replaced or a save is confirmed.
+ */
+export function observePinGroups(
+  rows: readonly LockRow[],
+  locks: readonly TrackLock[],
+  previous: ReadonlyMap<number, PinGroupKnowledge>,
+  now = Date.now(),
+  baselineSnapshotId?: string,
+): Map<number, PinGroupKnowledge> {
+  const groups = new Map<number, PinGroupKnowledge>();
+  for (const lock of locks) {
+    if (!lockActive(lock, now)) continue;
+    const prior = previous.get(lock.id);
+    const fingerprint = stamp(lock.added_at);
+    if (lock.occurrence_snapshot_id !== undefined) {
+      groups.set(lock.id, { kind: "snapshot-bound" });
+      continue;
+    }
+    if (prior?.kind === "contracted") {
+      groups.set(lock.id, prior);
+      continue;
+    }
+    const verified = prior?.kind === "verified" &&
+      (fingerprint === null || prior.date === fingerprint)
+      ? prior
+      : undefined;
+    const copies = pinCopies(rows, lock);
+    // A pin can lose its snapshot proof once the returned date identifies one copy.
+    if (
+      prior?.kind === "snapshot-bound" &&
+      (fingerprint === null ||
+        copies.some((copy) => copy.date === null) ||
+        copies.filter((copy) => copy.date === fingerprint).length !== 1)
+    ) {
+      groups.set(lock.id, prior);
+      continue;
+    }
+    // Legacy candidates can agree on the date even when the saved slot is stale.
+    const date = fingerprint ?? verified?.date ??
+      sharedDate(legacyCandidates(copies, stamp(lock.created_at)));
+    if (date === null) continue;
+    const matches = copies.filter((copy) => copy.date === date);
+    const incomplete = copies.some((copy) => copy.date === null);
+    // Missing dates can hide additional matches but cannot undo a match we saw.
+    const count = incomplete ? Math.max(matches.length, verified?.count ?? 0) : matches.length;
+    if (count === 0) continue;
+    // A count from an incomplete read cannot establish uniqueness.
+    const uniqueOnSnapshot = incomplete
+      ? verified?.uniqueOnSnapshot
+      : baselineSnapshotId && fingerprint !== null && matches.length === 1
+        ? { snapshotId: baselineSnapshotId, position: matches[0]!.position }
+        : undefined;
+    groups.set(lock.id, verified && count < verified.count
+      ? { kind: "contracted" }
+      : { kind: "verified", date, count, ...(uniqueOnSnapshot && { uniqueOnSnapshot }) });
+  }
+  return groups;
+}
+
+/**
+ * Find each pin's saved row before checking whether it is still in the draft.
+ * Snapshot-bound pins require the observed revision, slot and URI. A returned
+ * date must agree with the pin when present.
+ * A tie between other dated copies requires a row confirmed on this baseline.
+ * A legacy pin can also use that slot for identical predating copies.
+ * An ambiguous pin holds nothing and is reported as a conflict.
+ */
+export function resolveLocks(
+  baseline: readonly LockRow[],
+  working: readonly { key: string; uri: string }[],
+  locks: readonly TrackLock[],
+  known: ReadonlyMap<number, string> = new Map(),
+  now = Date.now(),
+  groups?: ReadonlyMap<number, PinGroupKnowledge>,
+  baselineSnapshotId?: string,
+): LockResolution {
+  const out: LockResolution = {
+    held: {},
+    byKey: {},
+    keysByLock: {},
+    conflicts: {},
+    overlappingRows: {},
+  };
+  const saved = new Map(baseline.map((r) => [r.key, r]));
+  const inDraft = new Map(working.map((r) => [r.key, r.uri]));
+  const claims = new Map<string, TrackLock[]>();
+  for (const lock of locks) {
+    if (!lockActive(lock, now)) continue;
+    const copies = pinCopies(baseline, lock),
+      pinned = saved.get(known.get(lock.id) ?? ""),
+      pinnedRow = pinned?.uri === lock.track_uri ? pinned : undefined,
+      atSlot = baseline[lock.position],
+      slotRow = atSlot?.uri === lock.track_uri ? atSlot : undefined,
+      fingerprint = stamp(lock.added_at),
+      group = groups?.get(lock.id),
+      occurrenceSnapshotId = lock.occurrence_snapshot_id,
+      unknown = copies.some((copy) => copy.date === null);
+    let keys: string[] | null;
+    if (occurrenceSnapshotId !== undefined) {
+      keys =
+        occurrenceSnapshotId === baselineSnapshotId &&
+        slotRow &&
+        compatiblePinDates(lock.added_at, slotRow.added_at)
+          ? [slotRow.key]
+          : null;
+    } else if (group?.kind === "contracted" || group?.kind === "snapshot-bound") {
+      keys = null;
+    } else if (fingerprint !== null) {
+      const match = copies.filter((copy) => copy.date === fingerprint);
+      const confirmed = baselineSnapshotId && pinnedRow && slotRow?.key === pinnedRow.key &&
+        match.some((copy) => copy.key === pinnedRow.key);
+      const unique = group?.kind === "verified" && group.date === fingerprint && group.count === 1
+        ? group.uniqueOnSnapshot
+        : undefined;
+      if (confirmed) keys = [pinnedRow.key];
+      else if (unknown) keys =
+        unique && unique.snapshotId === baselineSnapshotId &&
+        match.length === 1 && match[0]!.position === unique.position
+          ? [match[0]!.key]
+          : null;
+      else keys = match.length <= 1 ? match.map((copy) => copy.key) : null;
+    } else if (group || copies.some((copy) => copy.date !== null)) {
+      const made = stamp(lock.created_at);
+      const before = legacyCandidates(copies, made);
+      if (unknown || made === null) keys = null;
+      else if (before.length <= 1) keys = before.map((copy) => copy.key);
+      else if (slotRow && sharedDate(before) !== null && before.some((copy) => copy.key === slotRow.key))
+        keys = [slotRow.key];
+      else keys = null;
+    } else if (pinnedRow) {
+      keys = [pinnedRow.key];
+    } else if (slotRow) {
+      keys = [slotRow.key];
+    } else keys = copies.length <= 1 ? copies.map((r) => r.key) : null;
+    out.keysByLock[lock.id] = [];
+    if (keys === null) {
+      out.conflicts[lock.id] =
+        occurrenceSnapshotId !== undefined || group?.kind === "snapshot-bound"
+          ? "Workshop cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify. If the pin is still unresolved, choose Remove this lock in Track locks and pin the copy you want."
+          : "Workshop cannot tell which copy was pinned. Choose Remove this lock in Track locks, then pin the copy you want.";
+      continue;
+    }
+    for (const key of keys) {
+      const pins = claims.get(key);
+      if (pins) pins.push(lock);
+      else claims.set(key, [lock]);
+    }
+  }
+  // Evaluate overlap on the saved rows before projecting any holds into the draft.
+  for (const [key, pins] of claims) {
+    if (pins.length > 1) {
+      const message =
+        "More than one saved lock points to this copy. In Track locks, use Remove this lock on the lock you want to release.";
+      out.overlappingRows[key] = message;
+      for (const pin of pins) out.conflicts[pin.id] = message;
+      continue;
+    }
+    const pin = pins[0]!;
+    if (inDraft.get(key) !== pin.track_uri) continue;
+    out.keysByLock[pin.id] = [key];
+    out.held[key] = true;
+    out.byKey[key] = pin;
+  }
+  return out;
 }
 export function lockLabel(
   lock: Pick<TrackLock, "lock_tier" | "expires_at">,

@@ -4,11 +4,11 @@ Spotify's uncached reads can lag a write we already know succeeded: right after
 an acknowledged write they may return the new track list with the previous
 snapshot_id, or (briefly) the previous track list entirely. Snapshot strings are
 opaque and unique per revision, so this module judges an observation by its
-complete ordered content, using snapshots only to recognise a stale read of a
-point this run already passed through.
+complete ordered content and known snapshots. Positional writes require an
+exact revision carrying the expected occurrence order.
 """
 
-from .planner import advance, content
+from .planner import TRACK_ADDED_AT, advance, content, is_move
 
 STALE_READ = "stale_read"
 CURRENT, STALE, CHANGED = "current", "stale", "changed"
@@ -43,22 +43,25 @@ def observation_verdict(observed, expected, snapshot, earlier):
     our own write returns the previous revision). A snapshot this run has never
     seen, even over identical content, belongs to another writer: the fence
     stays for unknown snapshots, and Spotify has been seen lagging only to
-    revisions the run already knows.
+    revisions the run already knows. For positional moves, only the exact
+    expected revision and its fingerprints are current.
     STALE: content and snapshot together equal a point this run already passed.
     A snapshot is never reused by a later revision, so this is a lagging read
     of an older state, not an edit.
     CHANGED: anything else.
     """
-    current = content(observed)
+    positional = TRACK_ADDED_AT in expected
+    current = content(observed, occurrences=positional)
     observed_snapshot = observed.get("snapshot_id")
     if current.get("scope") == "metadata":
         # A snapshot is no evidence for metadata-only content.
         return CURRENT if current == expected else CHANGED
     if current == expected:
-        if (not snapshot or observed_snapshot == snapshot
-                or any(observed_snapshot == known for _, known in earlier)):
+        if observed_snapshot == snapshot and snapshot:
             return CURRENT
-        return CHANGED
+        if any(observed_snapshot == known for _, known in earlier):
+            return STALE if positional else CURRENT
+        return CURRENT if not snapshot and not positional else CHANGED
     if any(current == state and observed_snapshot == known for state, known in earlier):
         return STALE
     # The track list can lag while the snapshot is already fresh: an earlier state under the
@@ -70,15 +73,34 @@ def observation_verdict(observed, expected, snapshot, earlier):
 
 def reconcile_resource(resource, batches, observed):
     """Return proposed acknowledgements or a conflict; never dispatch Spotify writes."""
-    current = content(observed)
-    metadata_only = current.get("scope") == "metadata"
     expected, snapshot, earlier, pending = walk(resource, batches)
+    if TRACK_ADDED_AT not in resource["baseline"] and any(is_move(item) for item in batches):
+        # Version 1 move plans written without occurrence evidence cannot prove their positions.
+        return [], "occurrence_identity_unavailable"
+    current = content(observed, occurrences=TRACK_ADDED_AT in expected)
+    if TRACK_ADDED_AT in expected and TRACK_ADDED_AT not in current:
+        return [], "occurrence_identity_unavailable"
+    metadata_only = current.get("scope") == "metadata"
     verdict = observation_verdict(observed, expected, snapshot, earlier)
     mismatch = STALE_READ if verdict == STALE else "external_edit"
     if pending is None or pending["state"] in ("prepared", "rejected"):
         return ([], None) if verdict == CURRENT else ([], mismatch)
     if pending["state"] != "dispatched":
         return [], "invalid_journal"
+    if is_move(pending):
+        if not snapshot or pending.get("snapshot_before") != snapshot:
+            return [], "snapshot_ambiguous"
+        if verdict == CURRENT:
+            # The same revision and rows can lag our write. Only a reader that
+            # independently proves the observation is settled can authorize replay.
+            if observed.get("settled") is True and advance(expected, pending) != expected:
+                return [], "replay_settled"
+            return [], "unsettled_dispatch"
+        if current == advance(expected, pending):
+            # An external writer can produce the same rows at an unknown revision.
+            # Only a durable write response identifies the revision we produced.
+            return [], "snapshot_ambiguous"
+        return [], "unsettled_dispatch" if verdict == STALE else "external_edit"
     # A dispatched batch may or may not have landed, so here the snapshot is
     # evidence: a landed write always moves it to a revision we have not seen.
     compatible = metadata_only or not snapshot or observed.get("snapshot_id") == snapshot

@@ -10,17 +10,19 @@ import hashlib
 import json
 from copy import deepcopy
 
+from shuffify.services.occurrence_moves import plan_moves
 from shuffify.spotify.api import MAX_PLAYLIST_TRACKS, TOO_MANY_TRACKS
 
 BATCH_SIZE = 100
 DETAIL_FIELDS = frozenset(("name", "public", "description"))
+TRACK_ADDED_AT = "track_added_at"
 
 
 class PlanTooLarge(ValueError):
     """A plan would list, or leave in its playlist, more tracks than one Spotify playlist can hold."""
 
 
-def content(observed):
+def content(observed, *, occurrences=False):
     tracks = observed.get("track_uris")
     metadata = observed.get("metadata", {})
     if not isinstance(metadata, dict):
@@ -30,20 +32,47 @@ def content(observed):
                                                    if key in DETAIL_FIELDS}}
     if not isinstance(tracks, (list, tuple)) or any(not isinstance(uri, str) for uri in tracks):
         raise ValueError("A complete ordered track list is required")
-    return {"track_uris": list(tracks), "metadata": {key: deepcopy(value) for key, value in metadata.items()
-                                                   if key in DETAIL_FIELDS}}
+    state = {"track_uris": list(tracks), "metadata": {key: deepcopy(value) for key, value in metadata.items()
+                                                     if key in DETAIL_FIELDS}}
+    stamps = observed.get(TRACK_ADDED_AT)
+    if (occurrences and isinstance(stamps, (list, tuple)) and len(stamps) == len(tracks)
+            and all(stamp is None or isinstance(stamp, str) for stamp in stamps)):
+        state[TRACK_ADDED_AT] = list(stamps)
+    return state
+
+
+def is_move(item):
+    return item["path"].endswith("/items") and item["method"] == "PUT" and "range_start" in item["body"]
 
 
 def state_hash(state):
     return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def batch(method, path, body, before, after):
+def batch(method, path, body, before, after, before_hash=None):
     return {
         "method": method, "path": path, "body": deepcopy(body),
-        "before_hash": state_hash(before), "after_hash": state_hash(after),
+        "before_hash": before_hash or state_hash(before), "after_hash": state_hash(after),
         "state": "prepared", "attempts": 0, "snapshot_before": None, "snapshot_id": None,
     }
+
+
+def apply_action_rows(rows, action):
+    """Apply a frozen playlist action to (URI, source slot) rows. New entries have no source."""
+    uris, kind = action["track_uris"], action["kind"]
+    if kind == "remove":
+        removed = set(uris)
+        return [row for row in rows if row[0] not in removed]
+    added = [(uri, None) for uri in uris]
+    if kind == "replace":
+        return added
+    if kind != "add":
+        raise ValueError(f"Unknown playlist action: {kind}")
+    position = action.get("position")
+    position = len(rows) if position is None else position
+    result = rows.copy()
+    result[position:position] = added
+    return result
 
 
 def advance(state, item):
@@ -54,13 +83,29 @@ def advance(state, item):
         after["track_uris"] = list(state["track_uris"])
     if not path.endswith("/items"):
         after["metadata"].update(deepcopy(body))
+    elif is_move(item):
+        start, before, length = body["range_start"], body["insert_before"], body.get("range_length", 1)
+        at = before - length if before > start else before
+        for field in ("track_uris", TRACK_ADDED_AT):
+            if field in state:
+                rows = list(state[field])
+                block = rows[start:start + length]
+                del rows[start:start + length]
+                rows[at:at] = block
+                after[field] = rows
     elif method == "PUT":
+        after.pop(TRACK_ADDED_AT, None)  # A replacement assigns new added_at values.
         after["track_uris"] = list(body["uris"])
     elif method == "POST":
+        after.pop(TRACK_ADDED_AT, None)
         index = body.get("position", len(after["track_uris"]))
         after["track_uris"][index:index] = body["uris"]
     elif method == "DELETE":
         removed = {entry["uri"] for entry in body["items"]}
+        if TRACK_ADDED_AT in state:
+            after[TRACK_ADDED_AT] = [
+                stamp for uri, stamp in zip(state["track_uris"], state[TRACK_ADDED_AT]) if uri not in removed
+            ]
         after["track_uris"] = [uri for uri in after["track_uris"] if uri not in removed]
     else:
         raise ValueError("Unsupported Spotify mutation method")
@@ -76,7 +121,7 @@ def replay(state, batches):
     return states
 
 
-def plan(kind, resource, before, *, uris=(), position=None, details=None):
+def plan(kind, resource, before, *, uris=(), position=None, details=None, sources=None):
     values = list(uris)
     # An add is measured by the playlist it leaves; every other plan by the list it sends.
     size = len(values) + (len(before["track_uris"]) if kind == "add" else 0)
@@ -89,7 +134,9 @@ def plan(kind, resource, before, *, uris=(), position=None, details=None):
     def append(method, target, body):
         nonlocal current
         after = advance(current, {"method": method, "path": target, "body": body})
-        batches.append(batch(method, target, body, current, after))
+        # Each batch starts from the state the previous one left, so reuse its hash.
+        batches.append(batch(method, target, body, current, after,
+                             batches[-1]["after_hash"] if batches else None))
         current = after
 
     if kind == "replace":
@@ -108,6 +155,14 @@ def plan(kind, resource, before, *, uris=(), position=None, details=None):
     elif kind == "remove":
         for start in range(0, len(values), BATCH_SIZE):
             append("DELETE", path, {"items": [{"uri": uri} for uri in values[start:start + BATCH_SIZE]]})
+    elif kind == "move":
+        rows = current["track_uris"]
+        if (sources is None or len(sources) != len(rows) or len(values) != len(rows)
+                or any(type(source) is not int for source in sources)
+                or [rows[source] for source in sources if 0 <= source < len(rows)] != values):
+            raise ValueError("The row sources do not describe a rearrangement of the baseline")
+        for start, before_index in plan_moves(sources):
+            append("PUT", path, {"range_start": start, "insert_before": before_index, "range_length": 1})
     elif kind == "details":
         body = {key: deepcopy(value) for key, value in (details or {}).items()
                 if key in DETAIL_FIELDS and (key not in current["metadata"] or current["metadata"][key] != value)}

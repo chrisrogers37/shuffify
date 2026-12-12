@@ -112,22 +112,33 @@ the scheduler permit them. Workspace owners can pause individual routines or
 use their workspace controls. Turning off scheduling still leaves the setup
 link visible with an explanation.
 
-For a release rollback, use a build that supports starter routines and ships
-the migration chain through the current database head. For the removal of the
-launch switch, the rollback release is `590e2bf` (#374), which uses the same
-schema and supports both the starter calendar and verified execution records.
-Keep the additive migrations applied.
+For standalone #373 on schema `302000000005`, the rollback release is
+`590e2bf` (#374).
 
-If an incident requires handing off to a worker without starter support, deploy
-a schema-compatible build with the drain procedure from #374 and set its legacy
-`ROUTINE_STARTER_ENABLED=false` before starting its API and worker processes.
-Stop all processes that can still admit starter work before running the check
-on the compatible build. Keep a compatible worker running to settle accepted
-executions. Run `flask check-starter-rollback --disable` to pause saved starters
-and clear unadmitted slots. Run `flask check-starter-rollback` after the drain.
-Wait for exit zero with `ready` true and keep the compatible API's gate closed
-throughout the handoff. Verify the older worker against the migrated schema
-before letting it consume the shared queue.
+For the combined occurrence-pin release on `121000000002`, keep both pin
+migrations applied. In a private clone at the deployed pin revision, apply
+the server-side inverse of the #373 merge to restore the starter gate and
+drain command.
+
+```sh
+git fetch origin refs/pull/372/head
+git diff 24d4f28 bf6a644 -- config.py shuffify | git apply --3way
+```
+
+If `routine_capture.py` conflicts, keep the current pin import and capture
+logic alongside the restored `starter_enabled` import and manual admission
+guard. Stage the resolution in the clone. Restore a dump of the migrated
+database to a private PostgreSQL database. Verify normal startup at
+`121000000002` and rehearse the drain on that copy.
+
+Stop the ungated API and worker processes. Run the candidate API and workers
+with `ROUTINE_STARTER_ENABLED=false`. Run
+`flask check-starter-rollback --disable` to pause saved starters and clear
+unadmitted starter slots. Let these workers settle accepted executions.
+Repeat `flask check-starter-rollback` until it exits zero with `ready` true.
+Keep the gate closed for the duration of the rollback. Verify that any
+replacement worker supports the migrated schema and retained operations
+before it consumes the shared queue.
 
 ## History and local effects
 

@@ -481,6 +481,16 @@ class SpotifyAPI:
 
         return True
 
+    @api_error_handler
+    @observed_mutation("move")
+    def reorder_playlist_tracks(self, playlist_id: str, track_uris: List[str], sources: List[int]) -> bool:
+        """Rearrange existing rows with positional moves, which keep every row's added_at.
+
+        ``sources`` holds, per final slot, the index of the row it takes from the current order.
+        Only a durable journal can freeze and verify the moves, so this refuses to run without one.
+        """
+        raise SpotifyAPIError("A positional reorder requires a journaled operation")
+
     @contextmanager
     def _write_batch(self, playlist_id, method, track_uris, batch_idx, total_batches):
         """Keep the confirmed prefix when a subsequent batch fails before or during dispatch."""

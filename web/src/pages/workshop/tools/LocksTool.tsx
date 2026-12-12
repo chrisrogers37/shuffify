@@ -3,7 +3,14 @@ import { Button } from "../../../components/ui/controls";
 import type { WorkshopToolContext } from "../workspace";
 import type { Occurrence } from "../core/types";
 import { ToolFeedback, useRetry, useTools } from "./hooks";
-import { lockAction, lockLabel } from "./model";
+import {
+  lockAction,
+  lockLabel,
+  pinCompleteDatesRequiredMessage,
+  pinSnapshotRequiredMessage,
+  pinTierChangeNeedsCompleteDates,
+  requiresPinSnapshot,
+} from "./model";
 export function LockRowAction({
   context,
   occurrence,
@@ -11,25 +18,39 @@ export function LockRowAction({
   context: WorkshopToolContext;
   occurrence: Occurrence;
 }) {
-  const { t, state } = useTools(context.controller),
+  const { t, state, workshop } = useTools(context.controller),
     s = state.locks,
-    lock = s.items.find((l) => l.track_uri === occurrence.uri),
+    resolution = t.getLockResolution(),
+    lock = resolution.byKey[occurrence.key],
+    unresolved = s.items.some((pin) =>
+      pin.track_uri === occurrence.uri && resolution.conflicts[pin.id]),
     p = context.controller.permission("locks"),
+    baselineRow = workshop.baseline.find((row) => row.key === occurrence.key),
+    needsCompleteDates = lock && pinTierChangeNeedsCompleteDates(workshop.baseline, lock),
+    needsReload =
+      baselineRow &&
+      !workshop.baselineSnapshotId &&
+      requiresPinSnapshot(workshop.baseline, occurrence.key),
+    reason = !baselineRow
+      ? "Save this track to the playlist first."
+      : p.reason || resolution.overlappingRows[occurrence.key] || (needsCompleteDates
+        ? pinCompleteDatesRequiredMessage
+        : needsReload ? pinSnapshotRequiredMessage : ""),
     wait = useRetry(s.retryUntil);
   return (
     <div className="sh-tools-row-lock">
       <p>
-        {lock ? lockLabel(lock) : "Not held"}. A lock applies to every
-        occurrence of this track.
+        {lock ? lockLabel(lock) : s.phase === "ready" && !unresolved ? "Not held" : "Lock status unconfirmed"}.
+        {" "}A lock holds only the selected row.
       </p>
       <Button
         variant="secondary"
         busy={s.busy}
         aria-disabled={
-          !p.allowed || s.phase !== "ready" || s.unknown || wait > 0
+          !!reason || s.phase !== "ready" || s.unknown || wait > 0
         }
         aria-describedby={
-          !p.allowed ? `lock-rights-${occurrence.key}` : undefined
+          reason ? `lock-rights-${occurrence.key}` : undefined
         }
         onClick={() => {
           void t.toggleLock(occurrence.key);
@@ -37,9 +58,19 @@ export function LockRowAction({
       >
         {lockAction(lock)}
       </Button>
-      {!p.allowed && (
+      {reason && (
         <p id={`lock-rights-${occurrence.key}`} className="sh-tools-muted">
-          {p.reason}
+          {reason}
+        </p>
+      )}
+      {(needsReload || needsCompleteDates) && p.allowed && s.phase === "ready" && (
+        <Button variant="secondary" onClick={() => context.openReview()}>
+          Open Spotify comparison
+        </Button>
+      )}
+      {s.conflict && s.conflict !== reason && (
+        <p role="alert" className="sh-tools-error">
+          {s.conflict}
         </p>
       )}
       {(s.unknown || s.error) && (
@@ -58,11 +89,12 @@ export function LockRowAction({
     </div>
   );
 }
-export function LocksTool({ controller: c }: WorkshopToolContext) {
+export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
   const { t, state, workshop } = useTools(c),
     s = state.locks,
     p = c.permission("locks"),
     wait = useRetry(s.retryUntil),
+    resolution = t.getLockResolution(),
     heading = useRef<HTMLHeadingElement>(null);
   const unlock = async () => {
     await t.unlockAll();
@@ -74,14 +106,18 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
         Active track locks
       </h3>
       <p>
-        Lock a track for 30 days, then permanently, then release it. Every
-        occurrence of a held URI keeps its position during preview and row
-        moves.
+        Lock a row for 30 days, then permanently, then release it. During
+        preview, each locked row stays in its slot and other copies can move.
       </p>
       <p>
         {s.items.length} active {s.items.length === 1 ? "lock" : "locks"} ·{" "}
         {s.items.filter((l) => l.lock_tier === "super").length} permanent
       </p>
+      {s.conflict && (
+        <p role="alert" className="sh-tools-error">
+          {s.conflict}
+        </p>
+      )}
       <ToolFeedback value={s} id="tools-locks" />
       <div className="sh-tools-actions">
         <Button
@@ -114,30 +150,70 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
       )}
       <ul className="sh-tools-list">
         {s.items.map((lock) => {
-          const rows = workshop.working.filter((o) => o.uri === lock.track_uri),
-            track = t.knownTrack(lock.track_uri);
+          const keys = resolution.keysByLock[lock.id] ?? [],
+            rows = workshop.working.filter((o) => keys.includes(o.key)),
+            row = rows[0],
+            unresolved = !!resolution.conflicts[lock.id],
+            track = t.knownTrack(lock.track_uri),
+            needsCompleteDates = pinTierChangeNeedsCompleteDates(workshop.baseline, lock),
+            needsReload =
+              row &&
+              !workshop.baselineSnapshotId &&
+              requiresPinSnapshot(workshop.baseline, row.key),
+            reloadHint = needsReload || needsCompleteDates ? `lock-reload-${lock.id}` : undefined;
           return (
             <li key={lock.id} className="sh-tools-card">
               <h4>{track?.name ?? lock.track_uri}</h4>
               <p>{lockLabel(lock)}</p>
-              <p className="sh-tools-muted">
-                {rows.length} matching{" "}
-                {rows.length === 1 ? "occurrence" : "occurrences"} in this draft
-                {rows.length
-                  ? ` · positions ${workshop.working.flatMap((o, i) => (o.uri === lock.track_uri ? [i + 1] : [])).join(", ")}`
-                  : ""}
-              </p>
-              {rows[0] && (
+              {unresolved ? (
+                <p className="sh-tools-muted">Pinned copy unconfirmed. Saved position {lock.position + 1}.</p>
+              ) : (
+                <p className="sh-tools-muted">
+                  {rows.length} matching{" "}
+                  {rows.length === 1 ? "occurrence" : "occurrences"} in this draft
+                  {rows.length
+                    ? ` · positions ${workshop.working.flatMap((o, i) => (keys.includes(o.key) ? [i + 1] : [])).join(", ")}`
+                    : ""}
+                </p>
+              )}
+              {row && (
                 <Button
                   variant="secondary"
                   busy={s.busy}
-                  aria-disabled={!p.allowed || s.unknown || wait > 0}
+                  aria-disabled={
+                    !p.allowed || s.unknown || wait > 0 || needsReload || needsCompleteDates
+                  }
+                  aria-describedby={reloadHint}
                   onClick={() => {
-                    void t.toggleLock(rows[0]!.key);
+                    void t.toggleLock(row.key);
                   }}
                 >
                   {lockAction(lock)}
                 </Button>
+              )}
+              {(unresolved || needsCompleteDates) && (
+                <Button
+                  variant="danger"
+                  busy={s.busy}
+                  aria-disabled={
+                    !p.allowed || s.phase !== "ready" || s.unknown || wait > 0
+                  }
+                  onClick={async () => {
+                    if (await t.removeLock(lock.id)) heading.current?.focus();
+                  }}
+                >
+                  Remove this lock
+                </Button>
+              )}
+              {(needsReload || needsCompleteDates) && (
+                <>
+                  <p id={reloadHint} className="sh-tools-muted">
+                    {needsCompleteDates ? pinCompleteDatesRequiredMessage : pinSnapshotRequiredMessage}
+                  </p>
+                  <Button variant="secondary" onClick={() => openReview()}>
+                    Open Spotify comparison
+                  </Button>
+                </>
               )}
             </li>
           );

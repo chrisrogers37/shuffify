@@ -16,6 +16,7 @@ from shuffify.models.db import ActivityLog, WorkshopSession, db
 from shuffify.models.playlist import Playlist
 from shuffify.services import PlaylistAccessError, workshop_session_service
 from shuffify.services.base import commit_failure
+from shuffify.services.shuffle_service import ShuffleResult
 from shuffify.services.workspace_control import withdraw_workspace
 from shuffify.spotify.api import SpotifyAPI
 from shuffify.spotify.exceptions import SpotifyTokenExpiredError
@@ -90,7 +91,9 @@ class TestWorkshopPreviewShuffle:
 
         mock_playlist = _make_mock_playlist()
         shuffled = [f"spotify:track:track{i}" for i in [3, 1, 5, 2, 4]]
-        mock_shuffle_svc.execute.return_value = shuffled
+        mock_shuffle_svc.execute_occurrences.return_value = ShuffleResult(
+            shuffled, [2, 0, 4, 1, 3]
+        )
         algo_mock = Mock()
         algo_mock.name = "Basic"
         mock_shuffle_svc.get_algorithm.return_value = algo_mock
@@ -111,6 +114,7 @@ class TestWorkshopPreviewShuffle:
         data = response.get_json()
         assert data["success"] is True
         assert data["shuffled_uris"] == shuffled
+        assert data["shuffled_sources"] == [2, 0, 4, 1, 3]
 
     def test_preview_shuffle_requires_auth(self, client):
         """Unauthenticated preview should return 401."""

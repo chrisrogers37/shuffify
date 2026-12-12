@@ -3,11 +3,39 @@
 import logging
 from copy import deepcopy
 
+from shuffify.models.db import JobExecution, TrackLock
+from shuffify.schemas.requests import check_row_sources
 from shuffify.services.activity_log_service import ActivityLogService
+from shuffify.services.operations.planner import TRACK_ADDED_AT, apply_action_rows
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.track_lock_service import TrackLockService
 
 logger = logging.getLogger(__name__)
+
+
+def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), remove=()):
+    """Use complete observations and, when available, the writer's frozen row edits."""
+    old, new = before["track_uris"], after["track_uris"]
+    old_dates, new_dates = before.get(TRACK_ADDED_AT), after.get(TRACK_ADDED_AT)
+    snapshots = {"before_snapshot_id": before.get("snapshot_id"), "after_snapshot_id": after.get("snapshot_id")}
+    if old_dates is not None and len(old_dates) != len(old):
+        old_dates = None
+    if new_dates is not None and len(new_dates) != len(new):
+        new_dates = None
+
+    if prepend or append or remove:
+        # These writers remove every copy of the selected URIs and insert at an end.
+        removed = set(remove)
+        kept = [i for i, uri in enumerate(old) if uri not in removed]
+        if [*prepend, *(old[i] for i in kept), *append] == new:
+            sources = [None] * len(prepend) + kept + [None] * len(append)
+    try:
+        check_row_sources(old, new, sources)
+    except ValueError:
+        logger.warning("Verified playlist order did not match its saved source mapping")
+        sources = None
+    return {**snapshots, "before_uris": old, "before_added_at": old_dates,
+            "after_added_at": new_dates, "sources": sources}
 
 
 class OperationBookkeeping:
@@ -66,8 +94,47 @@ class OperationBookkeeping:
         )
         return activity.to_dict()
 
-    def reconcile_locks(self, playlist_id, track_uris):
-        """Apply the existing orphan-removal and position rules without a separate commit."""
+    def prepared_lock_rows(self, plan_key, before, after):
+        """Reconstruct each written playlist's source rows from its frozen actions."""
+        pinned = {
+            playlist for playlist, in self.session.query(TrackLock.spotify_playlist_id).filter(
+                TrackLock.workspace_id == self.workspace_id, TrackLock.spotify_playlist_id.in_(after),
+            ).distinct()
+        }
+        if not pinned:
+            return {}
+        operation = self.session.get(JobExecution, self.operation_id)
+        plan = operation.journal.get("runtime", {}).get("prepared", {}).get(plan_key, {})
+        rows_by_resource = {}
+        for action in plan.get("actions", ()):
+            resource = action["resource"]
+            if resource not in pinned:
+                continue
+            if resource not in rows_by_resource:
+                rows_by_resource[resource] = [(uri, pos) for pos, uri in enumerate(before[resource]["track_uris"])]
+            rows_by_resource[resource] = apply_action_rows(rows_by_resource[resource], action)
+
+        identity = {}
+        for resource, rows in rows_by_resource.items():
+            observed = after[resource]
+            sources = [source for _, source in rows] if [uri for uri, _ in rows] == observed["track_uris"] else None
+            identity[resource] = verified_lock_rows(before[resource], observed, sources=sources)
+        return identity
+
+    def reconcile_prepared_locks(self, plan_key, applied):
+        after = applied["after"]
+        identities = self.prepared_lock_rows(plan_key, applied["before"], after)
+        return self.reconcile_linked_locks(after, identities)
+
+    def reconcile_linked_locks(self, after, identities):
+        return {
+            resource: self.reconcile_locks(resource, after[resource]["track_uris"], **identity)
+            for resource, identity in identities.items()
+        }
+
+    def reconcile_locks(self, playlist_id, track_uris, **row_identity):
+        """Reconcile pins with any verified row provenance in the same transaction."""
         return TrackLockService.update_positions_after_reorder(
             self.workspace_id, playlist_id, list(track_uris), session=self.session, commit=False,
+            **row_identity,
         )

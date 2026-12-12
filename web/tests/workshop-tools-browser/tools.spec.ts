@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { checks, start, open, close, panel } from "./helpers";
+import { workshopTrack } from "../../src/fixtures/workshop";
 checks();
 test("a busy Workshop save displays refusal without the other operation's result", async ({ page }, info) => {
   await start(page);
@@ -101,11 +102,13 @@ test("all seven dynamic algorithms retain controls and preview only the local du
     "2026-02-01T12:00:00Z",
   ]);
 });
-test("row lock cycles affect both duplicate positions and unknown reply requires GET without repeating POST", async ({
+test("distinct-date copies use ordinary lock cycling and an unknown reply requires GET without repeating POST", async ({
   page,
 }) => {
   const calls = await start(page, "workshop-tools-lock-lost");
   const first = page.locator("[data-occurrence]").first();
+  const sibling = page.locator("[data-occurrence]").nth(2);
+  await expect(sibling).toContainText("First Light");
   await first.getByRole("button", { name: /^Actions for / }).click();
   await first
     .getByRole("button", { name: "Lock for 30 days", exact: true })
@@ -120,12 +123,21 @@ test("row lock cycles affect both duplicate positions and unknown reply requires
     .getByRole("button", { name: "Lock for 30 days", exact: true })
     .dispatchEvent("click");
   expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(1);
+  const sent = JSON.parse(
+    calls.find((c) => c.path.endsWith("/locks/toggle"))!.body!,
+  );
+  expect(sent.position).toBe(0);
+  expect(sent.added_at).toBe("2026-01-01T12:00:00Z");
+  expect(sent).not.toHaveProperty("expected_snapshot_id");
   await first
     .getByRole("button", { name: "Refresh locks", exact: true })
     .click();
   await expect(
     first.getByRole("button", { name: "Lock permanently", exact: true }),
   ).toBeVisible();
+  // The original row alone is held; the sibling copy stays movable.
+  await expect(first.getByRole("button", { name: /^Drag / })).toBeDisabled();
+  await expect(sibling.getByRole("button", { name: /^Drag / })).toBeEnabled();
   await first
     .getByRole("button", { name: "Lock permanently", exact: true })
     .click();
@@ -137,6 +149,390 @@ test("row lock cycles affect both duplicate positions and unknown reply requires
     first.getByRole("button", { name: "Lock for 30 days", exact: true }),
   ).toBeVisible();
   expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(3);
+});
+test("a stale same-date pin preserves the draft until same-tab Reload and uses the new snapshot", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
+  const original = workshopTrack(1);
+  const tracks = [workshopTrack(2), original, workshopTrack(1, "2026-01-01T07:00:00-05:00")];
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const sent: unknown[] = [];
+  let pin: Record<string, unknown> | null = null;
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: "current-revision", current_tracks: tracks,
+      current_track_uris: tracks.map((track) => track.uri),
+    } }),
+  );
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: pin ? [pin] : [] } }),
+  );
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (sent.length === 1) {
+      return route.fulfill({ status: 409, json: {
+        success: false, error_code: "stale_pin_baseline", category: "error",
+        message: "The selected copy could not be confirmed.",
+      } });
+    }
+    pin = {
+      id: 1, spotify_playlist_id: "target", track_uri: body.track_uri,
+      position: body.position, added_at: body.added_at, lock_tier: "standard",
+      occurrence_snapshot_id: body.expected_snapshot_id,
+      created_at: "2026-02-02T12:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+    };
+    return route.fulfill({ json: { success: true, lock: pin } });
+  });
+
+  const rows = page.locator("[data-occurrence]");
+  await rows.nth(1).getByRole("button", { name: /^Actions/ }).click();
+  await rows.nth(1).getByRole("button", { name: "Remove from draft", exact: true }).click();
+  const openRow = async (position: number) => {
+    const row = rows.nth(position);
+    await row.getByRole("button", { name: /^Actions/ }).click();
+    return row.getByRole("button", { name: "Lock for 30 days", exact: true });
+  };
+  const stale = await openRow(0);
+  await stale.click();
+  await expect(stale).toBeDisabled();
+  await expect(rows.first()).toContainText("Check current Spotify, then Reload from Spotify");
+  await stale.dispatchEvent("click");
+  expect(sent).toEqual([{
+    track_uri: original.uri, position: 0, added_at: original.added_at,
+    expected_snapshot_id: "fixture-target-initial",
+  }]);
+  await expect(rows).toHaveCount(2);
+
+  await rows.first().getByRole("button", { name: "Open Spotify comparison" }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  const reload = panel(page).getByRole("button", { name: "Reload from Spotify", exact: true });
+  await reload.click();
+  const confirmation = page.getByRole("dialog", { name: "Reload from Spotify?" });
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await reload.click();
+  await confirmation.getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("Night Drive");
+  await (await openRow(1)).click();
+  await expect(rows.nth(1)).toContainText("Held");
+  expect(sent[1]).toEqual({
+    track_uri: original.uri, position: 1, added_at: original.added_at,
+    expected_snapshot_id: "current-revision",
+  });
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+});
+test("Refresh locks cannot make a stale same-date pin safe to change by ID", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+
+  const copy = workshopTrack(1, "2026-01-01T07:00:00-05:00");
+  let pinTier = "standard";
+  let pinSnapshotId = "fixture-target-initial";
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: [{
+      id: 42, spotify_playlist_id: "target", track_uri: copy.uri,
+      position: 2, added_at: copy.added_at, lock_tier: pinTier,
+      occurrence_snapshot_id: pinSnapshotId,
+      created_at: "2026-02-02T12:00:00Z",
+      expires_at: pinTier === "super" ? null : "2099-01-01T00:00:00Z",
+    }] } }),
+  );
+  const sent: unknown[] = [];
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: {
+      success: false, error_code: "stale_pin_baseline", category: "error",
+      message: "The selected copy could not be confirmed.",
+    } });
+  });
+
+  const refresh = panel(page).getByRole("button", { name: "Refresh locks", exact: true });
+  await refresh.click();
+  const upgrade = panel(page).getByRole("button", { name: "Lock permanently", exact: true });
+  await upgrade.click();
+  await expect(panel(page)).toContainText("The selected copy could not be confirmed.");
+  expect(sent).toEqual([{
+    track_uri: copy.uri, position: 2, lock_id: 42, added_at: copy.added_at,
+    expected_snapshot_id: "fixture-target-initial",
+  }]);
+
+  pinTier = "super";
+  pinSnapshotId = "external-revision";
+  await refresh.click();
+  await expect(panel(page).getByRole("button", { name: "Remove this lock", exact: true })).toBeEnabled();
+  await expect(panel(page).getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
+  await expect(panel(page)).toContainText("Check current Spotify, then Reload from Spotify");
+  await close(page);
+  const oldRow = page.locator("[data-occurrence]").nth(2);
+  await oldRow.getByRole("button", { name: /^Actions/ }).click();
+  await expect(oldRow.getByRole("button", { name: "Lock for 30 days", exact: true })).toBeDisabled();
+  await expect(oldRow.getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
+  expect(sent).toHaveLength(1);
+});
+test("an unresolved dated lock can be removed without unlocking the other lock", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+  const dated = workshopTrack(1);
+  const other = workshopTrack(2);
+  const unresolved = {
+    id: 42, spotify_playlist_id: "target", track_uri: dated.uri, position: 0,
+    added_at: dated.added_at,
+    lock_tier: "super", created_at: null, expires_at: null,
+  };
+  const held = {
+    id: 43, spotify_playlist_id: "target", track_uri: other.uri, position: 1,
+    added_at: other.added_at, lock_tier: "super", created_at: null, expires_at: null,
+  };
+  let locks = [unresolved, held];
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks } }),
+  );
+  await page.route("**/api/workshop/target/locks/42", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(route.request().postData()).toBeNull();
+    locks = [held];
+    return route.fulfill({ json: { success: true, count: 1 } });
+  });
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  const unresolvedCard = panel(page).getByRole("listitem").filter({ hasText: dated.name });
+  const heldCard = panel(page).getByRole("listitem").filter({ hasText: other.name });
+  await expect(unresolvedCard).toContainText("Pinned copy unconfirmed.");
+  await expect(unresolvedCard.getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
+  await expect(heldCard.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
+  await expect(heldCard.getByRole("button", { name: "Remove this lock", exact: true })).toHaveCount(0);
+  await unresolvedCard.getByRole("button", { name: "Remove this lock", exact: true }).click();
+  await expect(unresolvedCard).toHaveCount(0);
+  await expect(panel(page).getByRole("heading", { name: "Active track locks" })).toBeFocused();
+  await expect(heldCard.getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  await close(page);
+  const rows = page.locator("[data-occurrence]");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
+});
+test("overlapping dated and legacy pins only offer removal by their own saved IDs", async ({ page }) => {
+  const calls = await start(page);
+  const older = workshopTrack(1);
+  const newer = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const other = workshopTrack(2);
+  const current = [newer, other, older];
+  const dated = {
+    id: 41, spotify_playlist_id: "target", track_uri: older.uri, position: 0,
+    added_at: older.added_at, lock_tier: "super", created_at: null, expires_at: null,
+  };
+  const legacy = { ...dated, id: 42, position: 2, added_at: null, created_at: "2026-01-15T12:00:00Z" };
+  const unrelated = { ...dated, id: 43, track_uri: other.uri, position: 1, added_at: other.added_at };
+  let locks = [dated, legacy, unrelated];
+  const removed: number[] = [];
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: "external-revision", current_tracks: current,
+      current_track_uris: current.map((track) => track.uri),
+    } }),
+  );
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks } }),
+  );
+  await page.route("**/api/workshop/target/locks/42", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    removed.push(42);
+    locks = [dated, unrelated];
+    return route.fulfill({ json: { success: true, count: 1 } });
+  });
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+
+  const disputedRow = page.locator("[data-occurrence]").nth(2);
+  await expect(disputedRow.getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  await disputedRow.getByRole("button", { name: /^Actions/ }).click();
+  const rowAction = disputedRow.getByRole("button", { name: "Lock for 30 days", exact: true });
+  await expect(rowAction).toBeDisabled();
+  await rowAction.dispatchEvent("click");
+  await open(page, "Track locks");
+  const cards = panel(page).getByRole("listitem").filter({ hasText: older.name });
+  await expect(cards.getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
+  await expect(cards.getByRole("button", { name: "Remove this lock", exact: true })).toHaveCount(2);
+  await cards.filter({ hasText: "Saved position 3." })
+    .getByRole("button", { name: "Remove this lock", exact: true }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  expect(removed).toEqual([42]);
+  expect(calls.filter((call) => call.path.endsWith("/locks/toggle"))).toHaveLength(0);
+  await close(page);
+  await expect(disputedRow).toContainText("Held");
+  await expect(page.locator("[data-occurrence]").nth(1)).toContainText("Held");
+});
+test("incomplete sibling dates preserve preview holds and disable an unanchored tier change", async ({ page }, info) => {
+  const calls = await start(page);
+  const dated = workshopTrack(1);
+  const other = workshopTrack(2);
+  const sibling = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const snapshotId = "fixture-target-initial";
+  let pin = {
+    id: 42, spotify_playlist_id: "target", track_uri: dated.uri, position: 0,
+    added_at: dated.added_at, lock_tier: "standard", created_at: null,
+    expires_at: "2099-01-01T00:00:00Z", occurrence_snapshot_id: undefined as string | undefined,
+  };
+  await open(page, "Track locks");
+  await expect(panel(page)).toContainText("No tracks are held.");
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: [pin] } }),
+  );
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: "Lock permanently", exact: true })).toBeEnabled();
+  await close(page);
+
+  const partial = [dated, other, { ...sibling, added_at: null }];
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: snapshotId, current_tracks: partial,
+      current_track_uris: partial.map((track) => track.uri),
+    } }),
+  );
+  const toggles: unknown[] = [];
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    toggles.push(route.request().postDataJSON());
+    pin = { ...pin, lock_tier: "super" };
+    return route.fulfill({ json: { success: true, lock: pin } });
+  });
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+
+  const row = page.locator("[data-occurrence]").first();
+  await expect(row).toContainText("Held");
+  await row.getByRole("button", { name: /^Actions/ }).click();
+  const rowAction = row.getByRole("button", { name: "Lock permanently", exact: true });
+  await expect(rowAction).toBeDisabled();
+  await expect(row).toContainText("Reload from Spotify to refresh the dates");
+  await rowAction.dispatchEvent("click");
+  await open(page, "Track locks");
+  const cardAction = panel(page).getByRole("button", { name: "Lock permanently", exact: true });
+  await expect(cardAction).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "Remove this lock", exact: true })).toBeEnabled();
+  await cardAction.dispatchEvent("click");
+  expect(toggles).toEqual([]);
+  await close(page);
+
+  await open(page, "Shuffle options");
+  await panel(page).getByRole("button", { name: "Preview shuffle", exact: true }).click();
+  await expect.poll(() => calls.filter((call) => call.path.endsWith("/preview-shuffle")).length).toBe(1);
+  const preview = JSON.parse(calls.find((call) => call.path.endsWith("/preview-shuffle"))!.body!);
+  expect(preview.locked_positions).toEqual({ 0: dated.uri });
+  if (info.project.name === "tools-360") await expect(panel(page)).toHaveCount(0);
+  else await close(page);
+
+  pin = { ...pin, occurrence_snapshot_id: snapshotId };
+  await open(page, "Track locks");
+  await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
+  await expect(cardAction).toBeEnabled();
+  await cardAction.click();
+  await expect(panel(page).getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  expect(toggles).toEqual([{
+    track_uri: dated.uri, position: 0, lock_id: pin.id, added_at: dated.added_at,
+    expected_snapshot_id: snapshotId,
+  }]);
+});
+test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
+  const calls = await start(page);
+  const original = workshopTrack(1);
+  const newer = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const other = workshopTrack(2);
+  const reloaded = [other, original, newer];
+  const saved = [newer, original, other];
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const rows = page.locator("[data-occurrence]");
+  const originalActions = rows.first();
+  await originalActions.getByRole("button", { name: /^Actions/ }).click();
+  await originalActions.getByRole("button", { name: "Lock for 30 days", exact: true }).click();
+  await expect(originalActions.getByRole("button", { name: "Lock permanently", exact: true })).toBeEnabled();
+  await expect(originalActions.getByRole("button", { name: /^Drag/ })).toBeDisabled();
+
+  let current = reloaded;
+  const observed = () => ({
+    representable: true,
+    loaded_at: "2026-02-02T12:00:00Z",
+    current_tracks: current,
+    current_track_uris: current.map((t) => t.uri),
+  });
+  let lockReads = 0;
+  await page.route("**/api/workshop/target/locks", (route) => {
+    lockReads++;
+    return route.fulfill({ json: { success: true, locks: [{
+      id: 1, spotify_playlist_id: "target", track_uri: original.uri,
+      position: 1, lock_tier: "standard", added_at: original.added_at,
+      created_at: "2026-02-02T12:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+    }] } });
+  });
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: { success: true, ...observed() } }),
+  );
+  await page.route("**/api/operations/2001", (route) => {
+    current = saved;
+    return route.fulfill({ json: { success: true, operation: {
+      id: 2001, kind: "workshop_commit", state: "succeeded", targets: ["target"],
+      started_at: null, completed_at: null, progress: {},
+      recovery: { available: false, action: null, reason: null },
+      result: {
+        success: true, target_status: "saved", message: "Playlist saved to Spotify.",
+        confirmed_batches: 1, total_batches: 1, saved_track_uris: saved.map((t) => t.uri),
+        ...observed(),
+      },
+    } } });
+  });
+
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+  await expect(rows.first()).toContainText("Night Drive");
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.nth(2).getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  expect(lockReads).toBe(1);
+
+  await open(page, "Shuffle options");
+  await panel(page).getByRole("combobox", { name: "Shuffle algorithm", exact: true })
+    .selectOption("NewestFirstShuffle");
+  await panel(page).getByRole("spinbutton", { name: /^Window size/ }).fill("1");
+  await panel(page).getByRole("button", { name: "Preview shuffle", exact: true }).click();
+  await expect(rows.last()).toContainText("Night Drive");
+  const preview = JSON.parse(calls.find((call) => call.path.endsWith("/preview-shuffle"))!.body!);
+  expect(preview.algorithm).toBe("NewestFirstShuffle");
+  expect(preview.jitter).toBe("1");
+  expect(preview.locked_positions).toEqual({ 1: original.uri });
+  expect(preview.tracks.map((t: { added_at: string }) => t.added_at))
+    .toEqual(reloaded.map((t) => t.added_at));
+  await page.getByRole("button", { name: "Review & save", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Save to Spotify", exact: true }).click();
+  await expect(panel(page).getByRole("region", { name: "Retained operation" }))
+    .toContainText("Playlist saved to Spotify.");
+  const commit = JSON.parse(calls.find((call) => call.path.endsWith("/commit"))!.body!);
+  expect(commit.sources).toEqual([2, 1, 0]);
+  expect(commit.baseline_added_at).toEqual(reloaded.map((t) => t.added_at));
+  expect(commit.track_uris).toEqual(saved.map((t) => t.uri));
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await expect(panel(page)).toContainText("Current order matches this draft.");
+  await close(page);
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  expect(lockReads).toBe(2);
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
 test("catalog pagination preserves exact IDs and adding twice never duplicates or sends a Spotify write", async ({
   page,
@@ -165,6 +561,13 @@ test("catalog pagination preserves exact IDs and adding twice never duplicates o
   await expect(panel(page).locator(".sh-tools-track")).toHaveCount(13);
   await close(page);
   await expect(page.locator("[data-occurrence]")).toHaveCount(4);
+  const added = page.locator("[data-occurrence]").last();
+  await added.getByRole("button", { name: /^Actions for / }).click();
+  await expect(
+    added.getByRole("button", { name: "Lock for 30 days", exact: true }),
+  ).toBeDisabled();
+  await expect(added.getByText("Save this track to the playlist first.")).toBeVisible();
+  expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(0);
   expect(calls.filter((c) => c.path.endsWith("/commit"))).toHaveLength(0);
   expect(
     JSON.parse(calls.filter((c) => c.path === "/api/workshop/search")[1]!.body!)
@@ -353,9 +756,26 @@ test("active lock read failure blocks editing until explicit retry and supports 
     .getByRole("button", { name: "Lock for 30 days", exact: true });
   await lock.focus();
   await page.keyboard.press("Enter");
-  await expect(page.locator("[data-occurrence]").nth(2)).toContainText("Held");
+  const rows = page.locator("[data-occurrence]");
+  await expect(rows.first()).toContainText("Held");
+  await expect(rows.nth(2)).not.toContainText("Held");
   await page.keyboard.press("Escape");
   await expect(actions).toBeFocused();
+  const siblingActions = rows.nth(2).getByRole("button", { name: /^Actions for / });
+  await siblingActions.focus();
+  await page.keyboard.press("Enter");
+  const siblingLock = rows.nth(2).getByRole("button", { name: "Lock for 30 days", exact: true });
+  await expect(siblingLock).toBeEnabled();
+  await siblingLock.focus();
+  await page.keyboard.press("Enter");
+  await expect(rows.nth(2)).toContainText("Held");
+  await page.keyboard.press("Escape");
+  await expect(siblingActions).toBeFocused();
+  const toggles = calls.filter((call) => call.path.endsWith("/locks/toggle"));
+  expect(toggles.map((call) => JSON.parse(call.body!))).toEqual([
+    { track_uri: workshopTrack(1).uri, position: 0, added_at: "2026-01-01T12:00:00Z" },
+    { track_uri: workshopTrack(1).uri, position: 2, added_at: "2026-02-01T12:00:00Z" },
+  ]);
   await open(page, "Shuffle options");
   await page
     .getByRole("button", { name: "Preview shuffle", exact: true })

@@ -7,6 +7,10 @@ export interface TrackLock {
   lock_tier: "standard" | "super";
   created_at: string | null;
   expires_at: string | null;
+  /** Spotify added_at of the pinned row, when known. */
+  added_at?: string | null;
+  /** Spotify revision that verifies the pinned slot for an ambiguous copy. */
+  occurrence_snapshot_id?: string;
 }
 export interface Snapshot {
   id: number;
@@ -52,6 +56,8 @@ export interface SearchPage {
 }
 export interface PreviewResult {
   uris: string[];
+  /** Previewed row behind each slot; absent from servers that predate it. */
+  sources?: number[];
   algorithm: string;
 }
 export interface PreviewBody {

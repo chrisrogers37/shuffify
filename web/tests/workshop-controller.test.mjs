@@ -120,7 +120,7 @@ test("Workshop operation observations must match the reviewed kind and target", 
 test("locks block moving held rows/landing on held positions but removal remains allowed", async () => {
   const { c } = await harness();
   const rows = c.getSnapshot().working;
-  c.setLocks({ [uri(2)]: true });
+  c.setLocks({ [rows[1].key]: true });
   assert.equal(c.moveOccurrence(rows[0].key, 2), false);
   assert.equal(c.moveOccurrence(rows[1].key, 3), false);
   assert.equal(c.removeOccurrence(rows[1].key), true);
@@ -172,6 +172,8 @@ test("review is deeply frozen; duplicate activation dispatches one exact queued 
     {
       baseline_track_uris: [uri(1), uri(2), uri(1)],
       track_uris: [uri(2), uri(1), uri(1)],
+      sources: [1, 2, 0],
+      baseline_added_at: ["first", "2026-01-01T00:00:00Z", "second"],
     },
   );
 });
@@ -406,11 +408,14 @@ test("snapshot local CRUD claims stay resource scoped while Pause and unrelated 
 });
 test("a complete confirmed save advances this baseline only with exact desired order", async () => {
   const h = await harness((path) =>
-    path.endsWith("/commit")
+    path === "/api/workshop/target"
+      ? json({ ...context(), snapshot_id: "initial-revision" })
+      : path.endsWith("/commit")
       ? json({ success: true, operation_id: 2001, operation: operation() }, 202)
       : null,
   );
   const { c } = h;
+  assert.equal(c.getSnapshot().baselineSnapshotId, "initial-revision");
   c.removeOccurrence(c.getSnapshot().working[1].key);
   await c.submitReviewed((await c.prepareReview()).id);
   h.finish(
@@ -432,6 +437,7 @@ test("a complete confirmed save advances this baseline only with exact desired o
     [uri(1), uri(1)],
   );
   assert.equal(c.hasDraft(), false);
+  assert.equal(c.getSnapshot().baselineSnapshotId, undefined);
 });
 test("a queued visibility change holds metadata only and never replaces an edited track draft", async () => {
   const review = {
@@ -512,6 +518,24 @@ test("a malformed terminal success cannot unlock a fresh save or advance the bas
   assert.equal(c.getSnapshot().baseline.length, 3);
   assert.equal(c.permission("save").allowed, false);
 });
+test("a saved URI order with contradictory observed tracks cannot advance the baseline", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/commit")
+      ? json({ success: true, operation_id: 2001, operation: operation() }, 202)
+      : null,
+  );
+  const { c } = h;
+  c.removeOccurrence(c.getSnapshot().working[1].key);
+  await c.submitReviewed((await c.prepareReview()).id);
+  h.finish(operation(2001, "succeeded", {
+    success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
+    saved_track_uris: [uri(1), uri(1)], current_track_uris: [uri(1), uri(1)],
+    current_tracks: [track(1), track(2)], representable: true,
+    loaded_at: "2026-01-01T00:00:00Z",
+  }));
+  assert.equal(c.getSnapshot().baseline.length, 3);
+  assert.equal(c.permission("save").allowed, false);
+});
 test("snapshot restore adopts only verified resource order plus returned occurrence DTOs and confirmed history", async () => {
   const { verifiedRestore } =
     await import("../src/pages/workshop/core/client.ts");
@@ -540,6 +564,9 @@ test("snapshot restore adopts only verified resource order plus returned occurre
     },
   });
   assert.deepEqual(verifiedRestore(op, r).track_uris, [uri(2)]);
+  assert.equal(verifiedRestore(op, r).snapshot_id, undefined);
+  op.result.snapshot_id = "restored-revision";
+  assert.equal(verifiedRestore(op, r).snapshot_id, "restored-revision");
   const wrong = structuredClone(op);
   wrong.result.operation.resources[0].current_track_uris = [uri(1)];
   assert.equal(verifiedRestore(wrong, r), null);
@@ -639,7 +666,7 @@ test("manual moves preserve legacy source/destination lock checks and permit cro
   c.removeOccurrence(c.getSnapshot().working[2].key);
   c.appendTracks([track(3)], { mode: "append", origin: "test" });
   const rows = c.getSnapshot().working;
-  c.setLocks({ [uri(2)]: true });
+  c.setLocks({ [rows[1].key]: true });
   assert.equal(c.moveOccurrence(rows[0].key, 3), true);
   assert.deepEqual(
     c.getSnapshot().working.map((r) => r.uri),
@@ -647,6 +674,47 @@ test("manual moves preserve legacy source/destination lock checks and permit cro
   );
   const input = c.getPreviewInput();
   assert.equal(c.applyPreview(input, [uri(3), uri(2), uri(1)]), false);
+});
+test("a preview keeps each duplicate's own row instead of matching rows by URI", async () => {
+  const { c } = await harness();
+  const [a, b, d] = c.getSnapshot().working; // [A, B, A again]
+  const input = c.getPreviewInput();
+  assert.equal(c.applyPreview(input, [uri(1), uri(1), uri(2)], [2, 0, 1]), true);
+  assert.deepEqual(
+    c.getSnapshot().working.map((r) => r.key),
+    [d.key, a.key, b.key],
+  );
+});
+test("a preview that moves the held copy of a duplicate onto the other copy is refused", async () => {
+  const { c } = await harness();
+  const [a, , d] = c.getSnapshot().working;
+  c.setLocks({ [a.key]: true });
+  const input = c.getPreviewInput();
+  assert.deepEqual(input.locked_positions, { 0: uri(1) });
+  const before = c.getSnapshot().working.map((r) => r.key);
+  // The URIs satisfy the held slot, but the row there is the other copy.
+  assert.equal(c.applyPreview(input, [uri(1), uri(2), uri(1)], [2, 1, 0]), false);
+  assert.deepEqual(c.getSnapshot().working.map((r) => r.key), before);
+  assert.equal(c.applyPreview(input, [uri(1), uri(1), uri(2)], [0, 2, 1]), true);
+  assert.equal(c.getSnapshot().working[0].key, a.key);
+  assert.equal(c.getSnapshot().working[1].key, d.key);
+});
+test("a preview without row identity still leaves the held copy in its slot", async () => {
+  const { c } = await harness();
+  const [, , d] = c.getSnapshot().working;
+  c.setLocks({ [d.key]: true });
+  const input = c.getPreviewInput();
+  assert.equal(c.applyPreview(input, [uri(2), uri(1), uri(1)]), true);
+  assert.equal(c.getSnapshot().working[2].key, d.key);
+});
+test("a URI-only preview reserves the later pinned copy before assigning the other copy", async () => {
+  const { c } = await harness();
+  c.appendTracks([track(3)], { mode: "append", origin: "catalog" });
+  const [free, b, held, d] = c.getSnapshot().working;
+  c.setLocks({ [held.key]: true });
+  const order = [b, d, held, free];
+  assert.equal(c.applyPreview(c.getPreviewInput(), order.map(r => r.uri)), true);
+  assert.deepEqual(c.getSnapshot().working.map(r => r.key), order.map(r => r.key));
 });
 test("a settled blocking ID cannot adopt another action as this refused Workshop save", async () => {
   const t = await harness((path) =>

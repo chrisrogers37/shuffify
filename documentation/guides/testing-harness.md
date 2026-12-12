@@ -84,6 +84,52 @@ Shutdown gives the worker up to 30 minutes to drain its current operation.
 The worker stops before a database reset. Schedule definitions live in the
 database; live registrations remain in worker memory.
 
+### Keep data from an early Workshop pin preview
+
+A local database that ran the occurrence-pin PR before the Activity migrations
+landed can report the latest pin revision while missing Activity tables. The
+pin revisions kept their IDs as the PR moved onto newer versions of main.
+
+For a preview you want to keep, stop its API and worker, back up the database,
+and restore that backup to a separate local database. Point `DATABASE_URL` at
+the restored copy. From the checkout that originally applied the pin migration,
+record its `down_revision` from `121000000001_track_lock_slot.py`. The preview
+bases were `301000000002`, `302000000002`, and `302000000004`. Use the
+database's migration log or its original checkout at the time of upgrade to
+identify the base. The current PR file records the production base instead.
+
+In the restored database, read `alembic_version.version_num` and inspect
+`track_locks`. Revision `121000000001` has `occurrence_added_at`.
+Revision `121000000002` has both `occurrence_added_at` and
+`occurrence_snapshot_id`. Save the pin IDs and positions for comparison.
+Proceed once the recorded revision, columns, and original base agree.
+A database upgraded from main's `302000000005` already has the delivery
+schema and follows the ordinary `flask db upgrade` path.
+
+Run the following with the current checkout and the restored local copy.
+Set `PIN_PREVIEW_BASE` and `PIN_PREVIEW_REVISION` to the values verified above.
+
+```sh
+set -eu
+: "${DATABASE_URL:?set this to the restored local preview copy}"
+: "${PIN_PREVIEW_BASE:?set the verified original base}"
+: "${PIN_PREVIEW_REVISION:?set the verified pin revision}"
+export FLASK_APP=run:app FLASK_SKIP_DOTENV=1 SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1
+flask db stamp "$PIN_PREVIEW_BASE"
+flask db upgrade 302000000005
+flask db stamp "$PIN_PREVIEW_REVISION"
+flask db upgrade
+```
+
+The first stamp lets Alembic apply the missing Activity revisions. The second
+records the pin migrations whose columns were already present. The final
+upgrade adds any remaining pin migrations. If a command fails, retain the
+original backup and inspect the failed step before continuing. Verify that
+both pin columns exist, the saved IDs and positions match, and
+`activity_email_deliveries`, `workspace_feed_events.email_pending`, and
+`routine_slot_facts.email_enabled` exist before starting the preview against
+the repaired copy.
+
 ## Safety
 
 Processes the harness starts (the app, the migration step and the fake

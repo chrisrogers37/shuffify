@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import ShuffleAlgorithm
-from .utils import extract_uris
 
 # Timezone-aware minimum datetime used as fallback for missing/bad added_at
 _DATETIME_MIN = datetime.min.replace(tzinfo=timezone.utc)
@@ -71,29 +70,34 @@ class NewestFirstShuffle(ShuffleAlgorithm):
         Returns:
             List of track URIs in newest-first order with jitter.
         """
+        tracks = list(tracks)
+        return [tracks[i]["uri"] for i in self.shuffle_indices(tracks, **kwargs)]
+
+    def shuffle_indices(
+        self,
+        tracks: List[Dict[str, Any]],
+        **kwargs,
+    ) -> List[int]:
+        """Order rows, not URI keys, so each duplicate keeps its own date."""
         jitter = kwargs.get("jitter", 5)
 
-        uris = extract_uris(tracks)
-        if len(uris) <= 1:
-            return uris
+        indices = [i for i, track in enumerate(tracks) if track.get("uri")]
+        if len(indices) <= 1:
+            return indices
 
-        # Sort occurrences, not URI keys: duplicate additions may have
-        # different dates and must retain their own chronological positions.
-        dated_uris = [
-            (track["uri"], self._parse_added_at(track.get("added_at")))
-            for track in tracks if track.get("uri")
-        ]
-        sorted_uris = [
-            uri for uri, _ in sorted(dated_uris, key=lambda item: item[1], reverse=True)
-        ]
+        ordered = sorted(
+            indices,
+            key=lambda i: self._parse_added_at(tracks[i].get("added_at")),
+            reverse=True,
+        )
 
         # Apply jitter: shuffle within windows
         if jitter <= 1:
-            return sorted_uris
+            return ordered
 
         result = []
-        for i in range(0, len(sorted_uris), jitter):
-            window = sorted_uris[i: i + jitter]
+        for i in range(0, len(ordered), jitter):
+            window = ordered[i: i + jitter]
             random.shuffle(window)
             result.extend(window)
 

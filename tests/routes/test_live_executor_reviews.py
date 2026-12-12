@@ -5,7 +5,7 @@ run compares its review with the current state is exercised where it happens.
 """
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -27,19 +27,23 @@ from shuffify.models.db import (
     db,
 )
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
+from shuffify.services.operations.commands.routine_facts import BINDING_KEY, input_key, plan_key
+from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
+from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.source_resolver import SourceResolver
 from shuffify.services.source_resolver.direct_api_pathway import DirectAPIPathway
 from shuffify.services.upstream_source_service import UpstreamSourceService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
-from shuffify.spotify.exceptions import SpotifyAPIError, SpotifyNotFoundError
+from shuffify.spotify.exceptions import SpotifyAPIError, SpotifyNotFoundError, SpotifyRateLimitError
 from shuffify.worker import OperationWorker
 from tests.paths import api_path
 from tests.queued_operations import post_and_run, run_operation, scoped_history, worker_api
 from tests.routes.live_review_helpers import binding_bundle, history, post_context, seed_history, serving
 from tests.routes.test_live_raid_outcomes import MutableSpotify, uri
+from tests.services.operations.test_crash_recovery import Crash, expire_lease
 from tests.workspaces import new_workspace, workspace_of
 
 DIGEST = "a" * 64
@@ -55,12 +59,15 @@ class Spotify(MutableSpotify):
         self.playlists.update(archive=[uri(5)], second=[], fresh=[uri(7)], p1=[uri(1)])
         self.metadata_reads, self.track_reads = [], []
         self.failing, self.foreign = {}, set()
+        self.occurrence_dates = {}
 
     def get_playlist(self, playlist_id, **kwargs):
         self.metadata_reads.append(playlist_id)
         if playlist_id in self.failing:
             raise self.failing[playlist_id]
         metadata = super().get_playlist(playlist_id, **kwargs)
+        if hasattr(self, "revisions"):
+            metadata["snapshot_id"] = str(self.revisions[playlist_id])
         if playlist_id in self.foreign:
             metadata["owner"] = {"id": "someone-else"}
         return metadata
@@ -68,6 +75,26 @@ class Spotify(MutableSpotify):
     def get_playlist_tracks(self, playlist_id, **kwargs):
         self.track_reads.append(playlist_id)
         return super().get_playlist_tracks(playlist_id, **kwargs)
+
+    def get_playlist_items_raw(self, playlist_id, limit=50, offset=0):
+        page = super().get_playlist_items_raw(playlist_id, limit=limit, offset=offset)
+        if playlist_id in self.occurrence_dates:
+            dates = self.occurrence_dates[playlist_id][offset:offset + limit]
+            for item, date in zip(page["items"], dates, strict=True):
+                item["added_at"] = date
+        return page
+
+    def update_playlist_tracks(self, playlist_id, uris):
+        result = super().update_playlist_tracks(playlist_id, uris)
+        if playlist_id in self.occurrence_dates:
+            self.revisions[playlist_id] += 1
+            self.occurrence_dates[playlist_id] = ["2026-01-04T00:00:00Z"] * len(uris)
+        return result
+
+    def playlist_add_items(self, playlist_id, uris, position=None):
+        super().playlist_add_items(playlist_id, uris, position)
+        if hasattr(self, "revisions"):
+            self.revisions[playlist_id] += 1
 
 
 @pytest.fixture
@@ -668,6 +695,484 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
     db.session.refresh(row)
     assert row.is_enabled is False
     workshop.register.assert_not_called()
+
+
+@pytest.mark.parametrize("second_slot", [False, True], ids=["one-lock", "two-unique-slots"])
+def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, monkeypatch, second_slot):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    workshop.api.playlists["target"] = [uri(1), uri(2), uri(1), uri(3)]
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    workshop.api.occurrence_dates["target"] = [february, january, january, january]
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    locks = [{"position": 0, "track_uri": uri(1)}]
+    if second_slot:
+        locks.append({"position": 3, "track_uri": uri(3)})
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target",
+                  created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"), **lock)
+        for lock in locks
+    ])
+    db.session.commit()
+
+    reviewed = scope(routine_review(workshop.client, row.id))
+    assert workshop.api.track_reads == []
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded"
+    stored = db.session.get(JobExecution, response.operation["id"])
+    assert stored.payload["command"]["config"]["locks"] == locks
+    expected_sources = [0, 2, 1, 3] if second_slot else [0, 3, 2, 1]
+    assert stored.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == expected_sources
+
+
+@pytest.fixture(params=[(1, 2), (2, 1)], ids=["insert-1-then-2", "insert-2-then-1"])
+def shared_legacy_slot(workshop, request):
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(track),
+                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"))
+        for track in request.param
+    ])
+    db.session.commit()
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    workshop.api.occurrence_dates["target"] = ["2026-01-01T00:00:00Z"] * 4
+    return routine(workshop.workspace, JobType.SHUFFLE)
+
+
+@pytest.mark.parametrize("slot_zero", [1, 2])
+def test_reviewed_shuffle_holds_the_exact_row_when_legacy_locks_share_a_slot(
+    workshop, shared_legacy_slot, monkeypatch, slot_zero,
+):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    matching = uri(slot_zero)
+    stale = uri(2 if slot_zero == 1 else 1)
+    workshop.api.playlists["target"] = [matching, stale, matching, uri(3)]
+    path = api_path(f"/schedules/{shared_legacy_slot.id}/run")
+
+    reviewed = scope(routine_review(workshop.client, shared_legacy_slot.id))
+    review_reads = workshop.api.track_reads.copy()
+    response = post_and_run(workshop.client, workshop.api, path, json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [("replace", "target", [matching, uri(3), matching, stale])]
+    stored = db.session.get(JobExecution, response.operation["id"])
+    assert stored.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [0, 3, 2, 1]
+    assert "target" in review_reads
+
+
+@pytest.mark.parametrize("move_slot", [0, 2], ids=["changed-match", "same-match-new-revision"])
+def test_reviewed_shuffle_refuses_relocation_with_legacy_locks_sharing_a_slot(
+    workshop, shared_legacy_slot, move_slot,
+):
+    tracks = [uri(1), uri(2), uri(3), uri(4)]
+    workshop.api.playlists["target"] = tracks
+    reviewed = scope(routine_review(workshop.client, shared_legacy_slot.id))
+    tracks[move_slot], tracks[1] = tracks[1], tracks[move_slot]
+    workshop.api.revisions["target"] += 1
+    fresh_scope = scope(routine_review(workshop.client, shared_legacy_slot.id))
+
+    response = post_and_run(
+        workshop.client, workshop.api, api_path(f"/schedules/{shared_legacy_slot.id}/run"),
+        json={"reviewed_scope": reviewed},
+    )
+
+    assert_review_changed(response, "schedule")
+    assert_nothing_ran(workshop.api, rows=1)
+    assert fresh_scope != reviewed
+
+
+@pytest.mark.parametrize(("job_type", "cut", "mapping", "review_matches", "outcome"), [
+    (JobType.RAID_AND_SHUFFLE, "prepared", "moves", False, "failed"),
+    (JobType.RAID_AND_SHUFFLE, "inputs", "moves", False, "failed"),
+    (JobType.SHUFFLE, "plan", "holds", True, "succeeded"),
+    (JobType.SHUFFLE, "prepared", "holds", True, "succeeded"),
+    (JobType.SHUFFLE, "prepared", "holds", False, "failed"),
+    (JobType.SHUFFLE, "prepared", "missing", True, "failed"),
+    (JobType.SHUFFLE, "prepared", "wrong-uris", True, "failed"),
+    (JobType.RAID_AND_SHUFFLE, "rate-limited", "moves", False, "failed"),
+    (JobType.RAID_AND_SHUFFLE, "rate-limited", "holds", True, "succeeded"),
+    (JobType.SHUFFLE, "attempted", "moves", False, "needs_attention"),
+    (JobType.SHUFFLE, "lost-response", "moves", False, "succeeded"),
+    (JobType.SHUFFLE, "acknowledged", "moves", False, "succeeded"),
+], ids=[
+    "moving-after-collect", "inputs-after-collect", "valid-legacy-plan", "valid-legacy-batch", "unproved-legacy-review",
+    "missing-sources", "sources-disagree-with-uris", "rate-limited-unsafe", "rate-limited-safe",
+    "attempted", "lost-response", "acknowledged",
+])
+def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_intent(
+    workshop, monkeypatch, job_type, cut, mapping, review_matches, outcome,
+):
+    from shuffify.services import live_executor_context_service
+    from shuffify.services.operations.commands import routine_capture, routines
+    from shuffify.services.operations.executors import shuffle
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    baseline = [uri(1), uri(2), uri(3)]
+    workshop.api.playlists.update(target=baseline.copy(), persisted=[uri(8)])
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    workshop.api.occurrence_dates["target"] = ["2026-01-01T00:00:00Z"] * len(baseline)
+    lock_order = (2, 1) if review_matches else (1, 2)
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(track), position=0)
+        for track in lock_order
+    ])
+    row = routine(workshop.workspace, job_type)
+    path = api_path(f"/schedules/{row.id}/run")
+    prepare, ensure_replace, ack = OperationRuntime.prepare, DurableJournal.ensure_replace, DurableJournal._ack
+    replace = workshop.api.update_playlist_tracks
+    expected_sources = [2, 1, 0] if mapping == "moves" else [0, 2, 1]
+    desired = [baseline[source] for source in expected_sources]
+
+    def old_algorithm(self, tracks, **kwargs):
+        if mapping == "holds" and not review_matches:
+            return [tracks[0]["uri"], tracks[2]["uri"], tracks[1]["uri"]]
+        return [track["uri"] for track in reversed(tracks)]
+
+    def freeze(runtime, name, calculate):
+        def legacy_plan():
+            value = calculate()
+            assert value["sources"] == expected_sources
+            if mapping == "missing":
+                value.pop("sources")
+            elif mapping == "wrong-uris":
+                value["sources"] = [0, 1, 2]
+            return value
+
+        result = prepare(runtime, name, legacy_plan if name == plan_key("shuffle") else calculate)
+        if (cut == "inputs" and name == input_key("shuffle")) or (cut == "plan" and name == plan_key("shuffle")):
+            raise Crash()
+        return result
+
+    def stop_after_preparing(journal, *args, **kwargs):
+        ensure_replace(journal, *args, **kwargs)
+        raise Crash()
+
+    def stop_during_replace(playlist_id, uris):
+        if cut == "lost-response":
+            replace(playlist_id, uris)
+        raise Crash()
+
+    def reject_replace(playlist_id, uris):
+        raise SpotifyRateLimitError("Retry the rejected Shuffle write", retry_after=60)
+
+    def stop_after_ack(journal, step, *args, **kwargs):
+        ack(journal, step, *args, **kwargs)
+        if step["resource"] == "target":
+            raise Crash()
+
+    with monkeypatch.context() as old:
+        for module in (live_executor_context_service, routine_capture, routines, shuffle):
+            old.setattr(module, "pin_slots_need_observation", lambda locks: False)
+        old.setattr(BasicShuffle, "shuffle", old_algorithm)
+        old.setattr(OperationRuntime, "prepare", freeze)
+        if cut == "prepared":
+            old.setattr(DurableJournal, "ensure_replace", stop_after_preparing)
+        elif cut == "rate-limited":
+            old.setattr(workshop.api, "update_playlist_tracks", reject_replace)
+        elif cut in {"attempted", "lost-response"}:
+            old.setattr(workshop.api, "update_playlist_tracks", stop_during_replace)
+        elif cut == "acknowledged":
+            old.setattr(DurableJournal, "_ack", stop_after_ack)
+        reviewed = scope(routine_review(workshop.client, row.id))
+        assert workshop.api.track_reads == []
+        accepted = workshop.client.post(path, json={"reviewed_scope": reviewed})
+        assert accepted.status_code == 202
+        operation_id = accepted.get_json()["operation"]["id"]
+        if cut == "rate-limited":
+            deferred = run_operation(workshop.client, workshop.api, operation_id, accepted)
+            assert deferred.operation["state"] == "running"
+        else:
+            with pytest.raises(Crash):
+                run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    repository = OperationRepository()
+    frozen = repository.get(operation_id).journal
+    assert frozen["boundaries"]["current"]["name"] == "shuffle"
+    values = frozen["runtime"]["prepared"]
+    assert len(values[input_key("shuffle")]["command"]["config"]["locks"]) == 2
+    assert (plan_key("shuffle") in values) == (cut != "inputs")
+    target_batches = [batch for plan in frozen["plans"] if plan["resource"] == "target" for batch in plan["batches"]]
+    expected_state = {
+        "prepared": "prepared",
+        "rate-limited": "rejected",
+        "attempted": "dispatched",
+        "lost-response": "dispatched",
+        "acknowledged": "acknowledged",
+    }.get(cut)
+    assert [batch["state"] for batch in target_batches] == ([expected_state] if expected_state else [])
+    if cut in {"attempted", "lost-response", "rate-limited"}:
+        assert target_batches[0]["attempts"] == 1
+    collect_writes = [("add", "collection", [uri(8)])] if job_type == JobType.RAID_AND_SHUFFLE else []
+    target_write = ("replace", "target", desired)
+    assert workshop.api.writes == collect_writes + ([target_write] if cut in {"lost-response", "acknowledged"} else [])
+    if cut == "rate-limited":
+        rejected = target_batches[0]
+        assert rejected["last_http_status"] == 429
+        assert rejected["next_attempt_at"]
+        assert [step["name"] for step in frozen["boundaries"]["accepted"]] == ["raid"]
+        assert workshop.api.playlists["target"] == baseline
+        # Make the durable provider deadline due without waiting or bypassing recovery.
+        rejected["next_attempt_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        with repository.engine.begin() as connection:
+            connection.execute(update(JobExecution).where(JobExecution.id == operation_id).values(journal=frozen))
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda *args, **kwargs: pytest.fail("Shuffle was recomputed"))
+    expire_lease(repository, operation_id)
+    response = run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    assert response.operation["state"] == outcome, response.get_json()
+    assert workshop.api.writes == collect_writes + ([target_write] if outcome == "succeeded" else [])
+    assert workshop.api.playlists["target"] == (desired if outcome == "succeeded" else baseline)
+    stored = repository.get(operation_id).journal
+    if outcome == "failed":
+        result = response.get_json()["operation"]
+        assert (result["error_code"], result["retryable"]) == ("review_changed", False)
+        steps = stored["boundaries"]["accepted"]
+        assert [step["name"] for step in steps] == (["raid"] if collect_writes else [])
+    elif outcome == "needs_attention":
+        assert stored["recovery"]["reason"] == "unsettled_dispatch"
+    elif cut == "rate-limited":
+        assert [step["name"] for step in stored["boundaries"]["accepted"]] == ["raid", "shuffle"]
+
+
+@pytest.fixture
+def moved_pin(workshop):
+    date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
+    workshop.api.playlists["target"] = [uri(1), uri(2), uri(1), uri(3)]
+    workshop.api.occurrence_dates["target"] = [date, other, other, other]
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    db.session.add(TrackLock(
+        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
+        occurrence_added_at=datetime.fromisoformat(date),
+    ))
+    db.session.commit()
+
+    def move():
+        dates = workshop.api.occurrence_dates["target"]
+        dates[0], dates[2] = dates[2], dates[0]
+        workshop.api.revisions["target"] += 1
+
+    return move
+
+
+def test_fresh_review_runs_a_uniquely_dated_pin_at_its_moved_slot(workshop, moved_pin, monkeypatch):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    moved_pin()
+    reviewed = scope(routine_review(workshop.client, row.id))
+
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [("replace", "target", [uri(3), uri(2), uri(1), uri(1)])]
+    saved = db.session.get(JobExecution, response.operation["id"])
+    assert saved.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [3, 1, 2, 0]
+
+
+@pytest.mark.parametrize("restart", [None, "collect", "old_shuffle_inputs"])
+def test_fresh_review_and_run_resolve_relocated_legacy_and_dated_copies(workshop, monkeypatch, restart):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    legacy_created = datetime.fromisoformat("2026-01-15T00:00:00Z")
+    duplicate = uri(1)
+    workshop.api.playlists["target"] = [duplicate, uri(2), duplicate, uri(3)]
+    workshop.api.playlists["persisted"] = [uri(8)]
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 2)
+    # Spotify moved the February copy to the legacy pin's old slot before the review.
+    workshop.api.occurrence_dates["target"] = [february, january, january, january]
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+                  position=0, created_at=legacy_created),
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+                  position=2, occurrence_added_at=datetime.fromisoformat(february)),
+    ])
+    db.session.commit()
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    accepted = workshop.client.post(api_path(f"/schedules/{row.id}/run"), json={"reviewed_scope": reviewed})
+    assert accepted.status_code == 202
+    operation_id = accepted.get_json()["operation"]["id"]
+
+    if restart:
+        prepare, ensure_add = OperationRuntime.prepare, DurableJournal.ensure_add
+
+        def crash_after_collect_freeze(journal, *args, **kwargs):
+            ensure_add(journal, *args, **kwargs)
+            raise Crash("before the frozen collection add was sent")
+
+        def freeze_old_inputs(runtime, name, calculate):
+            def without_creation_times():
+                value = calculate()
+                for lock in value["command"]["config"]["locks"]:
+                    lock.pop("created_at", None)
+                return value
+
+            if name == plan_key("shuffle"):
+                raise Crash("before the shuffle plan was frozen")
+            return prepare(runtime, name, without_creation_times if name == input_key("shuffle") else calculate)
+
+        with monkeypatch.context() as cut:
+            if restart == "collect":
+                cut.setattr(DurableJournal, "ensure_add", crash_after_collect_freeze)
+            else:
+                cut.setattr(OperationRuntime, "prepare", freeze_old_inputs)
+            with pytest.raises(Crash):
+                run_operation(workshop.client, workshop.api, operation_id, accepted)
+        expire_lease(OperationRepository(), operation_id)
+
+    response = run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [
+        ("add", "collection", [uri(8)]), ("replace", "target", [duplicate, uri(3), duplicate, uri(2)]),
+    ]
+    stored = db.session.get(JobExecution, operation_id)
+    prepared = stored.journal["runtime"]["prepared"]
+    assert prepared[plan_key("shuffle")]["sources"] == [0, 3, 2, 1]
+    locks = prepared[input_key("shuffle")]["command"]["config"]["locks"]
+    assert locks[0]["created_at"] == legacy_created.isoformat()
+
+
+@pytest.mark.parametrize("job_type", [JobType.SHUFFLE, JobType.RAID_AND_SHUFFLE])
+def test_moving_a_pin_after_review_refuses_before_any_dispatch(workshop, moved_pin, job_type):
+    row = routine(workshop.workspace, job_type)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    moved_pin()
+    assert scope(routine_review(workshop.client, row.id)) != reviewed
+
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "failed"
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert_nothing_ran(workshop.api, rows=1)
+
+
+def test_move_after_worker_binding_still_refuses_before_shuffle_dispatch(workshop, moved_pin, monkeypatch):
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    prepare = OperationRuntime.prepare
+
+    def move_after_binding(runtime, name, calculate):
+        value = prepare(runtime, name, calculate)
+        if name == BINDING_KEY:
+            moved_pin()
+        return value
+
+    monkeypatch.setattr(OperationRuntime, "prepare", move_after_binding)
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert workshop.api.writes == []
+
+
+def test_move_between_binding_and_collect_observation_prevents_collection_add(workshop, moved_pin, monkeypatch):
+    workshop.api.playlists["persisted"] = [uri(8)]
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    read = OperationRuntime.read_resource
+
+    def move_before_collect_reads(runtime, resource):
+        if resource == "target" and workshop.api.revisions["target"] == 1:
+            assert BINDING_KEY in runtime.get_journal()["runtime"]["prepared"]
+            moved_pin()
+        return read(runtime, resource)
+
+    monkeypatch.setattr(OperationRuntime, "read_resource", move_before_collect_reads)
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "failed"
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert workshop.api.writes == []
+    stored = db.session.get(JobExecution, response.operation["id"])
+    collect = stored.journal["runtime"]["prepared"][plan_key("raid")]
+    assert collect["before"]["target"]["snapshot_id"] == "2"
+    assert [action["resource"] for action in collect["actions"]] == ["collection"]
+
+
+@pytest.mark.parametrize("legacy_mismatch", [False, True])
+def test_replay_sends_only_a_collect_frozen_against_the_reviewed_revision(
+    workshop, moved_pin, monkeypatch, legacy_mismatch,
+):
+    from shuffify.services.operations.commands import routines
+
+    workshop.api.playlists["persisted"] = [uri(8)]
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    accepted = workshop.client.post(api_path(f"/schedules/{row.id}/run"), json={"reviewed_scope": reviewed})
+    assert accepted.status_code == 202
+    operation_id = accepted.get_json()["operation"]["id"]
+    ensure_add = DurableJournal.ensure_add
+    prepare = OperationRuntime.prepare
+
+    def crash_after_freeze(journal, resource, *args, **kwargs):
+        ensure_add(journal, resource, *args, **kwargs)
+        assert resource == "collection"
+        raise Crash("before the frozen collection add was sent")
+
+    def move_after_binding(runtime, name, calculate):
+        value = prepare(runtime, name, calculate)
+        if name == BINDING_KEY:
+            moved_pin()
+        return value
+
+    with monkeypatch.context() as cut:
+        cut.setattr(DurableJournal, "ensure_add", crash_after_freeze)
+        if legacy_mismatch:
+            # Create the frozen plan the previous code could leave behind on a crash.
+            cut.setattr(routines, "_require_collect_review", lambda *args: None)
+            cut.setattr(OperationRuntime, "prepare", move_after_binding)
+        with pytest.raises(Crash):
+            run_operation(workshop.client, workshop.api, operation_id, accepted)
+    repository = OperationRepository()
+    stored = repository.get(operation_id)
+    assert stored.journal["boundaries"]["current"]["name"] == "raid"
+    plan, = stored.journal["plans"]
+    assert (plan["resource"], plan["batches"][0]["state"], workshop.api.writes) == ("collection", "prepared", [])
+
+    expire_lease(repository, operation_id)
+    response = run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    if legacy_mismatch:
+        assert response.operation["state"] == "failed"
+        assert response.get_json()["operation"]["error_code"] == "review_changed"
+        assert workshop.api.writes == []
+    else:
+        assert response.operation["state"] == "succeeded", response.get_json()
+        assert [write for write in workshop.api.writes if write[1] == "collection"] == [("add", "collection", [uri(8)])]
+
+
+def test_review_and_worker_refuse_two_dated_pins_claiming_the_moved_slot(workshop, moved_pin):
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    moved_pin()
+    reviewed = scope(routine_review(workshop.client, row.id))
+    db.session.add(TrackLock(
+        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=2,
+        occurrence_added_at=datetime.fromisoformat("2026-01-02T00:00:00Z"),
+    ))
+    db.session.commit()
+
+    blocked = routine_review(workshop.client, row.id)
+    assert blocked.status_code == 409
+    assert blocked.get_json()["operation"]["error_code"] == "configuration_changed"
+    assert "Two locks match the same copy" in blocked.get_json()["message"]
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert_nothing_ran(workshop.api, rows=1)
 
 
 def test_names_timing_status_and_pause_are_not_review_inputs(workshop):

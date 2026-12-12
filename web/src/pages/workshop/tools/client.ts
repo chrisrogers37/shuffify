@@ -71,7 +71,12 @@ function lock(v: unknown, target: string, uri?: string): TrackLock {
     !count(v.position) ||
     !["standard", "super"].includes(String(v.lock_tier)) ||
     !nullable(v.created_at) ||
-    !nullable(v.expires_at)
+    !nullable(v.expires_at) ||
+    (v.added_at !== undefined && !nullable(v.added_at)) ||
+    (v.occurrence_snapshot_id !== undefined &&
+      (typeof v.occurrence_snapshot_id !== "string" ||
+        !v.occurrence_snapshot_id.trim() ||
+        v.added_at === undefined))
   )
     return fail(
       "The lock response is incomplete or names a different playlist or track.",
@@ -154,7 +159,19 @@ export function createToolsClient(api: ApiClient, target: string) {
         typeof v.algorithm_name !== "string"
       )
         return fail("The preview order is incomplete.");
-      return { uris: v.shuffled_uris, algorithm: v.algorithm_name };
+      const sources = v.shuffled_sources;
+      if (
+        sources !== undefined &&
+        (!Array.isArray(sources) ||
+          sources.length !== v.shuffled_uris.length ||
+          !sources.every(count))
+      )
+        return fail("The preview order is incomplete.");
+      return {
+        uris: v.shuffled_uris,
+        algorithm: v.algorithm_name,
+        ...(sources ? { sources: sources as number[] } : {}),
+      };
     },
     locks: async (): Promise<TrackLock[]> => {
       const v = await completed(`${base}/locks`);
@@ -165,12 +182,23 @@ export function createToolsClient(api: ApiClient, target: string) {
     toggleLock: async (
       uri: string,
       position: number,
+      lockId?: number,
+      addedAt?: string | null,
+      expectedSnapshotId?: string,
     ): Promise<TrackLock | null> => {
       if (!trackURI(uri) || !count(position))
         throw TypeError("Choose a current track occurrence.");
       const v = await completed(`${base}/locks/toggle`, {
         method: "POST",
-        json: { track_uri: uri, position },
+        json: {
+          track_uri: uri,
+          position,
+          ...(lockId !== undefined ? { lock_id: lockId } : {}),
+          added_at: addedAt ?? null,
+          ...(expectedSnapshotId !== undefined
+            ? { expected_snapshot_id: expectedSnapshotId }
+            : {}),
+        },
       });
       return v.lock === null ? null : lock(v.lock, target, uri);
     },
@@ -180,6 +208,13 @@ export function createToolsClient(api: ApiClient, target: string) {
         json: {},
       });
       if (!count(v.count)) return fail("The unlock result is incomplete.");
+      return v.count;
+    },
+    removeLock: async (lockId: number): Promise<0 | 1> => {
+      if (!id(lockId)) throw TypeError("Lock IDs must be positive integers.");
+      const v = await completed(`${base}/locks/${lockId}`, { method: "DELETE" });
+      if (v.count !== 0 && v.count !== 1)
+        return fail("The lock removal result is incomplete.");
       return v.count;
     },
     search: async (query: string, offset: number): Promise<SearchPage> => {

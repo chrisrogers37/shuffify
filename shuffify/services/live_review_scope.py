@@ -152,7 +152,7 @@ def fresh_reads():
         _FRESH_READS.reset(token)
 
 
-def read_inputs(steps, workspace_id, target_id):
+def read_inputs(steps, workspace_id, target_id, *, include_pin_rows=False):
     """The fresh rows a run's steps consume, each row type read once.
 
     Each SELECT runs with populate_existing (fresh_reads), so a row this
@@ -161,6 +161,11 @@ def read_inputs(steps, workspace_id, target_id):
     """
     names = dict.fromkeys(name for step in steps for name in STEP_ROWS[step])
     with fresh_reads():
+        if include_pin_rows and "locks" in names:
+            names.pop("locks")
+            pins = TrackLockService.get_locks_for_playlist(workspace_id, target_id)
+            return {**{name: _READERS[name](workspace_id, target_id) for name in names},
+                    "locks": {pin.position: pin.track_uri for pin in pins}, "pins": pins}
         return {name: _READERS[name](workspace_id, target_id) for name in names}
 
 
@@ -226,6 +231,22 @@ def routine_parts(schedule, steps, rows=None):
             algorithm=schedule.algorithm_name, params=schedule.algorithm_params,
         )
         for step in steps
+    }
+
+
+def observed_shuffle_part(part, pins, snapshot_id):
+    """Bind the current pin identities and slots to the revision that proved them."""
+    if not snapshot_id:
+        raise InvalidSettings("The reviewed playlist revision is unavailable")
+    rows = sorted(pins.items())
+    return {
+        **part,
+        "locks": [[position, uri] for position, (uri, _, _) in rows],
+        "occurrence_pins": [
+            [position, uri, date.isoformat() if date is not None else None, revision]
+            for position, (uri, date, revision) in rows if date is not None or revision is not None
+        ],
+        "pin_revision": snapshot_id,
     }
 
 

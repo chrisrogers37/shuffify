@@ -25,6 +25,9 @@
             "$ref": "#/definitions/WorkshopTrack"
           }
         },
+        "snapshot_id": {
+          "type": "string"
+        },
         "algorithms": {
           "type": "array",
           "items": {

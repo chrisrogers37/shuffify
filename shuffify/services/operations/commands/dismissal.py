@@ -133,9 +133,13 @@ class DismissHandler:
                 return OperationResult(
                     "succeeded", _result(runtime, command, source_status="not_required", removed_count=0)
                 )
-            cleaned = runtime.composite_step(
-                "dismiss_cleanup", lambda: _cleanup(runtime, command), lambda _storage, value: value
-            )
+
+            def cleanup_locks(storage, value):
+                book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
+                locks = book.reconcile_prepared_locks(PLAN_KEY, value)
+                return {**value, "locks": locks}
+
+            cleaned = runtime.composite_step("dismiss_cleanup", lambda: _cleanup(runtime, command), cleanup_locks)
             return OperationResult(
                 "succeeded",
                 _result(

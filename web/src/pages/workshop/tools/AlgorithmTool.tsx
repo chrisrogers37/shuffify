@@ -95,7 +95,7 @@ export function AlgorithmTool({ controller: c }: WorkshopToolContext) {
           <p>Add tracks to this draft before previewing a shuffle.</p>
         )}
         <p className="sh-tools-muted">
-          Held tracks keep every matching occurrence in place. Changing draft
+          Held rows stay exactly where they are; another copy of the same track can still move. Changing draft
           tracks or locks while a preview loads requires a new preview.
         </p>
         <ToolFeedback value={s} id="tools-preview" />

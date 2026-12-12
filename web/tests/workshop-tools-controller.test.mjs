@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createApiClient } from "../src/api/client.ts";
 import { createSessionStore } from "../src/auth/session-store.ts";
 import { createWorkshopController } from "../src/pages/workshop/core/controller.ts";
-import { context, signed, json, track, uri } from "./workshop-data.mjs";
+import { context, signed, json, operation, track, uri } from "./workshop-data.mjs";
 const algorithms = JSON.parse(
   readFileSync(
     new URL("../fixtures/workshop-tools/algorithms.json", import.meta.url),
@@ -48,7 +48,7 @@ async function harness(handle = () => null) {
         (await handle(path, init)) ??
         json(
           path === "/api/workshop/target"
-            ? { ...context(), algorithms }
+            ? { ...context(), algorithms, snapshot_id: "initial-revision" }
             : path.endsWith("/locks")
               ? { success: true, locks: [] }
               : path.includes("/snapshots?")
@@ -60,12 +60,18 @@ async function harness(handle = () => null) {
   });
   const session = createSessionStore(async () => signed(actor));
   await session.load();
+  const listeners = new Set();
+  let observed = new Map();
+  const publish = (op) => {
+    observed = new Map(observed).set(op.id, { operation: op });
+    listeners.forEach((fn) => fn());
+  };
   const c = createWorkshopController(api, session, "alice", "target", {
     operations: {
-      subscribe: () => () => {},
-      getSnapshot: () => new Map(),
+      subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+      getSnapshot: () => observed,
       observe: () => {},
-      accept: () => {},
+      accept: publish,
     },
   });
   await c.load();
@@ -77,12 +83,593 @@ async function harness(handle = () => null) {
     c,
     t,
     calls,
+    publish,
     changeActor: async (v) => {
       actor = v;
       await session.refresh();
     },
   };
 }
+async function reload(h) {
+  assert.equal(await h.c.checkCurrent(), true);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  await h.t.loadLocks();
+}
+
+function assertPinConflict(h, held = {}) {
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, held);
+  assert.match(h.t.getSnapshot().locks.conflict, /cannot tell which copy/);
+  assert.equal(h.c.permission("preview").allowed, false);
+  assert.equal(h.c.permission("save").allowed, false);
+}
+
+test("a snapshot-bound pin survives Drip dating both copies and holds again after a verified unique date", async () => {
+  const dated = track(1);
+  const undated = track(1, null);
+  let tracks = [dated, undated];
+  let snapshotId = "before-drip";
+  let pin = null;
+  let lastToggle;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pin ? [pin] : [] });
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      lastToggle = body;
+      if (pin) {
+        pin = { ...pin, lock_tier: "super", expires_at: null };
+        return json({ success: true, lock: pin });
+      }
+      assert.deepEqual(body, { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: snapshotId });
+      pin = { ...lock(), position: 1, added_at: null, occurrence_snapshot_id: snapshotId };
+      return json({ success: true, lock: pin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const assertHeld = (position, addedAt = null) => {
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, { [position]: undated.uri });
+    const row = h.c.getSnapshot().working[position];
+    assert.equal(row.track.added_at, addedAt);
+    assert.equal(h.t.lockFor(row.key).id, pin.id);
+    assert.equal(h.t.getSnapshot().locks.conflict, "");
+  };
+  await h.t.toggleLock(h.c.getSnapshot().working[1].key);
+  assertHeld(1);
+  await h.t.loadLocks();
+  assertHeld(1);
+  await reload(h);
+  assertHeld(1);
+
+  tracks = [dated, { ...undated, added_at: "2026-01-02T00:00:00Z" }];
+  await reload(h);
+  assertHeld(1, tracks[1].added_at);
+
+  const rebound = { ...undated, added_at: dated.added_at };
+  tracks = [track(2), dated, rebound];
+  snapshotId = "after-drip";
+  pin = { ...pin, position: 2, added_at: rebound.added_at, occurrence_snapshot_id: snapshotId };
+  assert.equal(await h.c.checkCurrent(), true);
+  assertPinConflict(h);
+  await h.t.loadLocks();
+  assertPinConflict(h);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  await h.t.loadLocks();
+  assertHeld(2, rebound.added_at);
+
+  tracks = [track(2), dated, { ...rebound, added_at: null }];
+  await reload(h);
+  assertHeld(2);
+  await h.t.toggleLock(h.c.getSnapshot().working[2].key);
+  assert.deepEqual(lastToggle, {
+    track_uri: rebound.uri, position: 2, lock_id: pin.id, added_at: null,
+    expected_snapshot_id: snapshotId,
+  });
+
+  tracks = [track(3), track(2), dated, rebound];
+  snapshotId = "after-external-shift";
+  await reload(h);
+  assertPinConflict(h);
+  assert.equal(h.t.lockFor(h.c.getSnapshot().working[2].key), undefined);
+
+  const unique = { ...rebound, added_at: "2026-02-01T00:00:00Z" };
+  tracks = [track(3), track(2), dated, unique];
+  snapshotId = "after-confirmed-write";
+  const unanchored = { ...lock(), position: 3, added_at: unique.added_at };
+  pin = { ...unanchored, occurrence_snapshot_id: snapshotId };
+  await reload(h);
+  assertHeld(3, unique.added_at);
+  await h.t.toggleLock(h.c.getSnapshot().working[3].key);
+  assert.deepEqual(lastToggle, {
+    track_uri: unique.uri, position: 3, lock_id: pin.id, added_at: unique.added_at,
+    expected_snapshot_id: snapshotId,
+  });
+
+  pin = unanchored;
+  await h.t.loadLocks();
+  assertHeld(3, unique.added_at);
+  await h.t.toggleLock(h.c.getSnapshot().working[3].key);
+  assert.deepEqual(lastToggle, {
+    track_uri: unique.uri, position: 3, lock_id: pin.id, added_at: unique.added_at,
+  });
+});
+
+test("Reload only carries an unanchored dated pin through missing sibling data on the same verified snapshot", async () => {
+  const dated = track(1);
+  const sibling = track(1, "2026-01-02T00:00:00Z");
+  const missingSiblingDate = [dated, { ...sibling, added_at: null }];
+  let tracks = missingSiblingDate;
+  let snapshotId = "initial-revision";
+  const pin = { ...lock(), added_at: dated.added_at };
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: [pin] });
+    return null;
+  });
+  await h.t.initialize();
+  assertPinConflict(h);
+
+  tracks = [dated, sibling];
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  tracks = missingSiblingDate;
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+
+  snapshotId = "external-revision";
+  await reload(h);
+  assertPinConflict(h);
+});
+
+test("a proved hold with incomplete dates blocks only unanchored tier changes and allows scoped removal", async () => {
+  const dated = track(1);
+  const sibling = track(1, "2026-01-02T00:00:00Z");
+  const complete = [dated, sibling];
+  const partial = [dated, { ...sibling, added_at: null }];
+  const snapshotId = "verified-revision";
+  const unanchored = { ...lock(), added_at: dated.added_at };
+  let tracks = complete;
+  let pin = unanchored;
+  const toggles = [];
+  const removals = [];
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, snapshot_id: snapshotId });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: snapshotId,
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pin ? [pin] : [] });
+    if (path.endsWith("/locks/toggle")) {
+      toggles.push(JSON.parse(init.body));
+      return json({ success: true, lock: pin });
+    }
+    if (path.endsWith("/locks/1")) {
+      removals.push(init.method);
+      pin = null;
+      return json({ success: true, count: 1 });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const selected = () => h.c.getSnapshot().working[0].key;
+  tracks = partial;
+  await reload(h);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  assert.equal(h.c.permission("preview").allowed, true);
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles, []);
+  assert.match(h.t.getSnapshot().locks.error, /Reload from Spotify to refresh the dates/);
+
+  pin = { ...unanchored, occurrence_snapshot_id: snapshotId };
+  await h.t.loadLocks();
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles, [{
+    track_uri: dated.uri, position: 0, lock_id: pin.id,
+    added_at: dated.added_at, expected_snapshot_id: snapshotId,
+  }]);
+
+  tracks = complete;
+  pin = unanchored;
+  await reload(h);
+  await h.t.toggleLock(selected());
+  assert.deepEqual(toggles[1], {
+    track_uri: dated.uri, position: 0, lock_id: pin.id, added_at: dated.added_at,
+  });
+
+  tracks = partial;
+  await reload(h);
+  const draft = h.c.getSnapshot().working;
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: dated.uri });
+  assert.equal(await h.t.removeLock(pin.id), true);
+  assert.deepEqual(removals, ["DELETE"]);
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, {});
+});
+
+test("removing an unresolved saved pin preserves the draft and other pins, and an unknown reply requires a read", async () => {
+  const dated = track(1);
+  const other = track(2);
+  const unresolved = {
+    ...lock(), id: 42, added_at: dated.added_at, occurrence_snapshot_id: "old-revision",
+  };
+  const held = { ...lock(2), id: 43, position: 2, added_at: other.added_at };
+  let pins = [unresolved, held];
+  let attempts = 0;
+  let reads = 0;
+  const lost = deferred();
+  const h = await harness(async (path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks: [dated, dated, other], snapshot_id: "current-revision" });
+    if (path.endsWith("/locks")) {
+      reads++;
+      return json({ success: true, locks: pins });
+    }
+    if (path.endsWith("/locks/42")) {
+      attempts++;
+      if (attempts === 1) {
+        await lost.promise;
+        throw Error("lost removal reply");
+      }
+      pins = [held];
+      return json({ success: true, count: 1 });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  assertPinConflict(h, { 2: other.uri });
+  assert.match(h.t.getSnapshot().locks.conflict, /Remove this lock/);
+  assert.equal(h.c.appendTracks([track(8)], { mode: "append", origin: "catalog" }), true);
+  const draft = h.c.getSnapshot().working;
+  assert.equal(await h.t.removeLock(undefined), false);
+  assert.equal(await h.t.removeLock(held.id), false);
+  const release = h.c.claim({ owner: "test", resource: "tracks:target", access: "write", reason: "busy" });
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  release();
+  assert.equal(attempts, 0);
+
+  const pending = h.t.removeLock(unresolved.id);
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  lost.resolve();
+  assert.equal(await pending, false);
+  assert.equal(h.t.getSnapshot().locks.unknown, true);
+  assert.equal(await h.t.removeLock(unresolved.id), false);
+  assert.equal(attempts, 1);
+  assert.equal(reads, 1);
+
+  await h.t.loadLocks();
+  assert.equal(h.t.getSnapshot().locks.unknown, false);
+  assert.equal(await h.t.removeLock(unresolved.id), true);
+  assert.equal(attempts, 2);
+  assert.equal(reads, 3);
+  assert.deepEqual(h.t.getSnapshot().locks.items, [held]);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 2: other.uri });
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.equal(h.c.permission("preview").allowed, true);
+});
+
+for (const removeFirst of [41, 42]) {
+  test(`a conflicting pin can be removed by ID ${removeFirst} without toggling either pin or changing the draft`, async () => {
+    const older = track(1);
+    const newer = track(1, "2026-02-01T00:00:00Z");
+    const other = track(2);
+    const dated = { ...lock(), id: 41, position: 0, added_at: older.added_at };
+    const legacy = { ...lock(), id: 42, position: 2, added_at: null, created_at: "2026-01-15T00:00:00Z" };
+    const unrelated = { ...lock(2), id: 43, position: 1, added_at: other.added_at };
+    let pins = removeFirst === 41 ? [dated, legacy, unrelated] : [legacy, dated, unrelated];
+    const removed = [];
+    const h = await harness((path, init) => {
+      if (path === "/api/workshop/target")
+        return json({ ...context(), tracks: [newer, other, older], snapshot_id: "current-revision" });
+      if (path.endsWith("/locks")) return json({ success: true, locks: pins });
+      if (init.method === "DELETE" && path.endsWith(`/locks/${removeFirst}`)) {
+        removed.push(removeFirst);
+        pins = pins.filter((pin) => pin.id !== removeFirst);
+        return json({ success: true, count: 1 });
+      }
+      return null;
+    });
+    await h.t.initialize();
+    assert.equal(h.c.appendTracks([track(8)], { mode: "append", origin: "catalog" }), true);
+    const draft = h.c.getSnapshot().working;
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: other.uri });
+    assert.equal(h.t.lockFor(draft[2].key), undefined);
+    assert.equal(h.c.permission("preview").allowed, false);
+    await h.t.toggleLock(draft[2].key);
+    assert.equal(h.calls.some((call) => call.path.endsWith("/locks/toggle")), false);
+    assert.match(h.t.getSnapshot().locks.error, /More than one saved lock/);
+
+    assert.equal(await h.t.removeLock(removeFirst), true);
+    assert.deepEqual(removed, [removeFirst]);
+    assert.equal(h.c.getSnapshot().working, draft);
+    assert.equal(h.t.lockFor(draft[2].key).id, removeFirst === 41 ? 42 : 41);
+    assert.equal(h.t.lockFor(draft[1].key).id, unrelated.id);
+    assert.equal(h.c.permission("preview").allowed, true);
+  });
+}
+
+test("same-instant copies and each copy with an unknown-date sibling need the adopted baseline snapshot", async () => {
+  const tracks = [
+    track(1), track(2, null), track(1, "2025-12-31T19:00:00-05:00"), track(3),
+    track(2), track(4, "not-a-date"), track(4),
+  ];
+  const pins = [];
+  let collecting = false;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, playlist: { ...context().playlist, snapshot_id: "legacy-metadata" } });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: "observed-revision",
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pins });
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      if (collecting && body.expected_snapshot_id)
+        return json({
+          success: false, error_code: "playlist_busy", category: "error",
+          message: "A routine is using this playlist. Try again.",
+        }, 409);
+      const pin = {
+        ...lock(pins.length + 1), track_uri: body.track_uri,
+        position: body.position, added_at: body.added_at,
+      };
+      pins.push(pin);
+      return json({ success: true, lock: pin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const [duplicate, undated, sibling, unique, dated, , datedWithMalformedSibling] =
+    h.c.getSnapshot().working;
+  const sent = () => h.calls.filter(({ path }) => path.endsWith("/locks/toggle"))
+    .map(({ init }) => JSON.parse(init.body));
+  assert.equal(h.c.removeOccurrence(sibling.key), true);
+  const draft = h.c.getSnapshot().working;
+  await h.t.toggleLock(duplicate.key);
+  await h.t.toggleLock(undated.key);
+  await h.t.toggleLock(dated.key);
+  await h.t.toggleLock(datedWithMalformedSibling.key);
+  assert.deepEqual(sent(), []);
+  assert.match(h.t.getSnapshot().locks.error, /Check current Spotify, then Reload from Spotify/);
+  assert.equal(h.c.permission("collect").allowed, true);
+  await h.t.toggleLock(unique.key);
+  assert.deepEqual(sent(), [{ track_uri: unique.uri, position: 3, added_at: unique.track.added_at }]);
+  await h.t.loadLocks();
+
+  assert.equal(await h.c.checkCurrent(), true);
+  await h.t.toggleLock(duplicate.key);
+  await h.t.toggleLock(dated.key);
+  assert.equal(sent().length, 1);
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  await h.t.loadLocks();
+  collecting = true;
+  await h.t.toggleLock(duplicate.key);
+  assert.equal(h.c.getSnapshot().baselineSnapshotId, "observed-revision");
+  assert.match(h.t.getSnapshot().locks.error, /routine is using this playlist/);
+  collecting = false;
+  await h.t.toggleLock(undated.key);
+  await h.t.toggleLock(duplicate.key);
+  await h.t.loadLocks();
+  await h.t.toggleLock(dated.key);
+  await h.t.loadLocks();
+  await h.t.toggleLock(datedWithMalformedSibling.key);
+  assert.deepEqual(sent().slice(1), [
+    { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: "observed-revision" },
+    { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: dated.uri, position: 4, added_at: dated.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: datedWithMalformedSibling.uri, position: 6, added_at: datedWithMalformedSibling.track.added_at, expected_snapshot_id: "observed-revision" },
+  ]);
+});
+
+for (const refreshFirst of [false, true]) {
+  test(`a moved same-date pin cannot be changed using the old baseline ${refreshFirst ? "after" : "before"} Refresh locks`, async () => {
+    const date = "2026-01-01T00:00:00Z";
+    const first = { ...track(1, date), name: "First copy" };
+    const second = { ...first, name: "Second copy" };
+    const current = [track(2), first, second];
+    let livePin = refreshFirst ? null : {
+      ...lock(1, "super"), id: 41, added_at: date, occurrence_snapshot_id: "before-drip",
+    };
+    const sent = [];
+    const h = await harness((path, init) => {
+      if (path === "/api/workshop/target")
+        return json({ ...context(), tracks: [first, second], snapshot_id: "before-drip" });
+      if (path.endsWith("/current-state"))
+        return json({
+          success: true, representable: true, loaded_at: "now", snapshot_id: "after-drip",
+          current_tracks: current, current_track_uris: current.map((row) => row.uri),
+        });
+      if (path.endsWith("/locks")) return json({ success: true, locks: livePin ? [livePin] : [] });
+      if (path.endsWith("/locks/toggle")) {
+        const body = JSON.parse(init.body);
+        sent.push(body);
+        if (body.expected_snapshot_id !== "after-drip")
+          return json({
+            success: false, error_code: "stale_pin_baseline", category: "error",
+            message: "The selected copy could not be confirmed.",
+          }, 409);
+        livePin = livePin.lock_tier === "standard"
+          ? { ...livePin, lock_tier: "super", expires_at: null }
+          : null;
+        return json({ success: true, lock: livePin });
+      }
+      return null;
+    });
+    await h.t.initialize();
+    const draft = h.c.getSnapshot().working;
+    const oldSecond = draft[1];
+    livePin = { ...lock(), id: 42, position: 1, added_at: date, occurrence_snapshot_id: "after-drip" };
+    assert.equal(h.t.lockFor(oldSecond.key), undefined);
+    if (refreshFirst) await h.t.loadLocks();
+    const selected = draft[refreshFirst ? 1 : 0];
+    assert.equal(h.t.lockFor(selected.key)?.id, refreshFirst ? undefined : 41);
+    await h.t.toggleLock(selected.key);
+    assert.deepEqual(sent, [{
+      track_uri: uri(1), position: refreshFirst ? 1 : 0,
+      ...(refreshFirst ? {} : { lock_id: 41 }),
+      added_at: date, expected_snapshot_id: "before-drip",
+    }]);
+    assert.equal(livePin.lock_tier, "standard");
+    assert.equal(h.c.getSnapshot().baselineSnapshotId, undefined);
+
+    await h.t.loadLocks();
+    await h.t.toggleLock(oldSecond.key);
+    assert.equal(sent.length, 1);
+    assert.match(h.t.getSnapshot().locks.error, /Check current Spotify, then Reload from Spotify/);
+    assert.equal(h.c.getSnapshot().working, draft);
+
+    await reload(h);
+    const reloadedFirst = h.c.getSnapshot().working[1];
+    assert.equal(reloadedFirst.track.name, first.name);
+    assert.equal(h.t.lockFor(reloadedFirst.key).id, 42);
+    await h.t.toggleLock(reloadedFirst.key);
+    assert.equal(livePin.lock_tier, "super");
+    await h.t.toggleLock(reloadedFirst.key);
+    assert.equal(livePin, null);
+    assert.deepEqual(sent.slice(1), Array.from({ length: 2 }, () => ({
+      track_uri: uri(1), position: 1, lock_id: 42, added_at: date,
+      expected_snapshot_id: "after-drip",
+    })));
+  });
+}
+
+async function sameDateReload(pinKind, { slotMatches = true, partialInitial = false } = {}) {
+  const date = "2026-01-01T00:00:00Z";
+  const original = track(1, date);
+  const sibling = { ...original, name: "Sibling copy" };
+  const other = track(2, date);
+  const before = slotMatches ? [original, other, sibling] : [other, original, sibling];
+  if (partialInitial) before.push({ ...sibling, added_at: null });
+  let observed = before;
+  const pin = { ...lock(), added_at: pinKind === "dated" ? date : null };
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), algorithms, tracks: before });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now",
+        current_tracks: observed, current_track_uris: observed.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: [pin] });
+    return null;
+  });
+  await h.t.initialize();
+  return {
+    ...h, before, original, sibling, other,
+    async observe(rows) {
+      observed = rows;
+      await reload(h);
+    },
+  };
+}
+
+test("a replacement save refreshes duplicate pins and establishes the dates for the next save", async () => {
+  const oldDate = "2026-01-01T00:00:00Z";
+  const newDate = "2026-01-02T00:00:00Z";
+  const baseline = [track(3), track(1, oldDate), track(2), track(1, oldDate)];
+  const saved = [
+    { ...track(2, newDate), name: "Track 2 after save" },
+    track(1, newDate),
+    track(1, newDate),
+    track(1, newDate),
+  ];
+  const pins = [1, 3].map((position) => ({
+    ...lock(), id: position, position, added_at: oldDate, occurrence_snapshot_id: "before-save",
+  }));
+  const freshPin = {
+    ...pins[1], position: 1, added_at: newDate, occurrence_snapshot_id: "saved-revision",
+  };
+  const terminalRead = deferred();
+  const staleRead = deferred();
+  let newPin;
+  let reads = 0;
+  let posts = 0;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks: baseline, snapshot_id: "before-save" });
+    if (path.includes("/source-context?"))
+      return json({ success: true, target: context().playlist, raid: null, archive: null });
+    if (path.endsWith("/commit")) {
+      const op = operation(2001 + posts++);
+      return json({ success: true, operation_id: op.id, operation: op }, 202);
+    }
+    if (path.endsWith("/locks")) {
+      reads++;
+      if (reads === 2) return staleRead.promise;
+      if (reads === 3) return terminalRead.promise;
+      if (newPin) return json({ success: true, locks: [freshPin, newPin] });
+      return json({ success: true, locks: pins });
+    }
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      newPin = { ...lock(), ...body, id: 9, occurrence_snapshot_id: body.expected_snapshot_id };
+      return json({ success: true, lock: newPin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const [discarded, removedPin, , keptPin] = h.c.getSnapshot().working;
+  h.c.removeOccurrence(discarded.key);
+  h.c.removeOccurrence(removedPin.key);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: uri(1) });
+  h.c.appendTracks([track(1, oldDate), track(1, oldDate)], { mode: "append", origin: "catalog" });
+  const added = h.c.getSnapshot().working[2];
+  await h.t.toggleLock(added.key);
+  assert.equal(h.calls.filter((c) => c.path.endsWith("/locks/toggle")).length, 0);
+
+  const review = await h.c.prepareReview();
+  assert.deepEqual(review.body.sources, [2, 3, null, null]);
+  assert.deepEqual(review.body.baseline_added_at, baseline.map((t) => t.added_at));
+  assert.equal(await h.c.submitReviewed(review.id), true);
+  const earlierLocks = h.t.loadLocks();
+  h.publish(operation(2001, "succeeded", {
+    success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
+    saved_track_uris: saved.map((t) => t.uri), current_track_uris: saved.map((t) => t.uri),
+    current_tracks: saved, representable: true, loaded_at: newDate, snapshot_id: "saved-revision",
+  }));
+  assert.deepEqual(h.c.getSnapshot().baseline.map((r) => r.track.added_at), saved.map((t) => t.added_at));
+  assert.equal(h.c.getSnapshot().working[0].track.name, saved[0].name);
+  assert.equal(h.c.getSnapshot().baseline[1].key, keptPin.key);
+  assert.equal(h.c.permission("save").allowed, false);
+  const refreshed = h.t.loadLocks();
+  terminalRead.resolve(json({ success: true, locks: [freshPin] }));
+  await refreshed;
+  staleRead.resolve(json({ success: true, locks: pins }));
+  await earlierLocks;
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: uri(1) });
+  assert.deepEqual(h.t.getSnapshot().locks.items.map((pin) => pin.id), [freshPin.id]);
+  assert.equal(h.t.lockFor(keptPin.key).added_at, newDate);
+
+  await h.t.toggleLock(added.key);
+  const toggle = h.calls.find((c) => c.path.endsWith("/locks/toggle"));
+  assert.deepEqual(JSON.parse(toggle.init.body), {
+    track_uri: uri(1), position: 2, added_at: newDate, expected_snapshot_id: "saved-revision",
+  });
+  assert.equal(h.t.lockFor(added.key).id, 9);
+  await h.t.loadLocks();
+  assert.equal(h.c.moveOccurrence(h.c.getSnapshot().working[3].key, 1), true);
+  const nextReview = await h.c.prepareReview();
+  assert.equal(await h.c.submitReviewed(nextReview.id), true);
+  const commits = h.calls.filter((c) => c.path.endsWith("/commit"));
+  assert.deepEqual(JSON.parse(commits[1].init.body).baseline_added_at, saved.map((t) => t.added_at));
+});
 test("a retried snapshot list is fetched even while its form defers installing the result", async () => {
   let reads = 0;
   const h = await harness(path => path.includes("/snapshots?")
@@ -132,10 +719,301 @@ test("initial lock read blocks editing until all duplicate occurrences are held;
   read.resolve(json({ success: true, locks: [lock()] }));
   await retry;
   assert.equal(h.c.permission("draft").allowed, true);
-  assert.deepEqual(h.c.getPreviewInput().locked_positions, {
-    0: uri(1),
-    2: uri(1),
+  // The pin sits at slot 0, so only that copy of the duplicated track is held.
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+});
+test("a pin holds its own copy of a duplicated track and the other copy stays free", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks") ? json({ success: true, locks: [lock(1)] }) : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.equal(h.t.lockFor(second.key), undefined);
+});
+for (const pinKind of ["dated", "legacy"]) {
+  test(`Reload resolves a ${pinKind} pin with restored identical dates only when legacy slot matching applies`, async () => {
+    const h = await sameDateReload(pinKind);
+    const assertCompleteRead = () => {
+      if (pinKind === "dated") assertPinConflict(h);
+      else {
+        assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+        assert.equal(h.t.getSnapshot().locks.conflict, "");
+        assert.equal(h.c.permission("preview").allowed, true);
+        assert.equal(h.c.permission("save").allowed, true);
+      }
+    };
+    assertCompleteRead();
+    await h.observe([h.original, h.other, { ...h.sibling, added_at: null }]);
+    assertPinConflict(h);
+    await h.observe([{ ...h.original, added_at: null }, h.other, { ...h.sibling, added_at: null }]);
+    assertPinConflict(h);
+    await h.observe(h.before);
+    assertCompleteRead();
   });
+  for (const intermediate of ["partial", "reordered"]) {
+    test(`Reload confirms a ${pinKind} contraction after a ${intermediate} observation`, async () => {
+      const h = await sameDateReload(pinKind);
+      const copies = intermediate === "partial"
+        ? [h.original, h.sibling].map((row) => ({ ...row, added_at: null }))
+        : [h.original, h.sibling];
+      await h.observe([h.other, ...copies]);
+      assertPinConflict(h);
+      await h.observe([h.sibling, h.other]);
+      assertPinConflict(h);
+      await reload(h);
+      assertPinConflict(h);
+      await h.observe(h.before);
+      assertPinConflict(h);
+    });
+  }
+  test(`Reload keeps the observed ${pinKind} matches from an initially partial read`, async () => {
+    const h = await sameDateReload(pinKind, { partialInitial: true });
+    const later = { ...h.original, added_at: "2026-11-01T00:00:00Z" };
+    await h.observe([h.sibling, later]);
+    assertPinConflict(h);
+    await reload(h);
+    assertPinConflict(h);
+  });
+  test(`Reload resolves the ${pinKind} pin when copies have distinct dates`, async () => {
+    const original = track(1, "2026-10-16T02:39:41Z");
+    const newer = track(1, "2026-12-11T23:42:00Z");
+    const before = [newer, original, track(2), track(3), track(4)];
+    let observed = [before[2], newer, before[3], original, before[4]];
+    const h = await harness((path) => {
+      if (path === "/api/workshop/target") return json({ ...context(), tracks: before, algorithms });
+      if (path.endsWith("/locks")) return json({
+        success: true, locks: [{
+          ...lock(), position: 1, created_at: "2026-11-01T00:00:00Z",
+          added_at: pinKind === "dated" ? original.added_at : null,
+        }],
+      });
+      if (path.endsWith("/current-state")) return json({
+        success: true, representable: true, loaded_at: "now",
+        current_tracks: observed, current_track_uris: observed.map(t => t.uri),
+      });
+      return null;
+    });
+    await h.t.initialize();
+    async function adoptAndCheck() {
+      assert.equal(await h.c.checkCurrent(), true);
+      assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+      await h.t.loadLocks();
+      const view = h.c.getSnapshot();
+      for (const row of view.working) {
+        const pinned = row.track.added_at === original.added_at && row.uri === original.uri;
+        assert.equal(Boolean(h.t.lockFor(row.key)), pinned);
+        assert.equal(Boolean(view.locks[row.key]), pinned);
+      }
+      const index = observed.indexOf(original);
+      assert.deepEqual(h.c.getPreviewInput().locked_positions, index < 0 ? {} : { [index]: original.uri });
+      assert.equal(h.t.getSnapshot().locks.conflict, "");
+    }
+    await adoptAndCheck();
+    observed = observed.filter(t => t !== original);
+    await adoptAndCheck();
+    observed = before;
+    await adoptAndCheck();
+  });
+  test(`Reload keeps a ${pinKind} pin unresolved after external removal of a same-date copy`, async () => {
+    const date = "2026-01-01T00:00:00Z";
+    const copy = track(1, date);
+    const other = track(2, date);
+    const observed = [other, copy];
+    const original = { ...lock(), added_at: pinKind === "dated" ? date : null };
+    const unaffected = { ...lock(2), added_at: date };
+    const replacement = { ...original, position: 1, added_at: date };
+    let pins = [original, unaffected];
+    const h = await harness((path) => {
+      if (path === "/api/workshop/target")
+        return json({ ...context(), algorithms, tracks: [copy, other, copy] });
+      if (path.endsWith("/current-state"))
+        return json({
+          success: true, representable: true, loaded_at: "now",
+          current_tracks: observed, current_track_uris: observed.map((row) => row.uri),
+        });
+      if (path.endsWith("/locks")) return json({ success: true, locks: pins });
+      if (path.endsWith("/locks/unlock-all")) {
+        const count = pins.length;
+        pins = [];
+        return json({ success: true, count });
+      }
+      if (path.endsWith("/locks/toggle")) {
+        pins = [replacement];
+        return json({ success: true, lock: replacement });
+      }
+      return null;
+    });
+    await h.t.initialize();
+    if (pinKind === "dated") assertPinConflict(h, { 1: uri(2) });
+    else assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1), 1: uri(2) });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await reload(h);
+      assertPinConflict(h, { 0: uri(2) });
+    }
+
+    await h.t.unlockAll();
+    assert.equal(h.t.getSnapshot().locks.conflict, "");
+    await h.t.toggleLock(h.c.getSnapshot().working[1].key);
+    await reload(h);
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: uri(1) });
+    assert.equal(h.c.permission("preview").allowed, true);
+    assert.equal(h.c.permission("save").allowed, true);
+  });
+}
+test("a legacy pin with an unresolved saved slot still establishes its same-date group", async () => {
+  const h = await sameDateReload("legacy", { slotMatches: false });
+  assertPinConflict(h);
+  await h.observe([h.sibling, h.other]);
+  assertPinConflict(h);
+  await reload(h);
+  assertPinConflict(h);
+});
+test("a confirmed save resets the group count for the surviving pin", async () => {
+  const original = track(1);
+  const sibling = { ...original, name: "Sibling copy" };
+  const other = track(2);
+  const before = [original, other, sibling];
+  const saved = [original, other];
+  const pin = lock();
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), algorithms, tracks: before });
+    if (path.includes("/source-context?"))
+      return json({ success: true, target: context().playlist, raid: null, archive: null });
+    if (path.endsWith("/locks")) return json({ success: true, locks: [pin] });
+    if (path.endsWith("/commit"))
+      return json({ success: true, operation_id: 2001, operation: operation() }, 202);
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now",
+        current_tracks: saved, current_track_uris: saved.map((row) => row.uri),
+      });
+    return null;
+  });
+  await h.t.initialize();
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+  h.c.removeOccurrence(h.c.getSnapshot().working[2].key);
+  const review = await h.c.prepareReview();
+  assert.equal(await h.c.submitReviewed(review.id), true);
+  h.publish(operation(2001, "succeeded", {
+    success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
+    saved_track_uris: saved.map((row) => row.uri), current_track_uris: saved.map((row) => row.uri),
+    current_tracks: saved, representable: true, loaded_at: "2026-01-02T00:00:00Z",
+  }));
+  await h.t.loadLocks();
+  assert.equal(h.t.getSnapshot().locks.conflict, "");
+  await reload(h);
+  assert.equal(h.t.getSnapshot().locks.conflict, "");
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+  assert.equal(h.c.permission("preview").allowed, true);
+  assert.equal(h.c.permission("save").allowed, true);
+});
+test("Reload blocks preview and save until pins match the adopted rows, even after a failed refresh", async () => {
+  const oldDate = "2026-01-01T00:00:00Z";
+  const newDate = "2026-02-01T00:00:00Z";
+  const stale = { ...lock(), added_at: oldDate, occurrence_snapshot_id: "before-reload" };
+  const fresh = { ...stale, position: 2, added_at: newDate, occurrence_snapshot_id: "after-reload" };
+  const rows = [track(1, newDate), track(2, newDate), track(1, newDate)];
+  const pending = deferred();
+  let reads = 0;
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), algorithms, tracks: [track(1, oldDate), track(2), track(1)], snapshot_id: "before-reload" });
+    if (path.endsWith("/current-state"))
+      return json({ success: true, representable: true, loaded_at: newDate,
+        current_tracks: rows, current_track_uris: rows.map((row) => row.uri), snapshot_id: "after-reload" });
+    if (path.endsWith("/locks")) {
+      reads++;
+      if (reads === 2) return pending.promise;
+      return json({ success: true, locks: [reads === 1 ? stale : fresh] });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+  const allowedHolds = [];
+  const unsubscribe = h.c.subscribe(() => {
+    if (h.c.getSnapshot().baseline[0]?.track.added_at === newDate &&
+        h.c.permission("save").allowed) {
+      allowedHolds.push(h.c.getPreviewInput().locked_positions);
+    }
+  });
+  assert.equal(await h.c.checkCurrent(), true);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  assert.equal(reads, 2);
+  assert.equal(h.c.permission("preview").allowed, false);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
+  await assert.rejects(h.c.prepareReview(), /Confirm the active track locks/);
+
+  const refresh = h.t.loadLocks();
+  pending.resolve(json({ success: false, message: "Lock read unavailable." }, 503));
+  await refresh;
+  assert.equal(h.t.getSnapshot().locks.phase, "error");
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.deepEqual(allowedHolds, []);
+
+  await h.t.loadLocks();
+  assert.equal(h.c.permission("save").allowed, true);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 2: uri(1) });
+  assert.ok(allowedHolds.length);
+  for (const holds of allowedHolds) assert.deepEqual(holds, { 2: uri(1) });
+  unsubscribe();
+});
+test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks")
+      ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
+      : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], undefined);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.match(h.t.getSnapshot().locks.conflict, /cannot tell which copy/);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
+});
+test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  const secondDate = "2026-02-01T00:00:00Z";
+  let toggled;
+  const pins = [lock(1)];
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({
+        ...context(),
+        tracks: [track(1), track(2), track(1, secondDate)],
+        snapshot_id: "initial-revision",
+      });
+    if (path.endsWith("/locks/toggle")) {
+      toggled = JSON.parse(init.body);
+      const pin = {
+        ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position, added_at: toggled.added_at,
+      };
+      if (!toggled.lock_id) pins.push(pin);
+      return json({ success: true, lock: pin });
+    }
+    return path.endsWith("/locks")
+      ? json({ success: true, locks: pins })
+      : null;
+  });
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  await h.t.toggleLock(second.key);
+  assert.deepEqual(toggled, {
+    track_uri: uri(1),
+    position: 2,
+    added_at: secondDate,
+  });
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.loadLocks();
+  await h.t.toggleLock(first.key);
+  assert.equal(toggled.lock_id, 1);
 });
 test("preview freezes complete duplicate metadata and cannot apply after either option or core revision changes", async () => {
   const pending = deferred();
@@ -186,12 +1064,15 @@ test("unconfirmed lock cycle is never retried; read reconciliation clears the pr
   assert.equal(h.t.getSnapshot().locks.unknown, true);
   await h.t.loadLocks();
   assert.equal(h.c.permission("draft").allowed, true);
-  assert.equal(h.c.getSnapshot().locks[uri(1)], true);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
 });
 test("confirmed lock reply waits for an independent claim before installing, without repeating the write", async () => {
   const pending = deferred();
+  let reads = 0;
   const h = await harness((path) =>
-    path.endsWith("/locks/toggle") ? pending.promise : null,
+    path.endsWith("/locks/toggle") ? pending.promise
+      : path.endsWith("/locks") ? json({ success: true, locks: reads++ ? [lock()] : [] })
+      : null,
   );
   await h.t.initialize();
   const toggle = h.t.toggleLock(h.c.getSnapshot().working[0].key);
@@ -204,12 +1085,54 @@ test("confirmed lock reply waits for an independent claim before installing, wit
   pending.resolve(json({ success: true, lock: lock() }));
   await toggle;
   assert.equal(h.t.getSnapshot().locks.phase, "installing");
-  assert.equal(h.c.getSnapshot().locks[uri(1)], undefined);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], undefined);
   release();
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
+  await h.t.loadLocks();
   assert.equal(h.t.getSnapshot().locks.phase, "ready");
-  assert.equal(h.c.getSnapshot().locks[uri(1)], true);
   assert.equal(h.calls.filter((c) => c.path.endsWith("/toggle")).length, 1);
 });
+for (const keepSibling of [true, false]) {
+  test(`a dated toggle acknowledges the new pin and refreshes the ${keepSibling ? "relocated" : "retired"} sibling`, async () => {
+    const oldDate = "2026-01-01T00:00:00Z";
+    const newDate = "2026-01-02T00:00:00Z";
+    const stalePin = { ...lock(), added_at: oldDate };
+    const newPin = { ...lock(), id: 9, added_at: newDate };
+    const read = deferred();
+    let reads = 0;
+    const h = await harness((path) => {
+      if (path === "/api/workshop/target")
+        return json({
+          ...context(),
+          snapshot_id: "sibling-revision",
+          tracks: [track(1, newDate), track(2), keepSibling ? track(1, oldDate) : track(3)],
+        });
+      if (path.endsWith("/locks/toggle")) return json({ success: true, lock: newPin });
+      if (path.endsWith("/locks"))
+        return reads++ ? read.promise : json({ success: true, locks: [stalePin] });
+      return null;
+    });
+    await h.t.initialize();
+    const [selected, , sibling] = h.c.getSnapshot().working;
+    await h.t.toggleLock(selected.key);
+    assert.equal(h.t.lockFor(selected.key).id, newPin.id);
+    assert.equal(reads, 2);
+    assert.equal(h.c.permission("preview").allowed, false);
+    const refreshed = h.t.loadLocks();
+    read.resolve(json({
+      success: true, locks: keepSibling ? [{ ...stalePin, position: 2 }, newPin] : [newPin],
+    }));
+    await refreshed;
+    assert.equal(h.t.lockFor(selected.key).id, newPin.id);
+    assert.equal(h.t.lockFor(sibling.key)?.position, keepSibling ? 2 : undefined);
+    assert.deepEqual(h.t.getSnapshot().locks.items.map((pin) => pin.id), keepSibling ? [1, 9] : [9]);
+    const sent = h.calls.filter((c) => c.path.endsWith("/locks/toggle"));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(JSON.parse(sent[0].init.body), {
+      track_uri: selected.uri, position: 0, added_at: newDate,
+    });
+  });
+}
 test("catalog stale response cannot replace newer input, load-more failure retains rows, additions are missing-only", async () => {
   const first = deferred();
   let count = 0;
@@ -406,7 +1329,7 @@ test("actor switch blocks tool mutation and late results cannot install another 
   await h.changeActor("bob");
   pending.resolve(json({ success: true, lock: lock() }));
   await action;
-  assert.equal(h.c.getSnapshot().locks[uri(1)], undefined);
+  assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], undefined);
   assert.equal(h.c.permission("draft").allowed, false);
   assert.equal(h.t.addTrack(uri(3)), false);
 });
@@ -472,10 +1395,70 @@ test("context read failure followed by core retry cannot expose edits before the
   pending.resolve(json({ success: true, locks: [lock()] }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.t.getSnapshot().locks.phase, "ready");
-  assert.deepEqual(h.c.getPreviewInput().locked_positions, {
-    0: uri(1),
-    2: uri(1),
+  // The pin sits at slot 0, so only that copy of the duplicated track is held.
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+});
+test("a pin holds its own copy of a duplicated track and the other copy stays free", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks") ? json({ success: true, locks: [lock(1)] }) : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.equal(h.t.lockFor(second.key), undefined);
+});
+test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/locks")
+      ? json({ success: true, locks: [{ ...lock(1), position: 1 }] })
+      : null,
+  );
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  assert.equal(h.c.getSnapshot().locks[first.key], undefined);
+  assert.equal(h.c.getSnapshot().locks[second.key], undefined);
+  assert.match(h.t.getSnapshot().locks.conflict, /cannot tell which copy/);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
+});
+test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
+  const secondDate = "2026-02-01T00:00:00Z";
+  let toggled;
+  const pins = [lock(1)];
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({
+        ...context(),
+        tracks: [track(1), track(2), track(1, secondDate)],
+        snapshot_id: "initial-revision",
+      });
+    if (path.endsWith("/locks/toggle")) {
+      toggled = JSON.parse(init.body);
+      const pin = {
+        ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position, added_at: toggled.added_at,
+      };
+      if (!toggled.lock_id) pins.push(pin);
+      return json({ success: true, lock: pin });
+    }
+    return path.endsWith("/locks")
+      ? json({ success: true, locks: pins })
+      : null;
   });
+  await h.t.initialize();
+  const [first, , second] = h.c.getSnapshot().working;
+  await h.t.toggleLock(second.key);
+  assert.deepEqual(toggled, {
+    track_uri: uri(1),
+    position: 2,
+    added_at: secondDate,
+  });
+  assert.equal(h.c.getSnapshot().locks[first.key], true);
+  assert.equal(h.c.getSnapshot().locks[second.key], true);
+  assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.loadLocks();
+  await h.t.toggleLock(first.key);
+  assert.equal(toggled.lock_id, 1);
 });
 test("full lock retry hint is respected without any automatic POST replay", async () => {
   let count = 0;
@@ -506,7 +1489,7 @@ test("full lock retry hint is respected without any automatic POST replay", asyn
     Date.now = () => clock() + 120001;
     await h.t.toggleLock(key);
     assert.equal(count, 2);
-    assert.equal(h.c.getSnapshot().locks[uri(1)], true);
+    assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
   } finally {
     Date.now = clock;
   }

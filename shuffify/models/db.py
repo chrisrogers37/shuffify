@@ -1465,6 +1465,11 @@ class TrackLock(db.Model):
         default=lambda: datetime.now(timezone.utc),
     )
     expires_at = db.Column(UTCDateTime, nullable=True)
+    # Spotify's added_at of the pinned row; tells duplicate copies apart across
+    # refreshes. Null for legacy pins and rows with no known added_at.
+    occurrence_added_at = db.Column(UTCDateTime, nullable=True)
+    # A specific Spotify revision can distinguish copies when their dates cannot.
+    occurrence_snapshot_id = db.Column(db.Text, nullable=True)
 
     workspace = db.relationship(
         "Workspace",
@@ -1480,13 +1485,16 @@ class TrackLock(db.Model):
             "workspace_id",
             "spotify_playlist_id",
             "track_uri",
-            name="uq_track_lock_workspace_playlist_track",
+            "position",
+            name="uq_track_lock_workspace_playlist_track_slot",
         ),
         db.Index(
             "ix_track_lock_playlist",
             "workspace_id",
             "spotify_playlist_id",
         ),
+        # A stale explicit lock ID must never address a newly created pin.
+        {"sqlite_autoincrement": True},
     )
 
     @property
@@ -1511,6 +1519,10 @@ class TrackLock(db.Model):
             "lock_tier": self.lock_tier,
             "created_at": (self.created_at.isoformat() if self.created_at else None),
             "expires_at": (self.expires_at.isoformat() if self.expires_at else None),
+            "added_at": (
+                self.occurrence_added_at.isoformat() if self.occurrence_added_at else None
+            ),
+            **({"occurrence_snapshot_id": self.occurrence_snapshot_id} if self.occurrence_snapshot_id else {}),
         }
 
     def __repr__(self) -> str:

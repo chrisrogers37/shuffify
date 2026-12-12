@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from shuffify.services.execution_result_service import build_live_execution_detail, serialize_execution_detail
 from shuffify.services.live_operation_service import LiveOperation, operation_result
-from shuffify.services.operations.planner import replay
+from shuffify.services.operations.planner import apply_action_rows, replay
 from shuffify.services.workshop_commit_service import ObservedPlaylist
 from shuffify.spotify.exceptions import SPOTIFY_FAILURES
 
@@ -48,15 +48,8 @@ def _actions(prepared, name, target):
 
 
 def _after(action):
-    values, before = action["track_uris"], deepcopy(action["before"]["track_uris"])
-    if action["kind"] == "remove":
-        return [value for value in before if value not in set(values)]
-    if action["kind"] == "replace":
-        return list(values)
-    position = action.get("position")
-    position = len(before) if position is None else position
-    before[position:position] = values
-    return before
+    rows = [(uri, None) for uri in action["before"]["track_uris"]]
+    return [uri for uri, _ in apply_action_rows(rows, action)]
 
 
 def build_result(runtime, command, state, *, error_code=None, message=None, http_status=None, retryable=False):

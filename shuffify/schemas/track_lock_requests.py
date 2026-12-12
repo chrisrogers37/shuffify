@@ -2,6 +2,7 @@
 Request validation schemas for track lock operations.
 """
 
+from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -18,6 +19,25 @@ class TrackLockToggleRequest(BaseModel):
     position: int = Field(
         ..., ge=0, description="0-indexed track position"
     )
+
+    lock_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="The existing pin to cycle",
+    )
+
+    added_at: Optional[datetime] = Field(
+        default=None,
+        description="Spotify added_at of the row, or null if unknown. With no lock ID, include to create only.",
+    )
+    expected_snapshot_id: Optional[str] = Field(
+        default=None, min_length=1,
+        description="Spotify revision of the baseline used to select a specific playlist entry.",
+    )
+
+    @property
+    def create_only(self) -> bool:
+        return self.lock_id is None and "added_at" in self.model_fields_set
 
     @field_validator("track_uri")
     @classmethod

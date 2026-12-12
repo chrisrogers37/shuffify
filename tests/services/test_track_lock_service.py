@@ -252,7 +252,7 @@ class TestUpdatePositions:
         )
         assert positions == {0: TRACK_B, 1: TRACK_A}
 
-    @pytest.mark.parametrize(("saved_position", "expected_position"), [(0, 0), (1, 2), (4, 2)])
+    @pytest.mark.parametrize(("saved_position", "expected_position"), [(0, 0), (2, 2), (1, None), (4, None)])
     def test_reconciles_duplicate_uris_from_the_existing_position(self, app_ctx, workspace, saved_position,
                                                                    expected_position):
         add_lock(workspace, TRACK_A, saved_position, LockTier.STANDARD)
@@ -261,8 +261,9 @@ class TestUpdatePositions:
             workspace.id, PLAYLIST_ID, [TRACK_A, TRACK_B, TRACK_A],
         )
 
-        assert updated == 1
-        assert TrackLockService.get_locked_positions(workspace.id, PLAYLIST_ID) == {expected_position: TRACK_A}
+        expected = {} if expected_position is None else {expected_position: TRACK_A}
+        assert updated == len(expected)
+        assert TrackLockService.get_locked_positions(workspace.id, PLAYLIST_ID) == expected
 
     def test_deletes_orphaned_locks(
         self, app_ctx, workspace

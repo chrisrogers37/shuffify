@@ -102,6 +102,9 @@ def _commit(runtime, command, storage, applied):
         activity = None
         if result["status"] == "complete" and (result["affected_count"] or 0) > 0:
             book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
+            locks = book.reconcile_prepared_locks(PLAN_KEY, applied)
+            if locks:
+                receipt["locks"] = locks
             raid = isinstance(command, FinalizeRaidsCommand)
             restore = isinstance(command, FinalizeRestoreCommand)
             activity = book.optional(

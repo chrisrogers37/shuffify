@@ -3,6 +3,37 @@ import type { DeepReadonly, Occurrence, OrderSummary } from "./types.ts";
 let issued = 0;
 export const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((u, i) => u === b[i]);
+/** Same rows in the same order: a swap of two copies of one URI is a difference. */
+export const sameRows = (a: readonly Occurrence[], b: readonly Occurrence[]) =>
+  a.length === b.length && a.every((r, i) => r.key === b[i]!.key);
+/** The URI summary, plus a reorder that moves rows without changing the URI list. */
+export function summarizeRows(
+  before: readonly Occurrence[],
+  after: readonly Occurrence[],
+): OrderSummary {
+  const summary = summarize(uris(before), uris(after));
+  if (summary.order_changed) return summary;
+  const kept = new Set(after.map((r) => r.key)),
+    was = new Set(before.map((r) => r.key));
+  return {
+    ...summary,
+    order_changed: !sameOrder(
+      before.filter((r) => kept.has(r.key)).map((r) => r.key),
+      after.filter((r) => was.has(r.key)).map((r) => r.key),
+    ),
+  };
+}
+/** Whether Spotify's rows are the draft's rows: same URI and added date per slot. */
+export const sameObservedRows = (
+  observed: readonly { readonly uri: string; readonly added_at?: string | null }[],
+  rows: readonly Occurrence[],
+) =>
+  observed.length === rows.length &&
+  observed.every(
+    (t, i) =>
+      t.uri === rows[i]!.uri &&
+      (t.added_at ?? null) === (rows[i]!.track.added_at ?? null),
+  );
 export const uris = (rows: readonly Occurrence[]) => rows.map((r) => r.uri);
 export function freeze<T>(value: T): DeepReadonly<T> {
   if (value && typeof value === "object") {
@@ -133,4 +164,40 @@ export function observedOccurrences(
       ? freeze({ key, uri: track.uri, track: structuredClone(track) })
       : occurrence(track);
   });
+}
+/**
+ * Which baseline row each draft slot holds (null for a row added in the draft).
+ * Omitted when it cannot be stated exactly, so the save falls back to URIs.
+ */
+export function commitSources(
+  baseline: readonly Occurrence[],
+  working: readonly Occurrence[],
+): { sources?: (number | null)[] } {
+  const at = new Map(baseline.map((r, i) => [r.key, i]));
+  const seen = new Set<number>();
+  const sources: (number | null)[] = [];
+  for (const row of working) {
+    const i = at.get(row.key);
+    if (i === undefined) {
+      sources.push(null);
+      continue;
+    }
+    if (seen.has(i) || baseline[i]!.uri !== row.uri) return {};
+    seen.add(i);
+    sources.push(i);
+  }
+  return { sources };
+}
+/**
+ * The dates behind source indexes for a baseline with duplicate URIs.
+ * A swap between those copies can invalidate the indexes even in a draft
+ * that also adds or removes tracks.
+ */
+export function commitBaselineAddedAt(
+  baseline: readonly Occurrence[],
+  sources: readonly (number | null)[] | undefined,
+): { baseline_added_at?: (string | null)[] } {
+  if (!sources || new Set(uris(baseline)).size === baseline.length)
+    return {};
+  return { baseline_added_at: baseline.map((r) => r.track.added_at ?? null) };
 }

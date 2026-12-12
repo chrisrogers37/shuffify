@@ -2,12 +2,13 @@
 
 import random
 from collections import Counter
+from datetime import datetime
 from unittest.mock import Mock, call
 
 import pytest
 from sqlalchemy import event
 
-from shuffify.models.db import Schedule, db
+from shuffify.models.db import Schedule, TrackLock, db
 from shuffify.services.track_lock_service import TrackLockService
 from shuffify.services.workspace_control import set_workspace_paused, withdraw_workspace
 from tests.workspaces import saved_workspace, workspace_of
@@ -129,6 +130,89 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
         "example": None,
         "candidates": [{"id": exact.id, "label": f"Shuffle routine #{exact.id}", "timing": "Every 6 hours"}],
     }
+
+
+@pytest.mark.parametrize("lock_order", ["AB", "BA"])
+@pytest.mark.parametrize("slot_zero", ["A", "B"])
+def test_preview_holds_the_exact_row_when_legacy_locks_share_a_slot(auth_client, spotify, lock_order, slot_zero):
+    api, _ = spotify
+    stale = "B" if slot_zero == "A" else "A"
+    items = [_item(slot_zero, "Matching row"), _item(stale), _item(slot_zero, "Other copy"), _item("C")]
+    _order(api, [{**item, "added_at": "2026-01-01T00:00:00Z"} for item in items])
+    workspace_id = workspace_of("user123").id
+    db.session.add_all([
+        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=_item(letter)["item"]["uri"],
+                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"))
+        for letter in lock_order
+    ])
+    db.session.commit()
+
+    response = auth_client.get(PREVIEW)
+
+    assert response.status_code == 200, response.json
+    before, after = (response.json["example"][key] for key in ("before", "after"))
+    assert before[0] == after[0] == {"position": 1, "title": "Matching row", "artist": "Artist", "locked": True}
+    assert [row["position"] for row in before if row["locked"]] == [1]
+    assert [row["position"] for row in after if row["locked"]] == [1]
+
+
+@pytest.mark.parametrize("mixed", [False, True], ids=["legacy-only", "with-dated-pin"])
+def test_preview_matches_routine_slots_for_relocated_copies(auth_client, spotify, mixed):
+    api, _ = spotify
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    items = [{**_item("A", "February"), "added_at": february}, _item("B"),
+             {**_item("A", "January"), "added_at": january}, _item("C")]
+    _order(api, items)
+    workspace_id = workspace_of("user123").id
+    uri = items[0]["item"]["uri"]
+    db.session.add(TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                             position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z")))
+    if mixed:
+        db.session.add(TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                                 position=2, occurrence_added_at=datetime.fromisoformat(february)))
+    db.session.commit()
+
+    response = auth_client.get(PREVIEW)
+
+    assert response.status_code == 200, response.json
+    before, after = (response.json["example"][key] for key in ("before", "after"))
+    expected = ["February", "January"] if mixed else ["February"]
+    for rows in (before, after):
+        assert [row["title"] for row in rows if row["locked"]] == expected
+    assert before[0] == after[0]
+    if mixed:
+        assert before[2] == after[2]
+
+
+@pytest.mark.parametrize(("rows", "locked_slot"), [
+    (("date", "other"), 0),
+    (("other", "date"), 1),
+    ((None, "other"), None),
+    (("date", None), None),
+    (("date", "date"), None),
+])
+def test_preview_resolves_only_a_complete_unique_dated_pin(auth_client, spotify, rows, locked_slot):
+    api, _ = spotify
+    date = "2026-10-16T00:00:00Z"
+    dates = {"date": date, "other": "2026-10-17T00:00:00Z", None: None}
+    items = [{**_item("A", title), "added_at": dates[key]} for key, title in zip(rows, ("First A", "Second A"))]
+    _order(api, [*items, _item("B"), _item("C")])
+    workspace_id = workspace_of("user123").id
+    TrackLockService.toggle_lock(
+        workspace_id, "target", items[0]["item"]["uri"], 0, added_at=datetime.fromisoformat(date),
+    )
+
+    response = auth_client.get(PREVIEW)
+
+    if locked_slot is None:
+        assert (response.status_code, response.json["error_code"]) == (422, "starter_playlist_ineligible")
+        assert "Remove the affected lock in Workshop" in response.json["message"]
+        assert "example" not in response.json
+    else:
+        assert response.status_code == 200, response.json
+        before, after = (response.json["example"][key] for key in ("before", "after"))
+        assert [index for index, row in enumerate(before) if row["locked"]] == [locked_slot]
+        assert before[locked_slot] == after[locked_slot]
 
 
 def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_app, spotify):

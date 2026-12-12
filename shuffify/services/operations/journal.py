@@ -25,7 +25,7 @@ from shuffify.spotify.exceptions import (
 from shuffify.spotify.http_client import _quota_exceeded, _retry_after
 from shuffify.spotify.observation import observe_mutations
 
-from .planner import advance, batch, content, plan, state_hash
+from .planner import TRACK_ADDED_AT, advance, batch, content, is_move, plan, state_hash
 from .recovery import CHANGED, CURRENT, STALE, STALE_READ, observation_verdict, reconcile_resource, walk
 
 READ_DEFERRAL_LIMIT = 8
@@ -530,7 +530,10 @@ class DurableJournal:
         if resource not in self.doc["resources"]:
             return content(observed) == content(expected) and (
                 not snapshot or observed.get("snapshot_id") == snapshot)
-        return self._verdict(resource, observed, content(expected), snapshot, chain_snapshot=False) == CURRENT
+        occurrences = TRACK_ADDED_AT in self.doc["resources"][resource]["baseline"]
+        return self._verdict(
+            resource, observed, content(expected, occurrences=occurrences), snapshot, chain_snapshot=False,
+        ) == CURRENT
 
     def _read(self, resource, *, scope=None):
         scope = scope or self.doc["resources"].get(resource, {}).get("scope", "tracks")
@@ -554,7 +557,7 @@ class DurableJournal:
         resource = step["resource"]
         snapshot = self._expected_snapshot(resource)
         if (self.read_snapshot is not None and self.doc["resources"][resource].get("scope", "tracks") == "tracks"
-                and item["path"].endswith("/items") and item["state"] in {"prepared", "rejected"}
+                and not is_move(item) and item["path"].endswith("/items") and item["state"] in {"prepared", "rejected"}
                 and snapshot and not any(batch["state"] == "dispatched" for batch in self._resource_batches(resource))):
             observed = self._read_call(self.read_snapshot, resource)
             # Production readers return both fields from one authorized GET.
@@ -565,7 +568,7 @@ class DurableJournal:
                 return before, {**deepcopy(before), "snapshot_id": observed_snapshot}
         return before, self._read(resource)
 
-    def _base(self, resource, *, scope="tracks", expected_baseline=None):
+    def _base(self, resource, *, scope="tracks", expected_baseline=None, occurrences=False):
         self.check_pending_control()
         if self.doc["status"] == "needs_attention" or self.doc["phase"] != "forward":
             raise NeedsAttention(self.doc["recovery"].get("reason") or "operation_blocked")
@@ -577,21 +580,29 @@ class DurableJournal:
         stored = self.doc["resources"].get(resource)
         if stored and stored.get("scope") == "metadata" and scope != "metadata":
             raise NeedsAttention("metadata_scope_cannot_change_tracks")
+        expected = content(expected_baseline, occurrences=occurrences) if expected_baseline is not None else None
+        if occurrences and (expected is None or TRACK_ADDED_AT not in expected):
+            self._attention("occurrence_identity_unavailable")
+            raise NeedsAttention("occurrence_identity_unavailable")
         observed = None
         if resource not in self.doc["resources"]:
             observed = self._read(resource, scope=scope)
-            if expected_baseline is not None and (content(observed) != content(expected_baseline)
+            observed_content = content(observed, occurrences=occurrences)
+            if occurrences and TRACK_ADDED_AT not in observed_content:
+                self._attention("occurrence_identity_unavailable", {resource: observed})
+                raise NeedsAttention("occurrence_identity_unavailable")
+            if expected is not None and (observed_content != expected
                     or scope != "metadata" and expected_baseline.get("snapshot_id") != observed.get("snapshot_id")):
                 self._attention("prepared_baseline_changed", {resource: observed})
                 raise NeedsAttention("prepared_baseline_changed")
             self.doc["resources"][resource] = {
-                "baseline": content(observed), "snapshot_id": observed.get("snapshot_id"), "scope": scope,
+                "baseline": observed_content, "snapshot_id": observed.get("snapshot_id"), "scope": scope,
             }
         previous = [step for step in self.doc["plans"] if step["resource"] == resource]
         baseline = deepcopy(previous[-1]["desired"] if previous else self.doc["resources"][resource]["baseline"])
         unfinished = any(item["state"] != "acknowledged" for step in previous for item in step["batches"])
         if expected_baseline is not None:
-            if content(expected_baseline) != baseline:
+            if expected != baseline:
                 self._attention("prepared_baseline_changed")
                 raise NeedsAttention("prepared_baseline_changed")
             if not unfinished:
@@ -611,7 +622,7 @@ class DurableJournal:
             boundaries["revision"] += 1
         return baseline
 
-    def observe_resource(self, resource, *, expected_baseline, scope="tracks"):
+    def observe_resource(self, resource, *, expected_baseline, scope="tracks", occurrences=False):
         """Fence a complete read-only input without creating a mutation or rollback target."""
         if (scope not in ("tracks", "metadata")
                 or (expected_baseline.get("scope") == "metadata") != (scope == "metadata")):
@@ -622,11 +633,11 @@ class DurableJournal:
         current = self.doc.get('boundaries', {}).get('current')
         stored = self.doc['resources'].get(resource)
         if stored is None or current is not None and resource not in current['baselines']:
-            self._base(resource, scope=scope, expected_baseline=expected_baseline)
+            self._base(resource, scope=scope, expected_baseline=expected_baseline, occurrences=occurrences)
             self._save()
             return deepcopy(expected_baseline)
         anchor = current['baselines'][resource] if current is not None else stored
-        if (content(expected_baseline) != anchor['baseline']
+        if (content(expected_baseline, occurrences=occurrences) != anchor['baseline']
                 or scope != "metadata" and expected_baseline.get('snapshot_id') != anchor.get('snapshot_id')):
             self._attention('prepared_baseline_changed')
             raise NeedsAttention('prepared_baseline_changed')
@@ -643,14 +654,16 @@ class DurableJournal:
         scope = "metadata" if kind == "details" and self.read_metadata and resource not in self.doc["resources"] else (
             self.doc["resources"].get(resource, {}).get("scope", "tracks"))
         baseline = self._base(resource, scope=scope if kind == "details" else "tracks",
-                              expected_baseline=expected_baseline)
+                              expected_baseline=expected_baseline, occurrences=kind == "move")
         desired, batches = plan(kind, resource, baseline, **options)
         plan_id = len(self.doc["plans"])
         self.doc["plans"].append({
             "id": plan_id, "kind": kind, "resource": resource, "baseline": baseline,
+            **({"baseline_snapshot_id": expected_baseline["snapshot_id"]} if kind == "move" else {}),
             "desired": desired, "batches": batches, "batches_done": 0,
             "intent": self._intent(kind, {"resource": resource, "track_uris": options.get("uris", []),
-                                          "position": options.get("position"), "details": options.get("details", {})}),
+                                          "position": options.get("position"), "details": options.get("details", {}),
+                                          "sources": options.get("sources")}),
         })
         self.doc["status"] = "ready"
         self._save()
@@ -666,11 +679,18 @@ class DurableJournal:
     def freeze_remove(self, resource, track_uris, *, expected_baseline=None):
         return self._freeze("remove", resource, uris=deepcopy(list(track_uris)), expected_baseline=expected_baseline)
 
+    def freeze_move(self, resource, track_uris, sources, *, expected_baseline=None):
+        return self._freeze("move", resource, uris=list(track_uris), sources=list(sources),
+                            expected_baseline=expected_baseline)
+
     def freeze_details(self, resource, *, expected_baseline=None, **details):
         return self._freeze("details", resource, details=details, expected_baseline=expected_baseline)
 
     def ensure_replace(self, resource, track_uris, *, expected_baseline):
         return self._ensure("replace", resource, expected_baseline, track_uris=track_uris)
+
+    def ensure_move(self, resource, track_uris, sources, *, expected_baseline):
+        return self._ensure("move", resource, expected_baseline, track_uris=track_uris, sources=sources)
 
     def ensure_details(self, resource, *, expected_baseline, **details):
         return self._ensure("details", resource, expected_baseline, details=details)
@@ -686,13 +706,19 @@ class DurableJournal:
         if self.cursor < len(self.doc["plans"]):
             stored = self.doc["plans"][self.cursor]
             intent = self._intent(kind, {"resource": resource, **values})
-            if stored.get("intent") != intent or stored["baseline"] != content(expected_baseline):
+            stored_baseline = stored["baseline"]
+            occurrences = stored_baseline is not None and TRACK_ADDED_AT in stored_baseline
+            if (stored.get("intent") != intent
+                    or stored_baseline != content(expected_baseline, occurrences=occurrences)
+                    or occurrences and stored.get("baseline_snapshot_id") != expected_baseline.get("snapshot_id")):
                 self._attention("prepared_intent_changed")
                 raise NeedsAttention("prepared_intent_changed")
             return self.cursor
         options = {"uris": values["track_uris"]} if kind != "details" else values
         if kind == "add":
             options["position"] = values["position"]
+        if kind == "move":
+            options["sources"] = values["sources"]
         return self._freeze(kind, resource, expected_baseline=expected_baseline, **options)
 
     def ensure_create(self, name, public=False, description=""):
@@ -726,7 +752,9 @@ class DurableJournal:
 
     def _attention(self, reason, observations=None):
         self.doc["status"] = "needs_attention"
-        available = bool(self.restore_plan()["resources"])
+        # Restoring a move by replacing URIs would assign new added_at values.
+        available = (not any(step["kind"] == "move" for step in self.doc["plans"])
+                     and bool(self.restore_plan()["resources"]))
         self.doc["recovery"] = {"available": available, "action": "restore" if available else None, "reason": reason}
         if observations:
             self.doc["observations"] = deepcopy(observations)
@@ -825,6 +853,10 @@ class DurableJournal:
             snapshot = response.get("snapshot_id") if isinstance(response, dict) else None
             if not isinstance(snapshot, str) or not snapshot:
                 raise SpotifyWriteUnverifiedError("The playlist write has no confirmed snapshot")
+            if is_move(item):
+                _, before, earlier, _ = walk(*self._resource_ledger(step["resource"]))
+                if snapshot == before or any(snapshot == known for _, known in earlier):
+                    raise SpotifyWriteUnverifiedError("The positional write did not confirm a new snapshot")
         snapshot = response.get("snapshot_id") if isinstance(response, dict) else None
         item.update(state="acknowledged", snapshot_id=snapshot)
         if direct:
@@ -869,7 +901,7 @@ class DurableJournal:
                 self._prior_dispatch = prior_dispatch
                 try:
                     with self.observe():
-                        response = self.dispatch(item["method"], item["path"], deepcopy(item["body"]))
+                        response = self.dispatch(item["method"], item["path"], self._wire_body(item))
                     self._ack(step, item, response)
                 except SpotifyDispatchBlocked as error:
                     if isinstance(error, SpotifyDispatchBlockedBeforeSend):
@@ -945,6 +977,12 @@ class DurableJournal:
             self._save()
             return self.outcome()
         selected = self.doc["plans"][scope["start"]:scope["end"]]
+        if any(step["kind"] == "move" and any(item["state"] in {"dispatched", "acknowledged"}
+                                              for item in step["batches"]) for step in selected):
+            # Only a replace could undo a move, and a replace gives every row a new added_at.
+            return self._attention("move_compensation_unsupported", {
+                resource: self._read(resource) for resource in sorted(
+                    {step["resource"] for step in selected if step["resource"] is not None})})
         targets = {step["resource"] for step in selected if step["resource"] is not None}
         originals = boundaries["current"]["baselines"] if boundaries is not None else self.doc["resources"]
         if any(step["kind"] == "create" for step in selected):
@@ -1013,6 +1051,8 @@ class DurableJournal:
             intent["track_uris"] = list(values["track_uris"])
             if kind == "add":
                 intent["position"] = values["position"]
+            if kind == "move":
+                intent["sources"] = list(values["sources"])
         return intent
 
     def mutate(self, api, kind, *args, **kwargs):
@@ -1051,6 +1091,13 @@ class DurableJournal:
         if kind != "details":
             return True
 
+    def _wire_body(self, item):
+        """The frozen body, plus for a positional move the snapshot its preflight verified."""
+        body = deepcopy(item["body"])
+        if is_move(item):
+            body["snapshot_id"] = item.get("snapshot_before")
+        return body
+
     @staticmethod
     def _dispatch_evidence(item):
         return {key: item[key] for key in DISPATCH_FIELDS if key in item}
@@ -1067,11 +1114,12 @@ class DurableJournal:
         if self.active_batch is None:
             raise JournalError("A Spotify write has no frozen batch")
         step, item = self.active_batch
-        if (method, path, body) != (item["method"], item["path"], item["body"]):
+        if (method, path, body) != (item["method"], item["path"], self._wire_body(item)):
             raise JournalError("The HTTP mutation differs from its frozen batch")
         if item["attempts"] and step["resource"] is not None:
             before, observed = self._before_batch(step, item)
-            if self._verdict(step["resource"], observed, before) == CHANGED:
+            if (self._verdict(step["resource"], observed, before) == CHANGED
+                    or is_move(item) and observed.get("snapshot_id") != item["snapshot_before"]):
                 self._attention("external_edit", {step["resource"]: observed})
                 raise NeedsAttention("external_edit")
         # The first attempt inherits the write-ahead checkpoint's prior evidence.
