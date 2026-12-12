@@ -12,10 +12,10 @@ from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
-from shuffify.models.activity_email import cancel_deliveries
 from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.activity_mail_fence import cancel_deliveries
 from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
 from shuffify.services.connection_incidents import (
     lock_broken_grant,

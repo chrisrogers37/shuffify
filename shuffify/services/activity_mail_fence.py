@@ -5,11 +5,11 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import TimeoutError as SQLTimeout
 from sqlalchemy.orm import Session
 
-from shuffify.models.activity_email import ActivityEmailRecipient
+from shuffify.models.activity_email import UNSUBMITTED, ActivityEmailDelivery, ActivityEmailRecipient
 from shuffify.models.db import db
 from shuffify.services.base import begin_sqlite_write, lock_not_available
 
@@ -90,3 +90,15 @@ def fence_mail_change(storage, workspace_id):
         begin_sqlite_write(storage)
         with _sqlite_fence(storage.get_bind(), workspace_id, wait=True):
             pass
+
+
+def cancel_deliveries(storage, workspace_id, *, activity_type=None, event_ids=None):
+    """Cancel a workspace's unsubmitted mail in the caller's transaction."""
+    fence_mail_change(storage, workspace_id)
+    query = update(ActivityEmailDelivery).where(ActivityEmailDelivery.workspace_id == workspace_id,
+                                                ActivityEmailDelivery.state.in_(UNSUBMITTED))
+    if activity_type is not None:
+        query = query.where(ActivityEmailDelivery.activity_type == activity_type)
+    if event_ids is not None:
+        query = query.where(ActivityEmailDelivery.event_id.in_(event_ids))
+    return storage.execute(query.values(state="canceled").execution_options(synchronize_session=False)).rowcount

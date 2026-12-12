@@ -5,12 +5,12 @@ from datetime import datetime, timezone
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
-from shuffify.models.activity_email import cancel_deliveries
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.activity_feed import email_enabled, insert_feed_event
 from shuffify.models.db import JobExecution, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
 from shuffify.services.activity_feed import _event_rows
+from shuffify.services.activity_mail_fence import cancel_deliveries
 
 TYPES = {
     "partial": "routine_partial", "unverified": "routine_unverified",
