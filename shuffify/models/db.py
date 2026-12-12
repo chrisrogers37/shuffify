@@ -1468,6 +1468,8 @@ class TrackLock(db.Model):
     # Spotify's added_at of the pinned row; tells duplicate copies apart across
     # refreshes. Null for legacy pins and rows with no known added_at.
     occurrence_added_at = db.Column(UTCDateTime, nullable=True)
+    # Records which Spotify revision verified a pin selected on an undated entry.
+    occurrence_snapshot_id = db.Column(db.Text, nullable=True)
 
     workspace = db.relationship(
         "Workspace",
@@ -1520,6 +1522,7 @@ class TrackLock(db.Model):
             "added_at": (
                 self.occurrence_added_at.isoformat() if self.occurrence_added_at else None
             ),
+            **({"occurrence_snapshot_id": self.occurrence_snapshot_id} if self.occurrence_snapshot_id else {}),
         }
 
     def __repr__(self) -> str:

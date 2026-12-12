@@ -13,9 +13,10 @@ OLD = "uq_track_lock_workspace_playlist_track"
 
 @pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.integration)])
 def test_slot_constraint_upgrade_and_downgrade(backend, request):
-    migration = ScriptDirectory(
-        str(Path(__file__).resolve().parents[2] / "migrations")
-    ).get_revision("121000000001").module
+    scripts = ScriptDirectory(str(Path(__file__).resolve().parents[2] / "migrations"))
+    migration = scripts.get_revision("121000000001").module
+    verified = scripts.get_revision("121000000002").module
+    assert verified.down_revision == migration.revision
     sqlite = backend == "sqlite"
     engine = sa.create_engine("sqlite://" if sqlite else request.getfixturevalue("postgres_url"))
     try:
@@ -40,6 +41,15 @@ def test_slot_constraint_upgrade_and_downgrade(backend, request):
                 ).all() == [(old_id, None)]
                 first_id = conn.execute(sa.text(insert_pin), {"position": 4}).scalar_one()
                 assert first_id > old_id
+                verified.upgrade()
+                snapshots = conn.exec_driver_sql("SELECT occurrence_snapshot_id FROM track_locks").scalars().all()
+                assert snapshots == [None, None]
+                conn.execute(
+                    sa.text("UPDATE track_locks SET occurrence_snapshot_id = 'rev' WHERE id = :id"), {"id": first_id},
+                )
+                verified.downgrade()
+                ids = conn.exec_driver_sql("SELECT id FROM track_locks ORDER BY id").scalars().all()
+                assert ids == [old_id, first_id]
                 conn.exec_driver_sql("DELETE FROM track_locks WHERE position = 4")
                 replacement_id = conn.execute(sa.text(insert_pin), {"position": 4}).scalar_one()
                 assert replacement_id > first_id
