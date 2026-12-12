@@ -64,6 +64,10 @@ class ObservedPlaylist:
     snapshot_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def track_added_at(self) -> list[str | None]:
+        return [track.get("added_at") for track in self.tracks]
+
     def response_fields(self) -> dict:
         return {
             "current_track_uris": list(self.track_uris),
@@ -187,7 +191,7 @@ class WorkshopCommitService:
             "version": 1, "kind": "workshop_commit", "target_id": playlist_id,
             "before": None, "desired_track_uris": list(desired), "changed": False,
             "sources": None if sources is None else list(sources),
-            "mode": "replace", "initial_outcome": None, "initial_result": None,
+            "mode": "replace", "initial_outcome": None, "initial_result": None, "desired_added_at": None,
         }
         if failure:
             prepared["initial_result"] = asdict(failure)
@@ -235,27 +239,27 @@ class WorkshopCommitService:
             "still here. Review the current playlist before saving.",
             409, "stale_draft", True, extra=observed.response_fields(),
         ))
-        if baseline_added_at is not None:
-            loaded = list(zip(baseline, baseline_added_at))
+        if baseline_added_at is None:
+            if observed.track_uris != baseline:
+                # A legacy draft has no evidence of which copies belonged in the desired order.
+                prepared["initial_result"] = stale
+                return prepared
+            loaded = fresh
+        else:
             if len(baseline_added_at) != len(baseline):
                 prepared["initial_result"] = stale
-            elif fresh != loaded:
-                # The rows are not the ones this draft was loaded from, even if their URIs match.
-                if verify_occurrences(loaded, sources, fresh):
-                    prepared["initial_outcome"] = "already_applied"
-                else:
-                    prepared["initial_result"] = stale
-            if prepared["initial_result"] is not None or prepared["initial_outcome"] is not None:
                 return prepared
-        if observed.track_uris == baseline:
-            if verify_occurrences(fresh, sources, fresh):
-                prepared["initial_outcome"] = "already_applied"
-                return prepared
-            prepared.update(mode="move", initial_outcome="saved", changed=True)
-        elif observed.track_uris == desired:
+            loaded = list(zip(baseline, baseline_added_at))
+        target = [loaded[source] for source in sources]
+        if [uri for uri, _ in target] != list(desired):
+            prepared["initial_result"] = stale
+        elif fresh == target:
             prepared["initial_outcome"] = "already_applied"
+        elif fresh == loaded:
+            prepared.update(mode="move", initial_outcome="saved", changed=True)
         else:
             prepared["initial_result"] = stale
+        prepared["desired_added_at"] = [stamp for _, stamp in target]
         return prepared
 
     def apply_prepared(self, prepared, workspace, session, *, execution=None):
@@ -279,6 +283,23 @@ class WorkshopCommitService:
                     return failure
                 if observed.track_uris != desired:
                     return self._unknown(0, 0, observed.response_fields())
+                desired_added_at = prepared.get("desired_added_at")
+                sources = prepared.get("sources")
+                if ("desired_added_at" not in prepared
+                        and self._needs_positional_move(before.track_uris, desired, sources)):
+                    # A prepared action from the old format can prove a no-op
+                    # only if its frozen rows already satisfy the permutation.
+                    frozen_rows = fingerprints(before.tracks)
+                    if not verify_occurrences(frozen_rows, sources, frozen_rows):
+                        return self._unknown(0, 0, observed.response_fields())
+                    desired_added_at = before.track_added_at
+                if desired_added_at is not None:
+                    if observed.track_added_at != desired_added_at:
+                        return self._unknown(0, 0, observed.response_fields())
+                    execution.journal.observe_resource(playlist_id, occurrences=True, expected_baseline={
+                        "track_uris": list(desired), "track_added_at": desired_added_at,
+                        "snapshot_id": observed.snapshot_id, "metadata": observed.metadata,
+                    })
                 execution.protect_verified("direct.publication.v1", verified)
             return self._confirmed(
                 "already_applied", playlist_id, workspace, session, before, observed, 0, execution=execution,
@@ -300,6 +321,7 @@ class WorkshopCommitService:
                 "metadata": deepcopy(before.metadata),
             }
             if moving:
+                expected["track_added_at"] = before.track_added_at
                 plan_id = execution.journal.ensure_move(
                     playlist_id, desired, prepared["sources"], expected_baseline=expected,
                 )
@@ -492,11 +514,12 @@ class WorkshopCommitService:
             return self._unknown(total, total)
         if observed.track_uris != desired:
             return self._unknown(total, total, observed.response_fields())
-        if moving and not verify_occurrences(
-            fingerprints(before_tracks), sources, fingerprints(observed.tracks),
-        ):
-            # The URIs match but the rows are not the ones the draft placed there: not a verified save.
-            return self._unknown(total, total, observed.response_fields())
+        if moving:
+            final_batch = execution.journal.doc["plans"][plan_id]["batches"][-1]
+            if observed.snapshot_id != final_batch["snapshot_id"] or not verify_occurrences(
+                fingerprints(before_tracks), sources, fingerprints(observed.tracks),
+            ):
+                return self._unknown(total, total, observed.response_fields())
         if execution is not None:
             execution.protect_verified("direct.publication.v1", verified)
         return self._confirmed(
@@ -548,6 +571,15 @@ class WorkshopCommitService:
     def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None, sources=None,
                    moving=False):
         before_uris, saved_uris = list(before.track_uris), list(observed.track_uris)
+        # An already-applied draft has no write to map. Match its pins
+        # against the current rows directly.
+        pin_baseline = before if status == "saved" else observed
+        row_identity = {
+            "sources": sources if status == "saved" else None,
+            "before_uris": list(pin_baseline.track_uris),
+            "before_added_at": [row.get("added_at") for row in pin_baseline.tracks],
+            "after_added_at": [row.get("added_at") for row in observed.tracks],
+        }
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:
             execution.protect_verified("direct.publication.v1", WorkshopTargetResult(
@@ -572,7 +604,7 @@ class WorkshopCommitService:
                 WorkshopCommitService._log_failure("history", playlist_id, error)
             locks = WorkshopCommitService._optional_local_step(
                 execution, "locks", lambda bookkeeping: bookkeeping.reconcile_locks(
-                    playlist_id, saved_uris, sources=sources, before_uris=before_uris,
+                    playlist_id, saved_uris, **row_identity,
                 ),
             )
             facts["locks"] = locks["status"]
@@ -607,7 +639,6 @@ class WorkshopCommitService:
                         session, playlist_id, list(uris)
                     )
             extra["playlist_state"] = state.to_dict()
-            row_identity = {} if sources is None else {"sources": sources, "before_uris": before_uris}
             TrackLockService.safe_reconcile_positions(
                 workspace.id, playlist_id, list(saved_uris), **row_identity
             )

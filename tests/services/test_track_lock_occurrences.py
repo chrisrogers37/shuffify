@@ -1,5 +1,7 @@
 """Pins belong to one row of a playlist, not to every row sharing a URI."""
 
+from datetime import datetime, timezone
+
 import pytest
 
 from shuffify.enums import LockTier
@@ -137,8 +139,6 @@ def test_locked_uris_are_unchanged_for_rotation(workspace):
 
 
 def test_toggle_stores_the_pinned_rows_added_at_and_serializes_it(workspace):
-    from datetime import datetime, timezone
-
     added = datetime(2026, 10, 16, tzinfo=timezone.utc)
     result = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=added)
     assert result["added_at"] == added.isoformat()
@@ -164,8 +164,6 @@ def test_stale_lock_id_conflicts_even_for_the_same_uri_and_slot(workspace):
 
 
 def test_conflicting_added_at_refuses_to_retarget_by_id_or_slot(workspace):
-    from datetime import datetime, timezone
-
     old = datetime(2026, 10, 16, tzinfo=timezone.utc)
     new = datetime(2026, 12, 11, 23, 42, tzinfo=timezone.utc)
     pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=old)
@@ -179,3 +177,48 @@ def test_conflicting_added_at_refuses_to_retarget_by_id_or_slot(workspace):
         workspace.id, PLAYLIST, DUP, 1, lock_id=pin["id"], added_at=old,
     )
     assert same["lock_tier"] == LockTier.SUPER
+
+
+@pytest.mark.parametrize("keep_old", [True, False])
+def test_dated_pin_follows_verified_old_row_from_a_stale_duplicate_slot(workspace, keep_old):
+    old = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    new = "2026-12-11T23:42:00Z"
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=old)
+    # A Spotify edit swapped the copies: the old pin's slot now holds the newer row.
+    # This save keeps the newer row and either moves or removes the old one.
+    sources = [1, 4, 2, 3, 0] if keep_old else [1, 2, 3, 0]
+    before_dates = [None, new, None, None, "2026-10-15T20:00:00-04:00"]
+    TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, [BEFORE[i] for i in sources],
+        sources=sources, before_uris=BEFORE, before_added_at=before_dates,
+        after_added_at=[before_dates[i] for i in sources],
+    )
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    if keep_old:
+        assert [(lock.id, lock.position, lock.occurrence_added_at) for lock in result] == [
+            (pin["id"], 1, old),
+        ]
+    else:
+        assert result == []
+
+
+def test_legacy_reconcile_keeps_one_pin_when_two_copies_collapse_to_one_slot(workspace):
+    on_slot = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 4)
+    updated = TrackLockService.update_positions_after_reorder(workspace.id, PLAYLIST, [K, DUP])
+    assert updated == 1
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    assert [(lock.id, lock.position) for lock in result] == [(on_slot["id"], 1)]
+
+
+def test_legacy_reconcile_prefers_active_pin_when_both_pins_move_to_one_slot(workspace):
+    from shuffify.models.db import TrackLock
+
+    expired = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    active = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 4)
+    db.session.get(TrackLock, expired["id"]).expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    db.session.commit()
+    updated = TrackLockService.update_positions_after_reorder(workspace.id, PLAYLIST, [DUP])
+    assert updated == 1
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    assert [(lock.id, lock.position) for lock in result] == [(active["id"], 0)]

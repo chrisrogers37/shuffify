@@ -5,6 +5,7 @@ Covers authentication, validation, and happy paths for
 GET /workshop/<id>/locks, POST .../toggle, POST .../unlock-all.
 """
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -358,3 +359,106 @@ class TestToggleRowIdentity:
         assert TrackLockToggleRequest(**base, lock_id=3).lock_id == 3
         with pytest.raises(ValidationError):
             TrackLockToggleRequest(**base, lock_id=0)
+
+
+@pytest.mark.parametrize("old_row", ["moved", "removed", "unknown_date"])
+def test_pin_newer_copy_after_authorized_observation(auth_client, old_row):
+    api = MagicMock(spec=SpotifyAPI)
+    old = "2026-10-16T00:00:00Z"
+    newer = "2026-12-10T00:00:00Z"
+    duplicate = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    body = {"track_uri": duplicate, "position": 0}
+    dates = [newer]
+    if old_row != "removed":
+        dates.append(old if old_row == "moved" else None)
+    api.get_playlist.return_value = {
+        "owner": {"id": "user123"}, "snapshot_id": "fresh", "items": {"total": len(dates)},
+    }
+    api.get_playlist_items_raw.return_value = {
+        "offset": 0, "total": len(dates), "next": None,
+        "items": [{"item": {"uri": duplicate}, "added_at": date} for date in dates],
+    }
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
+        assert first.status_code == 200
+        api.get_playlist.assert_not_called()
+        first_pin = first.get_json()["lock"]
+        second = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": newer})
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    assert api.get_playlist.call_count == 2
+    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
+    if old_row == "unknown_date":
+        assert second.status_code == 409
+        assert locks == [first_pin]
+        return
+
+    assert second.status_code == 200
+    new_pin = second.get_json()["lock"]
+    assert new_pin["added_at"] == "2026-12-10T00:00:00+00:00"
+    assert new_pin["position"] == 0
+    assert new_pin["id"] != first_pin["id"]
+    expected = [new_pin, {**first_pin, "position": 1}] if old_row == "moved" else [new_pin]
+    assert sorted(locks, key=lambda lock: lock["position"]) == expected
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_mismatched_or_unauthorized_observation_cannot_replace_a_pin(auth_client, authorized):
+    api = MagicMock(spec=SpotifyAPI)
+    old = "2026-10-16T00:00:00Z"
+    new = "2026-12-10T00:00:00Z"
+    duplicate = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    body = {"track_uri": duplicate, "position": 0}
+    api.get_playlist.return_value = {
+        "owner": {"id": "user123" if authorized else "someone_else"},
+        "snapshot_id": "fresh",
+        "items": {"total": 1},
+    }
+    api.get_playlist_items_raw.return_value = {
+        "offset": 0, "total": 1, "next": None,
+        "items": [{"item": {"uri": duplicate}, "added_at": old}],
+    }
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
+        assert first.status_code == 200
+        reply = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": new})
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    assert reply.status_code == (409 if authorized else 403)
+    assert locks == [first.get_json()["lock"]]
+    if not authorized:
+        api.get_playlist_items_raw.assert_not_called()
+
+
+def test_pin_newer_copy_when_a_legacy_pin_still_claims_its_slot(auth_client):
+    api = MagicMock(spec=SpotifyAPI)
+    duplicate = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    body = {"track_uri": duplicate, "position": 0}
+    api.get_playlist.return_value = {
+        "owner": {"id": "user123"}, "snapshot_id": "fresh", "items": {"total": 2},
+    }
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(f"{endpoint}/toggle", json=body)
+        assert first.status_code == 200
+        legacy = first.get_json()["lock"]
+        created = datetime.fromisoformat(legacy["created_at"]).astimezone(timezone.utc)
+        old = (created - timedelta(days=1)).isoformat()
+        new = (created + timedelta(days=1)).isoformat()
+        api.get_playlist_items_raw.return_value = {
+            "offset": 0, "total": 2, "next": None,
+            "items": [{"item": {"uri": duplicate}, "added_at": date} for date in [new, old]],
+        }
+        second = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": new})
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    assert second.status_code == 200
+    newer = second.get_json()["lock"]
+    assert newer["id"] != legacy["id"]
+    assert sorted(locks, key=lambda lock: lock["position"]) == [
+        newer, {**legacy, "position": 1, "added_at": old},
+    ]

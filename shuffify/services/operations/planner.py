@@ -15,13 +15,14 @@ from shuffify.spotify.api import MAX_PLAYLIST_TRACKS, TOO_MANY_TRACKS
 
 BATCH_SIZE = 100
 DETAIL_FIELDS = frozenset(("name", "public", "description"))
+TRACK_ADDED_AT = "track_added_at"
 
 
 class PlanTooLarge(ValueError):
     """A plan would list, or leave in its playlist, more tracks than one Spotify playlist can hold."""
 
 
-def content(observed):
+def content(observed, *, occurrences=False):
     tracks = observed.get("track_uris")
     metadata = observed.get("metadata", {})
     if not isinstance(metadata, dict):
@@ -31,8 +32,17 @@ def content(observed):
                                                    if key in DETAIL_FIELDS}}
     if not isinstance(tracks, (list, tuple)) or any(not isinstance(uri, str) for uri in tracks):
         raise ValueError("A complete ordered track list is required")
-    return {"track_uris": list(tracks), "metadata": {key: deepcopy(value) for key, value in metadata.items()
-                                                   if key in DETAIL_FIELDS}}
+    state = {"track_uris": list(tracks), "metadata": {key: deepcopy(value) for key, value in metadata.items()
+                                                     if key in DETAIL_FIELDS}}
+    stamps = observed.get(TRACK_ADDED_AT)
+    if (occurrences and isinstance(stamps, (list, tuple)) and len(stamps) == len(tracks)
+            and all(stamp is None or isinstance(stamp, str) for stamp in stamps)):
+        state[TRACK_ADDED_AT] = list(stamps)
+    return state
+
+
+def is_move(item):
+    return item["path"].endswith("/items") and item["method"] == "PUT" and "range_start" in item["body"]
 
 
 def state_hash(state):
@@ -55,21 +65,29 @@ def advance(state, item):
         after["track_uris"] = list(state["track_uris"])
     if not path.endswith("/items"):
         after["metadata"].update(deepcopy(body))
-    elif method == "PUT" and "range_start" in body:
-        # A positional move keeps every row it does not name, including each row's added_at.
+    elif is_move(item):
         start, before, length = body["range_start"], body["insert_before"], body.get("range_length", 1)
-        rows = after["track_uris"]
-        block = rows[start:start + length]
-        del rows[start:start + length]
         at = before - length if before > start else before
-        rows[at:at] = block
+        for field in ("track_uris", TRACK_ADDED_AT):
+            if field in state:
+                rows = list(state[field])
+                block = rows[start:start + length]
+                del rows[start:start + length]
+                rows[at:at] = block
+                after[field] = rows
     elif method == "PUT":
+        after.pop(TRACK_ADDED_AT, None)  # A replacement assigns new added_at values.
         after["track_uris"] = list(body["uris"])
     elif method == "POST":
+        after.pop(TRACK_ADDED_AT, None)
         index = body.get("position", len(after["track_uris"]))
         after["track_uris"][index:index] = body["uris"]
     elif method == "DELETE":
         removed = {entry["uri"] for entry in body["items"]}
+        if TRACK_ADDED_AT in state:
+            after[TRACK_ADDED_AT] = [
+                stamp for uri, stamp in zip(state["track_uris"], state[TRACK_ADDED_AT]) if uri not in removed
+            ]
         after["track_uris"] = [uri for uri in after["track_uris"] if uri not in removed]
     else:
         raise ValueError("Unsupported Spotify mutation method")

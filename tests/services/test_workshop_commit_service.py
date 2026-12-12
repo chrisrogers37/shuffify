@@ -139,14 +139,27 @@ def test_saved_order_is_read_back_before_history_and_locks(context):
     assert len(context.api.reads) == 6
     assert context.snapshots.create_snapshot.call_args.kwargs["track_uris"] == [A, B]
     context.locks.safe_reconcile_positions.assert_called_once_with(
-        7, "playlist", [B, A]
+        7, "playlist", [B, A], sources=None, before_uris=[A, B],
+        before_added_at=[None, None], after_added_at=[None, None],
     )
 
 
 def test_saved_row_identity_reaches_the_lock_reconcile(context):
-    commit(context, sources=[1, 0])
+    old_dates = ["2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"]
+    new_dates = ["2026-12-11T23:42:00Z"] * 3
+
+    def attach_observed_dates(page):
+        dates = old_dates if not context.api.writes else new_dates
+        for item, date in zip(page["items"], dates):
+            item["added_at"] = date
+        return page
+
+    context.api.page_transform = attach_observed_dates
+    result = commit(context, desired=[B, A, C], sources=[1, 0, None])
+    assert result["target_status"] == "saved"
     context.locks.safe_reconcile_positions.assert_called_once_with(
-        7, "playlist", [B, A], sources=[1, 0], before_uris=[A, B]
+        7, "playlist", [B, A, C], sources=[1, 0, None], before_uris=[A, B],
+        before_added_at=old_dates, after_added_at=new_dates,
     )
 
 

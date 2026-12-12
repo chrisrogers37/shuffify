@@ -7,6 +7,7 @@ from shuffle, rotation, and drag-and-drop displacement.
 """
 
 import logging
+from contextlib import nullcontext
 
 from flask import jsonify, request
 
@@ -25,11 +26,20 @@ from shuffify.schemas.track_lock_requests import (
     TrackLockToggleRequest,
 )
 from shuffify.services.api_response import busy_error
-from shuffify.services.playlist_lock import PlaylistBusyError
+from shuffify.services.playlist_lock import (
+    MUTATION_TIMEOUT_S,
+    PlaylistBusyError,
+    playlist_lock,
+)
 from shuffify.services.track_lock_service import (
     TrackLockConflict,
     TrackLockError,
     TrackLockService,
+)
+from shuffify.services.workshop_commit_service import (
+    IncompletePlaylistRead,
+    UnsupportedPlaylistItems,
+    WorkshopCommitService,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,15 +87,36 @@ def toggle_track_lock(
     if err:
         return err
 
+    def read_tracks():
+        try:
+            return WorkshopCommitService(api).read_complete(
+                playlist_id, workspace.spotify_connection.spotify_id
+            ).tracks
+        except (IncompletePlaylistRead, UnsupportedPlaylistItems) as error:
+            raise TrackLockConflict(
+                "Could not confirm the current track rows. Reload from Spotify and try again."
+            ) from error
+
+    # A dated creation can need a read to clear a stale slot. Serialize
+    # with playlist writers before toggle_lock takes the configuration lock.
+    may_need_read = req.added_at is not None and req.lock_id is None
+    target_lock = (
+        playlist_lock(playlist_id, timeout_s=MUTATION_TIMEOUT_S)
+        if may_need_read else nullcontext(True)
+    )
     try:
-        result = TrackLockService.toggle_lock(
-            workspace.id,
-            playlist_id,
-            req.track_uri,
-            req.position,
-            lock_id=req.lock_id,
-            added_at=req.added_at,
-        )
+        with target_lock as acquired:
+            if not acquired:
+                return json_reply(busy_error())
+            result = TrackLockService.toggle_lock(
+                workspace.id,
+                playlist_id,
+                req.track_uri,
+                req.position,
+                lock_id=req.lock_id,
+                added_at=req.added_at,
+                read_tracks=read_tracks,
+            )
 
         if result is None:
             log_activity(

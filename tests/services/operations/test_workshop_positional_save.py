@@ -9,12 +9,13 @@ from requests import Response
 
 from shuffify.models.db import TrackLock, WorkspaceSettings, db
 from shuffify.services.operations.history import HistoryStore, get_history_scope
-from shuffify.services.operations.journal import OperationAborted
+from shuffify.services.operations.journal import OperationAborted, OperationDeferred
 from shuffify.services.operations.planner import advance, plan
-from shuffify.services.operations.recovery import reconcile_resource
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
+from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.api import SpotifyAPI
+from shuffify.spotify.exceptions import SpotifyReadTransientError
 from shuffify.spotify.http_client import SpotifyHTTPClient
 from tests.services.test_workshop_commit_service import PlaylistAPI
 from tests.workspaces import new_workspace
@@ -22,6 +23,10 @@ from tests.workspaces import new_workspace
 K, X, H, FOURTH = ("spotify:track:" + c * 22 for c in "kxhi")
 STAMPS = {"K": "2026-01-01T00:00:00Z", "O": "2026-01-02T00:00:00Z", "H": "2026-01-03T00:00:00Z",
           "I": "2026-01-04T00:00:00Z", "N": "2026-01-05T00:00:00Z"}
+
+
+class LostMoveResponse(BaseException):
+    pass
 
 
 class World(PlaylistAPI):
@@ -32,6 +37,7 @@ class World(PlaylistAPI):
         self.stamps = [stamp for _, stamp in rows]
         self.requests = []
         self.fail_after = None
+        self.lose_response = False
         self.apply_moves = True
         self.page_transform = self._stamped
 
@@ -78,6 +84,8 @@ def queued(db_app):
             world.uris = list(body["uris"])
             world.stamps = ["REPLACED"] * len(world.uris)
         world.revision += 1
+        if world.lose_response:
+            raise LostMoveResponse
         response.status_code = 200
         response._content = json.dumps({"snapshot_id": str(world.revision)}).encode()
         return response
@@ -138,6 +146,52 @@ def test_same_uri_only_swap_is_written_not_treated_as_a_no_op(queued):
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"])]
 
 
+def test_paired_runtime_reads_reject_a_same_uri_swap_under_the_same_snapshot(queued, monkeypatch):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]
+    _operation, lease = queued.accept([X, X], [1, 0])
+    original = WorkshopCommitService.read_complete
+    calls = 0
+
+    def change_occurrences_after_first_read(service, *args, **kwargs):
+        nonlocal calls
+        observed = original(service, *args, **kwargs)
+        calls += 1
+        if calls == 1:
+            queued.world.stamps.reverse()
+        return observed
+
+    monkeypatch.setattr(WorkshopCommitService, "read_complete", change_occurrences_after_first_read)
+    runtime = queued.runtime(lease)
+    with pytest.raises(SpotifyReadTransientError):
+        runtime.read_resource("playlist")
+    assert calls == 2
+    observed = runtime.read_resource("playlist")
+    assert observed["track_uris"] == [X, X]
+    assert observed["track_added_at"] == [STAMPS["N"], STAMPS["O"]]
+    assert observed["snapshot_id"] == "1"
+    assert queued.world.requests == []
+
+
+def test_recovery_of_a_lost_http_response_leaves_the_same_uri_swap_unverified(queued):
+    queued.world.uris[:] = [X, X, K, H]
+    queued.world.stamps[:] = [STAMPS[name] for name in "ONKH"]
+    _operation, lease = queued.accept([X, X, H, K], [1, 0, 3, 2])
+    queued.world.lose_response = True
+    with pytest.raises(LostMoveResponse):
+        run(queued.runtime(lease))
+
+    queued.world.lose_response = False
+    with queued.runtime(lease).journal.observe() as journal:
+        outcome = journal.resume()
+    assert outcome["state"] == "needs_attention"
+    assert outcome["recovery"]["reason"] == "snapshot_ambiguous"
+    assert outcome["progress"]["batches_done"] == 0
+    assert [item["state"] for item in journal.doc["plans"][0]["batches"]] == ["dispatched", "prepared"]
+    assert len(queued.world.requests) == 1
+    assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"]), (K, STAMPS["K"]), (H, STAMPS["H"])]
+
+
 def test_swap_of_indistinguishable_copies_is_already_applied(queued):
     queued.world.uris[:] = [X, X]
     queued.world.stamps[:] = [STAMPS["O"], STAMPS["O"]]
@@ -152,14 +206,37 @@ def test_a_move_spotify_acknowledges_but_did_not_apply_is_not_a_verified_save(qu
     queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]
     queued.world.apply_moves = False
     _operation, lease = queued.accept([X, X], [1, 0])
-    with pytest.raises(OperationAborted) as raised:
+    with pytest.raises(OperationDeferred):
         run(queued.runtime(lease))
-    assert raised.value.result["target_status"] == "unknown"
-    assert raised.value.result["error_code"] == "write_unverified"
-    outcome = queued.runtime(lease).journal.compensate()
-    assert outcome["recovery"]["reason"] == "move_compensation_unsupported"
+    document = queued.runtime(lease).journal.doc
+    assert document["plans"][0]["batches"][0]["state"] == "acknowledged"
+    assert "direct.apply.v1" not in document["runtime"].get("steps", {})
+    assert document["boundaries"]["accepted"] == []
+    assert len(queued.world.requests) == 1
     assert all("uris" not in body for _, body in queued.world.requests)
     assert queued.world.rows() == [(X, STAMPS["O"]), (X, STAMPS["N"])]
+
+
+def test_saved_readback_rejects_a_new_external_revision_with_the_same_rows(queued, monkeypatch):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]
+    _operation, lease = queued.accept([X, X], [1, 0])
+    runtime = queued.runtime(lease)
+    original = WorkshopCommitService._read_current
+
+    def edit_after_journal_readback(service, *args, **kwargs):
+        if runtime.journal.doc["status"] == "succeeded":
+            queued.world.revision += 1
+        return original(service, *args, **kwargs)
+
+    monkeypatch.setattr(WorkshopCommitService, "_read_current", edit_after_journal_readback)
+    with pytest.raises(OperationAborted) as raised:
+        run(runtime)
+    assert raised.value.result["target_status"] == "unknown"
+    assert raised.value.result["error_code"] == "write_unverified"
+    assert runtime.journal.doc["boundaries"]["accepted"] == []
+    assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"])]
+    assert len(queued.world.requests) == 1
 
 
 def test_failure_after_one_move_reports_partial_and_compensation_never_replaces(queued):
@@ -199,9 +276,13 @@ def test_pins_follow_their_own_row_through_positional_moves(queued):
 
 
 def test_planner_advance_matches_the_frozen_moves():
-    before = {"track_uris": [K, X, H, FOURTH, X], "metadata": {}}
+    before = {
+        "track_uris": [K, X, H, FOURTH, X], "metadata": {},
+        "track_added_at": [STAMPS[name] for name in "KOHIN"],
+    }
     desired, batches = plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=[4, 1, 0, 2, 3])
     assert desired["track_uris"] == [X, X, K, H, FOURTH]
+    assert desired["track_added_at"] == [STAMPS[name] for name in "NOKHI"]
     assert len(batches) == 2
     state = before
     for item in batches:
@@ -211,18 +292,6 @@ def test_planner_advance_matches_the_frozen_moves():
         plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=[0, 1, 2, 3, 4])
     with pytest.raises(ValueError):
         plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=None)
-
-
-@pytest.mark.parametrize("snapshot", ["1", "2"])
-def test_dispatched_same_uri_move_is_never_inferred_from_content(snapshot):
-    before = {"track_uris": [X, X], "metadata": {}}
-    _desired, batches = plan("move", "playlist", before, uris=[X, X], sources=[1, 0])
-    batches[0]["state"] = "dispatched"
-    resource = {"baseline": before, "snapshot_id": "1"}
-    observed = {"track_uris": [X, X], "metadata": {}, "snapshot_id": snapshot, "settled": True}
-    acknowledgements, reason = reconcile_resource(resource, batches, observed)
-    assert acknowledgements == []
-    assert reason in {"snapshot_ambiguous", "external_edit"}
 
 
 def test_each_positional_put_carries_the_snapshot_its_preflight_verified(queued):
@@ -256,6 +325,43 @@ def test_an_exact_independent_application_is_already_applied(queued):
     _operation, lease = queued.accept([X, X], [1, 0], added_at=[STAMPS["N"], STAMPS["O"]][::-1])
     result = run(queued.runtime(lease))
     assert result.result["target_status"] == "already_applied"
+    assert queued.world.requests == []
+    journal = queued.runtime(lease).journal
+    assert journal.doc["resources"]["playlist"]["baseline"]["track_added_at"] == [STAMPS["N"], STAMPS["O"]]
+    queued.world.stamps.reverse()
+    queued.world.revision += 1
+    assert journal.verify_terminal()["state"] == "needs_attention"
+
+
+def test_already_applied_copy_swap_during_readback_is_not_published(queued, monkeypatch):
+    queued.world.uris[:] = [X, X]
+    queued.world.stamps[:] = [STAMPS["N"], STAMPS["O"]]
+    _operation, lease = queued.accept([X, X], [1, 0], added_at=[STAMPS["O"], STAMPS["N"]])
+    original = WorkshopCommitService.apply_prepared
+
+    def swap_before_readback(service, prepared, *args, **kwargs):
+        assert prepared["initial_outcome"] == "already_applied"
+        assert prepared["desired_added_at"] == [STAMPS["N"], STAMPS["O"]]
+        queued.world.stamps.reverse()
+        queued.world.revision += 1
+        return original(service, prepared, *args, **kwargs)
+
+    monkeypatch.setattr(WorkshopCommitService, "apply_prepared", swap_before_readback)
+    with pytest.raises(OperationAborted) as raised:
+        run(queued.runtime(lease))
+    assert raised.value.result["target_status"] == "unknown"
+    assert raised.value.result["error_code"] == "write_unverified"
+    assert not queued.runtime(lease).journal.doc["resources"]
+    assert queued.world.requests == []
+
+
+def test_legacy_draft_with_only_desired_uris_visible_cannot_prove_occurrences(queued):
+    queued.world.uris[:] = [X, X, K]
+    queued.world.stamps[:] = [STAMPS["N"], STAMPS["O"], STAMPS["K"]]
+    _operation, lease = queued.accept([X, X, K], [1, 2, 0], baseline=[K, X, X])
+    with pytest.raises(OperationAborted) as raised:
+        run(queued.runtime(lease))
+    assert raised.value.result["error_code"] == "stale_draft"
     assert queued.world.requests == []
 
 
@@ -291,7 +397,8 @@ def test_a_positional_save_does_not_advertise_restore(queued):
     operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     with pytest.raises(OperationAborted):
         run(queued.runtime(lease))
-    queued.runtime(lease).journal.compensate()
+    outcome = queued.runtime(lease).journal.compensate()
+    assert outcome["recovery"] == {"available": False, "action": None, "reason": "move_compensation_unsupported"}
     row = OperationRepository().get(operation.id)
     with pytest.raises(RestoreUnavailable):
         capture_restore(row, queued.workspace.id)
