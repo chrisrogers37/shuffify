@@ -95,15 +95,12 @@ class SpotifyConnectionHealth:
     def mark_locked_broken(storage, connection, reason: BrokenReason, control) -> bool:
         """Apply a refusal under the connection's row lock and return whether its reason changed."""
         now = datetime.now(timezone.utc)
-        if connection.broken_reason == reason:
-            if routine_affected(storage, connection.workspace_id, control):
-                record_break(storage, connection, reason, now)
-            return False
-        # Breaking the grant hides its history and can change a repair notice.
-        fence_mail_change(storage, connection.workspace_id)
         activity_id = None
-        connection.broken_reason = reason
-        if connection.status != ConnectionStatus.BROKEN:
+        changed = connection.broken_reason != reason
+        if changed:
+            fence_mail_change(storage, connection.workspace_id)
+            connection.broken_reason = reason
+        if changed and connection.status != ConnectionStatus.BROKEN:
             connection.status = ConnectionStatus.BROKEN
             connection.status_changed_at = now
             activity_id = ActivityLogService.log(
@@ -112,7 +109,7 @@ class SpotifyConnectionHealth:
             ).id
         if routine_affected(storage, connection.workspace_id, control):
             record_break(storage, connection, reason, now, activity_id=activity_id)
-        return True
+        return changed
 
     @staticmethod
     def mark_broken(
@@ -143,11 +140,6 @@ class SpotifyConnectionHealth:
                 just now. Nothing is changed.
         """
         reason = BrokenReason(reason)
-        current = (SpotifyConnection.id == connection.id) & (
-            SpotifyConnection.credential_generation == generation
-        )
-        if control_generation is not None:
-            current &= SpotifyConnection.control_generation == control_generation
         with Session(db.engine) as storage, storage.begin():
             bound_lock_wait(storage)
             control = lock_control(storage, connection.workspace_id)
@@ -156,7 +148,8 @@ class SpotifyConnectionHealth:
             if attempt_is_current is not None and not attempt_is_current(storage):
                 return False
             row = storage.scalar(select(SpotifyConnection).where(
-                current, SpotifyConnection.workspace_id == connection.workspace_id,
+                SpotifyConnection.id == connection.id, SpotifyConnection.workspace_id == connection.workspace_id,
+                SpotifyConnection.credential_generation == generation,
                 SpotifyConnection.control_generation == control.generation,
             ).with_for_update(key_share=True))
             if row is None:

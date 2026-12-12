@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, aliased
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import lock_not_available, set_lock_timeout
-from shuffify.services.execution_result_service import serialize_execution_detail
+from shuffify.services.execution_result_service import serialize_execution_detail, terminal_schedule_detail
 from shuffify.services.operations.control import has_open_read_retry
 from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL, direct_engine
 from shuffify.services.playlist_lock import (
@@ -766,14 +766,12 @@ class OperationRepository:
                 row.starter_changed_positions = changed if row.starter_outcome == "verified" else None
             if result is not None:
                 journal["result"] = result
-                detail = result.get("result_detail")
-                projection = serialize_execution_detail(detail)
                 if row.kind == "schedule_run" and row.scheduled_for is not None:
-                    from shuffify.services.execution_result_service import terminal_schedule_detail
-
                     projection = terminal_schedule_detail(row.id, result, journal)
                     if projection["detail_status"] != "available":
                         row.result_json = None
+                else:
+                    projection = serialize_execution_detail(result.get("result_detail"))
                 if projection["detail_status"] == "available":
                     row.result_json = {key: value for key, value in projection.items() if key != "detail_status"}
             row.journal, row.state, row.status, row.completed_at = journal, state, legacy_status or _STATUS[state], now
