@@ -152,6 +152,8 @@ class Visit:
         self.page.get_by_role("heading", name="Your playlists", exact=True).wait_for()
         self.page.locator(".sh-library-greeting").wait_for()
         assert greets(self.page.content(), "Alice Harness"), "the Library does not greet the user who logged in"
+        # A new Library can record an eligible starter visit as it finishes loading.
+        self.page.wait_for_load_state("networkidle")
 
     def save_app(self, user: str, review_setup: bool) -> None:
         """Register the person's app with the fake and save it in this browser's session, as setup step 3
