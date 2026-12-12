@@ -31,15 +31,22 @@ def starter_grant(workspace):
     return connection.id, connection.credential_generation, connection.control_generation
 
 
-def starter_available(storage, workspace_id, grant, *, surface=None, control=None):
-    """Check the shared launch conditions, including any surface-specific condition."""
-    if not starter_policy.starter_offer_enabled():
-        return False
+def _starter_blocker(storage, workspace_id, grant, control=None):
+    blocker = starter_policy.starter_offer_blocker()
+    if blocker is not None:
+        return blocker
     if (control or read_control(storage, workspace_id)).state != "active":
-        return False
+        return "workspace_paused"
     try:
         require_current_grant(*grant, storage=storage, workspace_id=workspace_id)
     except SpotifyDispatchBlocked:
+        return "spotify_unavailable"
+    return None
+
+
+def starter_available(storage, workspace_id, grant, *, surface=None, control=None):
+    """Check the shared launch conditions, including any surface-specific condition."""
+    if _starter_blocker(storage, workspace_id, grant, control):
         return False
     return surface != "routines" or storage.scalar(
         select(Schedule.id).where(Schedule.workspace_id == workspace_id).limit(1)
@@ -68,7 +75,10 @@ def starter_session_state(storage, workspace, login_session_id):
     except (NoResultFound, SpotifyDispatchBlocked):
         return unavailable
     scope = starter_browser_scope(workspace, grant, login_session_id)
-    return {"scope": scope, "available": starter_available(storage, workspace.id, grant, control=control)}
+    blocker = _starter_blocker(storage, workspace.id, grant, control)
+    if blocker:
+        return {"scope": scope, "available": False, "unavailable_reason": blocker}
+    return {"scope": scope, "available": True}
 
 
 def starter_playlist_candidate(playlist, owner_id):

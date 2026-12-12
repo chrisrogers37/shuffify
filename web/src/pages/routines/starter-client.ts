@@ -17,10 +17,14 @@ export type StarterEligibility =
     }
   | { success: true; status: "unavailable" | "no_candidate" };
 
+const unavailableReasons = ["starter_paused", "scheduler_paused", "workspace_paused", "spotify_unavailable"] as const;
+export type StarterUnavailableReason = typeof unavailableReasons[number];
+
 export type StarterSession = {
   success: true;
   scope: string | null;
   available: boolean;
+  unavailable_reason?: StarterUnavailableReason;
 };
 export type StarterExampleTrack = {
   position: number;
@@ -122,8 +126,13 @@ export async function readStarterSession(
       (typeof value.scope === "string" && value.scope.length > 0)) &&
     typeof value.available === "boolean" &&
     (!value.available || value.scope !== null)
-  )
-    return { success: true, scope: value.scope, available: value.available };
+  ) {
+    const reason = !value.available && unavailableReasons.find((code) => code === value.unavailable_reason);
+    return {
+      success: true, scope: value.scope, available: value.available,
+      ...(reason ? { unavailable_reason: reason } : {}),
+    };
+  }
   throw new ProtocolError("Your starter session could not be verified.");
 }
 

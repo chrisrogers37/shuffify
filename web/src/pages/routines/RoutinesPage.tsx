@@ -43,7 +43,7 @@ import {
 import type { RunReview } from "./model";
 import { OperationView } from "./OperationView";
 import { RoutineTargetTask } from "./RoutineTargetTask";
-import { StarterOffer } from "./StarterOffer";
+import { StarterOffer, StarterSetupLink } from "./StarterOffer";
 import { readStarterSession } from "./starter-client";
 import {
   HistoricalOperationRestoration,
@@ -345,6 +345,9 @@ export function RoutinesPage({ authority, owner }: {
   owner: NonNullable<ProofAuthority["owner"]>;
 }) {
   const { actor, grant } = owner;
+  const session = useSession();
+  const starterPaused = session.status === "ready" && session.session.signed_in &&
+    session.session.setup.routine_starter_enabled === false;
   const browserScope = grant ?? owner.key;
   const { api } = useServices(),
     client = useMemo(() => createRoutineClient(api, grant), [api, grant]),
@@ -668,6 +671,7 @@ export function RoutinesPage({ authority, owner }: {
                     Choose a playlist in Library
                   </Link>
                 )}
+                {context.routines.length > 0 && <StarterSetupLink surface="routines" />}
               </section>
               <div className="sh-routine-filters">
                 <div>
@@ -728,7 +732,7 @@ export function RoutinesPage({ authority, owner }: {
                   }
                 >
                   {!context.routines.length ? (
-                    <StarterOffer surface="routines" fallback="Choose a playlist to create your first routine." />
+                    <StarterOffer surface="routines" />
                   ) : "Change the filters to see more routines."}
                 </State>
               )}
@@ -810,6 +814,8 @@ export function RoutinesPage({ authority, owner }: {
                           Enabled for when the workspace resumes.{" "}
                           <Link to="/settings">Workspace settings</Link>
                         </p>
+                      ) : bound && starterTiming && starterPaused && row.schedule.is_enabled ? (
+                        <p className="sh-caption">Scheduled shuffle runs are paused for everyone.</p>
                       ) : bound && (!starterProgress || nextRun || row.state === "paused") && (
                         <p className="sh-caption">
                           Next run:{" "}
