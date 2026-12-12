@@ -54,17 +54,15 @@ export interface LockResolution {
 const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
 /**
- * Say which draft row each active pin holds. A pin names a URI and, for new
- * pins, the Spotify added_at of its row, which survives a refresh when Spotify
- * swaps duplicates. Fresh identity wins; the row the user just pinned is trusted
- * only when it agrees. Older pins fall back to the row added before the pin was
- * made, then (when no copy has an added_at) the saved slot. A pin that still
- * cannot be told from another copy holds nothing and is reported as a conflict:
- * it is never spread over every copy or moved to a copy that was not pinned.
+ * Find each pin's saved row before checking whether it is still in the draft.
+ * The URI and added_at identify a dated pin. When dates tie, the saved slot
+ * takes precedence over a remembered key. Older pins can match the copy added
+ * before the pin was made, or the saved slot when no copy has an added_at.
+ * An ambiguous pin holds nothing and is reported as a conflict.
  */
 export function resolveLocks(
-  baseline: readonly { key: string; uri: string }[],
-  working: readonly { key: string; uri: string; added_at?: string | null }[],
+  baseline: readonly { key: string; uri: string; added_at?: string | null }[],
+  working: readonly { key: string; uri: string }[],
   locks: readonly TrackLock[],
   known: ReadonlyMap<number, string> = new Map(),
   now = Date.now(),
@@ -75,22 +73,22 @@ export function resolveLocks(
     keysByLock: {},
     conflicts: {},
   };
-  const inDraft = new Map(working.map((r) => [r.key, r]));
+  const saved = new Map(baseline.map((r) => [r.key, r]));
+  const inDraft = new Map(working.map((r) => [r.key, r.uri]));
   for (const lock of locks) {
     if (!lockActive(lock, now)) continue;
-    const copies = working.filter((r) => r.uri === lock.track_uri),
-      pinned = inDraft.get(known.get(lock.id) ?? ""),
+    const copies = baseline.filter((r) => r.uri === lock.track_uri),
+      pinned = saved.get(known.get(lock.id) ?? ""),
       pinnedRow = pinned?.uri === lock.track_uri ? pinned : undefined,
       atSlot = baseline[lock.position],
-      slotRow =
-        atSlot?.uri === lock.track_uri ? inDraft.get(atSlot.key) : undefined,
+      slotRow = atSlot?.uri === lock.track_uri ? atSlot : undefined,
       fingerprint = stamp(lock.added_at);
     let keys: string[] | null;
     if (fingerprint !== null) {
       const match = copies.filter((r) => stamp(r.added_at) === fingerprint);
       if (match.length <= 1) keys = match.map((r) => r.key);
       else {
-        const pick = [pinnedRow, slotRow].find((r) => r && match.includes(r));
+        const pick = [slotRow, pinnedRow].find((r) => r && match.includes(r));
         keys = pick ? [pick.key] : null;
       }
     } else if (copies.some((r) => stamp(r.added_at) !== null)) {
@@ -107,8 +105,8 @@ export function resolveLocks(
       else keys = pinnedRow ? [pinnedRow.key] : null;
     } else if (pinnedRow) {
       keys = [pinnedRow.key];
-    } else if (atSlot?.uri === lock.track_uri) {
-      keys = slotRow ? [slotRow.key] : [];
+    } else if (slotRow) {
+      keys = [slotRow.key];
     } else keys = copies.length <= 1 ? copies.map((r) => r.key) : null;
     if (keys === null) {
       out.keysByLock[lock.id] = [];
@@ -116,6 +114,7 @@ export function resolveLocks(
         "A pinned track appears more than once and Shuffify cannot tell which copy was pinned. Use \"Unlock all tracks now\", then pin the copy you want.";
       continue;
     }
+    keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);
     out.keysByLock[lock.id] = keys;
     for (const key of keys) {
       out.held[key] = true;

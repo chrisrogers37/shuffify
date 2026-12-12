@@ -193,3 +193,25 @@ test("resolveLocks: the one copy predating a legacy pin beats a reassigned key a
   assert.deepEqual(gone.held, {});
   assert.deepEqual(gone.conflicts, {});
 });
+test("removing either same-date copy preserves the pin's baseline identity", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const first = { key: "a", uri: "u:dup", added_at: "2026-10-16T00:00:00Z" };
+  const pinned = { ...first, key: "b" };
+  const readded = { ...first, key: "new" };
+  const baseline = [first, pinned];
+  const pin = {
+    id: 1, track_uri: pinned.uri, position: 1, lock_tier: "super",
+    expires_at: null, added_at: pinned.added_at,
+  };
+  assert.deepEqual(resolveLocks(baseline, [pinned], [pin]).held, { b: true });
+  const staleKey = new Map([[pin.id, first.key]]);
+  assert.deepEqual(resolveLocks(baseline, baseline, [pin], staleKey).held, { b: true });
+  for (const working of [[first], [first, readded]]) {
+    const result = resolveLocks(baseline, working, [pin]);
+    assert.deepEqual(result.held, {});
+    assert.deepEqual(result.conflicts, {});
+  }
+  const ambiguous = resolveLocks(baseline, [first], [{ ...pin, position: 5 }]);
+  assert.deepEqual(ambiguous.held, {});
+  assert.match(ambiguous.conflicts[pin.id], /cannot tell which copy/);
+});

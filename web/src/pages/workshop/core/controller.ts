@@ -73,6 +73,7 @@ export function createWorkshopController(
     operations = options.operations ?? getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, operations),
     listeners = new Set<() => void>(),
+    savedCommitListeners = new Set<() => void>(),
     tools = new Map<ToolId | "named-drafts", object>();
   let state: WorkshopState = {
     phase: "idle",
@@ -122,7 +123,11 @@ export function createWorkshopController(
     const next = { ...state, ...patch };
     // Publish the new rows and their holds together. An observation can reuse a
     // draft key for a different occurrence of the same Spotify track.
-    if (resolveHeldRows && (patch.working || patch.baseline)) {
+    if (
+      resolveHeldRows &&
+      patch.locks === undefined &&
+      (patch.working || patch.baseline)
+    ) {
       next.locks = resolveHeldRows(next);
     }
     state = freeze(next) as WorkshopState;
@@ -457,6 +462,7 @@ export function createWorkshopController(
     let rows: Occurrence[] | undefined;
     if (state.revision === input.draftRevision) {
       const byKey = new Map(state.working.map((r) => [r.key, r]));
+      const held = new Set(Object.keys(input.locked_positions).map(Number));
       if (sources) {
         const taken = new Set<number>();
         if (sources.length !== next.length) return refused();
@@ -469,11 +475,16 @@ export function createWorkshopController(
         }
         rows = placed;
       } else {
-        rows = remap(state.working, next);
+        // Reserve held rows before handing the remaining copies out by URI.
+        const free = remap(
+          state.working.filter((_, i) => !held.has(i)),
+          next.filter((_, i) => !held.has(i)),
+        );
+        let slot = 0;
+        rows = next.map((_, i) =>
+          held.has(i) ? state.working[i]! : free[slot++]!,
+        );
       }
-      const held = new Set(
-        Object.keys(input.locked_positions).map(Number),
-      );
       if (held.size && [...held].some((i) => rows![i]?.key !== input.keys[i]))
         return refused();
     }
@@ -895,6 +906,7 @@ export function createWorkshopController(
             : `Operation ${op.id}: ${op.state.replaceAll("_", " ")}.`,
       },
     };
+    let commitSaved = false;
     if (
       terminal &&
       op.state === "succeeded" &&
@@ -935,18 +947,25 @@ export function createWorkshopController(
           };
         }
       } else if (
+        receipt.review.kind === "commit" &&
         result &&
         ["saved", "already_applied"].includes(result.target_status) &&
+        result.saved_tracks !== null &&
         result.saved_track_uris &&
         sameOrder(result.saved_track_uris, uris(receipt.review.desired)) &&
         state.revision === receipt.review.revision &&
         state.sourceRevision === receipt.review.sourceRevision
       ) {
-        const rows = remap(receipt.review.desired, result.saved_track_uris);
+        const rows = result.saved_tracks
+          ? observedOccurrences(receipt.review.desired, result.saved_tracks)
+          : remap(receipt.review.desired, result.saved_track_uris);
+        commitSaved = true;
         patch = {
           ...patch,
           baseline: rows,
           working: rows,
+          revision: state.revision + 1,
+          ...(savedCommitListeners.size ? { locks: {} } : {}),
           review: null,
           observation: null,
           notice: "Playlist saved to Spotify.",
@@ -955,6 +974,7 @@ export function createWorkshopController(
     }
     atomic(() => {
       update(patch);
+      if (commitSaved) savedCommitListeners.forEach((fn) => fn());
       if (
         receipt.review.kind === "commit" &&
         receipt.review.sourceReview.tasks.length &&
@@ -1250,6 +1270,9 @@ export function createWorkshopController(
       return () => {
         listeners.delete(fn);
       };
+    },
+    onCommitSaved: (fn: () => void) => {
+      savedCommitListeners.add(fn);
     },
     getSnapshot: () => state,
     load,

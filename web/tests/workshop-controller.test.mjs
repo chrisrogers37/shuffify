@@ -514,6 +514,24 @@ test("a malformed terminal success cannot unlock a fresh save or advance the bas
   assert.equal(c.getSnapshot().baseline.length, 3);
   assert.equal(c.permission("save").allowed, false);
 });
+test("a saved URI order with contradictory observed tracks cannot advance the baseline", async () => {
+  const h = await harness((path) =>
+    path.endsWith("/commit")
+      ? json({ success: true, operation_id: 2001, operation: operation() }, 202)
+      : null,
+  );
+  const { c } = h;
+  c.removeOccurrence(c.getSnapshot().working[1].key);
+  await c.submitReviewed((await c.prepareReview()).id);
+  h.finish(operation(2001, "succeeded", {
+    success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
+    saved_track_uris: [uri(1), uri(1)], current_track_uris: [uri(1), uri(1)],
+    current_tracks: [track(1), track(2)], representable: true,
+    loaded_at: "2026-01-01T00:00:00Z",
+  }));
+  assert.equal(c.getSnapshot().baseline.length, 3);
+  assert.equal(c.permission("save").allowed, false);
+});
 test("snapshot restore adopts only verified resource order plus returned occurrence DTOs and confirmed history", async () => {
   const { verifiedRestore } =
     await import("../src/pages/workshop/core/client.ts");
@@ -681,6 +699,15 @@ test("a preview without row identity still leaves the held copy in its slot", as
   const input = c.getPreviewInput();
   assert.equal(c.applyPreview(input, [uri(2), uri(1), uri(1)]), true);
   assert.equal(c.getSnapshot().working[2].key, d.key);
+});
+test("a URI-only preview reserves the later pinned copy before assigning the other copy", async () => {
+  const { c } = await harness();
+  c.appendTracks([track(3)], { mode: "append", origin: "catalog" });
+  const [free, b, held, d] = c.getSnapshot().working;
+  c.setLocks({ [held.key]: true });
+  const order = [b, d, held, free];
+  assert.equal(c.applyPreview(c.getPreviewInput(), order.map(r => r.uri)), true);
+  assert.deepEqual(c.getSnapshot().working.map(r => r.key), order.map(r => r.key));
 });
 test("a settled blocking ID cannot adopt another action as this refused Workshop save", async () => {
   const t = await harness((path) =>

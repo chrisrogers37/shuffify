@@ -134,12 +134,14 @@ export function createToolsController(
   const waiting = (key: keyof ToolsState) => Date.now() < state[key].retryUntil;
   let algorithmRevision = 0,
     previewTicket = 0,
+    lockReadGeneration = 0,
     queryTicket = 0,
     externalTicket = 0,
     listTicket = 0;
   let lockPending: Promise<void> | null = null,
     releaseLocks: (() => void) | null = null,
     confirmedLocks: TrackLock[] | null = null,
+    refreshAfterToggle = false,
     installing = false,
     initialized = false,
     claimingLocks = false;
@@ -150,12 +152,12 @@ export function createToolsController(
     view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
   ) => {
     return resolveLocks(
-      view.baseline,
-      view.working.map((o) => ({
+      view.baseline.map((o) => ({
         key: o.key,
         uri: o.uri,
         added_at: o.track.added_at,
       })),
+      view.working,
       items,
       pinnedRows,
     );
@@ -226,7 +228,26 @@ export function createToolsController(
     }
     installing = false;
     syncConflict();
+    if (!confirmedLocks && refreshAfterToggle) {
+      refreshAfterToggle = false;
+      void loadLocks();
+    }
   }
+  core.onCommitSaved(() => {
+    // The save can remove a pin or change both its slot and added date.
+    lockReadGeneration++;
+    lockPending = null;
+    confirmedLocks = null;
+    refreshAfterToggle = false;
+    pinnedRows.clear();
+    lockClaim();
+    update("locks", {
+      items: [],
+      busy: false,
+      phase: waiting("locks") ? "error" : "idle",
+    });
+    void loadLocks();
+  });
   core.subscribe(() => {
     configure();
     syncConflict();
@@ -250,13 +271,15 @@ export function createToolsController(
     }
   }
   async function loadLocks() {
-    if (lockPending || !canRead() || waiting("locks"))
+    if (lockPending || state.locks.busy || !canRead() || waiting("locks"))
       return lockPending ?? Promise.resolve();
     lockClaim();
+    const generation = ++lockReadGeneration;
     update("locks", { busy: true, phase: "loading", error: "", message: "" });
     lockPending = (async () => {
       try {
         const items = await client.locks();
+        if (generation !== lockReadGeneration) return;
         if (!canRead()) {
           // Keep the claim. The ready notification will start a fresh read.
           update("locks", { phase: "idle", busy: false });
@@ -265,10 +288,11 @@ export function createToolsController(
         confirmedLocks = items;
         installLocks();
       } catch (e) {
+        if (generation !== lockReadGeneration) return;
         error("locks", e);
         update("locks", { phase: "error", busy: false });
       } finally {
-        lockPending = null;
+        if (generation === lockReadGeneration) lockPending = null;
       }
     })();
     return lockPending;
@@ -374,13 +398,10 @@ export function createToolsController(
       !core.permission("locks").allowed
     )
       return;
-    const view = core.getSnapshot(),
-      rows = view.working,
-      row = rows.find((o) => o.key === key);
-    if (!row) return;
-    // A pin sits at a saved slot; a row added in this draft has only its draft slot.
-    const saved = view.baseline.findIndex((o) => o.key === key),
-      position = saved >= 0 ? saved : rows.indexOf(row),
+    const view = core.getSnapshot();
+    const position = view.baseline.findIndex((o) => o.key === key);
+    if (position < 0 || !view.working.some((o) => o.key === key)) return;
+    const row = view.baseline[position]!,
       existing = lockResolution().byKey[key];
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
@@ -400,6 +421,9 @@ export function createToolsController(
         items.push(value);
         pinnedRows.set(value.id, key);
       }
+      // A dated creation can relocate or retire a sibling pin. Its reply
+      // acknowledges the selected row; refresh to pick up sibling changes.
+      refreshAfterToggle = !existing && !!row.track.added_at;
       confirmedLocks = items;
       installLocks();
     } catch (e) {
@@ -412,7 +436,7 @@ export function createToolsController(
         });
       else release();
     } finally {
-      update("locks", { busy: false });
+      if (!lockPending) update("locks", { busy: false });
     }
   }
   async function unlockAll() {

@@ -31,6 +31,7 @@ export function receiptNeedsAttention(receipt: Receipt | null): boolean {
     return (
       receipt.operation?.state !== "succeeded" ||
       receipt.operation.result?.success !== true ||
+      result.saved_tracks === null ||
       !result.saved_track_uris ||
       result.saved_track_uris.length !== receipt.review.desired.length ||
       result.saved_track_uris.some(

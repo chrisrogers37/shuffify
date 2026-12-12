@@ -106,6 +106,24 @@ export function targetResult(facts: JsonRecord | null): TargetResult | null {
     )
   )
     return null;
+  let savedTracks: TargetResult["saved_tracks"];
+  if (
+    "current_tracks" in v &&
+    ["saved", "already_applied"].includes(String(v.target_status))
+  ) {
+    savedTracks = null;
+    try {
+      const { tracks, track_uris } = parseCurrent(v);
+      if (
+        strings(v.saved_track_uris) &&
+        track_uris.length === v.saved_track_uris.length &&
+        v.saved_track_uris.every((uri, i) => uri === track_uris[i])
+      )
+        savedTracks = tracks;
+    } catch {
+      // Keep the receipt for reconciliation when its observed rows are invalid.
+    }
+  }
   return {
     target_status: v.target_status as TargetResult["target_status"],
     message:
@@ -121,6 +139,7 @@ export function targetResult(facts: JsonRecord | null): TargetResult | null {
     ...(strings(v.saved_track_uris)
       ? { saved_track_uris: v.saved_track_uris }
       : {}),
+    ...(savedTracks !== undefined ? { saved_tracks: savedTracks } : {}),
     ...(record(v.playlist_state)
       ? { playlist_state: v.playlist_state as JsonRecord }
       : {}),

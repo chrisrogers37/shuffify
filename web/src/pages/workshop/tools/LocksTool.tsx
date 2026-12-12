@@ -11,10 +11,13 @@ export function LockRowAction({
   context: WorkshopToolContext;
   occurrence: Occurrence;
 }) {
-  const { t, state } = useTools(context.controller),
+  const { t, state, workshop } = useTools(context.controller),
     s = state.locks,
     lock = t.lockFor(occurrence.key),
     p = context.controller.permission("locks"),
+    reason = workshop.baseline.some((row) => row.key === occurrence.key)
+      ? p.reason
+      : "Save this track to the playlist first.",
     wait = useRetry(s.retryUntil);
   return (
     <div className="sh-tools-row-lock">
@@ -26,10 +29,10 @@ export function LockRowAction({
         variant="secondary"
         busy={s.busy}
         aria-disabled={
-          !p.allowed || s.phase !== "ready" || s.unknown || wait > 0
+          !!reason || s.phase !== "ready" || s.unknown || wait > 0
         }
         aria-describedby={
-          !p.allowed ? `lock-rights-${occurrence.key}` : undefined
+          reason ? `lock-rights-${occurrence.key}` : undefined
         }
         onClick={() => {
           void t.toggleLock(occurrence.key);
@@ -37,9 +40,9 @@ export function LockRowAction({
       >
         {lockAction(lock)}
       </Button>
-      {!p.allowed && (
+      {reason && (
         <p id={`lock-rights-${occurrence.key}`} className="sh-tools-muted">
-          {p.reason}
+          {reason}
         </p>
       )}
       {s.conflict && (

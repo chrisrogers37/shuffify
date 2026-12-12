@@ -175,6 +175,13 @@ test("catalog pagination preserves exact IDs and adding twice never duplicates o
   await expect(panel(page).locator(".sh-tools-track")).toHaveCount(13);
   await close(page);
   await expect(page.locator("[data-occurrence]")).toHaveCount(4);
+  const added = page.locator("[data-occurrence]").last();
+  await added.getByRole("button", { name: /^Actions for / }).click();
+  await expect(
+    added.getByRole("button", { name: "Lock for 30 days", exact: true }),
+  ).toBeDisabled();
+  await expect(added.getByText("Save this track to the playlist first.")).toBeVisible();
+  expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(0);
   expect(calls.filter((c) => c.path.endsWith("/commit"))).toHaveLength(0);
   expect(
     JSON.parse(calls.filter((c) => c.path === "/api/workshop/search")[1]!.body!)

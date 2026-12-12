@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createApiClient } from "../src/api/client.ts";
 import { createSessionStore } from "../src/auth/session-store.ts";
 import { createWorkshopController } from "../src/pages/workshop/core/controller.ts";
-import { context, signed, json, track, uri } from "./workshop-data.mjs";
+import { context, signed, json, operation, track, uri } from "./workshop-data.mjs";
 const algorithms = JSON.parse(
   readFileSync(
     new URL("../fixtures/workshop-tools/algorithms.json", import.meta.url),
@@ -60,12 +60,18 @@ async function harness(handle = () => null) {
   });
   const session = createSessionStore(async () => signed(actor));
   await session.load();
+  const listeners = new Set();
+  let observed = new Map();
+  const publish = (op) => {
+    observed = new Map(observed).set(op.id, { operation: op });
+    listeners.forEach((fn) => fn());
+  };
   const c = createWorkshopController(api, session, "alice", "target", {
     operations: {
-      subscribe: () => () => {},
-      getSnapshot: () => new Map(),
+      subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+      getSnapshot: () => observed,
       observe: () => {},
-      accept: () => {},
+      accept: publish,
     },
   });
   await c.load();
@@ -77,12 +83,97 @@ async function harness(handle = () => null) {
     c,
     t,
     calls,
+    publish,
     changeActor: async (v) => {
       actor = v;
       await session.refresh();
     },
   };
 }
+test("a replacement save refreshes duplicate pins and establishes the dates for the next save", async () => {
+  const oldDate = "2026-01-01T00:00:00Z";
+  const newDate = "2026-01-02T00:00:00Z";
+  const baseline = [track(3), track(1, oldDate), track(2), track(1, oldDate)];
+  const saved = [
+    { ...track(2, newDate), name: "Track 2 after save" },
+    track(1, newDate),
+    track(1, newDate),
+    track(1, newDate),
+  ];
+  const pins = [1, 3].map((position) => ({
+    ...lock(), id: position, position, added_at: oldDate,
+  }));
+  const freshPin = { ...pins[1], position: 1, added_at: newDate };
+  const terminalRead = deferred();
+  const staleRead = deferred();
+  let newPin;
+  let reads = 0;
+  let posts = 0;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target") return json({ ...context(), tracks: baseline });
+    if (path.includes("/source-context?"))
+      return json({ success: true, target: context().playlist, raid: null, archive: null });
+    if (path.endsWith("/commit")) {
+      const op = operation(2001 + posts++);
+      return json({ success: true, operation_id: op.id, operation: op }, 202);
+    }
+    if (path.endsWith("/locks")) {
+      reads++;
+      if (reads === 2) return staleRead.promise;
+      if (reads === 3) return terminalRead.promise;
+      if (newPin) return json({ success: true, locks: [freshPin, newPin] });
+      return json({ success: true, locks: pins });
+    }
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      newPin = { ...lock(), ...body, id: 9 };
+      return json({ success: true, lock: newPin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const [discarded, removedPin, , keptPin] = h.c.getSnapshot().working;
+  h.c.removeOccurrence(discarded.key);
+  h.c.removeOccurrence(removedPin.key);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: uri(1) });
+  h.c.appendTracks([track(1, oldDate), track(1, oldDate)], { mode: "append", origin: "catalog" });
+  const added = h.c.getSnapshot().working[2];
+  await h.t.toggleLock(added.key);
+  assert.equal(h.calls.filter((c) => c.path.endsWith("/locks/toggle")).length, 0);
+
+  assert.equal(await h.c.submitReviewed((await h.c.prepareReview()).id), true);
+  const earlierLocks = h.t.loadLocks();
+  h.publish(operation(2001, "succeeded", {
+    success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
+    saved_track_uris: saved.map((t) => t.uri), current_track_uris: saved.map((t) => t.uri),
+    current_tracks: saved, representable: true, loaded_at: newDate,
+  }));
+  assert.deepEqual(h.c.getSnapshot().baseline.map((r) => r.track.added_at), saved.map((t) => t.added_at));
+  assert.equal(h.c.getSnapshot().working[0].track.name, saved[0].name);
+  assert.equal(h.c.getSnapshot().baseline[1].key, keptPin.key);
+  assert.equal(h.c.permission("save").allowed, false);
+  const refreshed = h.t.loadLocks();
+  terminalRead.resolve(json({ success: true, locks: [freshPin] }));
+  await refreshed;
+  staleRead.resolve(json({ success: true, locks: pins }));
+  await earlierLocks;
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: uri(1) });
+  assert.deepEqual(h.t.getSnapshot().locks.items.map((pin) => pin.id), [freshPin.id]);
+  assert.equal(h.t.lockFor(keptPin.key).added_at, newDate);
+
+  await h.t.toggleLock(added.key);
+  const toggle = h.calls.find((c) => c.path.endsWith("/locks/toggle"));
+  assert.deepEqual(JSON.parse(toggle.init.body), {
+    track_uri: uri(1), position: 2, added_at: newDate,
+  });
+  assert.equal(h.t.lockFor(added.key).id, 9);
+  await h.t.loadLocks();
+  assert.equal(h.c.moveOccurrence(h.c.getSnapshot().working[3].key, 1), true);
+  const nextReview = await h.c.prepareReview();
+  assert.equal(await h.c.submitReviewed(nextReview.id), true);
+  const commits = h.calls.filter((c) => c.path.endsWith("/commit"));
+  assert.deepEqual(JSON.parse(commits[1].init.body).baseline_added_at, saved.map((t) => t.added_at));
+});
 test("a retried snapshot list is fetched even while its form defers installing the result", async () => {
   let reads = 0;
   const h = await harness(path => path.includes("/snapshots?")
@@ -196,16 +287,16 @@ test("a pin whose slot no longer names its track is a visible conflict that bloc
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
   let toggled;
+  const pins = [lock(1)];
   const h = await harness((path, init) => {
     if (path.endsWith("/locks/toggle")) {
       toggled = JSON.parse(init.body);
-      return json({
-        success: true,
-        lock: { ...lock(1), id: 9, position: toggled.position },
-      });
+      const pin = { ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position };
+      if (!toggled.lock_id) pins.push(pin);
+      return json({ success: true, lock: pin });
     }
     return path.endsWith("/locks")
-      ? json({ success: true, locks: [lock(1)] })
+      ? json({ success: true, locks: pins })
       : null;
   });
   await h.t.initialize();
@@ -219,6 +310,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);
   assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.loadLocks();
   await h.t.toggleLock(first.key);
   assert.equal(toggled.lock_id, 1);
 });
@@ -275,8 +367,11 @@ test("unconfirmed lock cycle is never retried; read reconciliation clears the pr
 });
 test("confirmed lock reply waits for an independent claim before installing, without repeating the write", async () => {
   const pending = deferred();
+  let reads = 0;
   const h = await harness((path) =>
-    path.endsWith("/locks/toggle") ? pending.promise : null,
+    path.endsWith("/locks/toggle") ? pending.promise
+      : path.endsWith("/locks") ? json({ success: true, locks: reads++ ? [lock()] : [] })
+      : null,
   );
   await h.t.initialize();
   const toggle = h.t.toggleLock(h.c.getSnapshot().working[0].key);
@@ -291,10 +386,47 @@ test("confirmed lock reply waits for an independent claim before installing, wit
   assert.equal(h.t.getSnapshot().locks.phase, "installing");
   assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], undefined);
   release();
-  assert.equal(h.t.getSnapshot().locks.phase, "ready");
   assert.equal(h.c.getSnapshot().locks[h.c.getSnapshot().working[0].key], true);
+  await h.t.loadLocks();
+  assert.equal(h.t.getSnapshot().locks.phase, "ready");
   assert.equal(h.calls.filter((c) => c.path.endsWith("/toggle")).length, 1);
 });
+for (const keepSibling of [true, false]) {
+  test(`a dated toggle acknowledges the new pin and refreshes the ${keepSibling ? "relocated" : "retired"} sibling`, async () => {
+    const oldDate = "2026-01-01T00:00:00Z";
+    const newDate = "2026-01-02T00:00:00Z";
+    const stalePin = { ...lock(), added_at: oldDate };
+    const newPin = { ...lock(), id: 9, added_at: newDate };
+    const read = deferred();
+    let reads = 0;
+    const h = await harness((path) => {
+      if (path === "/api/workshop/target")
+        return json({
+          ...context(),
+          tracks: [track(1, newDate), track(2), keepSibling ? track(1, oldDate) : track(3)],
+        });
+      if (path.endsWith("/locks/toggle")) return json({ success: true, lock: newPin });
+      if (path.endsWith("/locks"))
+        return reads++ ? read.promise : json({ success: true, locks: [stalePin] });
+      return null;
+    });
+    await h.t.initialize();
+    const [selected, , sibling] = h.c.getSnapshot().working;
+    await h.t.toggleLock(selected.key);
+    assert.equal(h.t.lockFor(selected.key).id, newPin.id);
+    assert.equal(reads, 2);
+    assert.equal(h.c.permission("preview").allowed, false);
+    const refreshed = h.t.loadLocks();
+    read.resolve(json({
+      success: true, locks: keepSibling ? [{ ...stalePin, position: 2 }, newPin] : [newPin],
+    }));
+    await refreshed;
+    assert.equal(h.t.lockFor(selected.key).id, newPin.id);
+    assert.equal(h.t.lockFor(sibling.key)?.position, keepSibling ? 2 : undefined);
+    assert.deepEqual(h.t.getSnapshot().locks.items.map((pin) => pin.id), keepSibling ? [1, 9] : [9]);
+    assert.equal(h.calls.filter((c) => c.path.endsWith("/locks/toggle")).length, 1);
+  });
+}
 test("catalog stale response cannot replace newer input, load-more failure retains rows, additions are missing-only", async () => {
   const first = deferred();
   let count = 0;
@@ -586,16 +718,16 @@ test("a pin whose slot no longer names its track is a visible conflict that bloc
 });
 test("pinning the second copy asks for a new pin and leaves the first pin alone", async () => {
   let toggled;
+  const pins = [lock(1)];
   const h = await harness((path, init) => {
     if (path.endsWith("/locks/toggle")) {
       toggled = JSON.parse(init.body);
-      return json({
-        success: true,
-        lock: { ...lock(1), id: 9, position: toggled.position },
-      });
+      const pin = { ...lock(1), id: toggled.lock_id ?? 9, position: toggled.position };
+      if (!toggled.lock_id) pins.push(pin);
+      return json({ success: true, lock: pin });
     }
     return path.endsWith("/locks")
-      ? json({ success: true, locks: [lock(1)] })
+      ? json({ success: true, locks: pins })
       : null;
   });
   await h.t.initialize();
@@ -609,6 +741,7 @@ test("pinning the second copy asks for a new pin and leaves the first pin alone"
   assert.equal(h.c.getSnapshot().locks[first.key], true);
   assert.equal(h.c.getSnapshot().locks[second.key], true);
   assert.equal(h.t.getSnapshot().locks.items.length, 2);
+  await h.t.loadLocks();
   await h.t.toggleLock(first.key);
   assert.equal(toggled.lock_id, 1);
 });

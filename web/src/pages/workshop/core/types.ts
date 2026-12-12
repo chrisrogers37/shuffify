@@ -195,6 +195,8 @@ export interface TargetResult {
   total_batches: number;
   retryable: boolean;
   saved_track_uris?: string[];
+  /** Undefined for a URI-only receipt, null when observed rows contradict it. */
+  saved_tracks?: CurrentObservation["tracks"] | null;
   playlist_state?: JsonRecord;
   /** Keep all rich worker facts, including target effects when history fails. */
   facts: JsonRecord;
