@@ -364,7 +364,7 @@ class TrackLockService:
         before_added_at: Optional[List[Optional[str]]] = None,
         after_added_at: Optional[List[Optional[str]]] = None,
     ) -> int:
-        """Match dated pins in the prewrite observation, then follow their source rows.
+        """Resolve pins in the prewrite observation, then follow their source rows.
 
         URI-only callers retain the unique-URI and exact-slot rules. When pins
         converge on one slot, keep a single pin and delete the others. A verified
@@ -383,11 +383,16 @@ class TrackLockService:
 
         after_slots = _positions_by_uri(new_uri_order)
         before_slots = _positions_by_uri(before_uris) if before_uris is not None else {}
-        dated_slots = None
-        if before_uris is not None and before_added_at is not None:
-            dated_slots = {}
-            for index, (uri, value) in enumerate(zip(before_uris, before_added_at)):
-                date = _row_date(value)
+        before_dates = (
+            [_row_date(value) for value in before_added_at]
+            if before_uris is not None and before_added_at is not None else None
+        )
+        after_dates = (
+            [_row_date(value) for value in after_added_at] if after_added_at is not None else None
+        )
+        dated_slots = {}
+        if before_dates is not None:
+            for index, (uri, date) in enumerate(zip(before_uris, before_dates)):
                 if date is not None:
                     dated_slots.setdefault((uri, date), []).append(index)
         new_by_old = None
@@ -399,22 +404,35 @@ class TrackLockService:
         winners = {}
         for lock in locks:
             uri = lock.track_uri
-            dated = dated_slots is not None and lock.occurrence_added_at is not None
-            old_pos = lock.position
-            if dated:
-                matches = dated_slots.get((uri, lock.occurrence_added_at), [])
-                old_pos = TrackLockService._matching_slot(matches, lock.position)
+            dated = before_dates is not None and lock.occurrence_added_at is not None
+            old_pos, old_date = lock.position, None
+            if before_dates is not None:
+                if dated:
+                    matches = dated_slots.get((uri, lock.occurrence_added_at), [])
+                    old_pos = TrackLockService._matching_slot(matches, lock.position)
+                else:
+                    old_pos = TrackLockService._legacy_before_slot(
+                        lock, before_slots.get(uri, []), before_dates,
+                    )
                 if old_pos is None:
                     continue
+                old_date = before_dates[old_pos]
             elif new_by_old is not None:
                 old_pos = TrackLockService._matching_slot(before_slots.get(uri, []), lock.position)
 
-            if new_by_old is None:
-                new_pos = TrackLockService._matching_slot(after_slots.get(uri, []), old_pos)
-            else:
+            new_date = None
+            if new_by_old is not None:
                 new_pos = new_by_old.get(old_pos)
-                if new_pos is not None and new_uri_order[new_pos] != uri:
-                    new_pos = None
+                if new_pos is None or new_uri_order[new_pos] != uri:
+                    continue
+                if after_dates is not None:
+                    new_date = after_dates[new_pos]
+            elif old_date is not None and after_dates is not None:
+                matches = [pos for pos in after_slots.get(uri, []) if after_dates[pos] == old_date]
+                new_pos = TrackLockService._matching_slot(matches, old_pos)
+                new_date = old_date
+            else:
+                new_pos = TrackLockService._matching_slot(after_slots.get(uri, []), old_pos)
             if new_pos is None:
                 continue
 
@@ -427,14 +445,16 @@ class TrackLockService:
             )
             previous = winners.get(key)
             if previous is None or priority > previous[0]:
-                winners[key] = (priority, lock.id)
+                winners[key] = (priority, lock.id, new_date)
 
-        positions = {lock_id: pos for (_, pos), (_, lock_id) in winners.items()}
+        positions = {
+            lock_id: (pos, date) for (_, pos), (_, lock_id, date) in winners.items()
+        }
         # Delete before parking movers on unused negative slots so the
         # unique slot constraint holds through swaps and merges.
         movers = []
         for lock in locks:
-            new_pos = positions.get(lock.id)
+            new_pos, _ = positions.get(lock.id, (None, None))
             if new_pos is None:
                 storage.delete(lock)
                 logger.info(
@@ -442,18 +462,18 @@ class TrackLockService:
                     lock.track_uri, lock.position, playlist_id,
                 )
             elif lock.position != new_pos:
-                movers.append((lock, new_pos))
+                movers.append(lock)
         storage.flush()
-        for lock, _ in movers:
+        for lock in movers:
             lock.position = -lock.id
         storage.flush()
         for lock in locks:
-            new_pos = positions.get(lock.id)
+            new_pos, date = positions.get(lock.id, (None, None))
             if new_pos is None:
                 continue
             lock.position = new_pos
-            if after_added_at is not None and lock.occurrence_added_at is not None:
-                lock.occurrence_added_at = _row_date(after_added_at[new_pos])
+            if date is not None:
+                lock.occurrence_added_at = date
 
         updated = len(positions)
         if commit:
@@ -465,6 +485,18 @@ class TrackLockService:
         else:
             storage.flush()
         return updated
+
+    @staticmethod
+    def _legacy_before_slot(lock, slots, dates):
+        known = [pos for pos in slots if dates[pos] is not None]
+        if not known:
+            return TrackLockService._matching_slot(slots, lock.position)
+        predating = [pos for pos in known if dates[pos] <= lock.created_at]
+        if len(predating) == 1:
+            return predating[0]
+        if lock.position in predating and len({dates[pos] for pos in predating}) == 1:
+            return lock.position
+        return None
 
     @staticmethod
     def _matching_slot(slots, position):

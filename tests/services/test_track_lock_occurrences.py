@@ -1,6 +1,6 @@
 """Pins belong to one row of a playlist, not to every row sharing a URI."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -222,3 +222,75 @@ def test_legacy_reconcile_prefers_active_pin_when_both_pins_move_to_one_slot(wor
     assert updated == 1
     result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
     assert [(lock.id, lock.position) for lock in result] == [(active["id"], 0)]
+
+
+@pytest.mark.parametrize("sources", [[4, 1], [1], None])
+def test_legacy_pin_follows_the_only_predating_copy_and_rebinds_after_replacement(workspace, sources):
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    created = datetime.fromisoformat(pin["created_at"])
+    old, new, replacement = [
+        (created + timedelta(days=days)).isoformat() for days in (-1, 1, 2)
+    ]
+    surviving_sources = [1] if sources is None else sources
+    TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, [DUP] * len(surviving_sources),
+        sources=sources, before_uris=BEFORE, before_added_at=[None, new, None, None, old],
+        after_added_at=[replacement] * len(surviving_sources) if sources else [new],
+    )
+
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    if sources == [4, 1]:
+        assert [(lock.id, lock.position, lock.to_dict()["added_at"]) for lock in result] == [
+            (pin["id"], 0, replacement),
+        ]
+    else:
+        assert result == []
+
+
+@pytest.mark.parametrize("same_date", [True, False])
+def test_legacy_pin_uses_exact_slot_for_indistinguishable_predating_copies(workspace, same_date):
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    created = datetime.fromisoformat(pin["created_at"])
+    earlier, old, replacement = [
+        (created + timedelta(days=days)).isoformat() for days in (-2, -1, 1)
+    ]
+    TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, [DUP, DUP],
+        sources=[4, 1], before_uris=BEFORE,
+        before_added_at=[None, old, None, None, old if same_date else earlier],
+        after_added_at=[replacement, replacement],
+    )
+
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    if same_date:
+        assert [(lock.id, lock.position, lock.to_dict()["added_at"]) for lock in result] == [
+            (pin["id"], 1, replacement),
+        ]
+    else:
+        assert result == []
+
+
+def test_legacy_pin_does_not_follow_a_slot_holding_only_a_newer_copy(workspace):
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 0)
+    newer = (datetime.fromisoformat(pin["created_at"]) + timedelta(days=1)).isoformat()
+    updated = TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, [DUP],
+        sources=[0], before_uris=[DUP], before_added_at=[newer], after_added_at=[newer],
+    )
+    assert updated == 0
+    assert positions(workspace) == []
+
+
+@pytest.mark.parametrize("after_date", [None, "unavailable"])
+def test_verified_surviving_pin_keeps_known_timestamp_when_after_date_is_missing(workspace, after_date):
+    old = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=old)
+    TrackLockService.update_positions_after_reorder(
+        workspace.id, PLAYLIST, [DUP],
+        sources=[1], before_uris=[K, DUP], before_added_at=[None, old.isoformat()],
+        after_added_at=[after_date],
+    )
+    result = TrackLockService.get_locks_for_playlist(workspace.id, PLAYLIST)
+    assert [(lock.id, lock.position, lock.occurrence_added_at) for lock in result] == [
+        (pin["id"], 0, old),
+    ]
