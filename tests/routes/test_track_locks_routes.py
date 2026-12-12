@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from shuffify.models.db import TrackLock, db
 from shuffify.spotify.api import SpotifyAPI
 from tests.mutable_spotify import uri
 from tests.paths import api_path
@@ -462,3 +463,98 @@ def test_pin_newer_copy_when_a_legacy_pin_still_claims_its_slot(auth_client):
     assert sorted(locks, key=lambda lock: lock["position"]) == [
         newer, {**legacy, "position": 1, "added_at": old},
     ]
+
+
+def _observed_copies(track_uri, dates):
+    api = MagicMock(spec=SpotifyAPI)
+    api.get_playlist.return_value = {
+        "owner": {"id": "user123"}, "snapshot_id": "fresh", "items": {"total": len(dates)},
+    }
+    api.get_playlist_items_raw.return_value = {
+        "offset": 0, "total": len(dates), "next": None,
+        "items": [{"item": {"uri": track_uri}, "added_at": date} for date in dates],
+    }
+    return api
+
+
+@pytest.mark.parametrize("existing_pin", ["dated", "legacy", "same_date_copy"])
+def test_pin_at_empty_slot_checks_for_a_pin_on_the_observed_copy(auth_client, existing_pin):
+    track_uri = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    now = datetime.now(timezone.utc)
+    original_date = (now - timedelta(days=1)).isoformat()
+    current_date = original_date if existing_pin == "same_date_copy" else (now + timedelta(days=1)).isoformat()
+    api = _observed_copies(track_uri, [current_date, original_date])
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        original = auth_client.post(f"{endpoint}/toggle", json={
+            "track_uri": track_uri, "position": 0,
+            **({} if existing_pin == "legacy" else {"added_at": original_date}),
+        })
+        assert original.status_code == 200
+        api.get_playlist_items_raw.assert_not_called()
+
+        second = auth_client.post(f"{endpoint}/toggle", json={
+            "track_uri": track_uri, "position": 1, "added_at": original_date,
+        })
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
+    first_pin = original.get_json()["lock"]
+    if existing_pin == "same_date_copy":
+        assert second.status_code == 200
+        second_pin = second.get_json()["lock"]
+        assert second_pin["id"] != first_pin["id"]
+        assert sorted(locks, key=lambda lock: lock["position"]) == [first_pin, second_pin]
+    else:
+        assert second.status_code == 409
+        assert locks == [first_pin]
+
+
+def test_dated_request_does_not_cycle_a_legacy_pin_with_an_undated_sibling(auth_client):
+    track_uri = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    added_at = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    api = _observed_copies(track_uri, [added_at, None])
+    body = {"track_uri": track_uri, "position": 0}
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(f"{endpoint}/toggle", json=body)
+        assert first.status_code == 200
+        reply = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": added_at})
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    assert reply.status_code == 409
+    assert locks == [first.get_json()["lock"]]
+
+
+def test_expired_stale_slot_does_not_block_a_verified_new_pin(auth_client):
+    track_uri = uri(1)
+    endpoint = api_path("/workshop/pl1/locks")
+    old, sibling, new = [
+        f"2026-10-{day}T00:00:00Z" for day in (16, 17, 18)
+    ]
+    api = _observed_copies(track_uri, [new, old, sibling])
+    url = f"{endpoint}/toggle"
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(url, json={"track_uri": track_uri, "position": 0, "added_at": old})
+        second = auth_client.post(url, json={"track_uri": track_uri, "position": 1, "added_at": sibling})
+        assert first.status_code == second.status_code == 200
+        expired_id = first.get_json()["lock"]["id"]
+        with auth_client.application.app_context():
+            db.session.get(TrackLock, expired_id).expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+            db.session.commit()
+        stale_request = auth_client.post(url, json={
+            "track_uri": track_uri, "position": 0, "added_at": old, "lock_id": expired_id,
+        })
+        reply = auth_client.post(url, json={"track_uri": track_uri, "position": 0, "added_at": new})
+        locks = auth_client.get(endpoint).get_json()["locks"]
+
+    assert stale_request.status_code == 409
+    assert reply.status_code == 200
+    replacement = reply.get_json()["lock"]
+    assert replacement["id"] != expired_id
+    assert sorted(locks, key=lambda lock: lock["position"]) == [replacement, second.get_json()["lock"]]
+    with auth_client.application.app_context():
+        assert db.session.get(TrackLock, expired_id) is None

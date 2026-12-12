@@ -44,10 +44,10 @@ def _row_date(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def _positions_by_uri(uris):
+def _positions_by_value(values):
     positions = {}
-    for index, uri in enumerate(uris):
-        positions.setdefault(uri, []).append(index)
+    for index, value in enumerate(values):
+        positions.setdefault(value, []).append(index)
     return positions
 
 
@@ -86,11 +86,10 @@ class TrackLockService:
         without it only a pin on this URI at this exact position is
         cycled, so pinning a second copy of a URI never changes the first.
         ``added_at`` is the row's Spotify added_at, kept so the pin finds
-        the same copy after a refresh. A ``lock_id`` that is gone, names
-        another URI, or whose stored ``added_at`` disagrees raises
-        ``TrackLockConflict`` and changes nothing. A dated creation that
-        collides with a stale pin needs a complete fresh row observation
-        to free the slot.
+        the same copy after a refresh. An explicit ID must name an active pin
+        for that URI and agree with its stored date when both dates are known.
+        A dated creation needs a fresh observation when a sibling pin might
+        already hold the requested row or a stale pin occupies its slot.
 
         Returns:
             Dict with new lock state, or None if unlocked.
@@ -98,51 +97,38 @@ class TrackLockService:
         query = TrackLock.query.filter_by(
             workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
+            track_uri=track_uri,
         )
+        occurrence_date = _utc(added_at) if added_at is not None else None
         if lock_id is not None:
-            # An explicit id never retargets: a missing pin or one on another
-            # URI is a conflict, not a reason to cycle or create a different pin.
             existing = query.filter_by(id=lock_id).first()
-            if existing is None or existing.track_uri != track_uri:
+            if existing is None or existing.is_expired:
                 raise TrackLockConflict(
                     "That pin changed or was removed. Refresh locks and try again."
                 )
-        else:
-            existing = query.filter_by(
-                track_uri=track_uri, position=position
-            ).first()
-        occurrence_date = _utc(added_at) if added_at is not None else None
-        retired = None
-        if existing is not None and occurrence_date is not None:
-            stored_date = existing.occurrence_added_at
-            dated_conflict = stored_date is not None and stored_date != occurrence_date
-            legacy_conflict = (
-                stored_date is None and lock_id is None and read_tracks is not None
-                and occurrence_date > existing.created_at
-            )
-            if dated_conflict or legacy_conflict:
-                if lock_id is not None or read_tracks is None:
-                    raise TrackLockConflict(
-                        "That pin belongs to a different copy of this track. "
-                        "Refresh locks and try again."
-                    )
-                retired = TrackLockService._free_stale_slot(
-                    query, existing, occurrence_date, read_tracks(),
+            if (
+                occurrence_date is not None
+                and existing.occurrence_added_at is not None
+                and occurrence_date != existing.occurrence_added_at
+            ):
+                raise TrackLockConflict(
+                    "That pin belongs to a different copy of this track. "
+                    "Refresh locks and try again."
                 )
-                existing = None
-
-        if existing is None:
-            return TrackLockService._create_lock(
-                workspace_id, playlist_id, track_uri,
-                position, LockTier.STANDARD, added_at, retired=retired,
+        elif occurrence_date is not None:
+            existing = TrackLockService._dated_slot(
+                query.all(), track_uri, position, occurrence_date, read_tracks,
             )
+        else:
+            existing = query.filter_by(position=position).first()
 
-        if existing.is_expired:
-            db.session.delete(existing)
-            db.session.flush()
+        if existing is None or (lock_id is None and existing.is_expired):
+            if existing is not None:
+                db.session.delete(existing)
+                db.session.flush()
             return TrackLockService._create_lock(
                 workspace_id, playlist_id, track_uri,
-                position, LockTier.STANDARD, added_at,
+                position, LockTier.STANDARD, occurrence_date,
             )
 
         if existing.lock_tier == LockTier.STANDARD:
@@ -164,27 +150,66 @@ class TrackLockService:
         return None
 
     @staticmethod
-    def _free_stale_slot(query, lock, requested_date, tracks):
-        """Move a stale pin to its observed row, or retire it if that row is gone."""
-        dates = {
-            pos: _row_date(track.get("added_at"))
-            for pos, track in enumerate(tracks)
-            if track["uri"] == lock.track_uri
-        }
+    def _dated_slot(pins, track_uri, position, requested_date, read_tracks):
+        """Return the pin to cycle, or free the slot for a verified creation."""
+        existing = next((pin for pin in pins if pin.position == position), None)
+        stale = existing is not None and (
+            existing.occurrence_added_at != requested_date
+            if existing.occurrence_added_at is not None
+            else read_tracks is not None and requested_date > existing.created_at
+        )
+        active_at_slot = existing is not None and existing.is_active and not stale
+        if active_at_slot and (existing.occurrence_added_at is not None or read_tracks is None):
+            return existing
+
+        candidates = [
+            pin for pin in pins
+            if pin is not existing and pin.is_active and (
+                pin.occurrence_added_at == requested_date
+                or (pin.occurrence_added_at is None and requested_date <= pin.created_at)
+            )
+        ]
+        if not stale and not candidates and not active_at_slot:
+            return existing
+
         conflict = (
             "That pin could not be matched to the current playlist. "
             "Reload from Spotify and try again."
         )
-        if dates.get(lock.position) != requested_date:
+        if read_tracks is None:
             raise TrackLockConflict(conflict)
-
-        pins = query.filter_by(track_uri=lock.track_uri).all()
-        if (
-            sum(date == requested_date for date in dates.values()) == 1
-            and any(pin.is_active and pin.occurrence_added_at == requested_date for pin in pins)
-        ):
+        dates = {
+            pos: _row_date(track.get("added_at"))
+            for pos, track in enumerate(read_tracks())
+            if track["uri"] == track_uri
+        }
+        if dates.get(position) != requested_date:
             raise TrackLockConflict(conflict)
+        if active_at_slot:
+            if TrackLockService._legacy_before_slot(existing, dates.keys(), dates) != position:
+                raise TrackLockConflict(conflict)
+            return existing
 
+        # A timestamp shared by several copies still permits one pin per slot.
+        unique_date = sum(date == requested_date for date in dates.values()) == 1
+        for pin in candidates:
+            if pin.occurrence_added_at is not None:
+                already_pinned = unique_date
+            else:
+                already_pinned = TrackLockService._legacy_before_slot(
+                    pin, dates.keys(), dates,
+                ) == position
+            if already_pinned:
+                raise TrackLockConflict("That copy is already pinned. Refresh locks and try again.")
+
+        if stale and existing.is_active:
+            TrackLockService._free_stale_slot(existing, pins, dates, conflict)
+            return None
+        return existing
+
+    @staticmethod
+    def _free_stale_slot(lock, pins, dates, conflict):
+        """Move an active stale pin to its observed row, or delete an orphan."""
         matches = [
             pos for pos, date in dates.items()
             if date is not None and (
@@ -194,20 +219,17 @@ class TrackLockService:
             )
         ]
         if not matches and None not in dates.values():
-            # Keep the old ID reserved until its replacement has been inserted.
-            lock.position = -lock.id
-            db.session.flush()
-            return lock
-        if (
+            db.session.delete(lock)
+        elif (
             len(matches) != 1
             or any(pin.position == matches[0] for pin in pins)
             or (lock.occurrence_added_at is None and None in dates.values())
         ):
             raise TrackLockConflict(conflict)
-        lock.position = matches[0]
-        lock.occurrence_added_at = dates[lock.position]
+        else:
+            lock.position = matches[0]
+            lock.occurrence_added_at = dates[lock.position]
         db.session.flush()
-        return None
 
     @staticmethod
     def _create_lock(
@@ -217,8 +239,6 @@ class TrackLockService:
         position: int,
         tier: str,
         added_at: Optional[datetime] = None,
-        *,
-        retired: Optional[TrackLock] = None,
     ) -> Dict:
         """Create a new TrackLock record."""
         now = datetime.now(timezone.utc)
@@ -239,9 +259,6 @@ class TrackLockService:
             occurrence_added_at=added_at,
         )
         db.session.add(lock)
-        if retired is not None:
-            db.session.flush()
-            db.session.delete(retired)
         safe_commit(
             f"create {tier} lock for {track_uri} "
             f"at pos {position} in {playlist_id}",
@@ -366,9 +383,10 @@ class TrackLockService:
     ) -> int:
         """Resolve pins in the prewrite observation, then follow their source rows.
 
-        URI-only callers retain the unique-URI and exact-slot rules. When pins
-        converge on one slot, keep a single pin and delete the others. A verified
-        postwrite timestamp follows the surviving pin even after a replacement.
+        URI-only callers retain the unique-URI and exact-slot rules. With verified
+        before and after observations but no sources, a URI unique on both sides
+        can follow its verified replacement date. When pins converge on one slot,
+        keep a single pin and delete the others.
         """
         if session is not None and commit:
             raise ValueError("An explicit track-lock session requires commit=False.")
@@ -381,8 +399,8 @@ class TrackLockService:
         if not locks:
             return 0
 
-        after_slots = _positions_by_uri(new_uri_order)
-        before_slots = _positions_by_uri(before_uris) if before_uris is not None else {}
+        after_slots = _positions_by_value(new_uri_order)
+        before_slots = _positions_by_value(before_uris) if before_uris is not None else {}
         before_dates = (
             [_row_date(value) for value in before_added_at]
             if before_uris is not None and before_added_at is not None else None
@@ -390,16 +408,18 @@ class TrackLockService:
         after_dates = (
             [_row_date(value) for value in after_added_at] if after_added_at is not None else None
         )
-        dated_slots = {}
-        if before_dates is not None:
-            for index, (uri, date) in enumerate(zip(before_uris, before_dates)):
-                if date is not None:
-                    dated_slots.setdefault((uri, date), []).append(index)
+        before_slots_by_date = (
+            _positions_by_value(zip(before_uris, before_dates)) if before_dates is not None else {}
+        )
         new_by_old = None
         if sources is not None and before_uris is not None:
             new_by_old = {
                 old: new for new, old in enumerate(sources) if old is not None
             }
+        after_slots_by_date = (
+            _positions_by_value(zip(new_uri_order, after_dates))
+            if new_by_old is None and before_dates is not None and after_dates is not None else {}
+        )
 
         winners = {}
         for lock in locks:
@@ -408,7 +428,7 @@ class TrackLockService:
             old_pos, old_date = lock.position, None
             if before_dates is not None:
                 if dated:
-                    matches = dated_slots.get((uri, lock.occurrence_added_at), [])
+                    matches = before_slots_by_date.get((uri, lock.occurrence_added_at), [])
                     old_pos = TrackLockService._matching_slot(matches, lock.position)
                 else:
                     old_pos = TrackLockService._legacy_before_slot(
@@ -427,10 +447,18 @@ class TrackLockService:
                     continue
                 if after_dates is not None:
                     new_date = after_dates[new_pos]
-            elif old_date is not None and after_dates is not None:
-                matches = [pos for pos in after_slots.get(uri, []) if after_dates[pos] == old_date]
-                new_pos = TrackLockService._matching_slot(matches, old_pos)
-                new_date = old_date
+            elif before_dates is not None and after_dates is not None:
+                remaining = after_slots.get(uri, [])
+                if len(before_slots[uri]) == len(remaining) == 1:
+                    new_pos = remaining[0]
+                    new_date = after_dates[new_pos]
+                else:
+                    matches = after_slots_by_date.get((uri, old_date), [])
+                    if len(matches) != len(before_slots_by_date[(uri, old_date)]):
+                        # A change in indistinguishable copies cannot prove survival.
+                        continue
+                    new_pos = TrackLockService._matching_slot(matches, old_pos)
+                    new_date = old_date
             else:
                 new_pos = TrackLockService._matching_slot(after_slots.get(uri, []), old_pos)
             if new_pos is None:
@@ -491,6 +519,9 @@ class TrackLockService:
         known = [pos for pos in slots if dates[pos] is not None]
         if not known:
             return TrackLockService._matching_slot(slots, lock.position)
+        if len(known) != len(slots):
+            # An undated sibling might also have been present when the pin was made.
+            return None
         predating = [pos for pos in known if dates[pos] <= lock.created_at]
         if len(predating) == 1:
             return predating[0]

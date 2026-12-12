@@ -13,7 +13,10 @@ NEW = "uq_track_lock_workspace_playlist_track_slot"
 
 
 def upgrade():
-    with op.batch_alter_table("track_locks") as locks:
+    # SQLite recreates this table. Preserve IDs and make future IDs non-reusable.
+    with op.batch_alter_table(
+        "track_locks", table_kwargs={"sqlite_autoincrement": True}
+    ) as locks:
         # Which copy of a duplicated URI a pin holds: that row's Spotify added_at.
         # Null for pins made before this existed (and rows with no known added_at).
         locks.add_column(

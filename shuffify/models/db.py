@@ -1488,6 +1488,8 @@ class TrackLock(db.Model):
             "workspace_id",
             "spotify_playlist_id",
         ),
+        # A stale explicit lock ID must never address a newly created pin.
+        {"sqlite_autoincrement": True},
     )
 
     @property
