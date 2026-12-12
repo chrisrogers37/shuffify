@@ -312,11 +312,7 @@ def login():
 
 def _lock_signed_in_account(user_id, account_epoch):
     """Lock the account if it is still the one that signed in, else roll back."""
-    current = account_closure.lock_account(db.session, user_id)
-    lifecycle = account_closure.lifecycle_for(db.session, user_id) if current else None
-    if current is None or not current.is_active or account_epoch != (
-        lifecycle.session_epoch if lifecycle else None
-    ):
+    if not account_closure.lock_active_session(db.session, user_id, account_epoch):
         db.session.rollback()
         return False
     return True
