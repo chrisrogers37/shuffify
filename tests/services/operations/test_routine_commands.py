@@ -213,32 +213,37 @@ def test_all_saved_routines_use_one_identity_and_explicit_terminal_receipts(rout
     assert ActivityLog.query.filter_by(activity_type="schedule_run").count() == 1
 
 
-@pytest.mark.parametrize("mode", ["fresh", "lost_reply", "legacy_lost_reply"])
+@pytest.mark.parametrize("mode", ["fresh", "lost_reply", "legacy_lost_reply", "legacy_without_dates"])
 def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(routine, monkeypatch, mode):
+    from shuffify.services.operations.commands import routine_capture
     from shuffify.shuffle_algorithms.newest_first import NewestFirstShuffle
 
     duplicate, other, newest = uri(1), uri(2), uri(3)
-    before_dates = [f"2026-01-0{day}T00:00:00Z" for day in (3, 1, 2, 5, 4)]
-    after_dates = ["2026-02-01T00:00:00Z"] * 5
+    before_dates = [f"2026-01-0{day}T00:00:00Z" for day in (3, 1, 2, 5, 4, 6)]
+    after_dates = ["2026-02-01T00:00:00Z"] * 6
     target = routine.world.playlists["target"]
-    target.update(track_uris=[duplicate, other, duplicate, newest, duplicate], track_added_at=before_dates)
+    target.update(track_uris=[duplicate, other, duplicate, newest, duplicate, uri(4)], track_added_at=before_dates)
     pins = [
         TrackLock(
             workspace_id=routine.workspace.id,
             spotify_playlist_id="target",
-            track_uri=duplicate,
+            track_uri=target["track_uris"][source],
             position=position,
             occurrence_added_at=datetime.fromisoformat(before_dates[source]),
         )
-        for position, source in [(2, 2), (1, 0)]
+        for position, source in [(2, 2), (0, 0), (5, 5)]
     ]
     db.session.add_all(pins)
     db.session.commit()
-    held_id, shifted_id = (pin.id for pin in pins)
+    held_id, other_pin_id, unique_id = (pin.id for pin in pins)
 
-    legacy = mode == "legacy_lost_reply"
+    legacy = mode.startswith("legacy")
     if legacy:
+        capture_config = routine_capture._config
         prepare = OperationRuntime.prepare
+
+        def capture_legacy(storage, workspace_id, target_id, now, **kwargs):
+            return capture_config(storage, workspace_id, target_id, now)
 
         def freeze_legacy(self, key, calculate):
             if key != plan_key("shuffle"):
@@ -247,11 +252,15 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
             def legacy_plan():
                 value = calculate()
                 value.pop("sources")
-                value["desired"]["target"]["track_added_at"] = before_dates
+                if mode == "legacy_without_dates":
+                    value["before"]["target"].pop("track_added_at")
+                else:
+                    value["desired"]["target"]["track_added_at"] = before_dates
                 return value
 
             return prepare(self, key, legacy_plan)
 
+        monkeypatch.setattr(routine_capture, "_config", capture_legacy)
         monkeypatch.setattr(OperationRuntime, "prepare", freeze_legacy)
 
     dispatch = routine.world.dispatch
@@ -270,21 +279,31 @@ def test_scheduled_shuffle_reconciles_duplicate_pin_dates_after_replacement(rout
         with pytest.raises(Crash):
             routine.run(row)
         expire_lease(routine.repository, row.id)
+        if legacy:
+            monkeypatch.setattr(routine_capture, "_config", capture_config)
         monkeypatch.setattr(
             NewestFirstShuffle, "shuffle_indices", lambda *args, **kwargs: pytest.fail("Shuffle already frozen")
         )
 
     completed = routine.run(row)
     assert completed.state == "succeeded"
-    assert target["track_uris"] == [newest, duplicate, duplicate, duplicate, other]
+    assert target["track_uris"] == [duplicate, newest, duplicate, duplicate, other, uri(4)]
     assert len(routine.world.writes) == 1
     with Session(db.engine) as storage:
-        held, shifted = storage.get(TrackLock, held_id), storage.get(TrackLock, shifted_id)
+        unique = storage.get(TrackLock, unique_id)
+        assert (unique.position, unique.occurrence_added_at) == (
+            5, datetime.fromisoformat(before_dates[5] if mode == "legacy_without_dates" else after_dates[5]),
+        )
+        held, other_pin = storage.get(TrackLock, held_id), storage.get(TrackLock, other_pin_id)
+        if mode == "legacy_lost_reply":
+            # Both dated observations survived the restart, but no source maps the re-stamped duplicates.
+            assert held is None and other_pin is None
+            return
         assert (held.position, held.occurrence_added_at) == (
             2, datetime.fromisoformat(before_dates[2] if legacy else after_dates[2]),
         )
-        assert (shifted.position, shifted.occurrence_added_at) == (
-            (1, datetime.fromisoformat(before_dates[0])) if legacy else (3, datetime.fromisoformat(after_dates[3]))
+        assert (other_pin.position, other_pin.occurrence_added_at) == (
+            0, datetime.fromisoformat(before_dates[0] if legacy else after_dates[0]),
         )
 
 
@@ -296,7 +315,7 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
         workspace_id=routine.workspace.id,
         spotify_playlist_id="target",
         track_uri=duplicate,
-        position=0,
+        position=1,
         occurrence_added_at=datetime.fromisoformat(dates[1]),
     )
     db.session.add(pin)
@@ -306,6 +325,40 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
     row, _ = routine.enqueue("shuffle", origin="scheduler", params={"jitter": 1}, algorithm="NewestFirstShuffle")
     assert routine.run(row).state == "succeeded"
     assert routine.world.writes == []
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, pin_id)
+        assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(dates[1]))
+
+
+@pytest.mark.parametrize("provider_change", ["same_uri_swap", "missing_date"])
+def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(routine, provider_change):
+    duplicate, other = uri(1), uri(2)
+    dates = [f"2026-01-0{day}T00:00:00Z" for day in (1, 2, 3)]
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[duplicate, other, duplicate], track_added_at=[dates[1], dates[0], dates[2]])
+    pin = TrackLock(
+        workspace_id=routine.workspace.id,
+        spotify_playlist_id="target",
+        track_uri=duplicate,
+        position=0,
+        occurrence_added_at=datetime.fromisoformat(dates[1]),
+    )
+    db.session.add(pin)
+    db.session.commit()
+    pin_id = pin.id
+
+    row, command = routine.enqueue("shuffle", origin="scheduler", params={"jitter": 1}, algorithm="NewestFirstShuffle")
+    assert command.config.dated_locks == ((0, duplicate, datetime.fromisoformat(dates[1]).isoformat()),)
+    target["track_added_at"] = [dates[2] if provider_change == "same_uri_swap" else None, dates[0], dates[1]]
+
+    completed = routine.run(row)
+
+    assert completed.state == "failed"
+    assert completed.journal["result"]["error_code"] == "configuration_changed"
+    assert "Reload the playlist in Workshop" in completed.journal["result"]["message"]
+    assert completed.journal["plans"] == []
+    assert routine.world.writes == []
+    assert PlaylistSnapshot.query.count() == 0
     with Session(db.engine) as storage:
         saved = storage.get(TrackLock, pin_id)
         assert (saved.position, saved.occurrence_added_at) == (0, datetime.fromisoformat(dates[1]))

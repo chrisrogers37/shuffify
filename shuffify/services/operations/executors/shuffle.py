@@ -4,8 +4,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from shuffify.services.executors.base_executor import JobExecutionError, PlaylistVerificationError
+from shuffify.services.operations.commands.routine_capture import CaptureRejected
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
+from shuffify.services.track_lock_service import _row_date
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -21,6 +23,7 @@ class ShuffleConfig:
     algorithm_name: str
     algorithm_params: dict
     locked_positions: dict[int, str]
+    dated_locks: tuple[tuple[int, str, str], ...] = ()
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):
@@ -35,6 +38,8 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 "algorithm_name": config.algorithm_name,
                 "algorithm_params": deepcopy(config.algorithm_params),
                 "locked_positions": sorted([position, uri] for position, uri in config.locked_positions.items())}
+    if config.dated_locks:
+        identity["dated_locks"] = [list(lock) for lock in config.dated_locks]
 
     def prepare():
         observed = WorkshopCommitService(runtime.api).read_complete(
@@ -46,6 +51,16 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or observed.snapshot_id != baseline["snapshot_id"]
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
+        for position, uri, stamp in config.dated_locks:
+            pinned_date = _row_date(stamp)
+            if (pinned_date is None or config.locked_positions.get(position) != uri
+                    or not 0 <= position < len(observed.tracks) or observed.track_uris[position] != uri
+                    or _row_date(observed.tracks[position].get("added_at")) != pinned_date):
+                raise CaptureRejected(
+                    "configuration_changed",
+                    "A dated pin no longer matches its playlist row. "
+                    "Reload the playlist in Workshop and review the pin.",
+                )
         tracks = [
             {**deepcopy(track), "artists": [artist.get("name", "") if isinstance(artist, dict) else artist
                                            for artist in track.get("artists", [])]}

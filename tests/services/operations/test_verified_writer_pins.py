@@ -1,0 +1,96 @@
+"""Pin identity across verified restoration and incremental playlist writes."""
+
+from datetime import datetime
+
+import pytest
+from sqlalchemy.orm import Session
+
+from shuffify.models.db import TrackLock, db
+from tests.services.operations.test_crash_recovery import uri
+from tests.services.operations.test_restore_command import restoration as restoration
+from tests.services.operations.test_routine_commands import routine as routine
+from tests.services.operations.test_unarchive_command import move as move
+
+OLD = "2026-01-01T00:00:00Z"
+NEW = "2026-02-01T00:00:00Z"
+
+
+def pin(workspace_id, playlist, number, position, date=OLD):
+    lock = TrackLock(workspace_id=workspace_id, spotify_playlist_id=playlist, track_uri=uri(number),
+                     position=position, occurrence_added_at=datetime.fromisoformat(date))
+    db.session.add(lock)
+    db.session.commit()
+    return lock.id
+
+
+@pytest.fixture
+def dates_after_writes(routine, monkeypatch):  # noqa: F811
+    """Serve the supplied timestamps on subsequent Spotify playlist-items reads."""
+    dates = {}
+    dispatch = routine.world.dispatch
+
+    def send(method, path, body):
+        result = dispatch(method, path, body)
+        if (method, path) in dates:
+            routine.world.playlists[path.split("/")[2]]["track_added_at"] = dates[method, path]
+        return result
+
+    monkeypatch.setattr(routine.world, "dispatch", send)
+    return dates
+
+
+def test_restore_rebinds_only_survivors_proven_by_both_observations(restoration, dates_after_writes):  # noqa: F811
+    target = restoration.world.playlists["target"]
+    target.update(track_uris=[uri(2), uri(1), uri(1)], track_added_at=[OLD] * 3, snapshot_id="reviewed")
+    survivor = pin(restoration.workspace.id, "target", 2, 0)
+    ambiguous = pin(restoration.workspace.id, "target", 1, 1)
+    absent_before = pin(restoration.workspace.id, "target", 3, 2)
+    dates_after_writes["PUT", "/playlists/target/items"] = [NEW] * 3
+
+    finished, completed = restoration.run_restore(restoration.enqueue_restore())
+    assert finished and completed.state == "succeeded"
+    assert target["track_uris"] == [uri(1), uri(2), uri(3)]
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, survivor)
+        assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(NEW))
+        assert storage.get(TrackLock, ambiguous) is None
+        assert storage.get(TrackLock, absent_before) is None
+    assert completed.journal["result"]["bookkeeping"]["locks"] == {"target": 1}
+
+
+def test_unarchive_keeps_existing_copies_on_append_and_removal(move, dates_after_writes):  # noqa: F811
+    target, archive = move.world.playlists["target"], move.world.playlists["archive"]
+    target["track_added_at"] = [OLD] * 3
+    archive.update(track_uris=[uri(1), uri(6), uri(6)], track_added_at=[OLD] * 3)
+    original = pin(move.workspace.id, "target", 1, 0)
+    second = pin(move.workspace.id, "archive", 6, 2)
+    dates_after_writes["POST", "/playlists/target/items"] = [OLD] * 4
+    dates_after_writes["DELETE", "/playlists/archive/items"] = [OLD] * 2
+
+    assert move.run_move(move.enqueue_move(values=(1,))).state == "succeeded"
+    assert target["track_uris"] == [uri(1), uri(2), uri(3), uri(1)]
+    assert archive["track_uris"] == [uri(6), uri(6)]
+    with Session(db.engine) as storage:
+        for lock_id, position in ((original, 0), (second, 1)):
+            saved = storage.get(TrackLock, lock_id)
+            assert (saved.position, saved.occurrence_added_at) == (position, datetime.fromisoformat(OLD))
+
+
+@pytest.mark.parametrize("kind", ["drip", "rotate"])
+def test_routine_keeps_the_second_identically_dated_copy(routine, dates_after_writes, kind):  # noqa: F811
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[uri(1), uri(2), uri(2)], track_added_at=[OLD] * 3)
+    second = pin(routine.workspace.id, "target", 2, 2)
+    if kind == "drip":
+        dates_after_writes["POST", "/playlists/target/items"] = [NEW] * 2 + [OLD] * 3
+        expected = [uri(4), uri(4), uri(1), uri(2), uri(2)]
+    else:
+        dates_after_writes["DELETE", "/playlists/target/items"] = [OLD] * 2
+        expected = [uri(2), uri(2)]
+
+    row, _ = routine.enqueue(kind, params={"target_size": 2} if kind == "rotate" else {})
+    assert routine.run(row).state == "succeeded"
+    assert target["track_uris"] == expected
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, second)
+        assert (saved.position, saved.occurrence_added_at) == (len(expected) - 1, datetime.fromisoformat(OLD))

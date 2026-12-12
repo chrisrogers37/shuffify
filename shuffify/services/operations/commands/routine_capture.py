@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import or_, select
 
+from shuffify.enums import JOB_STEPS
 from shuffify.models.db import PlaylistPair, RaidPlaylistLink, Schedule, TrackLock, UpstreamSource, Workspace
 from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.live_review_scope import (
@@ -56,7 +57,7 @@ def _fields(row, names):
     return {name: deepcopy(row[name]) for name in names}
 
 
-def _config(storage, workspace_id, target, now):
+def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
     links = _read(storage, RaidPlaylistLink, RaidPlaylistLink.workspace_id == workspace_id,
                   RaidPlaylistLink.target_playlist_id == target)
     pairs = _read(storage, PlaylistPair, PlaylistPair.workspace_id == workspace_id,
@@ -65,13 +66,19 @@ def _config(storage, workspace_id, target, now):
                     UpstreamSource.target_playlist_id == target)
     locks = _read(storage, TrackLock, TrackLock.workspace_id == workspace_id, TrackLock.spotify_playlist_id == target,
                   or_(TrackLock.expires_at.is_(None), TrackLock.expires_at > now))
+    captured_locks = []
+    for row in locks:
+        lock = _fields(row, ("position", "track_uri"))
+        if capture_pin_dates and row["occurrence_added_at"] is not None:
+            lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
+        captured_locks.append(lock)
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))
         if links else None,
         "pair": _fields(pairs[0], ("id", "archive_playlist_id", "archive_playlist_name")) if pairs else None,
         "sources": [_fields(row, ("id", "source_type", "source_playlist_id", "source_name", "search_query",
                                    "raid_count", "source_url")) for row in sources],
-        "locks": [_fields(row, ("position", "track_uri")) for row in locks],
+        "locks": captured_locks,
     }
     return config, links[0]["target_playlist_name"] if links else None
 
@@ -102,7 +109,10 @@ def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, trigg
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",
                                     "algorithm_params", "source_playlist_ids"))
         definition["schedule_id"] = row["id"]
-        config, _ = _config(storage, workspace_id, row["target_playlist_id"], _now(now))
+        config, _ = _config(
+            storage, workspace_id, row["target_playlist_id"], _now(now),
+            capture_pin_dates="shuffle" in JOB_STEPS.get(row["job_type"], ()),
+        )
     attribution = None
     incarnation = row["created_at"].astimezone(timezone.utc).isoformat()
     if original is not None:
@@ -247,6 +257,11 @@ def assert_revalidated(captured, current, steps=None):
             or captured.targets_for(selected) != current.targets_for(selected)
             or configuration_digest(captured, selected) != configuration_digest(current, selected)):
         raise CaptureChanged()
+    # Old commands carry only URI and slot. Fresh capture may supply date evidence
+    # before preparation, but it cannot replace evidence already bound to a shuffle.
+    if "shuffle" in selected and captured.config.dated_locks:
+        if captured.config.dated_locks != current.config.dated_locks:
+            raise CaptureChanged()
     return current
 
 

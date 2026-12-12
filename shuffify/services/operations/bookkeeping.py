@@ -4,10 +4,28 @@ import logging
 from copy import deepcopy
 
 from shuffify.services.activity_log_service import ActivityLogService
+from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.track_lock_service import TrackLockService
 
 logger = logging.getLogger(__name__)
+
+
+def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), remove=()):
+    """Use complete observations and, when available, the writer's frozen row edits."""
+    old, new = before["track_uris"], after["track_uris"]
+    old_dates, new_dates = before.get(TRACK_ADDED_AT), after.get(TRACK_ADDED_AT)
+    if (old == new or old_dates is None or new_dates is None
+            or len(old_dates) != len(old) or len(new_dates) != len(new)):
+        return {}
+
+    if prepend or append or remove:
+        # These writers remove every copy of the selected URIs and insert at an end.
+        removed = set(remove)
+        kept = [i for i, uri in enumerate(old) if uri not in removed]
+        if [*prepend, *(old[i] for i in kept), *append] == new:
+            sources = [None] * len(prepend) + kept + [None] * len(append)
+    return {"before_uris": old, "before_added_at": old_dates, "after_added_at": new_dates, "sources": sources}
 
 
 class OperationBookkeeping:

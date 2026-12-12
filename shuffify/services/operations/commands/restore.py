@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shuffify.models.db import JobExecution
-from shuffify.services.operations.bookkeeping import OperationBookkeeping
+from shuffify.services.operations.bookkeeping import OperationBookkeeping, verified_lock_rows
 from shuffify.services.operations.control import propagate_control, propagate_dispatch_refusal
 from shuffify.services.operations.executors.resources import expected_baseline
 from shuffify.services.operations.restoration import RestoreCapture, RestoreUnavailable, capture_restore
@@ -170,7 +170,8 @@ def _commit(runtime, command, storage, applied):
     book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
     locks = {
         resource.playlist_id: book.reconcile_locks(
-            resource.playlist_id, applied["after"][resource.playlist_id]["track_uris"]
+            resource.playlist_id, applied["after"][resource.playlist_id]["track_uris"],
+            **verified_lock_rows(applied["before"][resource.playlist_id], applied["after"][resource.playlist_id]),
         )
         for resource in command.capture.resources
         if resource.track_uris is not None

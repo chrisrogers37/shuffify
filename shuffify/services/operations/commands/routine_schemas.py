@@ -61,6 +61,7 @@ class CapturedSource(CapturedModel):
 class CapturedLock(CapturedModel):
     position: StrictInt
     track_uri: Identifier
+    occurrence_added_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RoutineConfig(CapturedModel):
@@ -68,6 +69,13 @@ class RoutineConfig(CapturedModel):
     pair: CapturedPair | None
     sources: list[CapturedSource]
     locks: list[CapturedLock]
+
+    @property
+    def dated_locks(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_added_at)
+            for lock in self.locks if lock.occurrence_added_at is not None
+        ))
 
 
 class RoutineCommand(ReviewedCommand):

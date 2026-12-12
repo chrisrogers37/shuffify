@@ -79,6 +79,32 @@ def test_all_six_declared_routines_capture_complete_sorted_targets(saved, job_ty
     assert [(lock.position, lock.track_uri) for lock in command.config.locks] == [(0, uri(1)), (4, uri(2))]
 
 
+def test_only_shuffle_captures_optional_pin_dates(saved):
+    from shuffify.services.operations.commands.routine_capture import CaptureChanged, recapture
+    from shuffify.services.operations.commands.routine_schemas import ScheduleRunCommand
+
+    date = saved.now - timedelta(days=1)
+    saved.locks[0].occurrence_added_at = date
+    saved.storage.commit()
+    assert "occurrence_added_at" not in capture(saved).model_dump(mode="json")["config"]["locks"][0]
+
+    saved.schedule.job_type = "shuffle"
+    saved.storage.commit()
+    captured = capture(saved)
+    document = captured.model_dump(mode="json")
+    assert document["config"]["locks"][0].pop("occurrence_added_at") == date.isoformat()
+    assert "occurrence_added_at" not in document["config"]["locks"][1]
+    legacy = ScheduleRunCommand.model_validate(document)
+    assert legacy.config.dated_locks == ()
+    assert legacy.model_dump(mode="json") == document
+    assert recapture(saved.storage, 1, legacy, now=saved.now).config == captured.config
+
+    saved.locks[0].occurrence_added_at = saved.now
+    saved.storage.commit()
+    with pytest.raises(CaptureChanged):
+        recapture(saved.storage, 1, captured, now=saved.now)
+
+
 def test_capture_uses_only_explicit_session_selects_without_spotify_or_autoflush(saved):
     statements = []
     event.listen(saved.engine, "before_cursor_execute", lambda connection, cursor, statement, *args:

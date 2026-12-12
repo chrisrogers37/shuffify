@@ -180,14 +180,14 @@ def apply_raid_local(storage, workspace_id, target_id, actions):
     return receipt
 
 
-def apply_drip_local(storage, workspace_id, target_id, actions):
+def apply_drip_local(storage, workspace_id, target_id, actions, *, row_identity=None):
     from shuffify.services.track_lock_service import TrackLockService
 
     promotion, locks = actions['pending_promotion'], actions.get('lock_reconcile')
     if promotion['target_playlist_id'] != target_id or locks and locks['playlist_id'] != target_id:
         raise PendingRaidSelectionError('The Drip action targets another playlist')
     updated = TrackLockService.update_positions_after_reorder(
-        workspace_id, target_id, locks['track_uris'], session=storage, commit=False,
+        workspace_id, target_id, locks['track_uris'], session=storage, commit=False, **(row_identity or {}),
     ) if locks else None
     ids = promote_pending(storage, workspace_id, target_id, promotion['rows'])
     return {'promoted_ids': ids,

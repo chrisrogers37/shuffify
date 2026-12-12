@@ -13,7 +13,7 @@ from shuffify.models.db import ActivityLog, Schedule
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE
 from shuffify.services.live_review_bindings import REVIEW_CHANGED
 from shuffify.services.live_review_scope import ReviewChanged, drip_forced, effective_drip_count, rotation_settings
-from shuffify.services.operations.bookkeeping import OperationBookkeeping
+from shuffify.services.operations.bookkeeping import OperationBookkeeping, verified_lock_rows
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.operations.executors.collect_storage import (
     apply_drip_local,
@@ -26,7 +26,6 @@ from shuffify.services.operations.executors.raid import RaidConfig, RaidSource, 
 from shuffify.services.operations.executors.resources import observe_resources
 from shuffify.services.operations.executors.rotate import RotateConfig, execute_rotate, prepare_rotate
 from shuffify.services.operations.executors.shuffle import ShuffleConfig, execute_shuffle, prepare_shuffle
-from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
 from shuffify.spotify.exceptions import (
@@ -182,7 +181,8 @@ def _config(runtime, name, values):
         )
     return ShuffleConfig(
         workspace_id, target, definition.algorithm_name, params,
-        {lock.position: lock.track_uri for lock in config.locks}
+        {lock.position: lock.track_uri for lock in config.locks},
+        dated_locks=config.dated_locks,
     )
 
 
@@ -271,11 +271,16 @@ def _commit(runtime, name, storage, applied):
                 applied["local_actions"],
             )
         elif name == "drip":
+            target = applied["local_actions"]["pending_promotion"]["target_playlist_id"]
             receipt = apply_drip_local(
                 storage,
                 runtime.workspace.id,
-                applied["local_actions"]["pending_promotion"]["target_playlist_id"],
+                target,
                 applied["local_actions"],
+                row_identity=verified_lock_rows(
+                    applied["before"][target], applied["after"][target],
+                    prepend=applied["choices"].get("selected_uris", ()),
+                ),
             )
         else:
             target = next(
@@ -284,15 +289,14 @@ def _commit(runtime, name, storage, applied):
                 if resource == runtime.operation.payload["command"]["playlist_id"]
             )
             after = applied["after"][target]
-            row_identity = {}
-            if name == "shuffle" and "lock_sources" in applied:
-                before = applied["before"][target]
-                row_identity = {
-                    "sources": applied["lock_sources"],
-                    "before_uris": before["track_uris"],
-                    "before_added_at": before[TRACK_ADDED_AT],
-                    "after_added_at": after[TRACK_ADDED_AT],
-                }
+            if name == "rotate":
+                choices = applied["choices"]
+                row_identity = verified_lock_rows(
+                    applied["before"][target], after, append=choices.get("swap_in_uris", ()),
+                    remove=choices.get("overflow_uris") or choices.get("swap_out_uris", ()),
+                )
+            else:
+                row_identity = verified_lock_rows(applied["before"][target], after, sources=applied.get("lock_sources"))
             updated = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id).reconcile_locks(
                 target,
                 after["track_uris"],
