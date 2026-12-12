@@ -34,8 +34,8 @@ Keep evidence free of secrets, tokens and participant identifiers.
 - [ ] Verify closed enrollment and the waitlist end to end. Check successful
   signup, duplicate submission, invalid input and rate-limit handling.
   Confirm a waitlist entry creates no account or workspace and confers
-  no invitation. Exercise the transition from a closed invitation gate
-  to an approved invitation using synthetic identities.
+  no invitation. Use a synthetic identity to verify first sign-in is refused
+  before an operator issues an invitation and succeeds after redemption.
 
 Run the named local suites with the project interpreter and PostgreSQL
 binaries on PATH. Use the test-owned local PostgreSQL fixture and the suite's
@@ -62,9 +62,8 @@ python -m pytest -q -rs --fail-on-skip tests/routes/test_invited_byo_acceptance.
   identity fixtures. Verify actual receipt of a controlled waitlist notice
   and a blocking-incident alert through the configured mail path. Follow
   [the operator delivery gate](#operator-delivery-gate) for mailbox
-  evidence. Keep connected invitations disabled for this gate.
-- [ ] After sign-off, set `WAITLIST_ENABLED=true` on the candidate API and
-  verify the public waitlist is open. Owner cutover, Spotify BYO policy
+  evidence. Issue connected invitations only for an approved batch.
+- [ ] After sign-off, verify that the public waitlist on the candidate API is open. Owner cutover, Spotify BYO policy
   review and Google consent publication are separate connected-release gates.
 
 ## Real pilot gate
@@ -72,13 +71,11 @@ python -m pytest -q -rs --fail-on-skip tests/routes/test_invited_byo_acceptance.
 - [ ] Accept the owner cutover separately with Google in Testing. Before
   starting the connected pilot, record the basis for applying Spotify's
   terms to this hosted BYO arrangement. The published language leaves
-  applicability open. Keep connected invitations closed until this
+  applicability open. Withhold connected invitations until this
   decision, the offline checks, the [operator delivery gate](#operator-delivery-gate)
   and the owner's approval of a private pilot batch are recorded. Keep Google in Testing for the private pilot.
-  Send the newcomer a private invitation through the normal waitlist
-  operator commands. A production intake flag is independent of pilot
-  authorization. Arrange the approved pilot entry through controlled
-  intake if the public waitlist is still closed.
+  Have the approved newcomer join the public waitlist, then use the
+  waitlist operator commands to issue their private invitation.
   [Spotify Developer Terms](https://developer.spotify.com/terms)
 
 - [ ] Use two consenting owners on the invite-only production path, with
@@ -174,19 +171,15 @@ Both services reference the same public HTTPS
 `PUBLIC_ORIGIN` (`https://raccoon.fm` at cutover). Keep the API's
 `GOOGLE_SIGNUP_SUBJECTS` limited to the cutover owner.
 
-Give the API and worker `WAITLIST_INVITATIONS_ENABLED=true` only while
-approved invitations may be issued, delivered and redeemed. Keep the flag
-on through redemption of the approved batch. Turning it off also blocks
-existing unredeemed links and pending invitation sends. Keep intake on or
-off independently via the API's `WAITLIST_ENABLED` setting. Check intake
-with `curl -fsS https://raccoon.fm/api/waitlist` and verify the expected
-`open` value.
+The API accepts waitlist requests. Check intake with
+`curl -fsS https://raccoon.fm/api/waitlist` and verify the `open` value.
+Operators select the invitations issued for each batch.
 
-Follow the [Railway configuration guide](../../../.railway/README.md#optional-waitlist-and-incident-email)
-to select the SMTP mode and set the shared sender, relay and separate operator
-recipients. The application reads SMTP and incident recipient settings on
-the worker. The API records the waitlist operator recipient at intake.
-Both services reference the shared invitation and incident flags.
+Choose the mail transport and sender in the Railway configuration. The worker
+uses the incident operator mailbox when one is configured. The API records
+the separate waitlist operator recipient at intake.
+[Railway email configuration](../../../.railway/README.md#email-transport-and-recipients).
+
 Check that both deployments resolve the intended configuration before
 using the operator commands.
 
@@ -221,11 +214,8 @@ mailbox and out of support logs.
 
 Before opening standalone intake or approving a private invitation batch,
 record the owner's selected mail provider, authorized sender, and the
-operators responsible for the waitlist and incident mailboxes. Verify SMTP
-delivery from the intended worker environment. Keep `WAITLIST_ENABLED`
-and `WAITLIST_INVITATIONS_ENABLED` false for the operator checks. Enable
-`BLOCKING_INCIDENT_ALERTS_ENABLED` on both services to exercise the
-incident path.
+operators responsible for the waitlist and incident mailboxes. Verify delivery from the intended worker environment. Use the approved
+mailboxes for these checks. Issue pilot invitations after the operator gate.
 
 - [ ] From the deployed API shell, create a controlled entry as described
   below. Let the normal worker send the waitlist notice. Confirm the
@@ -260,18 +250,17 @@ eligible pending rows.
 
 With the signals retention change, anonymized alert rows expire after
 30 days. Each row contains a fixed code, creation time, row ID and delivery
-state. A new enqueue or an enabled drain
-prunes expired rows in batches of up to 100. Expired rows are ineligible
+state. Each new enqueue and each worker drain prunes up to 100 expired rows. Expired rows are ineligible
 for delivery even if a batch has yet to remove them. Review outstanding
 claims before expiry. This window covers the application queue. Record mail
 provider, mailbox, backup and log retention separately.
 
 ### Controlled waitlist notice
 
-For controlled intake while the public switch is off, prefer an existing
-approved entry. If needed, use the deployed **API** shell in `/app` and
-create one operator-approved entry through the same storage and
-notification path:
+Use an existing approved entry for a controlled pilot invitation. To
+exercise the waitlist notice with a fresh operator-approved address, use
+the public waitlist or create the entry through the deployed **API** shell
+in `/app`. Both paths use the same storage and notification logic.
 
 ```sh
 flask --app run.py shell

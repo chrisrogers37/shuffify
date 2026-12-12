@@ -237,14 +237,15 @@ class TestGoogleCallback:
     """Tests for GET /auth/google/callback."""
 
     @pytest.mark.parametrize("invited", [frozenset(), frozenset({"google-sub-12", "person@example.com"}), None])
-    def test_production_refuses_uninvited_first_sign_in_before_any_write(self, db_app, invited):
+    @pytest.mark.parametrize("email", ["person@example.com", "person@gmail.com"])
+    def test_production_refuses_uninvited_first_sign_in_before_any_write(self, db_app, invited, email):
         db_app.config["CONFIG_NAME"] = "production"
         if invited is None:
             db_app.config.pop("GOOGLE_SIGNUP_SUBJECTS", None)
         else:
             db_app.config["GOOGLE_SIGNUP_SUBJECTS"] = invited
         with db_app.test_client() as client, patch.object(UserService, "_create", wraps=UserService._create) as create:
-            response = google_callback(client)
+            response = google_callback(client, email=email)
             context = client.get(api_path("/session")).get_json()
         assert response.location == "/signin?error=not_admitted"
         create.assert_not_called()

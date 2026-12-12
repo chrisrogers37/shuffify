@@ -278,6 +278,10 @@ def test_accepted_work_keeps_observing_across_navigation_until_verified(alice, f
             settled["state"] == "succeeded"
             and fake.uris(TARGET) != settled["result"]["operation"]["resources"][0]["baseline_track_uris"]
         )
+        # The Settings panel aborts its pending read on unmount.
+        if page.request.get(f"{APP}/api/session").json()["activity_email_settings_enabled"]:
+            email = page.get_by_role("region", name="Activity email", exact=True)
+            email.get_by_role("group", name="Recipient", exact=True).wait_for()
         page.get_by_role("navigation", name="Main navigation", exact=True).get_by_role(
             "link", name="Library", exact=True,
         ).click()

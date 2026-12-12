@@ -61,13 +61,11 @@ def _unavailable(message):
 
 @api_bp.get("/waitlist")
 def waitlist_status():
-    return jsonify(open=current_app.config["WAITLIST_ENABLED"])
+    return jsonify(open=True)
 
 
 @api_bp.post("/waitlist")
 def join_waitlist():
-    if not current_app.config["WAITLIST_ENABLED"]:
-        abort(404)
     email = waitlist.normalize_email(public_json().get("email"))
     if email is None:
         return jsonify(accepted=False), 400
@@ -84,8 +82,6 @@ def join_waitlist():
 @api_bp.post("/waitlist/claim")
 @no_store
 def claim_waitlist_invitation():
-    if not current_app.config["WAITLIST_INVITATIONS_ENABLED"]:
-        abort(404)
     token = public_json().get("token")
     try:
         valid = invitations.probe(token)
@@ -156,7 +152,7 @@ def operator_waitlist():
         entries.append(row)
     response = {
         "success": True,
-        "enabled": current_app.config["WAITLIST_INVITATIONS_ENABLED"] and bool(current_app.config["PUBLIC_ORIGIN"]),
+        "enabled": bool(current_app.config["PUBLIC_ORIGIN"]),
         "next_before": entries[-1]["id"] if len(rows) > 50 else None,
         "entries": entries,
     }

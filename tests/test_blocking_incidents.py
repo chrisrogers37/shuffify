@@ -48,7 +48,6 @@ def alerts(app):
 
 def test_anonymous_first_blocker_is_durable_and_grouped_across_reporter_instances(app, caplog):
     caplog.set_level(logging.INFO)
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     app.add_url_rule("/public/<private>", view_func=lambda private: ("", 503))
 
     # Simulate loss of Redis and process-local grouping state. Reporting uses
@@ -107,7 +106,6 @@ def test_concurrent_reporters_and_drainers_share_the_database(alert_database):
     for app in apps:
         app.config.update(
             **alert_database,
-            BLOCKING_INCIDENT_ALERTS_ENABLED=True,
             BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
             EMAIL_TRANSPORT=received.append,
         )
@@ -133,22 +131,22 @@ def test_concurrent_reporters_and_drainers_share_the_database(alert_database):
     assert [(row.incident_code, row.state) for row in alerts(apps[0])] == [("spotify_unavailable", "sent")]
 
 
-def test_disabled_signal_logs_locally_without_outbox(app, caplog):
+def test_worker_groups_only_recognized_signals_without_a_recipient(app, caplog):
     caplog.set_level(logging.INFO)
     with app.app_context():
         report_blocking_incident("private@example.test")
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
 
-    assert alerts(app) == []
+    assert [row.incident_code for row in alerts(app)] == ["waitlist_unavailable"]
     assert events(caplog) == [{
-        "event": "blocking_incident", "incident_code": "waitlist_unavailable", "alert_outcome": "observed",
+        "event": "blocking_incident", "incident_code": "waitlist_unavailable", "alert_outcome": "queued",
     }]
 
 
 def test_explicit_signal_from_non_5xx_sign_in(app, caplog):
     caplog.set_level(logging.INFO)
-    app.config.update(BLOCKING_INCIDENT_ALERTS_ENABLED=True, GOOGLE_CLIENT_ID="")
+    app.config.update(GOOGLE_CLIENT_ID="")
     client = app.test_client()
     assert client.get("/login").status_code == 302
     assert alerts(app) == []
@@ -159,7 +157,6 @@ def test_explicit_signal_from_non_5xx_sign_in(app, caplog):
 
 @pytest.mark.parametrize("provider_unavailable", [False, True])
 def test_google_callback_distinguishes_refusal_from_outage(app, monkeypatch, provider_unavailable):
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     client = app.test_client()
     with client.session_transaction() as session:
         session["google_state"] = "valid"
@@ -176,8 +173,6 @@ def test_google_callback_distinguishes_refusal_from_outage(app, monkeypatch, pro
 
 
 def test_anonymous_waitlist_failure_is_grouped_under_its_explicit_code(app, monkeypatch):
-    app.config.update(WAITLIST_ENABLED=True, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
-
     def unavailable(email):
         raise SQLAlchemyError("simulated waitlist write failure")
 
@@ -190,7 +185,6 @@ def test_anonymous_waitlist_failure_is_grouped_under_its_explicit_code(app, monk
 
 def test_enqueue_failure_preserves_response_and_can_recover(app, caplog, monkeypatch):
     caplog.set_level(logging.INFO)
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     app.add_url_rule("/public", view_func=lambda: ("", 503))
 
     def unavailable(incident, engine):
@@ -242,7 +236,6 @@ def test_app_factory_records_no_incident_for_a_busy_workspace(app, caplog):
 
 def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced(app, caplog):
     caplog.set_level(logging.INFO)
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     with app.app_context():
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
         report_blocking_incident(BlockingIncident.SIGN_IN_UNAVAILABLE)
@@ -262,7 +255,6 @@ def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced
 
     app.config.update(
         BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
-        WAITLIST_ENABLED=True,
         WAITLIST_OPERATOR_EMAIL="operator@example.test",
     )
     response = app.test_client().post("/api/waitlist", json={"email": "applicant@example.test"})
@@ -293,7 +285,6 @@ def test_pending_alerts_use_shared_email_adapter_and_ambiguous_sends_stay_fenced
 
 
 def test_waiting_alert_groups_retries_until_it_can_be_delivered(app):
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     with app.app_context():
         report_blocking_incident(BlockingIncident.WAITLIST_UNAVAILABLE)
         row = db.session.get(BlockingIncidentAlert, 1)
@@ -310,7 +301,6 @@ def test_drain_expires_old_alerts_and_can_pass_a_code_from_a_newer_release(alert
     app = Flask("incident-retention")
     app.config.update(
         **alert_database,
-        BLOCKING_INCIDENT_ALERTS_ENABLED=True,
         BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
         EMAIL_TRANSPORT=received.append,
     )
@@ -338,8 +328,6 @@ def test_drain_expires_old_alerts_and_can_pass_a_code_from_a_newer_release(alert
 def test_request_alert_never_commits_unfinished_sqlite_work(app):
     from shuffify.models.db import User
 
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
-
     def fail_after_flush():
         db.session.add(User(google_sub="synthetic-uncommitted-user"))
         db.session.flush()
@@ -353,8 +341,6 @@ def test_request_alert_never_commits_unfinished_sqlite_work(app):
 
 
 def test_internal_server_failure_does_not_log_request_or_exception_text(app, caplog):
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
-
     def fail(private):
         raise RuntimeError("private payload synthetic-playlist-content")
 
@@ -368,7 +354,6 @@ def test_spotify_request_reports_fresh_provider_refusal_but_not_expected_disconn
     from shuffify.spotify.exceptions import SpotifyAppRejected, SpotifyGrantRevoked
 
     app = auth_client.application
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
 
     def reject(*args, **kwargs):
         raise failure
@@ -400,8 +385,6 @@ def caused_by(error, cause):
 def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
     app, shuffify_logs, refusal, status, level
 ):
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
-
     def refuse():
         raise refusal
 
@@ -432,8 +415,6 @@ def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
     SpotifyAPIError("synthetic unexpected failure"),
 ], ids=["server-error", "unverified-write", "partial-write-withdrawn-grant", "other"])
 def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
-    app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
-
     def fail():
         raise failure
 
@@ -449,7 +430,7 @@ def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
 def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, monkeypatch, caplog, delay):
     caplog.set_level(logging.INFO)
     app = Flask("incident-wait")
-    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config.update(**alert_database)
     db.init_app(app)
     register_blocking_incidents(app)
     with app.app_context():
@@ -489,7 +470,7 @@ def test_a_report_gives_up_when_the_database_keeps_it_waiting(alert_database, mo
 )
 def test_report_can_enqueue_with_every_request_connection_checked_out(alert_database):
     app = Flask("incident-isolation")
-    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config.update(**alert_database)
     app.config["SQLALCHEMY_ENGINE_OPTIONS"].update(pool_size=1, max_overflow=0, pool_timeout=3)
     db.init_app(app)
     register_blocking_incidents(app)
@@ -505,7 +486,7 @@ def test_report_can_enqueue_with_every_request_connection_checked_out(alert_data
 )
 def test_report_bounds_checkout_when_another_incident_uses_the_alert_connection(alert_database, caplog):
     app = Flask("incident-checkout")
-    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config.update(**alert_database)
     db.init_app(app)
     register_blocking_incidents(app)
     caplog.set_level(logging.INFO)
@@ -565,7 +546,7 @@ def test_incident_report_replaces_a_dead_connection_and_bounds_its_pre_ping(
     alert_database, monkeypatch, caplog, idle_connection,
 ):
     app = Flask("incident-pre-ping")
-    app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+    app.config.update(**alert_database)
     app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_pre_ping"] = True
     db.init_app(app)
     register_blocking_incidents(app)
@@ -611,7 +592,7 @@ def test_report_abandons_a_lost_reply_and_recovers_without_duplicate_work(alert_
     direct = make_url(alert_database["SQLALCHEMY_DATABASE_URI"])
     app = Flask("incident-missing-reply")
     with withholding_postgres_replies(direct) as (url, withhold, discarded), app.app_context():
-        app.config.update(**alert_database, BLOCKING_INCIDENT_ALERTS_ENABLED=True)
+        app.config.update(**alert_database)
         app.config["SQLALCHEMY_DATABASE_URI"] = url
         app.config["SQLALCHEMY_ENGINE_OPTIONS"]["pool_pre_ping"] = True
         db.init_app(app)
@@ -663,7 +644,6 @@ def test_report_bounds_a_postgres_connection_that_accepts_tcp_but_never_replies(
         app = Flask("incident-connect")
         app.config.update(
             SQLALCHEMY_DATABASE_URI=f"postgresql+psycopg2://fixture@127.0.0.1:{listener.getsockname()[1]}/fixture",
-            BLOCKING_INCIDENT_ALERTS_ENABLED=True,
         )
         db.init_app(app)
         register_blocking_incidents(app)
@@ -703,7 +683,6 @@ def test_successful_send_with_failed_receipt_write_is_not_replayed(app, caplog):
 
     caplog.set_level(logging.INFO)
     app.config.update(
-        BLOCKING_INCIDENT_ALERTS_ENABLED=True,
         BLOCKING_INCIDENT_OPERATOR_EMAIL="operator@example.test",
         EMAIL_TRANSPORT=transport,
     )

@@ -6,10 +6,11 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
-from shuffify.models.activity_feed import insert_feed_event
+from shuffify.models.activity_feed import email_enabled, insert_feed_event
 from shuffify.models.db import JobExecution, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
 from shuffify.services.activity_feed import _event_rows
+from shuffify.services.activity_mail_fence import cancel_deliveries
 
 TYPES = {
     "partial": "routine_partial", "unverified": "routine_unverified",
@@ -29,10 +30,19 @@ def _root(storage, workspace_id, execution_id):
 def _transition(storage, root, source, action, *, recovered=None):
     """Record a change proven by this slot, or by the recovery run that settled it."""
     execution_id, at = (source.id, source.observed_at) if recovered is None else (recovered.id, recovered.completed_at)
+    if action == "corrected":
+        # Serialize correction with enrollment and final message preparation.
+        # A definitive refusal also rechecks this root before becoming retryable.
+        storage.execute(select(Event.id).where(Event.workspace_id == root.workspace_id, Event.id == root.id)
+                        .with_for_update(key_share=True))
+        openings = select(Event.id).where(Event.workspace_id == root.workspace_id,
+                                          Event.root_id == root.id, Event.transition == "opened")
+        cancel_deliveries(storage, root.workspace_id, event_ids=openings)
     return insert_feed_event(storage.connection(), workspace_id=root.workspace_id,
                              source_kind="routine_incident", source_id=f"{root.id}.{execution_id}",
                              transition=action, type=root.type, occurred_at=at, root_id=root.id,
-                             execution_id=execution_id, historical=source.historical or root.historical)
+                             execution_id=execution_id, historical=source.historical or root.historical,
+                             offer_email=source.email_enabled)
 
 
 def _open(storage, source):
@@ -313,6 +323,13 @@ def _project(storage, source):
         )):
             root.state = "resolved"
             _transition(storage, root, source, "resolved")
+    if source.accepted and source.outcome not in ("admitted", "partial", "unverified") and source.email_enabled:
+        root = _root(storage, source.workspace_id, source.id)
+        if root and not root.historical and root.state is None and email_enabled():
+            # Read one column: the row also carries the run's playlist journal.
+            status = storage.scalar(select(JobExecution.status).where(JobExecution.id == source.id))
+            if status is not None and status != "skipped":
+                root.email_pending = True
     _pair(storage, source, source)
     if successor is not None:
         _pair(storage, successor, source)

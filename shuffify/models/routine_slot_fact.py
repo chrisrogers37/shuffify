@@ -18,6 +18,7 @@ class RoutineSlotFact(db.Model):
     recovery_execution_id = db.Column(db.Integer)
     observed_at = db.Column(UTCDateTime, nullable=False)
     historical = db.Column(db.Boolean, nullable=False)
+    email_enabled = db.Column(db.Boolean, nullable=False, server_default=db.false())
     pending = db.Column(db.Boolean, nullable=False)
 
     __table_args__ = (

@@ -139,8 +139,8 @@ depends on 01b.
    - scopes `openid email profile`, which are basic scopes with no
      sensitive-scope review;
    - the owner's Google subject in production's API enrollment list;
-   - keep `WAITLIST_INVITATIONS_ENABLED` disabled on the cutover API and worker;
-     approve the standalone waitlist independently. Apply the
+   - operators issue invitations only after the owner approves the batch.
+     Approve public waitlist collection separately and apply the
      [shared-database wipe constraint](123_pilot-and-release.md) before
      collecting waitlist entries on the database scheduled for rebuild;
    - keep the Google consent audience in **Testing** for cutover. The API's
