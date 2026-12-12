@@ -1059,3 +1059,39 @@ test("Activity settings confirm a link only after the owner acts and save each t
     { workspace_id: context.workspace.id, action: "preference", type: "routine_partial", enabled: true },
   ]);
 });
+
+test("Activity email lets a signed-out owner sign in and paste the verification code in Settings", async ({ page }) => {
+  const token = "b".repeat(43);
+  const recipient = "next@example.invalid";
+  const session = { ...signedIn, activity_email_settings_enabled: true };
+  let authenticated = false;
+  let confirmed = false;
+  await page.route("**/api/session", route => route.fulfill({ json: authenticated ? session : signedOut }));
+  await page.route("**/api/settings", route => route.fulfill({ json: initial }));
+  await page.route("**/login?*", route => {
+    expect(route.request().url()).not.toContain(token);
+    authenticated = true;
+    return route.fulfill({ contentType: "text/html", body: '<a href="/settings">Open Settings</a>' });
+  });
+  await page.route("**/api/activity/email", route => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ workspace_id: session.workspace.id, action: "confirm", token });
+      confirmed = true;
+    }
+    return route.fulfill({ json: {
+      workspace_id: session.workspace.id, available: true, recipient: confirmed ? recipient : null,
+      alternate: confirmed, pending: confirmed ? null : recipient, types: [],
+    } });
+  });
+
+  await page.goto("/settings#verify-activity-email=" + token);
+  await page.locator("#reconnect-consent").check();
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await page.getByRole("link", { name: "Open Settings" }).click();
+  const code = page.getByLabel("Verification code");
+  await expect(code).toHaveValue("");
+  expect(confirmed).toBe(false);
+  await code.fill(token);
+  await page.getByRole("button", { name: "Confirm address" }).click();
+  await expect(page.getByText(/Verified alternate address/)).toContainText(recipient);
+});

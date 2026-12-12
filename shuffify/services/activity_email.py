@@ -108,7 +108,7 @@ def invalidate_recipient(storage, recipient, now):
 
 def invalidate_sign_in_recipient(storage, user_id, now):
     for row in storage.scalars(select(Recipient).join(Workspace).where(
-            Workspace.user_id == user_id, Recipient.alternate.is_(None))):
+            Workspace.user_id == user_id, Recipient.alternate.is_(None), Recipient.pending.is_(None))):
         invalidate_recipient(storage, row, now)
 
 
@@ -164,9 +164,11 @@ def request_replacement(storage, workspace_id, address, now):
 
 def _verification_message(address, token):
     return EmailMessage(address, "Confirm your raccoon.fm email address",
-                        "Sign in to the raccoon.fm account that requested this change and confirm in Settings. "
-                        "This code expires 30 minutes after the request.\n\n"
+                        "Open this link in a browser signed in to the raccoon.fm account that requested this change, "
+                        "then choose Confirm address.\n\n"
                         f"https://raccoon.fm/settings#verify-activity-email={token}\n\n"
+                        "You can also sign in, open Settings, and paste this code under Activity email. "
+                        "The code expires 30 minutes after the request.\n\n"
                         f"Verification code: {token}\n\nIf you did not request this change, ignore this email.",
                         f"activity-verify-{token_urlsafe(22)}")
 
