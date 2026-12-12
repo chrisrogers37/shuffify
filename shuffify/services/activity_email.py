@@ -155,6 +155,10 @@ def request_replacement(storage, workspace_id, address, now):
     invalidate_recipient(storage, row, now)
 
 
+def _digest(token):
+    return sha256(token.encode("ascii")).hexdigest()
+
+
 def _verification_message(address, token):
     return EmailMessage(address, "Confirm your raccoon.fm email address",
                         "Open this link in a browser signed in to the raccoon.fm account that requested this change, "
@@ -166,7 +170,7 @@ def _verification_message(address, token):
                         f"activity-verify-{token_urlsafe(22)}")
 
 
-def _submit_verification(transport, workspace_id, user_id, version, token, digest):
+def _submit_verification(transport, workspace_id, user_id, version, token):
     # Use the same account lock as closure, verification changes and cancellation.
     with Session(db.engine) as storage, storage.begin():
         owner = account_closure.lock_account(storage, user_id)
@@ -174,7 +178,7 @@ def _submit_verification(transport, workspace_id, user_id, version, token, diges
             return "canceled"
         address = storage.scalar(select(Recipient.pending).join(Workspace).where(
             Recipient.workspace_id == workspace_id, Workspace.user_id == user_id, Recipient.version == version,
-            Recipient.challenge_digest == digest, Recipient.expires_at > account_closure.utcnow()))
+            Recipient.challenge_digest == _digest(token), Recipient.expires_at > account_closure.utcnow()))
         if not address:
             return "canceled"
         try:
@@ -199,16 +203,15 @@ def drain_verification_emails(limit=5):
             .order_by(Recipient.expires_at, Recipient.workspace_id).limit(limit)).all()
     for workspace_id, user_id, version in candidates:
         token = token_urlsafe(32)
-        digest = sha256(token.encode("ascii")).hexdigest()
         # A durable digest is also the submission fence: after a crash the
         # worker cannot recover the plaintext token or submit the request twice.
         with Session(db.engine) as storage, storage.begin():
             claimed = storage.execute(update(Recipient).where(
                 Recipient.workspace_id == workspace_id, Recipient.version == version,
                 Recipient.pending.is_not(None), Recipient.challenge_digest.is_(None),
-                Recipient.expires_at > account_closure.utcnow()).values(challenge_digest=digest)).rowcount
+                Recipient.expires_at > account_closure.utcnow()).values(challenge_digest=_digest(token))).rowcount
         if claimed:
-            outcome = _submit_verification(transport, workspace_id, user_id, version, token, digest)
+            outcome = _submit_verification(transport, workspace_id, user_id, version, token)
             counts[outcome] += 1
     return counts
 
@@ -218,7 +221,7 @@ def change_recipient(storage, workspace_id, action, token, now):
     if action == "confirm":
         if not (row and row.pending and row.challenge_digest and row.expires_at and now < row.expires_at
                 and isinstance(token, str) and len(token) == 43 and token.isascii()
-                and compare_digest(row.challenge_digest, sha256(token.encode("ascii")).hexdigest())):
+                and compare_digest(row.challenge_digest, _digest(token))):
             raise ConsentError("This verification code is invalid or has expired.")
         row.alternate = row.pending
     elif action == "use_sign_in":

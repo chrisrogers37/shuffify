@@ -24,6 +24,11 @@ def choose(client, ws_id, action, **fields):
     return client.post(PATH, json={"workspace_id": ws_id, "action": action, **fields})
 
 
+def token_in(message):
+    link = next(line for line in message.body.splitlines() if line.startswith("https://"))
+    return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
+
+
 def issue(client, ws_id, sink, address):
     previous = len(sink)
     response = choose(client, ws_id, "replace", address=address)
@@ -34,8 +39,7 @@ def issue(client, ws_id, sink, address):
         assert consent.drain_verification_emails()["sent"] == 1
     assert sink[-1].recipient == address
     assert "sign in, open Settings, and paste this code under Activity email" in sink[-1].body
-    link = next(line for line in sink[-1].body.splitlines() if line.startswith("https://"))
-    return link.removeprefix("https://raccoon.fm/settings#verify-activity-email=")
+    return token_in(sink[-1])
 
 
 @pytest.fixture
@@ -238,7 +242,7 @@ def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatc
             return consent.drain_verification_emails()["sent"]
 
     assert sorted(race(drain)) == [0, 1]
-    token = sink[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    token = token_in(sink[0])
     results = race(lambda _: choose(signed_client(), ws_id, "confirm", token=token).status_code)
     assert sorted(results) == [200, 400]
     assert len(sink) == 1
@@ -336,7 +340,7 @@ def test_sign_in_after_challenge_claim_preserves_pending_dispatch(auth_client, s
     assert consent.drain_verification_emails() == {"sent": 1, "unknown": 0, "canceled": 0}
     assert consent.drain_verification_emails() == {"sent": 0, "unknown": 0, "canceled": 0}
     assert [message.recipient for message in sink] == ["next@example.test"]
-    token = sink[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    token = token_in(sink[0])
     assert choose(auth_client, ws_id, finish, token=token).status_code == 200
     assert consent.eligible_recipient(db.session, ws_id, PARTIAL, paused_event) is None
     expected = "next@example.test" if finish == "confirm" else "refreshed@gmail.com"
@@ -396,5 +400,5 @@ def test_worker_maintenance_sends_a_request_queued_by_an_api_without_transport(p
     with account_maintenance.account_maintenance(postgres_app):
         assert received.wait(timeout=5)
     assert [m.recipient for m in messages] == ["worker@example.test"]
-    token = messages[0].body.split("#verify-activity-email=")[1].splitlines()[0]
+    token = token_in(messages[0])
     assert choose(client, workspace_id, "confirm", token=token).json["recipient"] == "worker@example.test"
