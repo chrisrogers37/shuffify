@@ -11,12 +11,21 @@ rotation swap-outs, and manual drag-and-drop in the Workshop.
 
 import logging
 from datetime import datetime, timedelta, timezone
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from typing import Callable, Dict, List, Optional, Sequence, Set
+
+from sqlalchemy.exc import OperationalError
 
 from shuffify.enums import LockTier
 from shuffify.models.db import TrackLock, db
-from shuffify.services.base import safe_commit
-from shuffify.services.playlist_lock import locked_commit_target
+from shuffify.services.base import lock_not_available, safe_commit
+from shuffify.services.playlist_lock import (
+    MUTATION_TIMEOUT_S,
+    PlaylistBusyError,
+    locked_commit_target,
+    playlist_configuration_lock,
+    playlist_lock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +44,8 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _row_date(value: Optional[str]) -> Optional[datetime]:
+def occurrence_date_from_spotify(value: Optional[str]) -> Optional[datetime]:
+    """Normalize Spotify's optional addition timestamp for occurrence matching."""
     if not isinstance(value, str):
         return None
     try:
@@ -53,6 +63,75 @@ def _positions_by_value(values):
 
 class TrackLockConflict(TrackLockError):
     """The request names a pin that is gone or belongs to another row."""
+
+
+class StalePinBaseline(TrackLockConflict):
+    """The Spotify revision or selected row could not be verified."""
+
+    error_code = "stale_pin_baseline"
+
+    def __init__(self):
+        super().__init__("This playlist changed. Reload from Spotify and try again.")
+
+
+class _RowObservationRequired(Exception):
+    """The pin mutation needs a complete Spotify observation."""
+
+
+def _defer_row_observation():
+    raise _RowObservationRequired
+
+
+def mutate_pins(playlist_id, mutate, *, read_selection=None, read_tracks=None):
+    """Serialize pin changes with writers and read-only Collect reservations."""
+    from shuffify.services.operations.commands.routine_schemas import is_read_only_collect_reservation
+    from shuffify.services.operations.repository import OperationRepository
+
+    repository = OperationRepository()
+    with playlist_lock(playlist_id, timeout_s=0) as execution_acquired:
+        observation_started = datetime.now(timezone.utc)
+
+        def attempt(observe=None, *, check_only=False, observed=False):
+            with playlist_configuration_lock(playlist_id, timeout_s=MUTATION_TIMEOUT_S) as acquired:
+                if not acquired:
+                    raise PlaylistBusyError
+                try:
+                    completed_since = observation_started if observed and db.engine.dialect.name == "sqlite" else None
+                    active = repository.fence_started_overlap(
+                        db.session, [playlist_id], completed_since=completed_since,
+                    )
+                    if execution_acquired and not active:
+                        if not check_only:
+                            return mutate(observe)
+                        return None
+                    if not observed and not check_only and len(active) == 1:
+                        if is_read_only_collect_reservation(active[0], playlist_id):
+                            try:
+                                return mutate(_defer_row_observation)
+                            except _RowObservationRequired:
+                                raise PlaylistBusyError from None
+                    raise PlaylistBusyError
+                except OperationalError as error:
+                    sqlite_code = getattr(error.orig, "sqlite_errorcode", 0) & 0xff
+                    if lock_not_available(error) or sqlite_code in (SQLITE_BUSY, SQLITE_LOCKED):
+                        raise PlaylistBusyError from error
+                    raise
+                finally:
+                    db.session.rollback()
+
+        # Hold execution across Spotify reads, releasing the configuration lock
+        # and DB transaction so the Spotify dispatch guard can take its own.
+        if read_selection is not None:
+            attempt(check_only=True)
+            read_selection()
+        try:
+            return attempt(
+                _defer_row_observation if read_tracks is not None else None,
+                observed=read_selection is not None,
+            )
+        except _RowObservationRequired:
+            rows = read_tracks()
+            return attempt(lambda: rows, observed=True)
 
 
 class TrackLockService:
@@ -188,7 +267,7 @@ class TrackLockService:
         slots_by_date = {}
         for pos, track in enumerate(read_tracks()):
             if track["uri"] == track_uri:
-                date = _row_date(track.get("added_at"))
+                date = occurrence_date_from_spotify(track.get("added_at"))
                 dates[pos] = date
                 slots_by_date.setdefault(date, []).append(pos)
         if position not in dates or dates[position] != requested_date:
@@ -418,11 +497,11 @@ class TrackLockService:
         after_slots = _positions_by_value(new_uri_order)
         before_slots = _positions_by_value(before_uris) if before_uris is not None else {}
         before_dates = (
-            [_row_date(value) for value in before_added_at]
+            [occurrence_date_from_spotify(value) for value in before_added_at]
             if before_uris is not None and before_added_at is not None else None
         )
         after_dates = (
-            [_row_date(value) for value in after_added_at] if after_added_at is not None else None
+            [occurrence_date_from_spotify(value) for value in after_added_at] if after_added_at is not None else None
         )
         before_slots_by_date = (
             _positions_by_value(zip(before_uris, before_dates)) if before_dates is not None else {}

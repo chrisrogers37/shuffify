@@ -7,7 +7,7 @@ from shuffify.services.executors.base_executor import JobExecutionError, Playlis
 from shuffify.services.operations.commands.routine_capture import CaptureRejected
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
-from shuffify.services.track_lock_service import _row_date
+from shuffify.services.track_lock_service import occurrence_date_from_spotify
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -52,10 +52,10 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
         for position, uri, stamp in config.dated_locks:
-            pinned_date = _row_date(stamp)
+            pinned_date = occurrence_date_from_spotify(stamp)
             if (pinned_date is None or config.locked_positions.get(position) != uri
                     or not 0 <= position < len(observed.tracks) or observed.track_uris[position] != uri
-                    or _row_date(observed.tracks[position].get("added_at")) != pinned_date):
+                    or occurrence_date_from_spotify(observed.tracks[position].get("added_at")) != pinned_date):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A dated pin no longer matches its playlist row. "

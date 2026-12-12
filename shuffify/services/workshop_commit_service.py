@@ -381,6 +381,30 @@ class WorkshopCommitService:
         """
         return self._read_current(playlist_id, user_spotify_id, require_owner=require_owner)
 
+    def read_track_at(self, playlist_id: str, user_spotify_id: str, position: int, snapshot_id: str) -> dict:
+        """Authorize and read one Spotify row within the supplied stable revision."""
+        before = self.playlists.validate_user_can_edit(playlist_id, user_spotify_id, skip_cache=True)
+        if before.get("snapshot_id") != snapshot_id:
+            raise PlaylistChangedDuringRead()
+        page = self.api.get_playlist_items_raw(playlist_id, limit=1, offset=position)
+        if not isinstance(page, dict):
+            raise IncompletePlaylistRead()
+        items, total, offset = page.get("items"), page.get("total"), page.get("offset")
+        if (
+            type(offset) is not int or offset != position
+            or type(total) is not int or total <= position
+            or not isinstance(items, list) or len(items) != 1
+        ):
+            raise IncompletePlaylistRead()
+        after = self.api.get_playlist(playlist_id, skip_cache=True)
+        if not isinstance(after, dict) or after.get("snapshot_id") != snapshot_id:
+            raise PlaylistChangedDuringRead()
+        for metadata in (before, after):
+            count = playlist_item_count(metadata, default=None)
+            if count is not None and count != total:
+                raise PlaylistChangedDuringRead()
+        return self._represent_track(items[0])
+
     def _read_current(self, playlist_id: str, user_spotify_id: str, *, require_owner=False) -> ObservedPlaylist:
         before = self.playlists.validate_user_can_edit(
             playlist_id,

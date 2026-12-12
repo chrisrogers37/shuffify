@@ -5,6 +5,7 @@ stays raw so admission cannot turn an executor's empty/gated/error path into a
 different action. Reserved targets are derived, never trusted from a payload.
 """
 
+from datetime import datetime, timezone
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, model_validator
@@ -168,3 +169,24 @@ class DripNowCommand(DirectRoutineCommand):
 class RaidAndDripCommand(DirectRoutineCommand):
     kind = "raid_and_drip"
     review_kind = "raid_and_drip"
+
+
+def is_read_only_collect_reservation(operation, playlist_id):
+    """Recognize a live, pure Collect and its read-only playlist roles."""
+    kind, targets, payload, owner, expires_at = operation
+    schema = {"raid_now": RaidNowCommand, "schedule_run": ScheduleRunCommand}.get(kind)
+    if (
+        schema is None or owner is None or expires_at is None or expires_at <= datetime.now(timezone.utc)
+        or not isinstance(payload, dict) or payload.get("version") != 1
+    ):
+        return False
+    try:
+        command = schema.model_validate(payload.get("command"))
+    except ValueError:
+        return False
+    collection = command.config.link
+    return (
+        command.steps == ("raid",)
+        and command.reserved_targets == targets
+        and (collection is None or collection.raid_playlist_id != playlist_id)
+    )

@@ -5,15 +5,29 @@ Covers authentication, validation, and happy paths for
 GET /workshop/<id>/locks, POST .../toggle, POST .../unlock-all.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from shuffify.models.db import TrackLock, db
+from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
+from shuffify.services.operations.repository import OperationRepository
+from shuffify.services.playlist_lock import playlist_lock
 from shuffify.spotify.api import SpotifyAPI
-from tests.mutable_spotify import uri
+from shuffify.worker import OperationWorker
+from tests.mutable_spotify import MutableSpotify, uri
 from tests.paths import api_path
+from tests.playlist_setup_fixtures import add_link, add_source
+from tests.queued_operations import worker_api
+from tests.routes.test_prerequisite_create_busy import held_target
+from tests.routes.test_spotify_app import backend_app as backend_app
+from tests.routes.test_spotify_app import postgres_app as postgres_app
+from tests.services.operations.test_repository import postgres_repository as postgres_repository
+from tests.workspaces import make_workspace, session_values
 
 # =============================================================
 # Authentication Tests
@@ -474,7 +488,201 @@ def _observed_copies(track_uri, dates):
         "offset": 0, "total": len(dates), "next": None,
         "items": [{"item": {"uri": track_uri}, "added_at": date} for date in dates],
     }
+
+    def page(_playlist_id, *, limit=50, offset=0):
+        full = api.get_playlist_items_raw.return_value
+        return {
+            **full, "offset": offset, "items": full["items"][offset:offset + limit],
+            "next": f"https://fake.invalid/items?offset={offset + limit}" if offset + limit < full["total"] else None,
+        }
+
+    api.get_playlist_items_raw.side_effect = page
     return api
+
+
+@pytest.mark.parametrize("action", ["collect", "save", "drip"])
+def test_pin_configuration_during_same_target_operation(backend_app, monkeypatch, action):
+    monkeypatch.setattr("shuffify.services.track_lock_service.MUTATION_TIMEOUT_S", 0.01)
+    original = [uri(1), uri(2), uri(3)]
+    with backend_app.app_context():
+        workspace = make_workspace()
+        add_link(workspace, "collection", target="target")
+        add_source(workspace, "persisted", target="target", kind="own")
+        values = session_values(workspace)
+        provider = MutableSpotify(
+            workspace.spotify_connection, target=original, collection=[uri(4)], persisted=[uri(5)],
+        )
+    client = backend_app.test_client()
+    with client.session_transaction() as session:
+        session.update(values)
+    endpoint = api_path("/workshop/target/locks")
+    pin = {"track_uri": uri(1), "position": 0, "added_at": "2026-10-02T00:00:00Z"}
+    web_api = MagicMock(spec=SpotifyAPI)
+    if action == "save":
+        accepted = client.post(api_path("/workshop/target/commit"), json={
+            "baseline_track_uris": original,
+            "track_uris": original[::-1],
+        })
+        after = original[::-1]
+    else:
+        path = "raid-now" if action == "collect" else "drip-now"
+        accepted = client.post(api_path(f"/playlist/target/{path}"), json={})
+        after = original if action == "collect" else [uri(4), *original]
+    assert accepted.status_code == 202, accepted.json
+
+    entered_write, release_write = Event(), Event()
+
+    def pause_write():
+        entered_write.set()
+        assert release_write.wait(timeout=20)
+
+    provider.on_write = pause_write
+    runner = OperationWorker(backend_app, handlers=COMMAND_HANDLERS,
+                             api_factory=lambda _: worker_api(provider, values["spotify_token"]), heartbeat_interval=0)
+    with (
+        patch("shuffify.routes.require_auth", return_value=web_api),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        worker = pool.submit(runner.run_once, accepted.json["operation_id"])
+        try:
+            assert entered_write.wait(timeout=15), (
+                worker.result() if worker.done() else "Worker has not reached the provider write"
+            )
+            assert client.get(accepted.headers["Location"]).json["operation"]["state"] == "running"
+            reply = client.post(f"{endpoint}/toggle", json=pin)
+            locks = client.get(endpoint).json["locks"]
+            if action == "collect":
+                assert reply.status_code == 200, reply.json
+                assert locks == [reply.json["lock"]]
+                observation = client.post(f"{endpoint}/toggle", json={**pin, "added_at": "2026-10-03T00:00:00Z"})
+                assert (observation.status_code, observation.json["error_code"]) == (409, "playlist_busy")
+                snapshot = client.post(f"{endpoint}/toggle", json={
+                    "track_uri": uri(2), "position": 1, "added_at": "2026-10-03T00:00:00Z",
+                    "expected_snapshot_id": "0",
+                })
+                assert (snapshot.status_code, snapshot.json["error_code"]) == (409, "playlist_busy")
+                assert client.get(endpoint).json["locks"] == locks
+                collection = client.post(api_path("/workshop/collection/locks/toggle"), json=pin)
+                assert (collection.status_code, collection.json["error_code"]) == (409, "playlist_busy")
+            else:
+                assert (reply.status_code, reply.json["error_code"]) == (409, "playlist_busy")
+                assert locks == []
+                if backend_app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+                    # The worker's process-local mutex is invisible to another web process.
+                    with patch("shuffify.services.track_lock_service.playlist_lock", return_value=nullcontext(True)):
+                        other_process = client.post(f"{endpoint}/toggle", json=pin)
+                    assert (other_process.status_code, other_process.json["error_code"]) == (409, "playlist_busy")
+        finally:
+            release_write.set()
+        assert worker.result(timeout=30)
+
+        result = client.get(accepted.headers["Location"]).json["operation"]
+        assert result["state"] == "succeeded", result
+        assert provider.playlists["target"] == after
+        if action != "collect":
+            retry = client.post(f"{endpoint}/toggle", json={**pin, "position": after.index(uri(1))})
+            assert retry.status_code == 200, retry.json
+
+    web_api.get_playlist.assert_not_called()
+    web_api.get_playlist_items_raw.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["save", "collect"])
+def test_deferred_started_operation_reserves_pin_configuration(backend_app, action):
+    with backend_app.app_context():
+        workspace = make_workspace()
+        add_source(workspace, "persisted", target="target", kind="own")
+        values = session_values(workspace)
+    client = backend_app.test_client()
+    with client.session_transaction() as session:
+        session.update(values)
+    if action == "save":
+        accepted = client.post(api_path("/workshop/target/commit"), json={
+            "baseline_track_uris": [uri(1)], "track_uris": [uri(2)],
+        })
+    else:
+        accepted = client.post(api_path("/playlist/target/raid-now"), json={})
+    assert accepted.status_code == 202, accepted.json
+
+    with backend_app.app_context():
+        repository = OperationRepository()
+        row = repository.get(accepted.json["operation_id"])
+        lease = repository.claim(operation_id=row.id)
+        with repository.target_locks(lease.targets) as acquired:
+            assert acquired
+            assert repository.begin_execution(lease, row) is None
+            repository.checkpoint(lease, {"version": 1, "read_retry": {"resource": "target"}})
+            deferred = repository.defer(lease, delay_seconds=60)
+        assert deferred.state == "running" and deferred.lease_owner is None
+        with playlist_lock("target", timeout_s=0) as acquired:
+            assert acquired
+
+    api = MagicMock(spec=SpotifyAPI)
+    endpoint = api_path("/workshop/target/locks")
+    with patch("shuffify.routes.require_auth", return_value=api):
+        reply = client.post(f"{endpoint}/toggle", json={"track_uri": uri(1), "position": 0, "added_at": None})
+        assert (reply.status_code, reply.json["error_code"]) == (409, "playlist_busy")
+        assert client.get(endpoint).json["locks"] == []
+    api.get_playlist.assert_not_called()
+
+
+def test_pin_requiring_observation_waits_for_target_writer(auth_client, db_app, monkeypatch):
+    monkeypatch.setattr("shuffify.services.track_lock_service.MUTATION_TIMEOUT_S", 0.01)
+    track_uri = uri(1)
+    old, new = "2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"
+    endpoint = api_path("/workshop/pl1/locks")
+    url = f"{endpoint}/toggle"
+    body = {"track_uri": track_uri, "position": 0}
+    api = _observed_copies(track_uri, [new, old])
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(url, json={**body, "added_at": old})
+        assert first.status_code == 200
+        pin = first.json["lock"]
+        with held_target(db_app, "pl1", playlist_lock):
+            refused = auth_client.post(url, json={**body, "added_at": new})
+            assert refused.status_code == 409
+            assert refused.json["error_code"] == "playlist_busy"
+            assert auth_client.get(endpoint).json["locks"] == [pin]
+            api.get_playlist.assert_not_called()
+            api.get_playlist_items_raw.assert_not_called()
+
+        retried = auth_client.post(url, json={**body, "added_at": new})
+        assert retried.status_code == 200
+        assert sorted(auth_client.get(endpoint).json["locks"], key=lambda lock: lock["position"]) == [
+            retried.json["lock"], {**pin, "position": 1},
+        ]
+    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
+
+
+def test_sqlite_discards_observation_if_a_writer_finishes_during_the_read(auth_client):
+    track_uri = uri(1)
+    old, new = "2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"
+    endpoint = api_path("/workshop/pl1/locks")
+    body = {"track_uri": track_uri, "position": 0}
+    api = _observed_copies(track_uri, [new, old])
+
+    with patch("shuffify.routes.require_auth", return_value=api):
+        first = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": old})
+        assert first.status_code == 200
+        accepted = auth_client.post(api_path("/workshop/pl1/commit"), json={
+            "baseline_track_uris": [track_uri], "track_uris": [uri(2)],
+        })
+        assert accepted.status_code == 202
+
+        def finish_writer(*args, **kwargs):
+            repository = OperationRepository()
+            row = repository.get(accepted.json["operation_id"])
+            lease = repository.claim(operation_id=row.id)
+            assert repository.begin_execution(lease, row) is None
+            repository.finish(lease, "succeeded")
+            return api.get_playlist_items_raw.return_value
+
+        api.get_playlist_items_raw.side_effect = finish_writer
+        refused = auth_client.post(f"{endpoint}/toggle", json={**body, "added_at": new})
+        assert (refused.status_code, refused.json["error_code"]) == (409, "playlist_busy")
+        assert auth_client.get(endpoint).json["locks"] == [first.json["lock"]]
+    api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
 
 
 @pytest.mark.parametrize("existing_pin", ["dated", "legacy", "same_date_copy"])

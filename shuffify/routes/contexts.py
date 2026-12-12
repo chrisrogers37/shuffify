@@ -58,6 +58,7 @@ from shuffify.services.routine_starter_eligibility import (
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
 from shuffify.services.starter_policy import starter_offer_enabled
+from shuffify.services.track_lock_service import occurrence_date_from_spotify
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
 from shuffify.services.workshop_commit_service import (
@@ -340,16 +341,14 @@ def routine_starter_visit(workspace=None):
 
 def _workshop_pin_snapshot(api, playlist_id, spotify_id, tracks):
     """Only certify cached Workshop positions when they agree with one fresh Spotify revision."""
-    if all(row.get("added_at") for row in tracks) and len({row["uri"] for row in tracks}) == len(tracks):
+    keys = [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in tracks]
+    if all(date is not None for _, date in keys) and len(set(keys)) == len(keys):
         return None
     try:
         observed = WorkshopCommitService(api).read_complete(playlist_id, spotify_id)
     except (IncompletePlaylistRead, UnsupportedPlaylistItems, SpotifyDispatchBusyCancel):
         return None
-    if len(observed.tracks) == len(tracks) and all(
-        row["uri"] == current["uri"] and row.get("added_at") == current.get("added_at")
-        for row, current in zip(tracks, observed.tracks)
-    ):
+    if keys == [(row["uri"], occurrence_date_from_spotify(row.get("added_at"))) for row in observed.tracks]:
         return observed.snapshot_id
     return None
 

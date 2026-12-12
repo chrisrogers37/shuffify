@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, aliased
 
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
-from shuffify.services.base import lock_not_available, set_lock_timeout
+from shuffify.services.base import begin_sqlite_write, lock_not_available, set_lock_timeout
 from shuffify.services.execution_result_service import serialize_execution_detail, terminal_schedule_detail
 from shuffify.services.operations.control import has_open_read_retry
 from shuffify.services.operations.wake import COMPLETION_CHANNEL, OPERATION_CHANNEL, direct_engine
@@ -421,18 +421,35 @@ class OperationRepository:
                 return row
         return None
 
+    def _started_overlap(self, targets, *, completed_since=None):
+        started = and_(
+            JobExecution.state.in_(LEASED_STATES),
+            cast(JobExecution.journal, Text).not_in(("{}", "null")),
+        )
+        if completed_since is not None:
+            started = or_(started, JobExecution.completed_at >= completed_since)
+        return select(JobExecution).where(
+            JobExecution.kind.is_not(None), self._target_overlap(targets), started,
+        )
+
+    def fence_started_overlap(self, session, targets, *, completed_since=None):
+        """Reserve the started-overlap decision through a caller's local configuration commit."""
+        if not self._postgres:
+            begin_sqlite_write(session)
+        return session.execute(self._started_overlap(targets, completed_since=completed_since)
+                               .with_only_columns(JobExecution.kind, JobExecution.targets, JobExecution.payload,
+                                                  JobExecution.lease_owner, JobExecution.lease_expires_at)
+                               .limit(2).with_for_update(read=True, nowait=True)).all()
+
     def begin_execution(self, lease, row):
         """Open the journal under the target locks, or wait for unfinished work on any target."""
         if not row.targets or row.journal:
             return None
-        overlap = self._target_overlap(row.targets)
         # PostgreSQL workers hold session-level target locks here. BEGIN IMMEDIATE
         # makes the check and journal creation atomic across SQLite processes too.
         with self._transaction(write=True) as session:
-            started = session.scalar(select(JobExecution.id).where(
-                JobExecution.kind.is_not(None), JobExecution.state.in_(LEASED_STATES),
-                overlap, JobExecution.id != row.id, cast(JobExecution.journal, Text).not_in(("{}", "null")),
-            ).limit(1))
+            started = session.scalar(self._started_overlap(row.targets).with_only_columns(JobExecution.id)
+                                     .where(JobExecution.id != row.id).limit(1))
             if started is not None:
                 return "busy"
             if self._unresolved_attention(

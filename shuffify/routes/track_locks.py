@@ -7,7 +7,7 @@ from shuffle, rotation, and drag-and-drop displacement.
 """
 
 import logging
-from contextlib import nullcontext
+from functools import partial
 
 from flask import jsonify, request
 
@@ -25,22 +25,23 @@ from shuffify.schemas.track_lock_requests import (
     TrackLockBulkUnlockRequest,
     TrackLockToggleRequest,
 )
-from shuffify.services.api_response import busy_error
-from shuffify.services.playlist_lock import (
-    MUTATION_TIMEOUT_S,
-    PlaylistBusyError,
-    playlist_lock,
-)
+from shuffify.services.api_response import busy_error, error_payload
+from shuffify.services.playlist_lock import PlaylistBusyError
+from shuffify.services.playlist_service import PlaylistAccessError
 from shuffify.services.track_lock_service import (
+    StalePinBaseline,
     TrackLockConflict,
     TrackLockError,
     TrackLockService,
+    mutate_pins,
+    occurrence_date_from_spotify,
 )
 from shuffify.services.workshop_commit_service import (
     IncompletePlaylistRead,
     UnsupportedPlaylistItems,
     WorkshopCommitService,
 )
+from shuffify.spotify.exceptions import SpotifyError
 
 logger = logging.getLogger(__name__)
 
@@ -87,37 +88,62 @@ def toggle_track_lock(
     if err:
         return err
 
+    expected_snapshot_id = req.expected_snapshot_id if req.lock_id is None else None
+    spotify_user_id = workspace.spotify_connection.spotify_id
+
+    reader = WorkshopCommitService(api)
+
+    def verify_track(track):
+        added_at = occurrence_date_from_spotify(req.added_at.isoformat()) if req.added_at is not None else None
+        if track["uri"] != req.track_uri or occurrence_date_from_spotify(track.get("added_at")) != added_at:
+            raise StalePinBaseline
+
+    def read_selection():
+        try:
+            track = reader.read_track_at(
+                playlist_id, spotify_user_id, req.position, expected_snapshot_id,
+            )
+        except (IncompletePlaylistRead, UnsupportedPlaylistItems, PlaylistAccessError, SpotifyError) as error:
+            raise StalePinBaseline from error
+        verify_track(track)
+
     def read_tracks():
         try:
-            return WorkshopCommitService(api).read_complete(
-                playlist_id, workspace.spotify_connection.spotify_id
-            ).tracks
+            observed = reader.read_complete(playlist_id, spotify_user_id)
         except (IncompletePlaylistRead, UnsupportedPlaylistItems) as error:
+            if expected_snapshot_id is not None:
+                raise StalePinBaseline from error
             raise TrackLockConflict(
                 "Could not confirm the current track rows. Reload from Spotify and try again."
             ) from error
+        except (PlaylistAccessError, SpotifyError) as error:
+            if expected_snapshot_id is not None:
+                raise StalePinBaseline from error
+            raise
+        if expected_snapshot_id is not None:
+            if observed.snapshot_id != expected_snapshot_id or req.position >= len(observed.tracks):
+                raise StalePinBaseline
+            verify_track(observed.tracks[req.position])
+        return observed.tracks
 
-    # An occurrence-aware creation can need a read to resolve existing pins. Serialize
-    # with playlist writers before toggle_lock takes the configuration lock.
-    target_lock = (
-        playlist_lock(playlist_id, timeout_s=MUTATION_TIMEOUT_S)
-        if req.create_only else nullcontext(True)
+    toggle = partial(
+        TrackLockService.toggle_lock,
+        workspace.id,
+        playlist_id,
+        req.track_uri,
+        req.position,
+        lock_id=req.lock_id,
+        added_at=req.added_at,
+        create_only=req.create_only or expected_snapshot_id is not None,
     )
-    try:
-        with target_lock as acquired:
-            if not acquired:
-                return json_reply(busy_error())
-            result = TrackLockService.toggle_lock(
-                workspace.id,
-                playlist_id,
-                req.track_uri,
-                req.position,
-                lock_id=req.lock_id,
-                added_at=req.added_at,
-                create_only=req.create_only,
-                read_tracks=read_tracks,
-            )
 
+    try:
+        result = mutate_pins(
+            playlist_id,
+            lambda observe: toggle(read_tracks=observe),
+            read_tracks=read_tracks,
+            read_selection=read_selection if expected_snapshot_id is not None else None,
+        )
         if result is None:
             log_activity(
                 workspace_id=workspace.id,
@@ -158,6 +184,8 @@ def toggle_track_lock(
 
     except PlaylistBusyError:
         return json_reply(busy_error())
+    except StalePinBaseline as e:
+        return json_reply((error_payload(str(e), 409, error_code=e.error_code), 409))
     except TrackLockConflict as e:
         return json_error(str(e), 409)
     except TrackLockError as e:
@@ -185,8 +213,8 @@ def _bulk_unlock_body():
 def unlock_all_tracks(playlist_id, api=None, workspace=None, body=None):
     """Unlock all (or specific) tracks in a playlist."""
     try:
-        count = TrackLockService.bulk_unlock(
-            workspace.id, playlist_id, body.track_uris
+        count = mutate_pins(
+            playlist_id, lambda _observe: TrackLockService.bulk_unlock(workspace.id, playlist_id, body.track_uris)
         )
 
         log_activity(
