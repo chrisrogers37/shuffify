@@ -27,7 +27,9 @@ def test_slot_constraint_upgrade_and_downgrade():
         with Operations.context(MigrationContext.configure(conn)):
             migration.upgrade()
             assert conn.exec_driver_sql("SELECT occurrence_added_at FROM track_locks WHERE id = 1").scalar() is None
-            conn.exec_driver_sql("INSERT INTO track_locks VALUES (2, 1, 'p', 'spotify:track:d', 4, '2026-12-11 23:42:00')")
+            conn.exec_driver_sql(
+                "INSERT INTO track_locks VALUES (2, 1, 'p', 'spotify:track:d', 4, '2026-12-11 23:42:00')"
+            )
             with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
                 conn.exec_driver_sql("INSERT INTO track_locks VALUES (3, 1, 'p', 'spotify:track:d', 4, NULL)")
             migration.downgrade()

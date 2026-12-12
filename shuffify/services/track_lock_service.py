@@ -341,7 +341,7 @@ class TrackLockService:
                     lock.track_uri, lock.position, playlist_id,
                 )
         storage.flush()
-        movers = [(l, p) for l, p in outcomes if p is not None and l.position != p]
+        movers = [(lock, pos) for lock, pos in outcomes if pos is not None and lock.position != pos]
         for lock, _ in movers:
             lock.position = -lock.id
         storage.flush()

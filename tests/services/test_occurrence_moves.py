@@ -2,14 +2,14 @@
 
 import itertools
 
+import pytest
+
 from shuffify.services.occurrence_moves import (
     apply_moves,
     fingerprints,
     plan_moves,
     verify_occurrences,
 )
-
-import pytest
 
 ROWS = [("K", "2024-05"), ("O", "2020-01"), ("H", "2024-04"), ("I", "2024-03"), ("N", "2024-06")]
 
