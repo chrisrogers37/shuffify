@@ -100,3 +100,24 @@ def test_totals_require_a_matching_execution_and_schedule_owner(auth_client):
         session.clear()
         session.update(session_values(other))
     assert auth_client.get("/api/activity/feed").json["stats"]["total_scheduled_runs"] == 0
+
+
+def test_feed_access_snapshot_tracks_credential_renewal(auth_client):
+    from shuffify.routes.activity_feed import _access
+
+    workspace = workspace_of("user123")
+    previous = _access(workspace.id)
+    old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    assert auth_client.get("/api/activity/feed", headers={"X-Spotify-Grant-Scope": old_scope}).status_code == 200
+
+    workspace.spotify_connection.credential_generation += 1
+    db.session.commit()
+    renewed = _access(workspace.id)
+    assert renewed.connection_id == previous.connection_id
+    assert renewed.control_generation == previous.control_generation
+    assert renewed.credential_generation == previous.credential_generation + 1
+    new_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    assert new_scope and new_scope != old_scope
+    stale = auth_client.get("/api/activity/feed", headers={"X-Spotify-Grant-Scope": old_scope})
+    assert stale.status_code == 409 and stale.json["error_code"] == "session_changed"
+    assert auth_client.get("/api/activity/feed", headers={"X-Spotify-Grant-Scope": new_scope}).status_code == 200
