@@ -167,8 +167,9 @@ export function observePinGroups(
 
 /**
  * Find each pin's saved row before checking whether it is still in the draft.
- * Snapshot-bound pins require the observed revision, slot, URI and date.
- * Other dated pins use their date and can use the saved slot to break ties.
+ * Snapshot-bound pins require the observed revision, slot and URI. A returned
+ * date must agree with the pin when present.
+ * A tie between other dated copies requires a row confirmed on this baseline.
  * A legacy pin can also use that slot for identical predating copies.
  * An ambiguous pin holds nothing and is reported as a conflict.
  */
@@ -204,7 +205,8 @@ export function resolveLocks(
     if (occurrenceSnapshotId !== undefined) {
       const dateMatches = lock.added_at === null
         ? slotRow?.added_at === null
-        : fingerprint !== null && stamp(slotRow?.added_at) === fingerprint;
+        : fingerprint !== null &&
+          (slotRow?.added_at === null || stamp(slotRow?.added_at) === fingerprint);
       keys =
         occurrenceSnapshotId === baselineSnapshotId &&
         slotRow &&
@@ -218,7 +220,11 @@ export function resolveLocks(
       const verifiedCount = group?.date === fingerprint ? group.count : 1;
       if (unknown && match.length < verifiedCount) keys = null;
       else if (match.length <= 1) keys = match.map((r) => r.key);
-      else keys = slotRow && match.some((copy) => copy.key === slotRow.key) ? [slotRow.key] : null;
+      else keys =
+        baselineSnapshotId && pinnedRow && slotRow?.key === pinnedRow.key &&
+        match.some((copy) => copy.key === pinnedRow.key)
+          ? [pinnedRow.key]
+          : null;
     } else if (group || copies.some((copy) => copy.date !== null)) {
       const made = stamp(lock.created_at);
       const before = legacyCandidates(copies, made);
@@ -236,8 +242,8 @@ export function resolveLocks(
       out.keysByLock[lock.id] = [];
       out.conflicts[lock.id] =
         occurrenceSnapshotId !== undefined || group?.kind === "snapshot-bound"
-          ? "Shuffify cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify. If the pin is still unresolved, choose Remove this lock in Track locks and pin the copy you want."
-          : "Shuffify cannot tell which copy was pinned. Choose Remove this lock in Track locks, then pin the copy you want.";
+          ? "Workshop cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify. If the pin is still unresolved, choose Remove this lock in Track locks and pin the copy you want."
+          : "Workshop cannot tell which copy was pinned. Choose Remove this lock in Track locks, then pin the copy you want.";
       continue;
     }
     keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);

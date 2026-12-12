@@ -2,6 +2,7 @@
 
 import random
 from collections import Counter
+from datetime import datetime
 from unittest.mock import Mock, call
 
 import pytest
@@ -129,6 +130,23 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
         "example": None,
         "candidates": [{"id": exact.id, "label": f"Shuffle routine #{exact.id}", "timing": "Every 6 hours"}],
     }
+
+
+def test_preview_refuses_a_tied_dated_pin_without_revision_proof(auth_client, spotify):
+    api, _ = spotify
+    date = "2026-10-16T00:00:00Z"
+    items = [{**_item("A"), "added_at": date}, {**_item("A"), "added_at": date}, _item("B"), _item("C")]
+    _order(api, items)
+    workspace_id = workspace_of("user123").id
+    TrackLockService.toggle_lock(
+        workspace_id, "target", items[1]["item"]["uri"], 1, added_at=datetime.fromisoformat(date),
+    )
+
+    response = auth_client.get(PREVIEW)
+
+    assert (response.status_code, response.json["error_code"]) == (422, "starter_playlist_ineligible")
+    assert "Remove the affected lock in Workshop" in response.json["message"]
+    assert "example" not in response.json
 
 
 def test_preview_rechecks_the_gate_after_reading_playlist_data(auth_client, db_app, spotify):

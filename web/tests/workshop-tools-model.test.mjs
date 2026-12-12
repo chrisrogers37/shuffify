@@ -76,11 +76,17 @@ test("a dated snapshot-bound pin refuses an old slot even when the URI and date 
   const resolve = (rows, lock, snapshotId, evidence = groups) =>
     resolveLocks(rows, rows, [lock], undefined, undefined, evidence, snapshotId);
   assert.deepEqual(resolve(baseline, proved, "proved-revision").held, { second: true });
-  assert.deepEqual(resolve(moved, dated, "external-revision", new Map()).held, { first: true });
+  const withoutDate = [first, { ...second, added_at: null }];
+  assert.deepEqual(resolve(withoutDate, proved, "proved-revision").held, { second: true });
 
   for (const result of [
+    resolve(moved, dated, "external-revision", new Map()),
+    resolve(baseline, dated, "proved-revision", new Map()),
     resolve(moved, proved, "external-revision"),
+    resolve(withoutDate, proved, "external-revision"),
     resolve(baseline, proved, undefined),
+    resolve([first, { ...second, added_at: "2026-01-02T00:00:00Z" }], proved, "proved-revision"),
+    resolve([first, { ...second, added_at: "not-a-date" }], proved, "proved-revision"),
     resolve(baseline, { ...proved, added_at: "2026-01-02T00:00:00Z" }, "proved-revision"),
     resolve(baseline, { ...proved, added_at: "not-a-date" }, "proved-revision"),
     resolve(baseline, { ...proved, track_uri: uri(2) }, "proved-revision"),
@@ -261,10 +267,11 @@ test("resolveLocks follows the pinned copy's added_at when Spotify swaps duplica
   assert.deepEqual(fp.conflicts, {});
   // Legacy pin: only the copy added before the pin was made qualifies.
   assert.deepEqual(resolveLocks(rows, rows, [pin({})]).held, { o: true });
-  // Identical stamps and nothing to break the tie: conflict, nothing held.
+  // The cached row and saved slot disagree, so the tie stays unresolved.
   const same = rows.map((r) => (r.uri === "u:dup" ? { ...r, added_at: old } : r));
   const tie = resolveLocks(
     same, same, [pin({ added_at: old, position: 0 })], new Map([[1, "n"]]),
+    undefined, undefined, "observed-revision",
   );
   assert.deepEqual(tie.held, {});
   assert.equal(Object.keys(tie.conflicts).length, 1);
@@ -284,7 +291,7 @@ test("a dated pin is unresolved when its only possible copy has no date", async 
   for (const rows of [[unknown], [unknown, other]]) {
     const unresolved = resolveLocks(rows, rows, [pin]);
     assert.deepEqual(unresolved.held, {});
-    assert.match(unresolved.conflicts[pin.id], /^Shuffify cannot tell which copy/);
+    assert.match(unresolved.conflicts[pin.id], /^Workshop cannot tell which copy/);
   }
   const removed = resolveLocks([other], [other], [pin]);
   assert.deepEqual(removed.held, {});
@@ -339,15 +346,19 @@ test("removing either same-date copy preserves the pin's baseline identity", asy
     id: 1, track_uri: pinned.uri, position: 1, lock_tier: "super",
     expires_at: null, added_at: pinned.added_at,
   };
-  assert.deepEqual(resolveLocks(baseline, [pinned], [pin]).held, { b: true });
+  const known = new Map([[pin.id, pinned.key]]);
+  const resolve = (working, cached, currentPin = pin, snapshotId = "observed-revision") =>
+    resolveLocks(baseline, working, [currentPin], cached, undefined, undefined, snapshotId);
+  assert.deepEqual(resolve([pinned], known).held, { b: true });
+  assert.deepEqual(resolve(baseline, new Map()).held, {});
   const staleKey = new Map([[pin.id, first.key]]);
-  assert.deepEqual(resolveLocks(baseline, baseline, [pin], staleKey).held, { b: true });
+  assert.deepEqual(resolve(baseline, staleKey).held, {});
   for (const working of [[first], [first, readded]]) {
-    const result = resolveLocks(baseline, working, [pin]);
+    const result = resolve(working, known);
     assert.deepEqual(result.held, {});
     assert.deepEqual(result.conflicts, {});
   }
-  const ambiguous = resolveLocks(baseline, [first], [{ ...pin, position: 5 }]);
+  const ambiguous = resolve([first], known, { ...pin, position: 5 });
   assert.deepEqual(ambiguous.held, {});
   assert.match(ambiguous.conflicts[pin.id], /cannot tell which copy/);
 });

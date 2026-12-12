@@ -72,7 +72,7 @@ def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
         if capture_pin_dates:
             if row["occurrence_snapshot_id"] is not None:
                 lock["occurrence_snapshot_id"] = row["occurrence_snapshot_id"]
-            elif row["occurrence_added_at"] is not None:
+            if row["occurrence_added_at"] is not None:
                 lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
         captured_locks.append(lock)
     config = {
@@ -265,6 +265,10 @@ def assert_revalidated(captured, current, steps=None):
     if "shuffle" in selected and (
         (captured.config.dated_locks and captured.config.dated_locks != current.config.dated_locks)
         or (captured.config.revision_locks and captured.config.revision_locks != current.config.revision_locks)
+        or (
+            captured.config.revision_lock_dates
+            and captured.config.revision_lock_dates != current.config.revision_lock_dates
+        )
     ):
         raise CaptureChanged()
     return current

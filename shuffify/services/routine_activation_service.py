@@ -37,7 +37,7 @@ from shuffify.services.starter_policy import (
     starter_offer_enabled,
     starter_unavailable,
 )
-from shuffify.services.track_lock_service import TrackLockService
+from shuffify.services.track_lock_service import TrackLockConflict, TrackLockService
 from shuffify.services.workshop_commit_service import (
     IncompletePlaylistRead,
     UnsupportedPlaylistItems,
@@ -383,7 +383,12 @@ def read_starter_playlist(api, workspace, target_id):
         )
     except (PlaylistAccessError, UnsupportedPlaylistItems) as exc:
         raise DefinitionError("definition.target_playlist_id", "Choose an owned playlist Raccoon can reorder.") from exc
-    positions = TrackLockService.get_locked_positions(workspace.id, target_id)
+    try:
+        positions = TrackLockService.get_observed_locked_positions(
+            workspace.id, target_id, playlist.tracks, playlist.snapshot_id,
+        )
+    except TrackLockConflict as error:
+        raise DefinitionError("definition.target_playlist_id", str(error)) from error
     locked, movable = split_locked_tracks(playlist.tracks, positions)
     return playlist, locked, movable
 

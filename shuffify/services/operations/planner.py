@@ -57,6 +57,23 @@ def batch(method, path, body, before, after, before_hash=None):
     }
 
 
+def apply_action_rows(rows, action):
+    """Apply a frozen playlist action to (URI, source slot) rows. New entries have no source."""
+    uris, kind = action["track_uris"], action["kind"]
+    if kind == "remove":
+        removed = set(uris)
+        return [row for row in rows if row[0] not in removed]
+    added = [(uri, None) for uri in uris]
+    if kind == "replace":
+        return added
+    if kind != "add":
+        raise ValueError(f"Unknown playlist action: {kind}")
+    position = action.get("position")
+    position = len(rows) if position is None else position
+    rows[position:position] = added
+    return rows
+
+
 def advance(state, item):
     """Return the state after the playlist batch `item`, given the state before it."""
     method, path, body = item["method"], item["path"], item["body"]

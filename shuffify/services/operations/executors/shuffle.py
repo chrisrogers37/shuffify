@@ -1,5 +1,6 @@
 """Prepare a routine shuffle once and apply its frozen ordered intent."""
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -7,7 +8,7 @@ from shuffify.services.executors.base_executor import JobExecutionError, Playlis
 from shuffify.services.operations.commands.routine_capture import CaptureRejected
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
-from shuffify.services.track_lock_service import occurrence_date_from_spotify
+from shuffify.services.track_lock_service import observed_pin_matches, occurrence_date_from_spotify
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -25,6 +26,7 @@ class ShuffleConfig:
     locked_positions: dict[int, str]
     dated_locks: tuple[tuple[int, str, str], ...] = ()
     revision_locks: tuple[tuple[int, str, str], ...] = ()
+    revision_lock_dates: tuple[tuple[int, str, str], ...] = ()
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):
@@ -43,6 +45,8 @@ def prepare_shuffle(runtime, config, *, prepare_key):
         identity["dated_locks"] = [list(lock) for lock in config.dated_locks]
     if config.revision_locks:
         identity["revision_locks"] = [list(lock) for lock in config.revision_locks]
+    if config.revision_lock_dates:
+        identity["revision_lock_dates"] = [list(lock) for lock in config.revision_lock_dates]
 
     def prepare():
         observed = WorkshopCommitService(runtime.api).read_complete(
@@ -54,19 +58,25 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or observed.snapshot_id != baseline["snapshot_id"]
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
+        keys = [(track["uri"], occurrence_date_from_spotify(track.get("added_at"))) for track in observed.tracks]
+        counts = Counter(keys)
         for position, uri, stamp in config.dated_locks:
-            pinned_date = occurrence_date_from_spotify(stamp)
-            if (pinned_date is None or config.locked_positions.get(position) != uri
-                    or not 0 <= position < len(observed.tracks) or observed.track_uris[position] != uri
-                    or occurrence_date_from_spotify(observed.tracks[position].get("added_at")) != pinned_date):
+            date = occurrence_date_from_spotify(stamp)
+            if (date is None or config.locked_positions.get(position) != uri
+                    or not observed_pin_matches(keys, counts, position, uri, date, None, observed.snapshot_id)):
                 raise CaptureRejected(
                     "configuration_changed",
-                    "A dated pin no longer matches its playlist row. "
+                    "A dated pin no longer matches a unique playlist row. "
                     "Reload the playlist in Workshop and review the pin.",
                 )
+        revision_dates = {
+            (position, uri): occurrence_date_from_spotify(stamp)
+            for position, uri, stamp in config.revision_lock_dates
+        }
         for position, uri, revision in config.revision_locks:
-            if (observed.snapshot_id != revision or config.locked_positions.get(position) != uri
-                    or not 0 <= position < len(observed.tracks) or observed.track_uris[position] != uri):
+            date = revision_dates.get((position, uri))
+            if (config.locked_positions.get(position) != uri
+                    or not observed_pin_matches(keys, counts, position, uri, date, revision, observed.snapshot_id)):
                 raise CaptureRejected(
                     "configuration_changed",
                     "A revision-bound pin no longer matches its playlist row. "

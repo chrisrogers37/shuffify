@@ -3,9 +3,9 @@
 import logging
 from copy import deepcopy
 
-from shuffify.models.db import JobExecution
+from shuffify.models.db import JobExecution, TrackLock
 from shuffify.services.activity_log_service import ActivityLogService
-from shuffify.services.operations.planner import TRACK_ADDED_AT
+from shuffify.services.operations.planner import TRACK_ADDED_AT, apply_action_rows
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
 from shuffify.services.track_lock_service import TrackLockService
 
@@ -17,7 +17,7 @@ def verified_lock_rows(before, after, *, sources=None, prepend=(), append=(), re
     old, new = before["track_uris"], after["track_uris"]
     old_dates, new_dates = before.get(TRACK_ADDED_AT), after.get(TRACK_ADDED_AT)
     snapshots = {"before_snapshot_id": before.get("snapshot_id"), "after_snapshot_id": after.get("snapshot_id")}
-    if ((old == new and sources is None) or old_dates is None or new_dates is None
+    if (old_dates is None or new_dates is None
             or len(old_dates) != len(old) or len(new_dates) != len(new)):
         return snapshots
 
@@ -89,24 +89,23 @@ class OperationBookkeeping:
 
     def prepared_lock_rows(self, plan_key, before, after):
         """Reconstruct each written playlist's source rows from its frozen actions."""
+        pinned = {
+            playlist for playlist, in self.session.query(TrackLock.spotify_playlist_id).filter(
+                TrackLock.workspace_id == self.workspace_id, TrackLock.spotify_playlist_id.in_(after),
+            ).distinct()
+        }
+        if not pinned:
+            return {}
         operation = self.session.get(JobExecution, self.operation_id)
         plan = operation.journal.get("runtime", {}).get("prepared", {}).get(plan_key, {})
         rows_by_resource = {}
         for action in plan.get("actions", ()):
             resource = action["resource"]
+            if resource not in pinned:
+                continue
             if resource not in rows_by_resource:
                 rows_by_resource[resource] = [(uri, pos) for pos, uri in enumerate(before[resource]["track_uris"])]
-            rows = rows_by_resource[resource]
-            uris = action["track_uris"]
-            if action["kind"] == "add":
-                position = action.get("position")
-                position = len(rows) if position is None else position
-                rows[position:position] = [(uri, None) for uri in uris]
-            elif action["kind"] == "remove":
-                removed = set(uris)
-                rows_by_resource[resource] = [(uri, source) for uri, source in rows if uri not in removed]
-            else:
-                raise ValueError("Pin source mapping requires a known incremental playlist action.")
+            rows_by_resource[resource] = apply_action_rows(rows_by_resource[resource], action)
 
         identity = {}
         for resource, rows in rows_by_resource.items():
@@ -114,6 +113,17 @@ class OperationBookkeeping:
             sources = [source for _, source in rows] if [uri for uri, _ in rows] == observed["track_uris"] else None
             identity[resource] = verified_lock_rows(before[resource], observed, sources=sources)
         return identity
+
+    def reconcile_prepared_locks(self, plan_key, applied):
+        after = applied["after"]
+        identities = self.prepared_lock_rows(plan_key, applied["before"], after)
+        return self.reconcile_linked_locks(after, identities)
+
+    def reconcile_linked_locks(self, after, identities):
+        return {
+            resource: self.reconcile_locks(resource, after[resource]["track_uris"], **identity)
+            for resource, identity in identities.items()
+        }
 
     def reconcile_locks(self, playlist_id, track_uris, **row_identity):
         """Reconcile pins with any verified row provenance in the same transaction."""

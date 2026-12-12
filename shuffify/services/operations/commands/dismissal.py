@@ -135,12 +135,8 @@ class DismissHandler:
                 )
 
             def cleanup_locks(storage, value):
-                before, after = value["before"], value["after"]
                 book = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id)
-                locks = {
-                    resource: book.reconcile_locks(resource, after[resource]["track_uris"], **identity)
-                    for resource, identity in book.prepared_lock_rows(PLAN_KEY, before, after).items()
-                }
+                locks = book.reconcile_prepared_locks(PLAN_KEY, value)
                 return {**value, "locks": locks}
 
             cleaned = runtime.composite_step("dismiss_cleanup", lambda: _cleanup(runtime, command), cleanup_locks)

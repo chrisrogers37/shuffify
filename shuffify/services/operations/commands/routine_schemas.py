@@ -76,7 +76,7 @@ class RoutineConfig(CapturedModel):
     def dated_locks(self) -> tuple[tuple[int, str, str], ...]:
         return tuple(sorted(
             (lock.position, lock.track_uri, lock.occurrence_added_at)
-            for lock in self.locks if lock.occurrence_added_at is not None
+            for lock in self.locks if lock.occurrence_added_at is not None and lock.occurrence_snapshot_id is None
         ))
 
     @property
@@ -84,6 +84,14 @@ class RoutineConfig(CapturedModel):
         return tuple(sorted(
             (lock.position, lock.track_uri, lock.occurrence_snapshot_id)
             for lock in self.locks if lock.occurrence_snapshot_id is not None
+        ))
+
+    @property
+    def revision_lock_dates(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted(
+            (lock.position, lock.track_uri, lock.occurrence_added_at)
+            for lock in self.locks
+            if lock.occurrence_snapshot_id is not None and lock.occurrence_added_at is not None
         ))
 
 

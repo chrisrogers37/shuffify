@@ -180,6 +180,59 @@ def test_snapshot_bound_dated_lock_id_follows_only_a_unique_moved_date(auth_clie
     ]
 
 
+def test_unanchored_dated_id_refuses_a_fresh_tie_even_at_the_saved_slot(auth_client):
+    duplicate = uri(1)
+    date, other = "2026-10-16T00:00:00Z", "2026-10-17T00:00:00Z"
+    endpoint = "/api/workshop/pl1/locks"
+    body = {"track_uri": duplicate, "position": 1, "added_at": date}
+    with patch("shuffify.routes.require_auth", return_value=_observed_copies(duplicate, [other, date])):
+        created = auth_client.post(f"{endpoint}/toggle", json=body)
+    assert created.status_code == 200
+    pin = created.json["lock"]
+    assert "occurrence_snapshot_id" not in pin
+
+    api = _observed_copies(duplicate, [date, date])
+    with patch("shuffify.routes.require_auth", return_value=api):
+        refused = auth_client.post(f"{endpoint}/toggle", json={
+            **body, "lock_id": pin["id"], "expected_snapshot_id": "fresh",
+        })
+        assert (refused.status_code, refused.json["error_code"]) == (409, "stale_pin_baseline")
+        create = auth_client.post(f"{endpoint}/toggle", json={**body, "position": 0})
+        assert (create.status_code, create.json["error_code"]) == (409, "stale_pin_baseline")
+        assert auth_client.get(endpoint).json["locks"] == [pin]
+
+        api.reset_mock()
+        legacy = auth_client.post(f"{endpoint}/toggle", json={**body, "lock_id": pin["id"]})
+        assert (legacy.status_code, legacy.json["lock"]["lock_tier"]) == (200, "super")
+        api.get_playlist_items_raw.assert_not_called()
+
+
+@pytest.mark.parametrize("observed_date", [None, "2026-10-17T00:00:00Z"])
+def test_revision_bound_id_tolerates_a_missing_date_but_not_a_conflicting_date(auth_client, observed_date):
+    duplicate = uri(1)
+    date = "2026-10-16T00:00:00Z"
+    endpoint = "/api/workshop/pl1/locks"
+    api = _observed_copies(duplicate, [date, date])
+    body = {"track_uri": duplicate, "position": 1, "added_at": date, "expected_snapshot_id": "fresh"}
+    with patch("shuffify.routes.require_auth", return_value=api):
+        created = auth_client.post(f"{endpoint}/toggle", json=body)
+    assert created.status_code == 200
+    pin = created.json["lock"]
+    assert pin["occurrence_snapshot_id"] == "fresh"
+
+    same_revision = _observed_copies(duplicate, [date, observed_date])
+    with patch("shuffify.routes.require_auth", return_value=same_revision):
+        reply = auth_client.post(f"{endpoint}/toggle", json={
+            **body, "lock_id": pin["id"], "added_at": observed_date,
+        })
+        if observed_date is None:
+            assert (reply.status_code, reply.json["lock"]["lock_tier"]) == (200, "super")
+            assert reply.json["lock"]["added_at"] == pin["added_at"]
+        else:
+            assert (reply.status_code, reply.json["error_code"]) == (409, "stale_pin_baseline")
+            assert auth_client.get(endpoint).json["locks"] == [pin]
+
+
 @pytest.mark.parametrize("date_known", [False, True])
 def test_snapshot_bound_pin_does_not_rebind_after_an_external_revision(auth_client, date_known):
     duplicate = uri(1)

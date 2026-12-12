@@ -744,14 +744,8 @@ def test_pin_at_empty_slot_checks_for_a_pin_on_the_observed_copy(auth_client, ex
         locks = auth_client.get(endpoint).get_json()["locks"]
 
     api.get_playlist_items_raw.assert_called_once_with("pl1", limit=50, offset=0)
-    if existing_pin == "same_date_copy":
-        assert second.status_code == 200
-        second_pin = second.get_json()["lock"]
-        assert second_pin["id"] != first_pin["id"]
-        assert sorted(locks, key=lambda lock: lock["position"]) == [first_pin, second_pin]
-    else:
-        assert second.status_code == 409
-        assert locks == [first_pin]
+    assert second.status_code == 409
+    assert locks == [first_pin]
 
 
 def test_dated_request_does_not_cycle_a_legacy_pin_with_an_undated_sibling(auth_client):

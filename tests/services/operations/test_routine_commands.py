@@ -330,7 +330,7 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
         assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(dates[1]))
 
 
-@pytest.mark.parametrize("provider_change", ["same_uri_swap", "missing_date"])
+@pytest.mark.parametrize("provider_change", ["same_uri_swap", "missing_date", "same_date_tie"])
 @pytest.mark.parametrize("legacy_inputs", [False, True])
 def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
     routine, monkeypatch, provider_change, legacy_inputs,
@@ -381,7 +381,11 @@ def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
             expire_lease(routine.repository, row.id)
         else:
             assert command.config.dated_locks == ((0, duplicate, datetime.fromisoformat(dates[1]).isoformat()),)
-    target["track_added_at"][:3] = [dates[2] if provider_change == "same_uri_swap" else None, dates[0], dates[1]]
+    target["track_added_at"][:3] = [
+        {"same_uri_swap": dates[2], "missing_date": None, "same_date_tie": dates[1]}[provider_change],
+        dates[0],
+        dates[1],
+    ]
 
     completed = routine.run(row)
 

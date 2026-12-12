@@ -36,6 +36,7 @@ from shuffify.services.track_lock_service import (
     mutate_pins,
     occurrence_date_from_spotify,
     occurrence_date_is_unique,
+    occurrence_dates_conflict,
 )
 from shuffify.services.workshop_commit_service import (
     IncompletePlaylistRead,
@@ -93,15 +94,23 @@ def toggle_track_lock(
     observed_snapshot_id = None
     observed_tracks = None
     create_snapshot_id = None
+    guarded_id = req.lock_id is not None and expected_snapshot_id is not None
+    selected_added_at = req.added_at
     dated_create = req.create_only and req.added_at is not None and expected_snapshot_id is None
     spotify_user_id = workspace.spotify_connection.spotify_id
 
     reader = WorkshopCommitService(api)
 
     def verify_track(track):
-        added_at = occurrence_date_from_spotify(req.added_at.isoformat()) if req.added_at is not None else None
-        if track["uri"] != req.track_uri or occurrence_date_from_spotify(track.get("added_at")) != added_at:
+        nonlocal selected_added_at
+        requested = occurrence_date_from_spotify(req.added_at.isoformat()) if req.added_at is not None else None
+        observed = occurrence_date_from_spotify(track.get("added_at"))
+        if track["uri"] != req.track_uri or (
+            occurrence_dates_conflict(requested, observed) if guarded_id else requested != observed
+        ):
             raise StalePinBaseline
+        if guarded_id:
+            selected_added_at = observed
 
     def date_identifies_selection(tracks):
         date = occurrence_date_from_spotify(tracks[req.position].get("added_at"))
@@ -169,9 +178,8 @@ def toggle_track_lock(
         req.track_uri,
         req.position,
         lock_id=req.lock_id,
-        added_at=req.added_at,
         create_only=req.create_only or (req.lock_id is None and expected_snapshot_id is not None),
-        verify_pin_position=req.lock_id is not None and expected_snapshot_id is not None,
+        verify_pin_position=guarded_id,
     )
 
     try:
@@ -181,7 +189,7 @@ def toggle_track_lock(
             playlist_id,
             lambda observe: toggle(
                 read_tracks=observe, snapshot_id=expected_snapshot_id or observed_snapshot_id,
-                create_snapshot_id=create_snapshot_id,
+                create_snapshot_id=create_snapshot_id, added_at=selected_added_at,
             ),
             read_tracks=read_tracks,
             read_selection=read_selection if expected_snapshot_id is not None else None,

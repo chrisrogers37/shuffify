@@ -18,7 +18,10 @@ export function LockRowAction({
 }) {
   const { t, state, workshop } = useTools(context.controller),
     s = state.locks,
-    lock = t.lockFor(occurrence.key),
+    resolution = t.getLockResolution(),
+    lock = resolution.byKey[occurrence.key],
+    unresolved = s.items.some((pin) =>
+      pin.track_uri === occurrence.uri && resolution.conflicts[pin.id]),
     p = context.controller.permission("locks"),
     baselineRow = workshop.baseline.find((row) => row.key === occurrence.key),
     needsReload =
@@ -32,7 +35,7 @@ export function LockRowAction({
   return (
     <div className="sh-tools-row-lock">
       <p>
-        {lock ? lockLabel(lock) : s.phase === "ready" ? "Not held" : "Lock status unconfirmed"}.
+        {lock ? lockLabel(lock) : s.phase === "ready" && !unresolved ? "Not held" : "Lock status unconfirmed"}.
         {" "}A lock holds only the selected row.
       </p>
       <Button
@@ -156,13 +159,17 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
             <li key={lock.id} className="sh-tools-card">
               <h4>{track?.name ?? lock.track_uri}</h4>
               <p>{lockLabel(lock)}</p>
-              <p className="sh-tools-muted">
-                {rows.length} matching{" "}
-                {rows.length === 1 ? "occurrence" : "occurrences"} in this draft
-                {rows.length
-                  ? ` · positions ${workshop.working.flatMap((o, i) => (keys.includes(o.key) ? [i + 1] : [])).join(", ")}`
-                  : ""}
-              </p>
+              {unresolved ? (
+                <p className="sh-tools-muted">Pinned copy unconfirmed.</p>
+              ) : (
+                <p className="sh-tools-muted">
+                  {rows.length} matching{" "}
+                  {rows.length === 1 ? "occurrence" : "occurrences"} in this draft
+                  {rows.length
+                    ? ` · positions ${workshop.working.flatMap((o, i) => (keys.includes(o.key) ? [i + 1] : [])).join(", ")}`
+                    : ""}
+                </p>
+              )}
               {row && (
                 <Button
                   variant="secondary"

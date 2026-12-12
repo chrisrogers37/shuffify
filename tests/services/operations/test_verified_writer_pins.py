@@ -82,10 +82,14 @@ def test_unarchive_keeps_existing_copies_on_append_and_removal(move, dates_after
 
 
 @pytest.mark.parametrize("kind", ["drip", "rotate"])
-def test_routine_keeps_the_second_identically_dated_copy(routine, dates_after_writes, kind):  # noqa: F811
+@pytest.mark.parametrize("anchored", [False, True])
+def test_routine_requires_revision_proof_to_keep_a_tied_dated_copy(routine, dates_after_writes, kind, anchored):
     target = routine.world.playlists["target"]
     target.update(track_uris=[uri(1), uri(2), uri(2)], track_added_at=[OLD] * 3)
     second = pin(routine.workspace.id, "target", 2, 2)
+    if anchored:
+        db.session.get(TrackLock, second).occurrence_snapshot_id = target["snapshot_id"]
+        db.session.commit()
     if kind == "drip":
         dates_after_writes["POST", "/playlists/target/items"] = [NEW] * 2 + [OLD] * 3
         expected = [uri(4), uri(4), uri(1), uri(2), uri(2)]
@@ -98,7 +102,12 @@ def test_routine_keeps_the_second_identically_dated_copy(routine, dates_after_wr
     assert target["track_uris"] == expected
     with Session(db.engine) as storage:
         saved = storage.get(TrackLock, second)
-        assert (saved.position, saved.occurrence_added_at) == (len(expected) - 1, datetime.fromisoformat(OLD))
+        if anchored:
+            assert (saved.position, saved.occurrence_added_at, saved.occurrence_snapshot_id) == (
+                len(expected) - 1, datetime.fromisoformat(OLD), target["snapshot_id"],
+            )
+        else:
+            assert saved is None
 
 
 @pytest.mark.parametrize("after_date", [None, OLD, NEW])
@@ -201,6 +210,29 @@ def test_scheduled_shuffle_refuses_a_pin_from_a_different_revision(routine):
     assert completed.journal["result"]["error_code"] == "configuration_changed"
     assert "Remove the affected lock in Workshop" in completed.journal["result"]["message"]
     assert completed.journal["plans"] == []
+
+
+@pytest.mark.parametrize("observed_date", [None, NEW])
+def test_scheduled_shuffle_checks_known_date_on_matching_pin_revision(routine, observed_date):
+    duplicate = uri(1)
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[duplicate] * 3, track_added_at=[OLD, observed_date, NEW], snapshot_id="reviewed")
+    db.session.add(TrackLock(
+        workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+        position=1, occurrence_snapshot_id="reviewed", occurrence_added_at=datetime.fromisoformat(OLD),
+    ))
+    db.session.commit()
+    row, command = routine.enqueue("shuffle")
+    assert command.config.revision_lock_dates == ((1, duplicate, datetime.fromisoformat(OLD).isoformat()),)
+
+    completed = routine.run(row)
+    assert routine.world.writes == []
+    if observed_date is None:
+        assert completed.state == "succeeded"
+    else:
+        assert completed.state == "failed"
+        assert completed.journal["result"]["error_code"] == "configuration_changed"
+        assert completed.journal["plans"] == []
 
 
 @pytest.mark.parametrize("outcome", ["same_revision", "unique_date", "lost_tie", "unproven_undated"])

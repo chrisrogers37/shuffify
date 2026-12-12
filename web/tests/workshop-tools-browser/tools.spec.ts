@@ -179,6 +179,7 @@ test("a stale same-date pin preserves the draft until same-tab Reload and uses t
     pin = {
       id: 1, spotify_playlist_id: "target", track_uri: body.track_uri,
       position: body.position, added_at: body.added_at, lock_tier: "standard",
+      occurrence_snapshot_id: body.expected_snapshot_id,
       created_at: "2026-02-02T12:00:00Z", expires_at: "2099-01-01T00:00:00Z",
     };
     return route.fulfill({ json: { success: true, lock: pin } });
@@ -230,10 +231,12 @@ test("Refresh locks cannot make a stale same-date pin safe to change by ID", asy
 
   const copy = workshopTrack(1, "2026-01-01T07:00:00-05:00");
   let pinTier = "standard";
+  let pinSnapshotId = "fixture-target-initial";
   await page.route("**/api/workshop/target/locks", (route) =>
     route.fulfill({ json: { success: true, locks: [{
       id: 42, spotify_playlist_id: "target", track_uri: copy.uri,
       position: 2, added_at: copy.added_at, lock_tier: pinTier,
+      occurrence_snapshot_id: pinSnapshotId,
       created_at: "2026-02-02T12:00:00Z",
       expires_at: pinTier === "super" ? null : "2099-01-01T00:00:00Z",
     }] } }),
@@ -258,28 +261,27 @@ test("Refresh locks cannot make a stale same-date pin safe to change by ID", asy
   }]);
 
   pinTier = "super";
+  pinSnapshotId = "external-revision";
   await refresh.click();
-  const unlock = panel(page).getByRole("button", { name: "Unlock", exact: true });
-  await expect(unlock).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "Remove this lock", exact: true })).toBeEnabled();
+  await expect(panel(page).getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
   await expect(panel(page)).toContainText("Check current Spotify, then Reload from Spotify");
-  await expect(panel(page).getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
-  await unlock.dispatchEvent("click");
   await close(page);
   const oldRow = page.locator("[data-occurrence]").nth(2);
   await oldRow.getByRole("button", { name: /^Actions/ }).click();
-  await expect(oldRow.getByRole("button", { name: "Unlock", exact: true })).toBeDisabled();
+  await expect(oldRow.getByRole("button", { name: "Lock for 30 days", exact: true })).toBeDisabled();
   await expect(oldRow.getByRole("button", { name: "Open Spotify comparison" })).toBeEnabled();
   expect(sent).toHaveLength(1);
 });
-test("an unresolved saved lock can be removed without unlocking its sibling", async ({ page }) => {
-  await start(page);
+test("an unresolved dated lock can be removed without unlocking the other lock", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
   await open(page, "Track locks");
   await expect(panel(page)).toContainText("No tracks are held.");
   const dated = workshopTrack(1);
   const other = workshopTrack(2);
   const unresolved = {
     id: 42, spotify_playlist_id: "target", track_uri: dated.uri, position: 0,
-    added_at: dated.added_at, occurrence_snapshot_id: "old-revision",
+    added_at: dated.added_at,
     lock_tier: "super", created_at: null, expires_at: null,
   };
   const held = {
@@ -299,6 +301,8 @@ test("an unresolved saved lock can be removed without unlocking its sibling", as
   await panel(page).getByRole("button", { name: "Refresh locks", exact: true }).click();
   const unresolvedCard = panel(page).getByRole("listitem").filter({ hasText: dated.name });
   const heldCard = panel(page).getByRole("listitem").filter({ hasText: other.name });
+  await expect(unresolvedCard).toContainText("Pinned copy unconfirmed.");
+  await expect(unresolvedCard.getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
   await expect(heldCard.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
   await expect(heldCard.getByRole("button", { name: "Remove this lock", exact: true })).toHaveCount(0);
   await unresolvedCard.getByRole("button", { name: "Remove this lock", exact: true }).click();

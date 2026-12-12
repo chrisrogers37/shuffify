@@ -53,6 +53,15 @@ def test_toggle_by_lock_id_cycles_only_that_pin(workspace):
     assert positions(workspace) == [(4, DUP, LockTier.STANDARD)]
 
 
+def test_observed_positions_refuse_an_unanchored_dated_tie(workspace):
+    date = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=date)
+    rows = [{"uri": DUP, "added_at": date.isoformat()}] * 2
+
+    with pytest.raises(TrackLockConflict, match="Remove the affected lock"):
+        TrackLockService.get_observed_locked_positions(workspace.id, PLAYLIST, rows, "fresh")
+
+
 def test_lock_id_for_another_uri_conflicts_and_changes_nothing(workspace):
     other = TrackLockService.toggle_lock(workspace.id, PLAYLIST, K, 0)
     with pytest.raises(TrackLockConflict):

@@ -112,8 +112,12 @@ def _step_inputs(runtime, command, name):
         if name == "shuffle":
             saved = ScheduleRunCommand.model_validate(values[key]["command"])
             assert_revalidated(saved, current, steps=(name,))
-            if not saved.config.dated_locks and current.config.dated_locks:
-                # Persist the dates before freezing a plan so replay uses the same identity.
+            if (
+                (not saved.config.dated_locks and current.config.dated_locks)
+                or (not saved.config.revision_locks and current.config.revision_locks)
+                or (not saved.config.revision_lock_dates and current.config.revision_lock_dates)
+            ):
+                # Persist newly available proof before freezing the plan.
                 values[key]["command"]["config"]["locks"] = current.config.model_dump(mode="json")["locks"]
                 runtime.checkpoint(document)
 
@@ -200,6 +204,7 @@ def _config(runtime, name, values):
         {lock.position: lock.track_uri for lock in config.locks},
         dated_locks=config.dated_locks,
         revision_locks=config.revision_locks,
+        revision_lock_dates=config.revision_lock_dates,
     )
 
 
@@ -307,10 +312,7 @@ def _commit(runtime, name, storage, applied):
             updated = 0 if identity is None else book.reconcile_locks(target, after[target]["track_uris"], **identity)
             receipt = {"lock_reconcile": {"status": "complete", "affected_count": updated}}
         if linked:
-            receipt["linked_lock_reconcile"] = {
-                resource: book.reconcile_locks(resource, after[resource]["track_uris"], **identity)
-                for resource, identity in linked.items()
-            }
+            receipt["linked_lock_reconcile"] = book.reconcile_linked_locks(after, linked)
         return {**applied, "receipt": receipt}
     except Exception as error:
         _terminal_control(error)
