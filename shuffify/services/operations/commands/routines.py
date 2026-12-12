@@ -41,7 +41,14 @@ from shuffify.spotify.exceptions import (
 from shuffify.spotify.observation import observe_mutations
 
 from .envelope import validate_command
-from .routine_capture import DIRECT_MODELS, CaptureNotFound, CaptureRejected, recapture, require_review
+from .routine_capture import (
+    DIRECT_MODELS,
+    CaptureNotFound,
+    CaptureRejected,
+    assert_revalidated,
+    recapture,
+    require_review,
+)
 from .routine_facts import BINDING_KEY, build_result, input_key, plan_key
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -96,10 +103,19 @@ def _initial_binding(runtime, command):
 
 
 def _step_inputs(runtime, command, name):
-    values = runtime.get_journal().get("runtime", {}).get("prepared", {})
-    if plan_key(name) not in values and input_key(name) in values:
+    document = runtime.get_journal()
+    values = document.get("runtime", {}).get("prepared", {})
+    key = input_key(name)
+    if plan_key(name) not in values and key in values:
         with Session(runtime.repository.engine) as storage:
-            recapture(storage, runtime.workspace.id, command, steps=(name,))
+            current = recapture(storage, runtime.workspace.id, command, steps=(name,))
+        if name == "shuffle":
+            saved = ScheduleRunCommand.model_validate(values[key]["command"])
+            assert_revalidated(saved, current, steps=(name,))
+            if not saved.config.dated_locks and current.config.dated_locks:
+                # Persist the dates before freezing a plan so replay uses the same identity.
+                values[key]["command"]["config"]["locks"] = current.config.model_dump(mode="json")["locks"]
+                runtime.checkpoint(document)
 
     def capture():
         with Session(runtime.repository.engine) as storage:
@@ -120,7 +136,7 @@ def _step_inputs(runtime, command, name):
                 ]
             return value
 
-    return runtime.prepare(input_key(name), capture)
+    return runtime.prepare(key, capture)
 
 
 def _config(runtime, name, values):
@@ -217,6 +233,8 @@ def _apply(runtime, command, name):
     first_prepare = plan_key(name) not in runtime.get_journal().get("runtime", {}).get("prepared", {})
     prepared = prepare(runtime, config, prepare_key=plan_key(name))
     if first_prepare:
+        if name == "shuffle":
+            command = ScheduleRunCommand.model_validate(values["command"])
         with Session(runtime.repository.engine) as storage:
             recapture(storage, runtime.workspace.id, command, steps=(name,))
     # Includes read-only target/archive exclusions, before Rotate's archive purge.

@@ -27,7 +27,7 @@ from shuffify.models.db import (
 )
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE
 from shuffify.services.operations.commands.routine_capture import capture_direct, capture_schedule
-from shuffify.services.operations.commands.routine_facts import plan_key
+from shuffify.services.operations.commands.routine_facts import input_key, plan_key
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.source_resolver.base import ResolveResult
@@ -331,11 +331,17 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
 
 
 @pytest.mark.parametrize("provider_change", ["same_uri_swap", "missing_date"])
-def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(routine, provider_change):
+@pytest.mark.parametrize("legacy_inputs", [False, True])
+def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(
+    routine, monkeypatch, provider_change, legacy_inputs,
+):
+    from shuffify.services.operations.commands import routine_capture
+
     duplicate, other = uri(1), uri(2)
     dates = [f"2026-01-0{day}T00:00:00Z" for day in (1, 2, 3)]
     target = routine.world.playlists["target"]
-    target.update(track_uris=[duplicate, other, duplicate], track_added_at=[dates[1], dates[0], dates[2]])
+    target.update(track_uris=[duplicate, other, duplicate, uri(3)],
+                  track_added_at=[dates[1], dates[0], dates[2], "2026-01-04T00:00:00Z"])
     pin = TrackLock(
         workspace_id=routine.workspace.id,
         spotify_playlist_id="target",
@@ -347,9 +353,35 @@ def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(routine, 
     db.session.commit()
     pin_id = pin.id
 
-    row, command = routine.enqueue("shuffle", origin="scheduler", params={"jitter": 1}, algorithm="NewestFirstShuffle")
-    assert command.config.dated_locks == ((0, duplicate, datetime.fromisoformat(dates[1]).isoformat()),)
-    target["track_added_at"] = [dates[2] if provider_change == "same_uri_swap" else None, dates[0], dates[1]]
+    with monkeypatch.context() as old_worker:
+        if legacy_inputs:
+            capture_config = routine_capture._config
+            prepare = OperationRuntime.prepare
+
+            def capture_legacy(storage, workspace_id, target_id, now, **kwargs):
+                return capture_config(storage, workspace_id, target_id, now)
+
+            def stop_before_plan(self, key, calculate):
+                if key == plan_key("shuffle"):
+                    raise Crash()
+                return prepare(self, key, calculate)
+
+            old_worker.setattr(routine_capture, "_config", capture_legacy)
+            old_worker.setattr(OperationRuntime, "prepare", stop_before_plan)
+        row, command = routine.enqueue("shuffle", origin="scheduler", params={"jitter": 1},
+                                       algorithm="NewestFirstShuffle")
+        if legacy_inputs:
+            with pytest.raises(Crash):
+                routine.run(row)
+            saved = routine.repository.get(row.id).journal["runtime"]["prepared"]
+            assert saved[input_key("shuffle")]["command"]["config"]["locks"] == [
+                {"position": 0, "track_uri": duplicate},
+            ]
+            assert plan_key("shuffle") not in saved
+            expire_lease(routine.repository, row.id)
+        else:
+            assert command.config.dated_locks == ((0, duplicate, datetime.fromisoformat(dates[1]).isoformat()),)
+    target["track_added_at"][:3] = [dates[2] if provider_change == "same_uri_swap" else None, dates[0], dates[1]]
 
     completed = routine.run(row)
 
@@ -357,6 +389,11 @@ def test_scheduled_shuffle_rejects_a_dated_pin_mismatch_before_writing(routine, 
     assert completed.journal["result"]["error_code"] == "configuration_changed"
     assert "Reload the playlist in Workshop" in completed.journal["result"]["message"]
     assert completed.journal["plans"] == []
+    prepared = completed.journal["runtime"]["prepared"]
+    assert plan_key("shuffle") not in prepared
+    assert prepared[input_key("shuffle")]["command"]["config"]["locks"][0]["occurrence_added_at"] == (
+        datetime.fromisoformat(dates[1]).isoformat()
+    )
     assert routine.world.writes == []
     assert PlaylistSnapshot.query.count() == 0
     with Session(db.engine) as storage:
