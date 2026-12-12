@@ -2,6 +2,7 @@
 Request validation schemas for track lock operations.
 """
 
+from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -23,6 +24,11 @@ class TrackLockToggleRequest(BaseModel):
         default=None,
         ge=1,
         description="The pin being cycled; omit to pin this row afresh",
+    )
+
+    added_at: Optional[datetime] = Field(
+        default=None,
+        description="Spotify added_at of the row being pinned, to tell copies apart",
     )
 
     @field_validator("track_uri")

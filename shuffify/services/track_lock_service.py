@@ -29,6 +29,14 @@ class TrackLockError(Exception):
     pass
 
 
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+class TrackLockConflict(TrackLockError):
+    """The request names a pin that is gone or belongs to another row."""
+
+
 class TrackLockService:
     """Manages per-track position locks."""
 
@@ -49,6 +57,7 @@ class TrackLockService:
         track_uri: str,
         position: int,
         lock_id: Optional[int] = None,
+        added_at: Optional[datetime] = None,
     ) -> Optional[Dict]:
         """
         Cycle lock tier: unlocked -> standard -> super -> unlocked.
@@ -56,6 +65,10 @@ class TrackLockService:
         A pin belongs to one row. ``lock_id`` names the pin being cycled;
         without it only a pin on this URI at this exact position is
         cycled, so pinning a second copy of a URI never changes the first.
+        ``added_at`` is the row's Spotify added_at, kept so the pin finds
+        the same copy after a refresh. A ``lock_id`` that is gone, names
+        another URI, or whose stored ``added_at`` disagrees raises
+        ``TrackLockConflict`` and changes nothing.
 
         Returns:
             Dict with new lock state, or None if unlocked.
@@ -63,17 +76,34 @@ class TrackLockService:
         query = TrackLock.query.filter_by(
             workspace_id=workspace_id,
             spotify_playlist_id=playlist_id,
-            track_uri=track_uri,
         )
         if lock_id is not None:
+            # An explicit id never retargets: a missing pin or one on another
+            # URI is a conflict, not a reason to cycle or create a different pin.
             existing = query.filter_by(id=lock_id).first()
+            if existing is None or existing.track_uri != track_uri:
+                raise TrackLockConflict(
+                    "That pin changed or was removed. Refresh locks and try again."
+                )
         else:
-            existing = query.filter_by(position=position).first()
+            existing = query.filter_by(
+                track_uri=track_uri, position=position
+            ).first()
+        if (
+            existing is not None
+            and added_at is not None
+            and existing.occurrence_added_at is not None
+            and existing.occurrence_added_at != _utc(added_at)
+        ):
+            raise TrackLockConflict(
+                "That pin belongs to a different copy of this track. "
+                "Refresh locks and try again."
+            )
 
         if existing is None:
             return TrackLockService._create_lock(
                 workspace_id, playlist_id, track_uri,
-                position, LockTier.STANDARD,
+                position, LockTier.STANDARD, added_at,
             )
 
         if existing.is_expired:
@@ -81,7 +111,7 @@ class TrackLockService:
             db.session.flush()
             return TrackLockService._create_lock(
                 workspace_id, playlist_id, track_uri,
-                position, LockTier.STANDARD,
+                position, LockTier.STANDARD, added_at,
             )
 
         if existing.lock_tier == LockTier.STANDARD:
@@ -109,6 +139,7 @@ class TrackLockService:
         track_uri: str,
         position: int,
         tier: str,
+        added_at: Optional[datetime] = None,
     ) -> Dict:
         """Create a new TrackLock record."""
         now = datetime.now(timezone.utc)
@@ -126,6 +157,7 @@ class TrackLockService:
             lock_tier=tier,
             created_at=now,
             expires_at=expires_at,
+            occurrence_added_at=added_at,
         )
         db.session.add(lock)
         safe_commit(

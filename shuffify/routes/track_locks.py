@@ -27,6 +27,7 @@ from shuffify.schemas.track_lock_requests import (
 from shuffify.services.api_response import busy_error
 from shuffify.services.playlist_lock import PlaylistBusyError
 from shuffify.services.track_lock_service import (
+    TrackLockConflict,
     TrackLockError,
     TrackLockService,
 )
@@ -83,6 +84,7 @@ def toggle_track_lock(
             req.track_uri,
             req.position,
             lock_id=req.lock_id,
+            added_at=req.added_at,
         )
 
         if result is None:
@@ -125,6 +127,8 @@ def toggle_track_lock(
 
     except PlaylistBusyError:
         return json_reply(busy_error())
+    except TrackLockConflict as e:
+        return json_error(str(e), 409)
     except TrackLockError as e:
         logger.error(
             "Failed to toggle lock: %s", e

@@ -227,8 +227,9 @@ def test_durable_save_replays_after_lost_step_output_with_original_history_and_l
     assert len(queued.world.requests) == 1
     assert PlaylistSnapshot.query.filter_by(job_execution_id=operation.id).count() == 1
     assert ActivityLog.query.filter_by(workspace_id=queued.workspace.id).count() == 1
-    # The existing URI-scoped lock service maps a duplicate to its final occurrence.
-    assert TrackLock.query.filter_by(workspace_id=queued.workspace.id).one().position == 2
+    # A URI-only save cannot say which duplicate copy the slot-0 pin was on, so the pin is
+    # dropped rather than re-pointed at the last copy.
+    assert TrackLock.query.filter_by(workspace_id=queued.workspace.id).count() == 0
     latest = queued.runtime(lease)
     latest.stage_history("succeeded")
     queued.repository.finish(lease, "succeeded", result=result.result)

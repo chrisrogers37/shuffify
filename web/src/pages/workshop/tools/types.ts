@@ -7,6 +7,8 @@ export interface TrackLock {
   lock_tier: "standard" | "super";
   created_at: string | null;
   expires_at: string | null;
+  /** Spotify added_at of the pinned row; null for legacy pins. */
+  added_at?: string | null;
 }
 export interface Snapshot {
   id: number;

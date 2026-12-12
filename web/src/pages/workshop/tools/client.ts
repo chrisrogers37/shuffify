@@ -71,7 +71,8 @@ function lock(v: unknown, target: string, uri?: string): TrackLock {
     !count(v.position) ||
     !["standard", "super"].includes(String(v.lock_tier)) ||
     !nullable(v.created_at) ||
-    !nullable(v.expires_at)
+    !nullable(v.expires_at) ||
+    (v.added_at !== undefined && !nullable(v.added_at))
   )
     return fail(
       "The lock response is incomplete or names a different playlist or track.",
@@ -178,6 +179,7 @@ export function createToolsClient(api: ApiClient, target: string) {
       uri: string,
       position: number,
       lockId?: number,
+      addedAt?: string | null,
     ): Promise<TrackLock | null> => {
       if (!trackURI(uri) || !count(position))
         throw TypeError("Choose a current track occurrence.");
@@ -187,6 +189,7 @@ export function createToolsClient(api: ApiClient, target: string) {
           track_uri: uri,
           position,
           ...(lockId !== undefined ? { lock_id: lockId } : {}),
+          ...(addedAt ? { added_at: addedAt } : {}),
         },
       });
       return v.lock === null ? null : lock(v.lock, target, uri);

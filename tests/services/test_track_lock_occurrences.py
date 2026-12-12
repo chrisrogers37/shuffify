@@ -4,7 +4,7 @@ import pytest
 
 from shuffify.enums import LockTier
 from shuffify.models.db import TrackLock, db
-from shuffify.services.track_lock_service import TrackLockService
+from shuffify.services.track_lock_service import TrackLockConflict, TrackLockService
 from tests.workspaces import new_workspace
 
 PLAYLIST = "playlist_dup"
@@ -51,13 +51,13 @@ def test_toggle_by_lock_id_cycles_only_that_pin(workspace):
     assert positions(workspace) == [(4, DUP, LockTier.STANDARD)]
 
 
-def test_lock_id_for_another_uri_is_not_cycled(workspace):
+def test_lock_id_for_another_uri_conflicts_and_changes_nothing(workspace):
     other = TrackLockService.toggle_lock(workspace.id, PLAYLIST, K, 0)
-    result = TrackLockService.toggle_lock(
-        workspace.id, PLAYLIST, DUP, 1, lock_id=other["id"],
-    )
-    assert result["track_uri"] == DUP and result["id"] != other["id"]
-    assert (0, K, LockTier.STANDARD) in positions(workspace)
+    with pytest.raises(TrackLockConflict):
+        TrackLockService.toggle_lock(
+            workspace.id, PLAYLIST, DUP, 1, lock_id=other["id"],
+        )
+    assert positions(workspace) == [(0, K, LockTier.STANDARD)]
 
 
 def test_reconcile_keeps_the_pin_on_the_original_copy(workspace):
@@ -134,3 +134,48 @@ def test_locked_uris_are_unchanged_for_rotation(workspace):
     TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
     assert TrackLockService.get_locked_uris(workspace.id, PLAYLIST) == {DUP}
     assert TrackLockService.get_locked_positions(workspace.id, PLAYLIST) == {1: DUP}
+
+
+def test_toggle_stores_the_pinned_rows_added_at_and_serializes_it(workspace):
+    from datetime import datetime, timezone
+
+    added = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    result = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=added)
+    assert result["added_at"] == added.isoformat()
+    legacy = TrackLockService.toggle_lock(workspace.id, PLAYLIST, K, 0)
+    assert legacy["added_at"] is None
+    upgraded = TrackLockService.toggle_lock(
+        workspace.id, PLAYLIST, DUP, 1, lock_id=result["id"],
+    )
+    assert upgraded["added_at"] == added.isoformat()
+
+
+def test_stale_lock_id_conflicts_even_for_the_same_uri_and_slot(workspace):
+    first = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1)
+    other = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 4)
+    with pytest.raises(TrackLockConflict):
+        TrackLockService.toggle_lock(
+            workspace.id, PLAYLIST, DUP, 1, lock_id=other["id"] + 999,
+        )
+    assert first["id"] != other["id"]
+    assert positions(workspace) == [
+        (1, DUP, LockTier.STANDARD), (4, DUP, LockTier.STANDARD),
+    ]
+
+
+def test_conflicting_added_at_refuses_to_retarget_by_id_or_slot(workspace):
+    from datetime import datetime, timezone
+
+    old = datetime(2026, 10, 16, tzinfo=timezone.utc)
+    new = datetime(2026, 12, 11, 23, 42, tzinfo=timezone.utc)
+    pin = TrackLockService.toggle_lock(workspace.id, PLAYLIST, DUP, 1, added_at=old)
+    for kwargs in ({"lock_id": pin["id"]}, {}):
+        with pytest.raises(TrackLockConflict):
+            TrackLockService.toggle_lock(
+                workspace.id, PLAYLIST, DUP, 1, added_at=new, **kwargs,
+            )
+    assert positions(workspace) == [(1, DUP, LockTier.STANDARD)]
+    same = TrackLockService.toggle_lock(
+        workspace.id, PLAYLIST, DUP, 1, lock_id=pin["id"], added_at=old,
+    )
+    assert same["lock_tier"] == LockTier.SUPER
