@@ -78,6 +78,10 @@ class SpotifyReadTransientError(SpotifyAPIError):
     """A safe read exhausted transport retries and may be resumed later."""
 
 
+class SpotifyPlaylistReadUnsettled(SpotifyReadTransientError):
+    """Spotify's playlist reads disagree or still show a known earlier revision."""
+
+
 class SpotifyRefreshUnavailable(SpotifyReadTransientError):
     """A token refresh could not reach the stored refresh token just now.
 

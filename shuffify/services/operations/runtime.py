@@ -403,7 +403,7 @@ class OperationRuntime:
         within the journal's read budget, not a hard incomplete read.
         """
         from shuffify.services.workshop_commit_service import PlaylistChangedDuringRead, WorkshopCommitService
-        from shuffify.spotify.exceptions import SpotifyReadTransientError
+        from shuffify.spotify.exceptions import SpotifyPlaylistReadUnsettled
 
         reader = WorkshopCommitService(self.api)
         account = self.workspace.spotify_connection.spotify_id
@@ -411,13 +411,13 @@ class OperationRuntime:
             first = reader.read_complete(playlist_id, account)
             second = reader.read_complete(playlist_id, account)
         except PlaylistChangedDuringRead as error:
-            raise SpotifyReadTransientError("The playlist changed while it was being read") from error
+            raise SpotifyPlaylistReadUnsettled("The playlist changed while it was being read") from error
         if (first.snapshot_id != second.snapshot_id or first.track_uris != second.track_uris
                 or first.track_added_at != second.track_added_at):
-            raise SpotifyReadTransientError("The playlist changed while it was being read")
+            raise SpotifyPlaylistReadUnsettled("The playlist changed while it was being read")
         metadata = self.api.get_playlist(playlist_id, skip_cache=True)
         if metadata.get("snapshot_id") != second.snapshot_id:
-            raise SpotifyReadTransientError("The playlist changed while it was being read")
+            raise SpotifyPlaylistReadUnsettled("The playlist changed while it was being read")
         return {
             "track_uris": list(second.track_uris), "snapshot_id": second.snapshot_id,
             "track_added_at": second.track_added_at,
