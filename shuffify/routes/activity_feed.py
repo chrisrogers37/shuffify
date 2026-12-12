@@ -30,18 +30,26 @@ def _access(workspace_id):
     }
 
 
+def _feed_workspace():
+    """The signed-in workspace, or the response that refuses the request."""
+    from shuffify import is_db_available
+
+    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
+        return None, json_error("Activity feed unavailable.", 404)
+    if not is_db_available():
+        return None, json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return None, json_error("Please log in first.", 401)
+    return workspace, None
+
+
 def _feed_reader(view):
     @wraps(view)
     def read(**params):
-        from shuffify import is_db_available
-
-        if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-            return json_error("Activity feed unavailable.", 404)
-        if not is_db_available():
-            return json_error("Database is unavailable.", 503)
-        workspace = get_db_workspace(allow_paused=True)
-        if workspace is None:
-            return json_error("Please log in first.", 401)
+        workspace, refusal = _feed_workspace()
+        if refusal is not None:
+            return refusal
         if proof_read_scope_changed(workspace):
             return proof_read_scope_error()
         access = _access(workspace.id)
@@ -89,18 +97,13 @@ def owner_feed_entry(workspace_id, show_spotify, entry_id=None, run_id=None):
 @no_store
 def review_feed_entry(entry_id):
     """Record the owner's review without touching the operation journal or playlist hold."""
-    from shuffify import is_db_available
     from shuffify.services.account_closure import lock_account
     from shuffify.services.routine_incidents import review_partial
     from shuffify.services.workspace_control import lock_control
 
-    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-        return json_error("Activity feed unavailable.", 404)
-    if not is_db_available():
-        return json_error("Database is unavailable.", 503)
-    workspace = get_db_workspace(allow_paused=True)
-    if workspace is None:
-        return json_error("Please log in first.", 401)
+    workspace, refusal = _feed_workspace()
+    if refusal is not None:
+        return refusal
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or set(body) != {"workspace_id"} or type(body["workspace_id"]) is not int:
         return json_error("Reload the activity before marking it reviewed.", 400)

@@ -1,10 +1,11 @@
 """Sparse owner Activity index. A root is a feed entry; children are its transitions."""
 
-from sqlalchemy import case, event, or_, select
+from sqlalchemy import case, event, inspect, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.enums import ActivityType
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
+from shuffify.models.routine_slot_fact import RoutineSlotFact
 
 
 class WorkspaceFeedEvent(db.Model):
@@ -190,8 +191,6 @@ def _index_new_source(_mapper, connection, row):
 
 @event.listens_for(JobExecution, "after_update")
 def _capture_terminal(_mapper, connection, run):
-    from sqlalchemy import inspect
-
     if run.kind == "operation_restore" and inspect(run).attrs.state.history.has_changes():
         from shuffify.services.routine_slot_evidence import capture_verified_restoration
 
@@ -213,8 +212,6 @@ def _expire_source(_mapper, connection, row):
         return
     table = WorkspaceFeedEvent.__table__
     if isinstance(row, JobExecution):
-        from shuffify.models.routine_slot_fact import RoutineSlotFact
-
         slots = RoutineSlotFact.__table__
         connection.execute(slots.delete().where(slots.c.workspace_id == row.workspace_id, slots.c.id == row.id))
     if isinstance(row, ActivityLog):

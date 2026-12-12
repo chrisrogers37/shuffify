@@ -19,6 +19,7 @@ from shuffify.models.db import (
     Workspace,
 )
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.connection_incidents import opening_reason
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
 from shuffify.services.page_context_service import add_starter_context
 
@@ -106,9 +107,9 @@ def _event_rows(workspace_id, show_spotify):
         or_(WorkspaceControl.state.is_(None), WorkspaceControl.state.not_in(("withdrawn", "disconnected"))),
     )
     child = Event.__table__.alias("connection_transition")
-    grant_ended = select(child.c.id).where(
+    grant_ended = and_(Event.type == "connection_paused", select(child.c.id).where(
         child.c.workspace_id == Event.workspace_id, child.c.root_id == Event.id, child.c.transition == "grant_ended",
-    ).exists()
+    ).exists())
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
                        SpotifyConnection.broken_reason, grant_ended.label("grant_ended"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
@@ -189,7 +190,7 @@ def _entry(row, show_spotify):
                 value["description"] += " Choose targets and enable the routines you want to resume."
             value["href"] = "/routines"
         else:
-            reason = "access_revoked" if row.grant_ended else row.broken_reason or event.source_id.rsplit(":", 1)[-1]
+            reason = "access_revoked" if row.grant_ended else row.broken_reason or opening_reason(event)
             value["description"], value["href"] = LOCAL_REPAIR.get(reason, (
                 "Check the workspace’s Spotify connection.", "/setup/problem",
             ))
@@ -325,8 +326,11 @@ _SOURCES = {
     "activity": (ActivityLog, ActivityLog.id,
                  (ActivityLog.activity_type, ActivityLog.created_at, ActivityLog.metadata_json)),
     "execution": (JobExecution, JobExecution.id,
+                  # Slot capture reads these too. Only accepted fires need the larger journal, so it stays lazy.
                   (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at,
-                   JobExecution.starter_outcome_version)),
+                   JobExecution.scheduled_for, JobExecution.completed_at, JobExecution.state, JobExecution.status,
+                   JobExecution.result_json, JobExecution.starter_outcome_version, JobExecution.starter_incarnation,
+                   JobExecution.starter_outcome, JobExecution.starter_changed_positions)),
     "withdrawal": (SpotifyGrantErasure, SpotifyGrantErasure.generation, (SpotifyGrantErasure.observed_at,)),
 }
 
