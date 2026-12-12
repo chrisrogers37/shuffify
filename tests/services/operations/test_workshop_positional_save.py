@@ -2,7 +2,7 @@
 
 import json
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +11,7 @@ from requests import Response
 from shuffify.models.db import TrackLock, WorkspaceSettings, db
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.history import HistoryStore, get_history_scope
-from shuffify.services.operations.journal import OperationAborted, OperationDeferred
+from shuffify.services.operations.journal import READ_DEFERRAL_LIMIT, OperationAborted, OperationDeferred
 from shuffify.services.operations.planner import advance, plan
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
@@ -173,6 +173,74 @@ def test_registered_worker_verifies_one_move_within_the_request_budget(queued):
     assert len(queued.world.reads) + len(queued.world.requests) == 749
 
 
+@pytest.mark.parametrize("lag_at", ["journal", "workshop"])
+@pytest.mark.parametrize("mode", ["previous", "mixed", "missing"])
+def test_worker_waits_for_final_revision_without_resending_either_move(queued, monkeypatch, lag_at, mode):
+    # Spotify serves the new rows immediately. Only one of the verification
+    # reads lags, even as the worker reclaims and reconciles the same save.
+    class Clock(datetime):
+        instant = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.instant
+
+    monkeypatch.setattr("shuffify.worker.datetime", Clock)
+    monkeypatch.setattr("shuffify.services.operations.journal.datetime", Clock)
+    monkeypatch.setattr(queued.repository, "_now", lambda session: Clock.instant)
+    visible_at = Clock.instant + timedelta(seconds=130)
+    read_resource = OperationRuntime.read_resource
+    reading_journal = False
+    metadata_reads = 0
+
+    def journal_read(runtime, playlist_id):
+        nonlocal reading_journal
+        reading_journal = True
+        try:
+            return read_resource(runtime, playlist_id)
+        finally:
+            reading_journal = False
+
+    monkeypatch.setattr(OperationRuntime, "read_resource", journal_read)
+
+    def delayed_revision(metadata):
+        nonlocal metadata_reads
+        if (len(queued.world.requests) == 2 and Clock.instant < visible_at
+                and reading_journal == (lag_at == "journal")):
+            metadata_reads += 1
+            if mode == "missing":
+                del metadata["snapshot_id"]
+            elif mode == "previous" or metadata_reads % 2:
+                metadata["snapshot_id"] = "2"
+        return metadata
+
+    queued.world.metadata_transform = delayed_revision
+    operation, _ = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3],
+                                 added_at=list(queued.world.stamps), claim=False)
+    worker = OperationWorker(
+        queued.app, repository=queued.repository, handlers=COMMAND_HANDLERS,
+        api_factory=lambda _: queued.api, heartbeat_interval=0,
+    )
+    for _ in range(READ_DEFERRAL_LIMIT):
+        if worker.run_once(operation.id):
+            break
+        row = queued.repository.get(operation.id)
+        assert row.lease_owner is None
+        assert row.lease_expires_at > Clock.instant
+        assert len(queued.world.requests) == 2
+        Clock.instant = row.lease_expires_at
+
+    row = queued.repository.get(operation.id)
+    assert row.state == "succeeded"
+    assert Clock.instant >= visible_at
+    result = row.journal["result"]
+    assert result["target_status"] == "saved"
+    assert result["confirmed_batches"] == result["total_batches"] == 2
+    assert result["bookkeeping"]["history"] == "confirmed"
+    assert [body["snapshot_id"] for _, body in queued.world.requests] == ["1", "2"]
+    assert queued.world.stamps == [STAMPS[name] for name in "NOKHI"]
+
+
 def test_large_positional_save_over_budget_aborts_before_freezing_or_writing(queued):
     before = _large_duplicate_playlist(queued.world)
     sources = list(reversed(range(len(before))))
@@ -259,6 +327,22 @@ def test_a_move_spotify_acknowledges_but_did_not_apply_is_not_a_verified_save(qu
     assert len(queued.world.requests) == 1
     assert all("uris" not in body for _, body in queued.world.requests)
     assert queued.world.rows() == [(X, STAMPS["O"]), (X, STAMPS["N"])]
+
+
+def test_workshop_checks_dated_rows_even_if_one_read_has_a_stale_description(queued):
+    _, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
+    runtime = queued.runtime(lease)
+
+    def stale_description(metadata):
+        if runtime.journal.doc["status"] == "succeeded":
+            metadata["description"] = "Old description"
+            queued.world.metadata_transform = lambda data: data
+        return metadata
+
+    queued.world.metadata_transform = stale_description
+    result = run(runtime)
+    assert result.result["target_status"] == "saved"
+    assert len(queued.world.requests) == 2
 
 
 def test_saved_readback_rejects_a_new_external_revision_with_the_same_rows(queued, monkeypatch):

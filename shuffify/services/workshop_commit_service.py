@@ -48,7 +48,7 @@ class IncompletePlaylistRead(Exception):
 
 
 class PlaylistChangedDuringRead(IncompletePlaylistRead):
-    """The revision or item count moved while one read was in flight (a write, or a lagging read)."""
+    """The read lacked a stable revision or item count."""
 
 
 class UnsupportedPlaylistItems(Exception):
@@ -67,6 +67,12 @@ class ObservedPlaylist:
     @property
     def track_added_at(self) -> list[str | None]:
         return [track.get("added_at") for track in self.tracks]
+
+    def journal_observation(self) -> dict:
+        return {
+            "track_uris": list(self.track_uris), "track_added_at": self.track_added_at,
+            "snapshot_id": self.snapshot_id, "metadata": self.metadata,
+        }
 
     def response_fields(self) -> dict:
         return {
@@ -314,10 +320,9 @@ class WorkshopCommitService:
                 if desired_added_at is not None:
                     if observed.track_added_at != desired_added_at:
                         return self._unknown(0, 0, observed.response_fields())
-                    execution.journal.observe_resource(playlist_id, occurrences=True, expected_baseline={
-                        "track_uris": list(desired), "track_added_at": desired_added_at,
-                        "snapshot_id": observed.snapshot_id, "metadata": observed.metadata,
-                    })
+                    execution.journal.observe_resource(
+                        playlist_id, occurrences=True, expected_baseline=observed.journal_observation(),
+                    )
                 execution.protect_verified("direct.publication.v1", verified)
             return self._confirmed(
                 "already_applied", playlist_id, workspace, session, before, observed, 0, execution=execution,
@@ -462,9 +467,7 @@ class WorkshopCommitService:
         # A stable count alone misses order-only changes between pages. Fail
         # closed when Spotify omits the revision needed to bracket this read.
         snapshot_id = before.get("snapshot_id")
-        if not isinstance(snapshot_id, str) or not snapshot_id:
-            raise IncompletePlaylistRead()
-        if snapshot_id != after.get("snapshot_id"):
+        if not isinstance(snapshot_id, str) or not snapshot_id or snapshot_id != after.get("snapshot_id"):
             raise PlaylistChangedDuringRead()
         for metadata in (before, after):
             count = playlist_item_count(metadata, default=None)
@@ -551,17 +554,20 @@ class WorkshopCommitService:
         try:
             observed = self._read_current(playlist_id, workspace.spotify_connection.spotify_id)
         except Exception as error:
+            if moving and isinstance(error, PlaylistChangedDuringRead):
+                execution.journal.settle_move_readback(playlist_id, None)
             propagate_control(error)
             self._log_failure("verification", playlist_id, error)
             return self._unknown(total, total)
-        if observed.track_uris != desired:
-            return self._unknown(total, total, observed.response_fields())
         if moving:
+            execution.journal.settle_move_readback(playlist_id, observed.journal_observation())
             final_batch = execution.journal.doc["plans"][plan_id]["batches"][-1]
             if observed.snapshot_id != final_batch["snapshot_id"] or not verify_occurrences(
                 fingerprints(before.tracks), sources, fingerprints(observed.tracks),
             ):
                 return self._unknown(total, total, observed.response_fields())
+        if observed.track_uris != desired:
+            return self._unknown(total, total, observed.response_fields())
         if execution is not None:
             execution.protect_verified("direct.publication.v1", verified)
         return self._confirmed(

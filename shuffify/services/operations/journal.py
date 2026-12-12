@@ -17,8 +17,8 @@ from shuffify.spotify.exceptions import (
     SpotifyAuthError,
     SpotifyForbiddenError,
     SpotifyNotFoundError,
+    SpotifyPlaylistReadUnsettled,
     SpotifyRateLimitError,
-    SpotifyReadTransientError,
     SpotifyWriteRejectedError,
     SpotifyWriteUnverifiedError,
 )
@@ -31,6 +31,9 @@ from .recovery import CHANGED, CURRENT, STALE, STALE_READ, observation_verdict, 
 READ_DEFERRAL_LIMIT = 8
 READ_DEFERRAL_WINDOW_SECONDS = 15 * 60
 READ_DEADLINE_LIMIT = 3
+# Spotify may serve the previous revision for over a minute after a move.
+# Seven waits cover 255 seconds without increasing the number of attempts.
+STALE_READ_DELAYS = (5, 10, 20, 40, 60)
 # Successful reads release only their own budget, so reads that fail in turn
 # could otherwise defer forever. Nothing but a new phase resets this total.
 PHASE_DEFERRAL_LIMIT = 24
@@ -423,6 +426,8 @@ class DurableJournal:
         attempts, deadlines = budget.get("attempts", 0), budget.get("deadline_expiries", 0)
         if type(attempts) is not int or attempts < 0 or type(deadlines) is not int or deadlines < 0:
             raise JournalError("A retry counter must be a nonnegative integer")
+        if isinstance(error, SpotifyPlaylistReadUnsettled):
+            delay = max(delay, STALE_READ_DELAYS[min(attempts, len(STALE_READ_DELAYS) - 1)])
         totals = self.doc.get("read_deferrals", {})
         deferrals = totals.get("count", 0) if totals.get("phase") == self._retry_phase() else 0
         if type(deferrals) is not int or deferrals < 0:
@@ -503,12 +508,23 @@ class DurableJournal:
         self._release_read_budget(self._read_key("resource", resource))
         return result
 
-    def _settle_lag(self, resource, reason):
+    def _settle_lag(self, resource, reason, *, kind="stale"):
         """Defer, within the read budget, a read that lags an acknowledged write."""
-        key = self._read_key("stale", resource)
+        key = self._read_key(kind, resource)
         if reason == STALE_READ:
-            self.defer_read(SpotifyReadTransientError("The playlist read lags the last acknowledged write"), key)
+            self.defer_read(SpotifyPlaylistReadUnsettled("The playlist read lags the last acknowledged write"), key)
         self._release_read_budget(key)
+
+    def settle_move_readback(self, resource, observed):
+        """Defer known lag before Workshop checks the exact revision and dated rows.
+
+        A successful reconciliation on resume must not reset the retry count for
+        this read. None means Spotify did not give us one stable revision.
+        """
+        reason = STALE_READ
+        if observed is not None:
+            _, reason = reconcile_resource(*self._resource_ledger(resource), observed)
+        self._settle_lag(resource, reason, kind="move-readback")
 
     def _verdict(self, resource, observed, expected, snapshot=None, *, chain_snapshot=True):
         """Judge an observation against `expected` using the resource's own known snapshot chain.
