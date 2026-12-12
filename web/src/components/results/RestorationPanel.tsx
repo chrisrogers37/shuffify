@@ -6,6 +6,7 @@ import { useAnnouncer } from "../../a11y/Announcer";
 import { useConfirm } from "../tasks/ConfirmDialog";
 import { Button, Toggle } from "../ui/controls";
 import { State } from "../ui/States";
+import { confirmedWorkspace } from "../../auth/workspace";
 import type { RestorationController } from "../../operations/restoration/controller";
 import { useRestoration } from "../../operations/restoration/hooks";
 import { useClock } from "../../pages/library/hooks";
@@ -118,9 +119,7 @@ export function RestorationPanel({
   const now = useClock(state.retryUntil),
     wait = Math.max(0, Math.ceil((state.retryUntil - now) / 1000));
   const signed =
-    session.status === "ready" &&
-    session.session.signed_in &&
-    session.session.user.id === c.actor;
+    c.workspaceId !== null && confirmedWorkspace(session, c.actor) === c.workspaceId;
   useEffect(() => setAcknowledged(false), [state.context]);
   useEffect(() => {
     if (!signed) return;
@@ -128,7 +127,7 @@ export function RestorationPanel({
     if (message)
       announce(
         message,
-        `restore-${c.actor}-${c.parentId}-${state.phase}-${message}`,
+        `restore-${c.actor}-${c.workspaceId}-${c.parentId}-${state.phase}-${message}`,
         state.error ? "assertive" : "polite",
       );
   }, [signed, state.error, state.message, state.phase, c, announce]);
@@ -143,8 +142,8 @@ export function RestorationPanel({
   }, [state.phase]);
   if (!signed)
     return (
-      <State kind="error" title="Confirm the original account">
-        The retained restoration is hidden until its original account is
+      <State kind="error" title="Confirm the original workspace">
+        The retained restoration is hidden until its original account and workspace are
         confirmed.
       </State>
     );

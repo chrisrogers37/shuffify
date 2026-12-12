@@ -25,6 +25,7 @@ def test_sqlite_upgrade_keeps_snapshots_feed_and_foreign_key_setting(tmp_path, e
         conn.exec_driver_sql(f"PRAGMA foreign_keys = {int(enforce_fk)}")
         conn.exec_driver_sql("CREATE TABLE job_executions(id INTEGER PRIMARY KEY, status TEXT NOT NULL)")
         conn.exec_driver_sql("CREATE INDEX ix_jobs_status ON job_executions(status)")
+        conn.exec_driver_sql("CREATE INDEX ix_expression ON job_executions(lower(status)) WHERE id > 0")
         conn.exec_driver_sql("CREATE TABLE playlist_snapshots(id INTEGER PRIMARY KEY, "
                              "job_execution_id INTEGER REFERENCES job_executions(id))")
         conn.exec_driver_sql("CREATE TABLE workspace_feed_events(id INTEGER PRIMARY KEY, "
@@ -40,7 +41,9 @@ def test_sqlite_upgrade_keeps_snapshots_feed_and_foreign_key_setting(tmp_path, e
             feed_rows = conn.exec_driver_sql("SELECT * FROM workspace_feed_events ORDER BY id").all()
             assert feed_rows == [(21, 41), (22, None)]
             assert conn.exec_driver_sql("SELECT * FROM job_executions").one() == (41, "completed")
-            assert {index["name"] for index in sa.inspect(conn).get_indexes("job_executions")} == {"ix_jobs_status"}
+            assert set(conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'index'").scalars()) == {
+                "ix_jobs_status", "ix_expression",
+            }
             for table in ("playlist_snapshots", "workspace_feed_events", "job_executions"):
                 conn.exec_driver_sql(f"DELETE FROM {table}")
             assert conn.exec_driver_sql("INSERT INTO job_executions(status) VALUES('running')").lastrowid > 41

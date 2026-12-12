@@ -1,11 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type {ReactNode} from 'react';
-import { useParams } from "react-router";
-import { useServices, useSession } from "../../../auth/SessionProvider";
-import { WorkshopPage } from "../WorkshopPage";
-import { getWorkshopController } from "../core/controller";
+import { TaskProvider } from "../../../components/tasks/TaskPanel";
+import { useWorkshopEntryController, WorkshopPage } from "../WorkshopPage";
 import type { WorkshopController } from "../core/controller";
-import type { WorkshopTool } from "../workspace";
+import { useWorkshop, type WorkshopTool } from "../workspace";
 import { AlgorithmTool } from "./AlgorithmTool";
 import { LocksTool, LockRowAction } from "./LocksTool";
 import { CatalogTool, ExternalTool } from "./SearchTools";
@@ -80,9 +78,11 @@ export function ToolsWorkshopPage({
   tools?: readonly WorkshopTool[];
   children?:ReactNode;
 }) {
+  const failed = useWorkshop(controller).phase === "error";
   useEffect(() => {
-    void getToolsController(controller).initialize();
-  }, [controller]);
+    if (controller.getSnapshot().phase !== "error")
+      void getToolsController(controller).initialize();
+  }, [controller, failed]);
   return (
     <>
       <LockBootstrapNotice controller={controller} />
@@ -91,16 +91,10 @@ export function ToolsWorkshopPage({
   );
 }
 export function ToolsWorkshopEntry() {
-  const { playlistId } = useParams(),
-    { api, session: store } = useServices(),
-    session = useSession(),
-    last = useRef<string | null>(null);
-  if (session.status === "ready" && session.session.signed_in)
-    last.current = session.session.user.id;
-  return last.current && playlistId ? (
-    <ToolsWorkshopPage
-      key={`${last.current}:${playlistId}`}
-      controller={getWorkshopController(api, store, last.current, playlistId)}
-    />
+  const controller = useWorkshopEntryController();
+  return controller ? (
+    <TaskProvider key={controller.identityKey}>
+      <ToolsWorkshopPage controller={controller} />
+    </TaskProvider>
   ) : null;
 }

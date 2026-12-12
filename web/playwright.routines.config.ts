@@ -3,7 +3,7 @@ import { delimiter, dirname } from "node:path";
 const fixtures = process.env.ROUTINES_FIXTURE_BUILD === "1";
 export default defineConfig({
   testDir: "./tests/routines-browser",
-  testMatch: fixtures ? "fixture.spec.ts" : "routines.spec.ts",
+  testMatch: fixtures ? "fixture.spec.ts" : ["routines.spec.ts", "starter-*.spec.ts"],
   fullyParallel: false,
   workers: 1,
   timeout: 30000,

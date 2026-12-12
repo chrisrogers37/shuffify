@@ -480,7 +480,15 @@ jobs:
       # --fail-on-skip: every behaviour test must run, the browser pass included.
       - name: Behaviour tests
         timeout-minutes: 30
-        run: scripts/harness.sh e2e --fail-on-skip
+        run: scripts/harness.sh e2e -m 'not starter_acceptance' --fail-on-skip
+
+      - name: Scheduled starter acceptance
+        timeout-minutes: 8
+        env:
+          HARNESS_ROUTINE_STARTER_ENABLED: "true"
+        run: |
+          scripts/harness.sh setup --quick
+          scripts/harness.sh e2e -m starter_acceptance --fail-on-skip
 
       - name: Page screenshots
         if: always()
