@@ -1,10 +1,12 @@
 """Read the complete contexts consumed by the application pages."""
 
 import logging
+import re
 from datetime import datetime
 
 from flask import current_app, jsonify, make_response, request, session
 from flask_wtf.csrf import generate_csrf
+from sqlalchemy.exc import NoResultFound, OperationalError
 
 from shuffify.error_handlers import json_error_response
 from shuffify.models.db import db
@@ -22,6 +24,7 @@ from shuffify.routes import (
 )
 from shuffify.routes.operations import can_show_spotify_history
 from shuffify.routes.playlist_refresh import playlist_refresh_requested
+from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error, spotify_grant_scope
 from shuffify.services import (
     ActivityLogService,
     DashboardService,
@@ -32,6 +35,7 @@ from shuffify.services import (
     UserSettingsService,
 )
 from shuffify.services.auth_notice import CONNECT_NOTICE, auth_notice, connect_notice
+from shuffify.services.base import lock_not_available
 from shuffify.services.operations.history import HistoryStore, get_history_scope
 from shuffify.services.page_context_service import (
     activity_row,
@@ -49,12 +53,15 @@ from shuffify.services.routine_starter_eligibility import (
     starter_available,
     starter_eligibility,
     starter_grant,
+    starter_session_state,
 )
 from shuffify.services.scheduler_service import SchedulerService
 from shuffify.services.spotify_connect_flow import SpotifyConnectFlow, staged_app
+from shuffify.services.starter_policy import starter_offer_enabled
 from shuffify.services.user_service import verified_app_id
 from shuffify.services.withdrawal_status import read_withdrawal_status
-from shuffify.spotify.dispatch_guard import SpotifyDispatchBusyCancel
+from shuffify.services.workspace_control import lock_claim_control, require_current_grant
+from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusyCancel
 from shuffify.spotify.exceptions import SpotifyError, spotify_failure_of
 
 logger = logging.getLogger(__name__)
@@ -79,6 +86,7 @@ def _previous_login(workspace):
 
 
 @api_bp.route("/session")
+@no_store
 def session_context():
     """Read who is signed in, their workspace and its setup, and consume one authored notice.
 
@@ -108,6 +116,8 @@ def session_context():
             "spotify_app": status,
             "spotify_app_pending": pending,
             "spotify_connected": usable_connection(workspace) is not None,
+            "spotify_grant_scope": spotify_grant_scope(workspace),
+            "routine_starter_enabled": starter_offer_enabled(),
             "redirect_url": spotify_redirect_url(),
             "connect_notice": connect_notice(flow.get(CONNECT_NOTICE)),
             "broken_reason": connection.broken_reason if status == "broken" else None,
@@ -115,6 +125,26 @@ def session_context():
         },
         csrf_token=generate_csrf(), notice=notice,
     )
+
+
+def _selected_activity_run(workspace):
+    keys = request.args.getlist("execution_id")
+    if (
+        len(keys) != 1
+        or not re.fullmatch(r"[1-9][0-9]{0,9}", keys[0])
+        or int(keys[0]) > 2_147_483_647
+        or not can_show_spotify_history(workspace)
+    ):
+        return None
+    grant = starter_grant(workspace)
+    try:
+        control = lock_claim_control(db.session, workspace.id, nowait=True)
+        if control is None or control.blocks_spotify:
+            return None
+        require_current_grant(*grant, storage=db.session, workspace_id=workspace.id)
+    except (NoResultFound, SpotifyDispatchBlocked):
+        return None
+    return DashboardService.get_owned_execution(workspace.id, int(keys[0]))
 
 
 @api_bp.get("/activity")
@@ -128,6 +158,12 @@ def activity_context():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please log in first.", 401)
+    scope_changed = proof_read_scope_changed(workspace)
+    if "execution_id" in request.args:
+        execution = None if scope_changed else _selected_activity_run(workspace)
+        return json_success("Activity run loaded.", execution=execution)
+    if scope_changed:
+        return proof_read_scope_error()
     stats = DashboardService.get_quick_stats(workspace.id)
     if not can_show_spotify_history(workspace):
         return json_success("Activity loaded.", stats=stats, activities=[], executions=[])
@@ -185,14 +221,32 @@ def library_context(api=None, workspace=None):
 
 
 @api_bp.route("/routines")
+@no_store
 @require_auth_and_db
 def routines_context(api=None, workspace=None):
     """Read full routine rows and the editable playlist names used by their forms."""
+    from shuffify.services.routine_starter_progress import starter_card_progress
+
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
+    schedules = SchedulerService.get_workspace_schedules(workspace.id)
+    rows = schedule_payloads(schedules)
+    playlists = [{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()]
+    progress = {}
+    if any(schedule.starter_policy_version is not None for schedule in schedules):
+        progress = starter_card_progress(
+            db.session, workspace.id, schedules, {row["schedule_id"]: row["registration"] for row in rows},
+            grant=starter_grant(workspace) if can_show_spotify_history(workspace) else None,
+            preferred_id=request.args.get("routine_id", type=int),
+        )
+    for row in rows:
+        row["state_label"] = ROUTINE_STATES[row["state"]]
+        if (starter_progress := progress.get(row["schedule_id"])) is not None:
+            row["starter_progress"] = starter_progress
     return json_success(
         "Routines loaded.",
-        routines=[{**row, "state_label": ROUTINE_STATES[row["state"]]}
-                  for row in schedule_payloads(SchedulerService.get_workspace_schedules(workspace.id))],
-        playlists=[{"id": row["id"], "name": row["name"]} for row in PlaylistService(api).get_user_playlists()],
+        routines=rows,
+        playlists=playlists,
     )
 
 
@@ -220,7 +274,8 @@ def _starter_eligibility_preflight(message, status_code):
 @require_auth_and_db(on_preflight_error=_starter_eligibility_preflight, parse_body=_starter_eligibility_input)
 def _load_starter_eligibility(api=None, workspace=None, body=None):
     surface, grant = body
-    return json_success("Starter eligibility loaded.", **starter_eligibility(api, workspace, surface, grant))
+    eligibility = starter_eligibility(api, workspace, surface, grant, getattr(session, "sid", None))
+    return json_success("Starter eligibility loaded.", **eligibility)
 
 
 @api_bp.get("/routines/starter/eligibility")
@@ -234,6 +289,29 @@ def routine_starter_eligibility():
         if retry_after := getattr(error, "retry_after", None):
             response.retry_after = retry_after
         return response
+
+
+@api_bp.get("/routines/starter/session")
+@no_store
+def routine_starter_session():
+    """Read browser draft and receipt authority from the local session."""
+    from shuffify import is_db_available
+
+    if not is_db_available():
+        return json_error("Database is unavailable.", 503)
+    workspace = get_db_workspace(allow_paused=True)
+    if workspace is None:
+        return json_error("Please log in first.", 401)
+    try:
+        return jsonify(success=True, **starter_session_state(db.session, workspace, getattr(session, "sid", None)))
+    except OperationalError as error:
+        if not lock_not_available(error):
+            raise
+        return json_error_response(
+            "Workspace settings are changing. Try again.", 503, retryable=True,
+        )
+    finally:
+        db.session.rollback()
 
 
 @api_bp.post("/routines/starter/visit")

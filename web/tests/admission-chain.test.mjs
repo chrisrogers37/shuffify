@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAdmissionRegistry } from "../src/operations/admissions.ts";
 import { createApiClient } from "../src/api/client.ts";
-import { operation, uri, json } from "./workshop-data.mjs";
+import { operation, uri, json, signed } from "./workshop-data.mjs";
 const parent = () => ({
   key: "target-key",
   feature: "workshop",
@@ -50,6 +50,7 @@ const proof = () =>
 function harness(
   handler = () =>
     json({ success: true, operation_id: 2001, operation: operation() }, 202),
+  getConfirmedSession,
 ) {
   const calls = [],
     listeners = new Set();
@@ -68,6 +69,7 @@ function harness(
   };
   const api = createApiClient({
     getCsrfToken: () => "csrf",
+    getConfirmedSession,
     transport: async (path, init) => {
       calls.push({ path, init });
       return handler(path, init);
@@ -232,6 +234,50 @@ const retrySourceContext = () => ({
   raid: null,
   archive: { id: "archive", name: "Archive" },
 });
+test("Workshop continuations use the current grant for reservation, send and retry without changing old receipts", async () => {
+  const previous = "a".repeat(64);
+  let scope = previous;
+  const h = harness((path, init) => {
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    if (path.endsWith("/commit")) {
+      const saved = operation(key === "previous-save" ? 2000 : 2001);
+      return json({ success: true, operation_id: saved.id, operation: saved }, 202);
+    }
+    if (key === "source-key")
+      return json({ success: false, category: "error", error_code: "refused", message: "Review again." }, 403);
+    return json({
+      success: true, operation_id: 2002, operation: { ...operation(2002), kind: "workshop_archive_append" },
+    }, 202);
+  }, () => {
+    const session = signed("alice");
+    return scope ? { ...session, setup: { ...session.setup, spotify_grant_scope: scope } } : null;
+  });
+  await h.r.submit({ ...parent(), key: "previous-save", browserScope: previous }, "alice");
+  const original = h.r.getSnapshot().get("previous-save");
+  const source = child();
+  assert.throws(() => h.r.reserveReviewedContinuations(parent(), [source], "alice"), /not reconciled/);
+  scope = undefined;
+  assert.throws(() => h.r.reserveReviewedContinuations(parent(), [source], "alice"), /not reconciled/);
+  scope = "b".repeat(64);
+  assert.throws(
+    () => h.r.reserveReviewedContinuations({ ...parent(), browserScope: previous }, [source], "alice"),
+    /not reconciled/,
+  );
+  await h.r.reserveReviewedContinuations(parent(), [source], "alice").submitTarget("alice");
+  h.operations.finish(proof());
+  assert.equal(h.r.activateReviewedContinuations("target-key", proof(), "alice"), true);
+  await assert.rejects(h.r.submitContinuation("source-key", "alice"), { status: 403 });
+  assert.equal(h.r.reserveContinuationRetry({
+    failedKey: "source-key",
+    request: { ...source.request, key: "retry-source" },
+    currentTarget: { id: "target", track_uris: [uri(2)] },
+    sourceContext: retrySourceContext(),
+  }, "alice"), true);
+  assert.equal((await h.r.submitContinuation("retry-source", "alice")).operation.id, 2002);
+  assert.equal(h.r.getSnapshot().get("previous-save"), original);
+  assert.equal(h.calls.length, 4);
+});
+
 test("explicit proved source retry reserves identical new intent and rebinds only unsubmitted same-family dependencies atomically", async () => {
   const h = harness((path) =>
     path.endsWith("/commit")

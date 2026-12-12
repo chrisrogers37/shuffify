@@ -14,7 +14,8 @@ import type { SessionState, SessionStore } from "./session-store";
 import { State } from "../components/ui/States";
 import { Button, ConsentCheckbox } from "../components/ui/controls";
 import { Toast } from "../components/ui/Toast";
-export type Services = { api: ApiClient; session: SessionStore };
+import type { createInboxReader } from "../pages/inbox/reader";
+export type Services = { api: ApiClient; session: SessionStore; inbox: ReturnType<typeof createInboxReader> };
 const Context = createContext<Services | null>(null);
 export function SessionProvider({
   services,

@@ -93,7 +93,9 @@ export function createFixtureTransport(scenario: Scenario): Transport {
             ? sessionCalls === 1
               ? signedOutNotice
               : signedOut
-            : signedIn,
+            : scenario.startsWith("starter-")
+              ? { ...signedIn, setup: { ...signedIn.setup, routine_starter_enabled: true } }
+              : signedIn,
       );
     }
     if (path === "/api/library" && method === "GET")

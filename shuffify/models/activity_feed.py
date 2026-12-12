@@ -76,7 +76,9 @@ def insert_feed_event(connection, *, offer_email=True, **values):
 
 
 def is_routine_run(row):
-    return row.kind == "schedule_run" or (row.kind is None and row.schedule_id is not None)
+    return row.kind == "schedule_run" or (
+        row.kind is None and (row.schedule_id is not None or row.starter_outcome_version is not None)
+    )
 
 
 # Each owner-visible command has one typed feed representation. Other commands
@@ -107,7 +109,7 @@ def _link_summary(connection, activity, kind, linked_id):
         return None
     run = connection.execute(select(
         JobExecution.id, JobExecution.kind, JobExecution.workspace_id,
-        JobExecution.schedule_id, JobExecution.started_at,
+        JobExecution.schedule_id, JobExecution.started_at, JobExecution.starter_outcome_version,
     ).where(JobExecution.id == linked_id, JobExecution.workspace_id == activity.workspace_id)).one_or_none()
     values = _execution_values(run) if run is not None else None
     if values is None:

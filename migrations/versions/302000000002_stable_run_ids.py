@@ -26,10 +26,19 @@ def _configure_rowids(autoincrement):
         )
         conn.exec_driver_sql(f"UPDATE {table} SET {column} = NULL WHERE {column} IS NOT NULL")
 
+    # Alembic cannot reflect SQLite expression indexes during a table rebuild.
+    # Preserve such indexes when upgrading a database with starter execution proof.
+    indexes = conn.exec_driver_sql(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+        "AND tbl_name = 'job_executions' AND sql IS NOT NULL"
+    ).all()
     with op.batch_alter_table(
         "job_executions", recreate="always", table_kwargs={"sqlite_autoincrement": autoincrement},
     ):
         pass
+    for name, ddl in indexes:
+        if not conn.exec_driver_sql("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).first():
+            conn.exec_driver_sql(ddl)
 
     for table, column in refs:
         conn.exec_driver_sql(

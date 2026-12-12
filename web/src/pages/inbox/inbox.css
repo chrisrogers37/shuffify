@@ -1,0 +1,32 @@
+@layer components {
+  .sh-inbox-page {
+    overflow-wrap: anywhere;
+  }
+  .sh-inbox-page > * + * {
+    margin-block-start: var(--sh-space-5);
+  }
+  .sh-inbox-actions,
+  .sh-inbox-destination header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sh-space-3);
+  }
+  .sh-inbox-destination header {
+    justify-content: space-between;
+  }
+  .sh-inbox-destination ul {
+    margin-block-start: var(--sh-space-4);
+    list-style: none;
+    padding: 0;
+  }
+  .sh-inbox-destination li {
+    display: grid;
+    gap: var(--sh-space-1);
+    border-top: 1px solid var(--sh-border);
+    padding-block: var(--sh-space-3);
+  }
+  .sh-inbox-destination li:last-child {
+    padding-block-end: 0;
+  }
+}

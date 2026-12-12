@@ -207,6 +207,23 @@ def register_cli(app: Flask) -> None:
         if not result["ready"]:
             raise click.ClickException("Keep compatible workers in service until starter work settles.")
 
+    @app.cli.command("report-starter-cohort")
+    @click.option("--as-of", type=click.DateTime(formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"]))
+    def report_starter_cohort(as_of):
+        """Print aggregate starter activation for matured 14-day cohorts."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from shuffify.models.db import db
+        from shuffify.services.routine_starter_report import StarterCohortChanged, starter_cohort_report
+
+        try:
+            result = starter_cohort_report(db.engine, as_of=as_of)
+        except StarterCohortChanged as error:
+            raise click.ClickException(str(error)) from None
+        except SQLAlchemyError:
+            raise click.ClickException("Starter cohort database read failed") from None
+        click.echo(json.dumps(result))
+
     @app.cli.command("create-schema")
     def create_schema() -> None:
         """Build a new database from the models and stamp it at head.

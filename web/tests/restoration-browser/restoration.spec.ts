@@ -357,3 +357,55 @@ test("the review distinguishes protected dependencies and metadata-only changes 
     reviewed: context.context.reviewed,
   });
 });
+
+test("the same actor sees a retained comparison and receipt only in the originating workspace", async ({
+  page,
+}) => {
+  const calls = await start(page);
+  let workspaceId = signedIn.workspace.id;
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ json: { ...signedIn, workspace: { ...signedIn.workspace, id: workspaceId } } }),
+  );
+  const expired = {
+    status: 401,
+    json: {
+      success: false,
+      category: "error",
+      error_code: "authentication_required",
+      message: "Confirm the current session.",
+    },
+  };
+  // A status read refreshes the session while the accepted receipt is open.
+  await page.route("**/api/operations/8", (route) => {
+    workspaceId = signedIn.workspace.id + 1;
+    return route.fulfill(expired);
+  });
+  const historical = page.getByRole("button", { name: "View operation #7", exact: true });
+  const retained = page.getByRole("button", { name: "View restoration for operation #7", exact: true });
+  const comparison = page.getByRole("region", { name: "Reviewed restoration comparison" });
+  const close = panel(page).getByRole("button", { name: "Close", exact: true });
+  await historical.click();
+  const reviewed = await comparison.innerText();
+  await panel(page).getByRole("checkbox").check();
+  await panel(page).getByRole("button", { name: "Restore reviewed changes", exact: true }).click();
+  await expect(panel(page).getByText("Confirm the original workspace", { exact: true })).toBeVisible();
+  await expect(comparison).toHaveCount(0);
+  await expect(panel(page)).not.toContainText("operation #7", { ignoreCase: true });
+  await expect(panel(page)).not.toContainText("Restoration operation #8");
+  await close.click();
+  await expect(retained).toHaveCount(0);
+
+  // Opening the historical ID in B must read it again. That read returns us to A.
+  await page.route("**/api/operations/7", (route) => {
+    workspaceId = signedIn.workspace.id;
+    return route.fulfill(expired);
+  });
+  await historical.click();
+  await expect(panel(page).getByText("Confirm the original workspace", { exact: true })).toBeVisible();
+  await close.click();
+  await retained.click();
+  await expect(comparison).toBeVisible();
+  expect(await comparison.innerText()).toBe(reviewed);
+  await expect(panel(page).getByRole("heading", { name: "Restoration operation #8" })).toBeVisible();
+  expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+});

@@ -8,6 +8,7 @@ from collections import Counter
 from copy import deepcopy
 
 from shuffify.enums import JOB_STEPS, JobType
+from shuffify.services.starter_provenance import STARTER_OUTCOME_VERSION
 
 SCHEDULE_SKIP_REASONS = {
     "app_broken": "The Spotify connection could not run this routine.",
@@ -46,6 +47,26 @@ def _ident(value):
 
 def _count(value):
     return value if type(value) is int and 0 <= value <= 1_000_000 else None
+
+
+def serialize_starter_outcome(execution):
+    """Expose a supported retained outcome without substituting legacy result counts."""
+    if execution.starter_outcome_version != STARTER_OUTCOME_VERSION or execution.starter_incarnation is None:
+        return {}
+    state = execution.starter_outcome
+    if state not in ("verified", "unchanged", "skipped", "failed", "uncertain", "rolled_back"):
+        return {}
+    positions = _count(execution.starter_changed_positions) if state == "verified" else None
+    if state == "verified" and (
+        not positions or execution.status != "success" or execution.scheduled_for is None
+        or execution.completed_at is None
+    ):
+        return {}
+    return {
+        "starter_outcome_version": STARTER_OUTCOME_VERSION,
+        "starter_outcome": state,
+        "starter_changed_positions": positions,
+    }
 
 
 def _resource(item):

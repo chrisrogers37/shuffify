@@ -63,8 +63,9 @@ export function FeedRow({
             <p>{entry.description}</p>
           )}
         <time className="sh-result-time" dateTime={entry.occurred_at}>
-          {dateText(entry.occurred_at)}
+          {dateText(entry.occurred_at, run?.starter_timezone)}
         </time>
+        {!href && run?.schedule_name && <p>{run.schedule_name}</p>}
         {href && (
           <p>
             <Link className="sh-activity-link" to={href}>

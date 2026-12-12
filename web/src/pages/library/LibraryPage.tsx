@@ -13,6 +13,7 @@ import { findRow, greeting, rowSection, sectionNames } from "./model";
 import { useLibrary, useClock } from "./hooks";
 import { ReviewPanel } from "./ReviewPanel";
 import { PlaylistRow, OrderList } from "./PlaylistRow";
+import { StarterOffer, StarterSetupLink } from "../routines/StarterOffer";
 import { RetainedRestorationTasks } from "../../components/results/OperationRestoration";
 import "./library.css";
 export function LibraryEntry() {
@@ -183,6 +184,7 @@ export function LibraryPage({
                 Your playlists
               </h1>
               <div className="sh-library-actions">
+                <Link className="sh-button-secondary" to="/inbox">New finds</Link>
                 <Button
                   variant="secondary"
                   busy={s.loading}
@@ -216,17 +218,10 @@ export function LibraryPage({
             {welcome && (
               <p className="sh-library-intro sh-text-muted">
                 <span className="sh-library-greeting">{welcome.welcome}</span>{" "}
-                <span>{welcome.detail}</span>
-                {welcome.onboarding && (
-                  <>
-                    {" "}
-                    Set up{" "}
-                    <Link className="sh-library-link" to="/routines">
-                      routines
-                    </Link>{" "}
-                    to keep your playlists fresh automatically.
-                  </>
-                )}
+                <span>{welcome.detail}</span>{" "}
+                {welcome.onboarding
+                  ? <StarterOffer surface="library" />
+                  : <StarterSetupLink surface="library" />}
               </p>
             )}
           </header>
