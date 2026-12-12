@@ -73,7 +73,7 @@ export function createWorkshopController(
     operations = options.operations ?? getOperationStore(api, actor),
     admissions = getAdmissionRegistry(api, actor, operations),
     listeners = new Set<() => void>(),
-    savedCommitListeners = new Set<() => void>(),
+    baselineReplacementListeners = new Set<() => void>(),
     tools = new Map<ToolId | "named-drafts", object>();
   let state: WorkshopState = {
     phase: "idle",
@@ -145,6 +145,15 @@ export function createWorkshopController(
         listeners.forEach((fn) => fn());
       }
     }
+  }
+  function replaceBaseline(patch: Partial<WorkshopState>) {
+    atomic(() => {
+      if (baselineReplacementListeners.size) {
+        resolveHeldRows = null;
+        update({ ...patch, locks: {} });
+        baselineReplacementListeners.forEach((fn) => fn());
+      } else update(patch);
+    });
   }
   const authenticated = () =>
     workspaceId !== null && confirmedWorkspace(session.getSnapshot(), actor) === workspaceId;
@@ -965,7 +974,6 @@ export function createWorkshopController(
           baseline: rows,
           working: rows,
           revision: state.revision + 1,
-          ...(savedCommitListeners.size ? { locks: {} } : {}),
           review: null,
           observation: null,
           notice: "Playlist saved to Spotify.",
@@ -973,8 +981,8 @@ export function createWorkshopController(
       }
     }
     atomic(() => {
-      update(patch);
-      if (commitSaved) savedCommitListeners.forEach((fn) => fn());
+      if (commitSaved) replaceBaseline(patch);
+      else update(patch);
       if (
         receipt.review.kind === "commit" &&
         receipt.review.sourceReview.tasks.length &&
@@ -1043,15 +1051,17 @@ export function createWorkshopController(
   function adoptCurrent(id: number) {
     const o = state.observation;
     if (!o || o.id !== id || refuse("history")) return false;
-    discardStaging();
-    const rows = observedOccurrences(state.working, o.tracks);
-    update({
-      baseline: rows,
-      working: rows,
-      revision: state.revision + 1,
-      review: null,
-      notice:
-        "This view now uses the inspected Spotify order. No Spotify write or history reset was made.",
+    atomic(() => {
+      discardStaging();
+      const rows = observedOccurrences(state.working, o.tracks);
+      replaceBaseline({
+        baseline: rows,
+        working: rows,
+        revision: state.revision + 1,
+        review: null,
+        notice:
+          "This view now uses the inspected Spotify order. No Spotify write or history reset was made.",
+      });
     });
     return true;
   }
@@ -1271,8 +1281,9 @@ export function createWorkshopController(
         listeners.delete(fn);
       };
     },
-    onCommitSaved: (fn: () => void) => {
-      savedCommitListeners.add(fn);
+    atomic,
+    onBaselineReplaced: (fn: () => void) => {
+      baselineReplacementListeners.add(fn);
     },
     getSnapshot: () => state,
     load,

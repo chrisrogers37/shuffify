@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { checks, start, open, close, panel } from "./helpers";
+import { workshopTrack } from "../../src/fixtures/workshop";
 checks();
 test("a busy Workshop save displays refusal without the other operation's result", async ({ page }, info) => {
   await start(page);
@@ -147,6 +148,93 @@ test("row lock cycles hold only the selected duplicate occurrence and unknown re
     first.getByRole("button", { name: "Lock for 30 days", exact: true }),
   ).toBeVisible();
   expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(3);
+});
+test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
+  const calls = await start(page);
+  const original = workshopTrack(1);
+  const newer = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const other = workshopTrack(2);
+  const reloaded = [other, original, newer];
+  const saved = [newer, original, other];
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const rows = page.locator("[data-occurrence]");
+  const originalActions = rows.first();
+  await originalActions.getByRole("button", { name: /^Actions/ }).click();
+  await originalActions.getByRole("button", { name: "Lock for 30 days", exact: true }).click();
+  await expect(originalActions.getByRole("button", { name: "Lock permanently", exact: true })).toBeEnabled();
+  await expect(originalActions.getByRole("button", { name: /^Drag/ })).toBeDisabled();
+
+  let current = reloaded;
+  const observed = () => ({
+    representable: true,
+    loaded_at: "2026-02-02T12:00:00Z",
+    current_tracks: current,
+    current_track_uris: current.map((t) => t.uri),
+  });
+  let lockReads = 0;
+  await page.route("**/api/workshop/target/locks", (route) => {
+    lockReads++;
+    return route.fulfill({ json: { success: true, locks: [{
+      id: 1, spotify_playlist_id: "target", track_uri: original.uri,
+      position: 1, lock_tier: "standard", added_at: original.added_at,
+      created_at: "2026-02-02T12:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+    }] } });
+  });
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: { success: true, ...observed() } }),
+  );
+  await page.route("**/api/operations/2001", (route) => {
+    current = saved;
+    return route.fulfill({ json: { success: true, operation: {
+      id: 2001, kind: "workshop_commit", state: "succeeded", targets: ["target"],
+      started_at: null, completed_at: null, progress: {},
+      recovery: { available: false, action: null, reason: null },
+      result: {
+        success: true, target_status: "saved", message: "Playlist saved to Spotify.",
+        confirmed_batches: 1, total_batches: 1, saved_track_uris: saved.map((t) => t.uri),
+        ...observed(),
+      },
+    } } });
+  });
+
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+  await expect(rows.first()).toContainText("Night Drive");
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.nth(2).getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  expect(lockReads).toBe(1);
+
+  await open(page, "Shuffle options");
+  await panel(page).getByRole("combobox", { name: "Shuffle algorithm", exact: true })
+    .selectOption("NewestFirstShuffle");
+  await panel(page).getByRole("spinbutton", { name: /^Window size/ }).fill("1");
+  await panel(page).getByRole("button", { name: "Preview shuffle", exact: true }).click();
+  await expect(rows.last()).toContainText("Night Drive");
+  const preview = JSON.parse(calls.find((call) => call.path.endsWith("/preview-shuffle"))!.body!);
+  expect(preview.algorithm).toBe("NewestFirstShuffle");
+  expect(preview.jitter).toBe("1");
+  expect(preview.locked_positions).toEqual({ 1: original.uri });
+  expect(preview.tracks.map((t: { added_at: string }) => t.added_at))
+    .toEqual(reloaded.map((t) => t.added_at));
+  await page.getByRole("button", { name: "Review & save", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Save to Spotify", exact: true }).click();
+  await expect(panel(page).getByRole("region", { name: "Retained operation" }))
+    .toContainText("Playlist saved to Spotify.");
+  const commit = JSON.parse(calls.find((call) => call.path.endsWith("/commit"))!.body!);
+  expect(commit.sources).toEqual([2, 1, 0]);
+  expect(commit.baseline_added_at).toEqual(reloaded.map((t) => t.added_at));
+  expect(commit.track_uris).toEqual(saved.map((t) => t.uri));
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await expect(panel(page)).toContainText("Current order matches this draft.");
+  await close(page);
+  await expect(rows.nth(1)).toContainText("Held");
+  await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  expect(lockReads).toBe(2);
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
 test("catalog pagination preserves exact IDs and adding twice never duplicates or sends a Spotify write", async ({
   page,

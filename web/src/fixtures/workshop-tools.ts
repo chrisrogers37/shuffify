@@ -374,27 +374,28 @@ export function createWorkshopToolsFixtures(
         uri = String(b.track_uri),
         addedAt = typeof b.added_at === "string" ? b.added_at : null,
         position = Number(b.position),
-        // One pin per occurrence: same URI and the same dated Spotify addition.
-        same = (l: TrackLock) =>
-          l.track_uri === uri &&
-          (addedAt === null || l.added_at === undefined
-            ? l.position === position
-            : l.added_at === addedAt),
-        previous = locks.find(same);
-      locks = locks.filter((l) => !same(l));
+        previous = locks.find((l) => b.lock_id === undefined
+          ? l.track_uri === uri && l.position === position
+          : l.id === b.lock_id);
+      if (
+        (b.lock_id !== undefined && previous?.track_uri !== uri) ||
+        (addedAt && previous?.added_at && previous.added_at !== addedAt)
+      )
+        return error("That pin changed. Refresh locks and try again.", "track_lock_conflict", 409);
+      locks = locks.filter((l) => l !== previous);
       const lock: TrackLock | null =
         previous?.lock_tier === "super"
           ? null
-          : {
-              id: previous?.id ?? ++lockId,
+          : previous
+            ? { ...previous, lock_tier: "super", expires_at: null }
+            : {
+              id: ++lockId,
               spotify_playlist_id: "target",
               track_uri: uri,
               position,
-              lock_tier: previous ? "super" : "standard",
+              lock_tier: "standard",
               created_at: new Date().toISOString(),
-              expires_at: previous
-                ? null
-                : new Date(Date.now() + 30 * 86400000).toISOString(),
+              expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
               added_at: addedAt,
             };
       if (lock) locks.push(lock);

@@ -61,6 +61,20 @@ test("tool fixture routes satisfy strict client DTOs, exact snapshot IDs and nul
   assert.equal(restricted.mode, "restricted");
   assert.equal(restricted.playlist.track_count, null);
 });
+test("the lock fixture creates separate same-date pins and cycles the requested ID", async () => {
+  const { client } = harness();
+  const uri = "spotify:track:0000000000000000000001";
+  const date = "2026-01-01T12:00:00Z";
+  const first = await client.toggleLock(uri, 0, undefined, date);
+  const second = await client.toggleLock(uri, 2, undefined, date);
+  assert.notEqual(first.id, second.id);
+  const cycled = await client.toggleLock(uri, 0, second.id, date);
+  assert.equal(cycled.position, 2);
+  assert.deepEqual(await client.locks(), [
+    first,
+    { ...second, lock_tier: "super", expires_at: null },
+  ]);
+});
 test("fixture restore accepted202 and same-ID polling retain actual rich direct result without invented target aliases", async () => {
   const h = harness(),
     review = await h.api.request("/api/snapshots/31/restore-context");

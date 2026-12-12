@@ -55,9 +55,8 @@ const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
 /**
  * Find each pin's saved row before checking whether it is still in the draft.
- * The URI and added_at identify a dated pin. When dates tie, the saved slot
- * takes precedence over a remembered key. Older pins can match the copy added
- * before the pin was made, or the saved slot when no copy has an added_at.
+ * The URI and added_at identify a dated pin. When dates tie, use the saved
+ * slot. A legacy pin can also use that slot for identical predating copies.
  * An ambiguous pin holds nothing and is reported as a conflict.
  */
 export function resolveLocks(
@@ -87,22 +86,22 @@ export function resolveLocks(
     if (fingerprint !== null) {
       const match = copies.filter((r) => stamp(r.added_at) === fingerprint);
       if (match.length <= 1) keys = match.map((r) => r.key);
-      else {
-        const pick = [slotRow, pinnedRow].find((r) => r && match.includes(r));
-        keys = pick ? [pick.key] : null;
-      }
+      else keys = slotRow && match.includes(slotRow) ? [slotRow.key] : null;
     } else if (copies.some((r) => stamp(r.added_at) !== null)) {
-      // The one copy that predates the pin wins over a remembered key (which
-      // may have been reassigned to a later addition) and over the saved slot.
       const made = stamp(lock.created_at),
         before = copies.filter((r) => {
           const at = stamp(r.added_at);
           return made !== null && at !== null && at <= made;
         }),
         unknown = copies.some((r) => stamp(r.added_at) === null);
-      if (before.length === 1) keys = [before[0]!.key];
-      else if (before.length === 0 && made !== null && !unknown) keys = [];
-      else keys = pinnedRow ? [pinnedRow.key] : null;
+      if (unknown || made === null) keys = null;
+      else if (before.length <= 1) keys = before.map((r) => r.key);
+      else if (
+        slotRow &&
+        before.includes(slotRow) &&
+        before.every((r) => stamp(r.added_at) === stamp(slotRow.added_at))
+      ) keys = [slotRow.key];
+      else keys = null;
     } else if (pinnedRow) {
       keys = [pinnedRow.key];
     } else if (slotRow) {

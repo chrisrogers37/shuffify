@@ -22,8 +22,8 @@ export function LockRowAction({
   return (
     <div className="sh-tools-row-lock">
       <p>
-        {lock ? lockLabel(lock) : "Not held"}. A lock holds this row only, not
-        other copies of the same track.
+        {lock ? lockLabel(lock) : s.phase === "ready" ? "Not held" : "Lock status unconfirmed"}.
+        {" "}A lock holds only the selected row.
       </p>
       <Button
         variant="secondary"
@@ -82,9 +82,8 @@ export function LocksTool({ controller: c }: WorkshopToolContext) {
         Active track locks
       </h3>
       <p>
-        Lock a track for 30 days, then permanently, then release it. Every
-        occurrence of a held URI keeps its position during preview and row
-        moves.
+        Lock a row for 30 days, then permanently, then release it. During
+        preview, each locked row stays in its slot and other copies can move.
       </p>
       <p>
         {s.items.length} active {s.items.length === 1 ? "lock" : "locks"} ·{" "}

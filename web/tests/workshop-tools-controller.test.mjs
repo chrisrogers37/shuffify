@@ -141,7 +141,10 @@ test("a replacement save refreshes duplicate pins and establishes the dates for 
   await h.t.toggleLock(added.key);
   assert.equal(h.calls.filter((c) => c.path.endsWith("/locks/toggle")).length, 0);
 
-  assert.equal(await h.c.submitReviewed((await h.c.prepareReview()).id), true);
+  const review = await h.c.prepareReview();
+  assert.deepEqual(review.body.sources, [2, 3, null, null]);
+  assert.deepEqual(review.body.baseline_added_at, baseline.map((t) => t.added_at));
+  assert.equal(await h.c.submitReviewed(review.id), true);
   const earlierLocks = h.t.loadLocks();
   h.publish(operation(2001, "succeeded", {
     success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
@@ -236,11 +239,11 @@ test("a pin holds its own copy of a duplicated track and the other copy stays fr
   assert.equal(h.c.getSnapshot().locks[second.key], undefined);
   assert.equal(h.t.lockFor(second.key), undefined);
 });
-test("adopting current Spotify immediately holds the dated original in both the row and shuffle preview", async () => {
+test("reloading current Spotify holds the dated original as soon as pins are confirmed", async () => {
   const original = track(1, "2026-10-16T02:39:41Z");
   const newer = track(1, "2026-12-11T23:42:00Z");
   const before = [newer, original, track(2), track(3), track(4)];
-  let observed = [before[2], original, before[3], before[4], newer];
+  let observed = [before[2], newer, before[3], original, before[4]];
   const h = await harness((path) => {
     if (path === "/api/workshop/target") return json({ ...context(), tracks: before, algorithms });
     if (path.endsWith("/locks")) return json({
@@ -256,6 +259,7 @@ test("adopting current Spotify immediately holds the dated original in both the 
   async function adoptAndCheck() {
     assert.equal(await h.c.checkCurrent(), true);
     assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+    await h.t.loadLocks();
     const view = h.c.getSnapshot();
     for (const row of view.working) {
       const pinned = row.track.added_at === original.added_at && row.uri === original.uri;
@@ -270,6 +274,58 @@ test("adopting current Spotify immediately holds the dated original in both the 
   await adoptAndCheck();
   observed = before;
   await adoptAndCheck();
+});
+test("Reload blocks preview and save until pins match the adopted rows, even after a failed refresh", async () => {
+  const oldDate = "2026-01-01T00:00:00Z";
+  const newDate = "2026-02-01T00:00:00Z";
+  const stale = { ...lock(), added_at: oldDate };
+  const fresh = { ...stale, position: 2, added_at: newDate };
+  const rows = [track(1, newDate), track(2, newDate), track(1, newDate)];
+  const pending = deferred();
+  let reads = 0;
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), algorithms, tracks: [track(1, oldDate), track(2), track(1)] });
+    if (path.endsWith("/current-state"))
+      return json({ success: true, representable: true, loaded_at: newDate,
+        current_tracks: rows, current_track_uris: rows.map((row) => row.uri) });
+    if (path.endsWith("/locks")) {
+      reads++;
+      if (reads === 2) return pending.promise;
+      return json({ success: true, locks: [reads === 1 ? stale : fresh] });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 0: uri(1) });
+  const allowedHolds = [];
+  const unsubscribe = h.c.subscribe(() => {
+    if (h.c.getSnapshot().baseline[0]?.track.added_at === newDate &&
+        h.c.permission("save").allowed) {
+      allowedHolds.push(h.c.getPreviewInput().locked_positions);
+    }
+  });
+  assert.equal(await h.c.checkCurrent(), true);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  assert.equal(reads, 2);
+  assert.equal(h.c.permission("preview").allowed, false);
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.equal(await h.t.preview(), false);
+  await assert.rejects(h.c.prepareReview(), /Confirm the active track locks/);
+
+  const refresh = h.t.loadLocks();
+  pending.resolve(json({ success: false, message: "Lock read unavailable." }, 503));
+  await refresh;
+  assert.equal(h.t.getSnapshot().locks.phase, "error");
+  assert.equal(h.c.permission("save").allowed, false);
+  assert.deepEqual(allowedHolds, []);
+
+  await h.t.loadLocks();
+  assert.equal(h.c.permission("save").allowed, true);
+  assert.deepEqual(h.c.getPreviewInput().locked_positions, { 2: uri(1) });
+  assert.ok(allowedHolds.length);
+  for (const holds of allowedHolds) assert.deepEqual(holds, { 2: uri(1) });
+  unsubscribe();
 });
 test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
   const h = await harness((path) =>

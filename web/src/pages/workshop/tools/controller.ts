@@ -147,6 +147,7 @@ export function createToolsController(
     claimingLocks = false;
   // The row each pin was last set on in this draft; saved slots decide the rest.
   const pinnedRows = new Map<number, string>();
+  let pinnedBaseline: WorkshopState["baseline"] | undefined;
   const lockResolution = (
     items: readonly TrackLock[] = state.locks.items,
     view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
@@ -159,16 +160,15 @@ export function createToolsController(
       })),
       view.working,
       items,
-      pinnedRows,
+      pinnedBaseline === view.baseline ? pinnedRows : undefined,
     );
   };
   // An unresolvable pin blocks preview and save until the user unlocks it.
   let releaseConflict: (() => void) | null = null,
     claimingConflict = false;
-  const lockConflict = () =>
-    Object.values(lockResolution().conflicts)[0] ?? "";
-  function syncConflict() {
-    const text = state.locks.phase === "ready" ? lockConflict() : "";
+  const lockConflict = (items?: readonly TrackLock[]) =>
+    Object.values(lockResolution(items).conflicts)[0] ?? "";
+  function syncConflictClaim(text: string) {
     if (text && !releaseConflict && !claimingConflict) {
       claimingConflict = true;
       releaseConflict = core.claim({
@@ -183,6 +183,10 @@ export function createToolsController(
       releaseConflict = null;
       fn();
     }
+  }
+  function syncConflict() {
+    const text = state.locks.phase === "ready" ? lockConflict() : "";
+    syncConflictClaim(text);
     if (state.locks.conflict !== text) update("locks", { conflict: text });
   }
   let deferredList: Snapshot[] | null = null;
@@ -206,40 +210,51 @@ export function createToolsController(
     if (!confirmedLocks || installing || !canRead()) return;
     installing = true;
     const items = confirmedLocks;
-    release();
-    if (core.permission("locks").allowed && core.setLocks(view => lockResolution(items, view).held)) {
-      confirmedLocks = null;
-      update("locks", {
-        items,
-        phase: "ready",
-        unknown: false,
-        busy: false,
-        error: "",
-        message: "Track locks are up to date.",
+    try {
+      core.atomic(() => {
+        release();
+        if (
+          core.permission("locks").allowed &&
+          core.setLocks((view) => lockResolution(items, view).held)
+        ) {
+          confirmedLocks = null;
+          const conflict = lockConflict(items);
+          syncConflictClaim(conflict);
+          update("locks", {
+            items,
+            phase: "ready",
+            unknown: false,
+            busy: false,
+            error: "",
+            conflict,
+            message: "Track locks are up to date.",
+          });
+          if (refreshAfterToggle) {
+            refreshAfterToggle = false;
+            void loadLocks();
+          }
+        } else {
+          lockClaim();
+          update("locks", {
+            phase: "installing",
+            busy: false,
+            message:
+              "Lock confirmation is retained until the other target change settles.",
+          });
+        }
       });
-    } else {
-      lockClaim();
-      update("locks", {
-        phase: "installing",
-        busy: false,
-        message:
-          "Lock confirmation is retained until the other target change settles.",
-      });
-    }
-    installing = false;
-    syncConflict();
-    if (!confirmedLocks && refreshAfterToggle) {
-      refreshAfterToggle = false;
-      void loadLocks();
+    } finally {
+      installing = false;
     }
   }
-  core.onCommitSaved(() => {
-    // The save can remove a pin or change both its slot and added date.
+  core.onBaselineReplaced(() => {
+    // Reload or save can leave the cached pins out of sync with the new rows.
     lockReadGeneration++;
     lockPending = null;
     confirmedLocks = null;
     refreshAfterToggle = false;
     pinnedRows.clear();
+    pinnedBaseline = undefined;
     lockClaim();
     update("locks", {
       items: [],
@@ -418,6 +433,8 @@ export function createToolsController(
       ) as TrackLock[];
       if (existing) pinnedRows.delete(existing.id);
       if (value) {
+        if (pinnedBaseline !== view.baseline) pinnedRows.clear();
+        pinnedBaseline = view.baseline;
         items.push(value);
         pinnedRows.set(value.id, key);
       }

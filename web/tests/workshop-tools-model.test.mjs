@@ -169,7 +169,9 @@ test("resolveLocks follows the pinned copy's added_at when Spotify swaps duplica
   assert.deepEqual(resolveLocks(rows, rows, [pin({})]).held, { o: true });
   // Identical stamps and nothing to break the tie: conflict, nothing held.
   const same = rows.map((r) => (r.uri === "u:dup" ? { ...r, added_at: old } : r));
-  const tie = resolveLocks(same, same, [pin({ added_at: old, position: 0 })]);
+  const tie = resolveLocks(
+    same, same, [pin({ added_at: old, position: 0 })], new Map([[1, "n"]]),
+  );
   assert.deepEqual(tie.held, {});
   assert.equal(Object.keys(tie.conflicts).length, 1);
   // Its row is gone: nothing held, no conflict, never moved to another copy.
@@ -192,6 +194,29 @@ test("resolveLocks: the one copy predating a legacy pin beats a reassigned key a
   const gone = resolveLocks(rows, rows.slice(1), [pin], new Map([[1, "b"]]));
   assert.deepEqual(gone.held, {});
   assert.deepEqual(gone.conflicts, {});
+});
+test("a legacy pin uses its saved slot for identical predating dates and refuses an unknown-date sibling", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const old = "2026-10-16T00:00:00Z";
+  const first = { key: "a", uri: "u:dup", added_at: old };
+  const atSlot = { ...first, key: "b" };
+  const pin = {
+    id: 1, track_uri: first.uri, position: 1, lock_tier: "super",
+    expires_at: null, created_at: "2026-12-11T23:30:00Z",
+  };
+  const known = new Map([[pin.id, first.key]]);
+  for (const legacy of [pin, { ...pin, added_at: null }]) {
+    const ties = [first, atSlot];
+    const resolved = resolveLocks(ties, ties, [legacy], known);
+    assert.equal(resolved.byKey.b.id, pin.id);
+    assert.deepEqual(resolved.held, { b: true });
+    assert.deepEqual(resolved.conflicts, {});
+
+    const mixed = [first, { ...atSlot, added_at: null }];
+    const unresolved = resolveLocks(mixed, mixed, [legacy], known);
+    assert.deepEqual(unresolved.held, {});
+    assert.match(unresolved.conflicts[pin.id], /cannot tell which copy/);
+  }
 });
 test("removing either same-date copy preserves the pin's baseline identity", async () => {
   const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
