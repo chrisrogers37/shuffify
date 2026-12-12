@@ -170,6 +170,9 @@ def test_threshold_audit_checks_authoritative_neighbors_after_deleting_all_deriv
     finish(db.session, accepted(db.session, routine, 7), "unchanged", reason="reason_a")
     x = finish(db.session, accepted(db.session, routine, 8), "unchanged", reason="reason_b")
     y = finish(db.session, accepted(db.session, routine, 9), "unchanged", reason="reason_b")
+    skip(db.session, routine, 10)
+    skip(db.session, routine, 11)
+    skip(db.session, routine, 11, code="needs_attention")  # A final hold supersedes the earlier busy skip.
     drain()
     before = activity_audit(db.session, routine.workspace_id, page_size=1)["scheduled"]
     assert before["expected_memberships"] == 5 and before["missing_memberships"] == 0
@@ -185,7 +188,7 @@ def test_threshold_audit_checks_authoritative_neighbors_after_deleting_all_deriv
     result = activity_audit(db.session, routine.workspace_id, page_size=2)
     assert result["sources"]["execution"]["missing"] == 0
     scheduled = result["scheduled"]
-    assert scheduled["missing_slots"] == scheduled["expected_slots"] == 10
+    assert scheduled["missing_slots"] == scheduled["expected_slots"] == 13
     assert scheduled["missing_memberships"] == scheduled["expected_memberships"] == 5
     assert scheduled["missing_memberships_sample"] == [a.id, b.id, repeat.id, x.id, y.id]
     assert Slot.query.count() == 0

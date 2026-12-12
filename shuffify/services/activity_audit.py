@@ -168,7 +168,8 @@ def _inspect_scheduled(storage, owner, watermark, page_size):
     Run = JobExecution
     admitted = (Run.kind == "schedule_run") & Run.scheduled_for.is_not(None)
     due = case((admitted, Run.scheduled_for), else_=Run.started_at)
-    priority = case((admitted, 0), else_=1)
+    held = Run.result_json["schedule_skip_code"].as_string() == "needs_attention"
+    priority = case((admitted, 0), (held, 1), else_=2)
     # Load every column the classifier reads. A deferred one costs a query per run.
     source = select(Run, Slot).outerjoin(Slot, (Slot.id == Run.id) & (Slot.workspace_id == owner)).where(
         Run.workspace_id == owner, Run.schedule_id.is_not(None), Run.id <= watermark,
@@ -193,8 +194,8 @@ def _inspect_scheduled(storage, owner, watermark, page_size):
                observed.reason, observed.blocker) or (observed.cadence is not None and
                (slot.cadence, slot.next_due) != (observed.cadence, observed.next_due))):
             _note(report, "mismatched_slots", observed.id)
-        # An accepted command supersedes recorded skips for the same due
-        # instant. Duplicate skip sources retain their individual fact check.
+        # Accepted commands and then final held dispositions take precedence
+        # over retryable skips. Check every individual source fact above.
         if previous and (previous.schedule_id, previous.due) == (observed.schedule_id, observed.due):
             continue
         if observed.outcome in THRESHOLDS and observed.cadence is None:
