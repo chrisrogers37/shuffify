@@ -324,15 +324,15 @@ def test_sign_in_after_challenge_claim_preserves_pending_dispatch(auth_client, s
     assert choose(auth_client, ws_id, "preference", type=PARTIAL, enabled=True).status_code == 200
     assert choose(auth_client, ws_id, "replace", address="next@example.test").status_code == 200
     paused_event = closure.utcnow()
-    submit = consent._submit_verification
 
-    def refresh_before_submit(*args):
+    def refresh_during_submission(message):
+        db.session.expire_all()
         assert db.session.get(Recipient, ws_id).challenge_digest is not None
         UserService.sign_in_with_google(identity(subject, email="refreshed@gmail.com"))
         assert consent.eligible_recipient(db.session, ws_id, PARTIAL, paused_event) is None
-        return submit(*args)
+        sink.append(message)
 
-    monkeypatch.setattr(consent, "_submit_verification", refresh_before_submit)
+    monkeypatch.setitem(auth_client.application.config, "EMAIL_TRANSPORT", refresh_during_submission)
     assert consent.drain_verification_emails() == {"sent": 1, "unknown": 0, "canceled": 0}
     assert consent.drain_verification_emails() == {"sent": 0, "unknown": 0, "canceled": 0}
     assert [message.recipient for message in sink] == ["next@example.test"]
