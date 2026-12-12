@@ -84,6 +84,11 @@ def reconcile_resource(resource, batches, observed):
     compatible = metadata_only or not snapshot or observed.get("snapshot_id") == snapshot
     # A snapshot this run already passed is the same signature as the pre-dispatch one: a lagging read.
     lagged = compatible or any(observed.get("snapshot_id") == known for _, known in earlier)
+    moves_in_place = pending["path"].endswith("/items") and "range_start" in pending["body"]
+    if moves_in_place and advance(expected, pending) == expected:
+        # The same URIs before and after: content cannot say whether the move landed, and a
+        # replay would act on positions that may already have changed.
+        return [], "snapshot_ambiguous"
     if current == advance(expected, pending):
         # A no-effect batch is safe to acknowledge without guessing a duplicate-sensitive cursor.
         if current != expected or lagged:

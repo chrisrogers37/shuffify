@@ -650,7 +650,8 @@ class DurableJournal:
             "id": plan_id, "kind": kind, "resource": resource, "baseline": baseline,
             "desired": desired, "batches": batches, "batches_done": 0,
             "intent": self._intent(kind, {"resource": resource, "track_uris": options.get("uris", []),
-                                          "position": options.get("position"), "details": options.get("details", {})}),
+                                          "position": options.get("position"), "details": options.get("details", {}),
+                                          "sources": options.get("sources")}),
         })
         self.doc["status"] = "ready"
         self._save()
@@ -666,11 +667,19 @@ class DurableJournal:
     def freeze_remove(self, resource, track_uris, *, expected_baseline=None):
         return self._freeze("remove", resource, uris=deepcopy(list(track_uris)), expected_baseline=expected_baseline)
 
+    def freeze_move(self, resource, track_uris, sources, *, expected_baseline=None):
+        """Freeze positional moves that rearrange existing rows without rewriting their added_at."""
+        return self._freeze("move", resource, uris=deepcopy(list(track_uris)), sources=deepcopy(list(sources)),
+                            expected_baseline=expected_baseline)
+
     def freeze_details(self, resource, *, expected_baseline=None, **details):
         return self._freeze("details", resource, details=details, expected_baseline=expected_baseline)
 
     def ensure_replace(self, resource, track_uris, *, expected_baseline):
         return self._ensure("replace", resource, expected_baseline, track_uris=track_uris)
+
+    def ensure_move(self, resource, track_uris, sources, *, expected_baseline):
+        return self._ensure("move", resource, expected_baseline, track_uris=track_uris, sources=sources)
 
     def ensure_details(self, resource, *, expected_baseline, **details):
         return self._ensure("details", resource, expected_baseline, details=details)
@@ -693,6 +702,8 @@ class DurableJournal:
         options = {"uris": values["track_uris"]} if kind != "details" else values
         if kind == "add":
             options["position"] = values["position"]
+        if kind == "move":
+            options["sources"] = values["sources"]
         return self._freeze(kind, resource, expected_baseline=expected_baseline, **options)
 
     def ensure_create(self, name, public=False, description=""):
@@ -937,6 +948,12 @@ class DurableJournal:
             self._save()
             return self.outcome()
         selected = self.doc["plans"][scope["start"]:scope["end"]]
+        if any(step["kind"] == "move" and any(item["state"] in {"dispatched", "acknowledged"}
+                                              for item in step["batches"]) for step in selected):
+            # Only a replace could undo a move, and a replace gives every row a new added_at.
+            return self._attention("move_compensation_unsupported", {
+                resource: self._read(resource) for resource in sorted(
+                    {step["resource"] for step in selected if step["resource"] is not None})})
         targets = {step["resource"] for step in selected if step["resource"] is not None}
         originals = boundaries["current"]["baselines"] if boundaries is not None else self.doc["resources"]
         if any(step["kind"] == "create" for step in selected):
@@ -1005,6 +1022,8 @@ class DurableJournal:
             intent["track_uris"] = list(values["track_uris"])
             if kind == "add":
                 intent["position"] = values["position"]
+            if kind == "move":
+                intent["sources"] = list(values["sources"])
         return intent
 
     def mutate(self, api, kind, *args, **kwargs):

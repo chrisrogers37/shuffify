@@ -88,6 +88,9 @@ test("lock bootstrap recovers when its reply arrives during an access recheck", 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(t.getSnapshot().locks.phase, "ready");
   assert.equal(t.getSnapshot().locks.busy, false);
-  assert.deepEqual(c.getSnapshot().locks, { [uri(1)]: true });
+  const held = Object.keys(c.getSnapshot().locks);
+  assert.equal(held.length, 1);
+  assert.equal(c.getSnapshot().working.find((row) => row.key === held[0])?.uri, uri(1));
+  assert.deepEqual(c.getSnapshot().locks, { [held[0]]: true });
   assert.equal(c.permission("draft").allowed, true);
 });
