@@ -106,8 +106,12 @@ class WorkshopCommitCommand(Command):
     baseline_track_uris: PlaylistTracks
     track_uris: PlaylistTracks
     sources: list[StrictInt | None] | None = Field(default=None, max_length=MAX_PLAYLIST_TRACKS)
+    # Ordered added_at of the baseline rows; absent on commands queued before it existed.
+    baseline_added_at: list[str | None] | None = Field(default=None, max_length=MAX_PLAYLIST_TRACKS)
 
     @model_validator(mode='after')
     def validate_sources(self):
         check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
+        if self.baseline_added_at is not None and len(self.baseline_added_at) != len(self.baseline_track_uris):
+            raise ValueError("baseline_added_at must name one date per baseline row")
         return self

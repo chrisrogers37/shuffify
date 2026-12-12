@@ -173,6 +173,7 @@ test("review is deeply frozen; duplicate activation dispatches one exact queued 
       baseline_track_uris: [uri(1), uri(2), uri(1)],
       track_uris: [uri(2), uri(1), uri(1)],
       sources: [1, 2, 0],
+      baseline_added_at: ["first", "2026-01-01T00:00:00Z", "second"],
     },
   );
 });

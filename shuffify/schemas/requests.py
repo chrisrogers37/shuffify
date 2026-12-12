@@ -220,10 +220,17 @@ class WorkshopCommitRequest(BaseModel):
             "(null for an added row); lets track pins follow their own row"
         ),
     )
+    baseline_added_at: Optional[List[Optional[str]]] = Field(
+        default=None,
+        max_length=MAX_PLAYLIST_TRACKS,
+        description="Ordered added_at of the baseline rows (null when unknown)",
+    )
 
     @model_validator(mode="after")
     def validate_sources(self):
         check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
+        if self.baseline_added_at is not None and len(self.baseline_added_at) != len(self.baseline_track_uris):
+            raise ValueError("baseline_added_at must name one date per baseline row")
         return self
 
     @field_validator("baseline_track_uris", "track_uris")

@@ -188,3 +188,21 @@ export function commitSources(
   }
   return { sources };
 }
+/**
+ * The baseline rows' added_at, in order, for a pure rearrangement of a playlist
+ * that repeats a URI: the server needs it to notice that two copies swapped
+ * after this draft was loaded. Omitted for every other draft.
+ */
+export function commitBaselineAddedAt(
+  baseline: readonly Occurrence[],
+  sources: readonly (number | null)[] | undefined,
+): { baseline_added_at?: (string | null)[] } {
+  if (
+    !sources ||
+    sources.length !== baseline.length ||
+    sources.some((s) => s === null) ||
+    new Set(uris(baseline)).size === baseline.length
+  )
+    return {};
+  return { baseline_added_at: baseline.map((r) => r.track.added_at ?? null) };
+}

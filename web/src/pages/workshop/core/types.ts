@@ -98,6 +98,8 @@ export interface CommitBody {
   readonly track_uris: readonly string[];
   /** Per saved slot, the baseline index of its row (null when added); lets pins follow their own row. */
   readonly sources?: readonly (number | null)[];
+  /** Baseline rows' added_at, frozen with a pure duplicate rearrangement so the server can detect a copy swap. */
+  readonly baseline_added_at?: readonly (string | null)[];
 }
 export interface ReviewBinding {
   version: 1;

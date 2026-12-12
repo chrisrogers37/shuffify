@@ -21,7 +21,7 @@ def workshop_commit(runtime):
     service = WorkshopCommitService(runtime.api)
     prepared = runtime.prepare("direct.action.v1", lambda: service.prepare_commit(
         command.playlist_id, runtime.workspace, command.baseline_track_uris, command.track_uris,
-        sources=command.sources, positional=True,
+        sources=command.sources, positional=True, baseline_added_at=command.baseline_added_at,
     ))
 
     def apply():
