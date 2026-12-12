@@ -40,7 +40,7 @@ APPEND = "POST /playlists/{playlist_id}/items"
 
 @pytest.fixture
 def started(postgres_app, fake_spotify, monkeypatch, request):
-    postgres_app.config.update(ROUTINE_STARTER_ENABLED=True, WORKER_CONTROL_URL="")
+    postgres_app.config.update(WORKER_CONTROL_URL="")
     requested_due_age = getattr(request, "param", timedelta())
     store = fake_spotify.config["STORE"]
     owner = add_workspace()

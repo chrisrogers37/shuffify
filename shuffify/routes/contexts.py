@@ -97,7 +97,8 @@ def session_context():
     ``setup.broken_reason`` is why a broken connection broke, and null
     otherwise; ``setup.enabled_schedule_count`` is how many of the
     workspace's schedules are enabled, so how many are paused while its
-    connection can't act.
+    connection can't act. ``setup.routine_starter_enabled`` reports
+    whether scheduling is enabled for the setup link.
     """
     notice = auth_notice(session.pop("auth_notice", None))
     workspace = get_db_workspace(allow_paused=True)

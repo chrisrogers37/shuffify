@@ -1,4 +1,4 @@
-"""The opted-in loopback harness follows the first scheduled shuffle to its proof."""
+"""The loopback harness follows the first scheduled shuffle to its proof."""
 
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,10 +17,7 @@ from tests.e2e.conftest import APP, App, pid
 from tests.e2e.test_pages import Visit
 from tests.e2e.test_pages import browser as browser
 
-pytestmark = [
-    pytest.mark.starter_acceptance,
-    pytest.mark.skipif(not HarnessConfig.ROUTINE_STARTER_ENABLED, reason="Dedicated starter harness required"),
-]
+pytestmark = pytest.mark.starter_acceptance
 LONG_HAUL = pid("alice-long-haul")
 OFFER = "Schedule your first shuffle"
 PLAYLIST_WRITES = {

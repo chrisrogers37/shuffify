@@ -18,7 +18,6 @@ from shuffify.services.live_review_scope import (
     routine_parts,
     schedule_scope,
 )
-from shuffify.services.starter_policy import starter_enabled
 
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -95,8 +94,6 @@ def capture_schedule(storage, workspace_id, schedule_id, *, reviewed=None, trigg
             raise CaptureNotFound("Schedule not found")
         row = rows[0]
         version = row["starter_policy_version"]
-        if original is None and triggered_by == "manual" and version is not None and not starter_enabled():
-            raise CaptureRejected("starter_unavailable", "Scheduled shuffle setup is temporarily unavailable.")
         if not row["target_playlist_id"]:
             raise CaptureRejected("invalid_target", "Choose a Spotify target before running this routine.")
         definition = _fields(row, ("job_type", "target_playlist_id", "target_playlist_name", "algorithm_name",

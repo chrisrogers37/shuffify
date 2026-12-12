@@ -29,7 +29,7 @@ async function mockStarter(
     });
     if (!enabled && pathname === "/api/routines/starter/session") {
       return route.fulfill({ json: {
-        success: true, scope: "b".repeat(64), available: false, unavailable_reason: "starter_paused",
+        success: true, scope: "b".repeat(64), available: false, unavailable_reason: "scheduler_paused",
       } });
     }
     if (path === eligibility && handlers.eligibility) return handlers.eligibility(route);
@@ -56,7 +56,7 @@ test("paused setup stays visible on both surfaces and explains the pause without
   await expect(setup).toBeVisible();
   await expect(page.getByRole("link", { name: offerName, exact: true })).toHaveCount(0);
   await setup.click();
-  await expect(page.getByText("Scheduled shuffle setup is paused for everyone.")).toBeVisible();
+  await expect(page.getByText("Scheduling is paused for everyone.")).toBeVisible();
   expect(requests).toEqual([]);
 });
 

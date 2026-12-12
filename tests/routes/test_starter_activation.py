@@ -11,10 +11,9 @@ from sqlalchemy import event
 from config import TestConfig
 from shuffify import create_app
 from shuffify.enums import BrokenReason, ConnectionStatus
-from shuffify.models.db import DeferredScheduleFire, JobExecution, RoutineActivationReceipt, Schedule, db
+from shuffify.models.db import JobExecution, RoutineActivationReceipt, Schedule, db
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.routine_activation_service import RECEIPT_RETENTION
-from shuffify.services.schedule_utils import schedule_revision
 from shuffify.services.scheduled_admission import admit_scheduled, build_cadence
 from shuffify.services.track_lock_service import TrackLockService
 from tests.paths import api_path
@@ -51,7 +50,7 @@ class StarterSpotify(SetupSpotify):
 
 @pytest.fixture
 def starter(db_app):
-    db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    db_app.config.update(SCHEDULER_ENABLED=True)
     return StarterSpotify()
 
 
@@ -160,46 +159,8 @@ def test_owned_and_viable_playlist_required(auth_client, starter, target, tracks
     assert Schedule.query.count() == 0
 
 
-def test_rollback_requires_compatible_drain_and_refuses_resume_or_new_manual_work(db_app, auth_client, starter):
-    with patch("shuffify.routes.require_auth", return_value=starter):
-        accepted = auth_client.post(api_path(f"{BASE}/activate"), json=_review(auth_client))
-    assert accepted.status_code == 200, accepted.json
-    sid = accepted.json["schedule_id"]
-    row = db.session.get(Schedule, sid)
-    # Even a detached capture from a deleted routine may still be recoverable.
-    execution = JobExecution(
-        workspace_id=row.workspace_id, kind="schedule_run", state="compensating",
-        payload={"command": {"starter_attribution": {"policy_version": 1}}},
-    )
-    db.session.add(execution)
-    db.session.commit()
-    runner = db_app.test_cli_runner()
-    assert runner.invoke(args=["check-starter-rollback", "--disable"]).exit_code == 1
-    db_app.config["ROUTINE_STARTER_ENABLED"] = False
-    draining = runner.invoke(args=["check-starter-rollback", "--disable"])
-    assert draining.exit_code == 1 and '"outstanding_executions": true' in draining.output
-    db.session.expire_all()
-    row = db.session.get(Schedule, sid)
-    assert not row.is_enabled
-    with patch("shuffify.routes.require_auth", return_value=starter):
-        resume = auth_client.put(api_path(f"/routines/{sid}/state"), json={
-            "desired_enabled": True, "expected_revision": schedule_revision(row),
-        })
-        edit = auth_client.post(api_path(f"{BASE}/review"), json={
-            "request_key": "edit", "schedule_id": sid, "expected_revision": schedule_revision(row), "definition": {},
-        })
-    assert resume.status_code == edit.status_code == 409
-    assert auth_client.post(api_path(f"/schedules/{sid}/run"), json={}).status_code == 409
-    assert JobExecution.query.count() == 1
-    execution.state = "failed"
-    db.session.commit()
-    assert runner.invoke(args=["check-starter-rollback"]).exit_code == 0
-    assert starter.writes == []
-
-
-@pytest.mark.parametrize("flag", ["ROUTINE_STARTER_ENABLED", "SCHEDULER_ENABLED"])
-def test_direct_review_respects_offer_gate(auth_client, db_app, starter, flag):
-    db_app.config[flag] = False
+def test_direct_review_respects_scheduler_pause(auth_client, db_app, starter):
+    db_app.config["SCHEDULER_ENABLED"] = False
     with patch("shuffify.routes.require_auth", return_value=starter):
         response = auth_client.post(api_path(f"{BASE}/review"), json=_draft())
     assert (response.status_code, response.json["error_code"]) == (409, "starter_unavailable")
@@ -236,7 +197,7 @@ def starter_pg_app(postgres_repository, monkeypatch):
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_DATABASE_URI", engine.url.render_as_string(hide_password=False))
     monkeypatch.setattr(TestConfig, "SQLALCHEMY_ENGINE_OPTIONS", {"execution_options": engine.get_execution_options()})
     app = create_app("testing")
-    app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    app.config.update(SCHEDULER_ENABLED=True)
     yield app
     with app.app_context():
         db.session.remove()
@@ -332,40 +293,6 @@ def test_activation_rechecks_pins_after_review(auth_client, starter):
     assert Schedule.query.count() == RoutineActivationReceipt.query.count() == 0
 
 
-@pytest.mark.integration
-def test_rollback_drains_real_postgres_lease_before_handoff(starter_pg_app):
-    app = starter_pg_app
-    provider = StarterSpotify()
-    with app.app_context():
-        workspace = saved_workspace()
-        client = app.test_client()
-        with client.session_transaction() as session:
-            session.update(session_values(workspace))
-        with patch("shuffify.routes.require_auth", return_value=provider):
-            accepted = client.post(api_path(f"{BASE}/activate"), json=_review(client))
-        assert accepted.status_code == 200, accepted.json
-        schedule = Schedule.query.one()
-        row = client.post(api_path(f"/schedules/{schedule.id}/run"), json={})
-        assert row.status_code == 202, row.json
-        repository = OperationRepository()
-        lease = repository.claim(operation_id=row.json["operation_id"])
-        db.session.add(DeferredScheduleFire(
-            schedule_id=schedule.id, scheduled_for=schedule.starter_first_due_at,
-            cadence="previous", blocking_operation_id=lease.operation_id,
-        ))
-        db.session.commit()
-        app.config["ROUTINE_STARTER_ENABLED"] = False
-        cli = app.test_cli_runner()
-        assert cli.invoke(args=["check-starter-rollback"]).exit_code == 1
-        result = cli.invoke(args=["check-starter-rollback", "--disable"])
-        assert result.exit_code == 1 and '"outstanding_executions": true' in result.output
-        assert DeferredScheduleFire.query.count() == 0
-        repository.finish(lease, "failed")
-        assert cli.invoke(args=["check-starter-rollback"]).exit_code == 0
-        assert repository.claim() is None
-        assert provider.writes == []
-
-
 def test_unchanged_save_after_due_keeps_reviewed_occurrence_eligible(auth_client, starter, monkeypatch):
     class Clock(datetime):
         current = BEFORE_SLOT
@@ -402,7 +329,7 @@ def test_unchanged_save_after_due_keeps_reviewed_occurrence_eligible(auth_client
 @pytest.mark.parametrize("backend", ["db_app", pytest.param("starter_pg_app", marks=pytest.mark.integration)])
 def test_manual_starter_replay_checks_grant_under_admission_lock(backend, request):
     app = request.getfixturevalue(backend)
-    app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    app.config.update(SCHEDULER_ENABLED=True)
     with app.app_context():
         workspace = saved_workspace()
         client = app.test_client()

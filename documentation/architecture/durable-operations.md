@@ -107,20 +107,27 @@ exact slot for one hour, then records a history-only skip if it was never
 admitted. Registration distinguishes pending, future, due and missed timing.
 The execution record carries the worker’s verified playlist outcome.
 
-`ROUTINE_STARTER_ENABLED` defaults to `true` on the API and worker. Setting it
-to `false` pauses new starter activation and admission of starter runs. The
-starter stays visible and explains the pause when opened.
-For a rollback to an older worker, set it to `false` on every API and worker and
-stop any process still using the enabled configuration. Keep a compatible worker
-running to settle accepted starter executions. Run
-`flask check-starter-rollback --disable` on a compatible release to disable saved
-starters and clear their unadmitted slots. Run `flask check-starter-rollback`
-after the drain. A zero exit with `ready` true confirms the queue is clear of
-starter claims. Keep the additive schema applied. A rollback worker must ship
-the migration chain through the database's current head so its normal schema
-startup check succeeds. Verify that rollback build against the migrated schema
-before allowing it to consume the queue. Keep the compatible API's gate closed
-throughout the rollback. The check reads the shared database locally.
+Starter routines are available whenever workspace controls, Spotify access and
+the scheduler permit them. Workspace owners can pause individual routines or
+use their workspace controls. Turning off scheduling still leaves the setup
+link visible with an explanation.
+
+For a release rollback, use a build that supports starter routines and ships
+the migration chain through the current database head. For the removal of the
+launch switch, the rollback release is `a528154` (#371), which uses the same
+schema and supports both the starter calendar and verified execution records.
+Keep the additive migrations applied.
+
+If an incident requires handing off to a worker without starter support, deploy
+a schema-compatible build with the drain procedure from #371 and set its legacy
+`ROUTINE_STARTER_ENABLED=false` before starting its API and worker processes.
+Stop all processes that can still admit starter work before running the check
+on the compatible build. Keep a compatible worker running to settle accepted
+executions. Run `flask check-starter-rollback --disable` to pause saved starters
+and clear unadmitted slots. Run `flask check-starter-rollback` after the drain.
+Wait for exit zero with `ready` true and keep the compatible API's gate closed
+throughout the handoff. Verify the older worker against the migrated schema
+before letting it consume the shared queue.
 
 ## History and local effects
 

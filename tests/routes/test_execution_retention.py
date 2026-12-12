@@ -161,7 +161,6 @@ def test_compacted_scheduled_fire_replays_after_pause(routine):
 def test_cleanup_keeps_exact_first_skip_for_cold_starter_registration(accounts, scheduler_clock):
     owner, alice, _, _ = accounts
     app = alice.application
-    app.config["ROUTINE_STARTER_ENABLED"] = True
     due = OLD.replace(second=0, microsecond=0)
     schedule = Schedule(
         workspace_id=owner, job_type="shuffle", algorithm_name="BasicShuffle", target_playlist_id="target",
