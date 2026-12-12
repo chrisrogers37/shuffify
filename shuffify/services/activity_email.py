@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import ActivityEmailPreference as Preference
 from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
-from shuffify.models.activity_email import owner_email_enabled
 from shuffify.models.db import User, Workspace, db
 from shuffify.services import account_closure
 from shuffify.services.activity_feed import FEED_TYPES, type_options
@@ -41,12 +40,10 @@ class RecipientSnapshot:
 
 
 def transport_for_owner(config):
-    if owner_email_enabled(config):
-        try:
-            return get_email_transport(config)
-        except EmailTransportError:
-            return None
-    return None
+    try:
+        return get_email_transport(config)
+    except EmailTransportError:
+        return None
 
 
 def verified_sign_in(user):

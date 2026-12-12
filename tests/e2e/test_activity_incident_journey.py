@@ -53,7 +53,7 @@ def eventually(read, *, timeout=45):
 def database(record_property):
     HarnessConfig.assert_safe()
     assert getattr(socket, "SHUFFIFY_NETGUARD_ACTIVE", False)
-    assert not HarnessConfig.ACTIVITY_EMAIL_ENABLED and HarnessConfig.EMAIL_TRANSPORT_BACKEND == "disabled"
+    assert HarnessConfig.EMAIL_TRANSPORT_BACKEND == "disabled"
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)
     try:
         yield engine

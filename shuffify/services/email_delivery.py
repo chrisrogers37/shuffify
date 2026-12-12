@@ -9,6 +9,7 @@ from email.message import EmailMessage as SMTPMessage
 import requests
 from flask import current_app
 
+from shuffify.loopback import is_loopback_host
 from shuffify.services.waitlist import normalize_email
 
 
@@ -83,7 +84,7 @@ def get_email_transport(config=None):
     if callable(injected):
         return injected
     backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
-    if backend == "disabled":
+    if backend is None or backend == "disabled":
         return None
     if backend not in {"resend", "smtp"}:
         raise EmailTransportError("EMAIL_TRANSPORT_BACKEND must be resend or smtp")
@@ -107,6 +108,10 @@ def get_email_transport(config=None):
     if bool(username) != bool(password):
         raise EmailTransportError("EMAIL_SMTP_USERNAME and EMAIL_SMTP_PASSWORD must be supplied together")
 
+    # smtplib looks up the machine name after connecting. A loopback relay
+    # can greet localhost directly, even when the host resolver is unavailable.
+    local_hostname = "localhost" if is_loopback_host(host) else None
+
     def deliver(message: EmailMessage):
         mail = SMTPMessage()
         mail["From"] = sender
@@ -116,7 +121,9 @@ def get_email_transport(config=None):
         mail.set_content(message.body)
         accepted = False
         try:
-            with smtplib.SMTP_SSL(host, port, timeout=10, context=ssl.create_default_context()) as smtp:
+            with smtplib.SMTP_SSL(
+                host, port, local_hostname=local_hostname, timeout=10, context=ssl.create_default_context(),
+            ) as smtp:
                 if username:
                     smtp.login(username, password)
                 try:

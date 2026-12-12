@@ -490,6 +490,15 @@ jobs:
           scripts/harness.sh setup --quick
           scripts/harness.sh e2e -m starter_acceptance --fail-on-skip
 
+      - name: Activity opt-in delivery through loopback SMTP
+        timeout-minutes: 8
+        env:
+          HARNESS_ACTIVITY_MAIL_PORT: "8925"
+        run: |
+          scripts/harness.sh down
+          scripts/harness.sh setup --quick
+          scripts/harness.sh e2e tests/e2e/activity_mail_gate.py --fail-on-skip
+
       - name: Page screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7, v7.0.2

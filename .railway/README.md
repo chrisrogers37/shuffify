@@ -26,17 +26,11 @@ Set these shared variable names in Railway before provisioning the services: `DA
 
 The project's `variables.ignore` names the optional service variables the app reads that this file does not set, such as `SENTRY_DSN` and `GIT_SHA`. `railway config plan` leaves those alone and proposes deleting any other service variable the file does not declare, so a variable set by hand on a service needs its name declared or ignored here.
 
-## Optional waitlist and incident email
+## Email transport and recipients
 
-The default `SHUFFIFY_RAILWAY_EMAIL_MODE=disabled` deploys with waitlist
-invitation signup and durable incident alerts off. Public intake defaults to closed.
-To collect requests without email, set the API’s `WAITLIST_ENABLED` to a
-reference to the shared `WAITLIST_ENABLED=true`. Plans preserve the API setting
-in disabled mail mode. Operators can review stored requests with `flask waitlist review`.
+Public waitlist intake, operator admission, the workspace Activity feed and durable incident reporting run with the deployed application. Each Activity type requires the workspace owner's explicit opt-in. A public waitlist request requires separate operator admission before the applicant can sign up.
 
-The default configuration has no SMTP or recipient references. The mail mode is an optional, nonsecret input in the
-same authoring shell as the Git source inputs. Use the same value for
-planning and applying.
+The default `SHUFFIFY_RAILWAY_EMAIL_MODE=disabled` runs without sending mail. Set the existing deployment's transport mode in the same authoring shell as the Git source inputs, using the same value for planning and applying.
 
 For Resend, set the mode to `resend` and configure a worker-only sending key scoped to the verified raccoon.fm sending domain. Use the bare sender address in `EMAIL_FROM`.
 
@@ -47,21 +41,15 @@ the target environment before evaluating the enabled deployment plan.
 
 | Shared variables | Forwarded to |
 | --- | --- |
-| `WAITLIST_INVITATIONS_ENABLED`, `BLOCKING_INCIDENT_ALERTS_ENABLED` | API and worker |
-| `WAITLIST_ENABLED`, `WAITLIST_OPERATOR_EMAIL` | API |
-| `EMAIL_FROM`, `BLOCKING_INCIDENT_OPERATOR_EMAIL` | Worker |
+| `WAITLIST_OPERATOR_EMAIL` | API |
+| `EMAIL_FROM` | Worker |
 | `RESEND_API_KEY` | Worker in Resend mode |
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Worker in SMTP modes |
 | `EMAIL_SMTP_USERNAME`, `EMAIL_SMTP_PASSWORD` | Worker in `smtp-auth` mode |
 
-The owner manages `ACTIVITY_FEED_ENABLED` and `ACTIVITY_EMAIL_ENABLED` on the API and worker. Both default to false. The config plan preserves these settings across email modes so Activity can ship before mail. The worker owns SMTP and Resend credentials. [Activity rollout and qualification](../documentation/guides/activity-email.md)
+Set the same nonsecret `EMAIL_TRANSPORT_BACKEND` on the API and worker. Railway derives it from the selected mail mode (`smtp-auth` uses `smtp` on both services). When upgrading an existing deployment, copy the worker’s backend name to the API before rollout. An absent setting defaults to `disabled`. The API uses the mode to offer Activity mail and queue verification requests. Provider credentials and the sender remain on the worker. The worker owns the transport and looks up each owner's current consent and verified recipient. The waitlist operator and blocking-incident operator use separately configured addresses. Set `BLOCKING_INCIDENT_OPERATOR_EMAIL` on the worker to the authorized recipient or to a reference to its Railway shared variable. Config plans preserve this optional worker setting. An empty operator address pauses mail for that audience. [Activity qualification and delivery](../documentation/guides/activity-email.md)
 
-Use port `465` unless the relay specifies another implicit TLS port.
-The worker uses the selected mail transport.
-Keep actual credential values in Railway shared secrets. Start with the
-delivery flags set to `false`. The
-[operator delivery gate](../documentation/plans/120-build/123_pilot-and-release.md#operator-delivery-gate)
-describes how to verify operator email, alerts and private invitations.
+Use port `465` unless the SMTP relay specifies another implicit TLS port. Keep credential values in Railway shared secrets.
 Operators sign into raccoon.fm and open `/ops/waitlist` to review requests, admit a person or resend an invitation. Set `WAITLIST_OPERATOR_SUBJECTS` on the API to the Google subjects of authorized operators.
 
 Private Telegram approvals use a dedicated raccoon.fm bot. Configure `WAITLIST_TELEGRAM_BOT_TOKEN`, `WAITLIST_TELEGRAM_OPERATOR_ID` (the operator’s numeric private chat/user ID) and `WAITLIST_TELEGRAM_WEBHOOK_SECRET` on the API. After the operator starts the bot, register its HTTPS webhook at `https://raccoon.fm/api/ops/telegram/waitlist` with the same secret and the `callback_query` update type. Existing waitlist entries can always be reviewed in the operator page. Approvals use the same invitation transaction as the CLI. Verify each deployment’s resolved settings without logging secret values.

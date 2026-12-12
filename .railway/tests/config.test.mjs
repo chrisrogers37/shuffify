@@ -7,6 +7,7 @@ import definition from "../railway.ts";
 const repoInput = "SHUFFIFY_RAILWAY_GITHUB_REPO";
 const branchInput = "SHUFFIFY_RAILWAY_GITHUB_BRANCH";
 const emailModeInput = "SHUFFIFY_RAILWAY_EMAIL_MODE";
+const emailModes = ["disabled", "smtp", "smtp-auth", "resend"];
 const authoringInputs = [repoInput, branchInput, emailModeInput];
 const mailSettings = ["EMAIL_FROM", "EMAIL_SMTP_HOST", "EMAIL_SMTP_PORT"];
 const mailCredentials = ["EMAIL_SMTP_USERNAME", "EMAIL_SMTP_PASSWORD"];
@@ -132,8 +133,6 @@ test("config plans leave alone the optional variables the app reads and the file
     for (const name of [
       "EDGE_ORIGIN_SECRET_NEXT",
       "GIT_SHA",
-      "ACTIVITY_FEED_ENABLED",
-      "ACTIVITY_EMAIL_ENABLED",
       "SCHEDULER_THREAD_POOL_SIZE",
       "SENTRY_DSN",
       "SENTRY_ENVIRONMENT",
@@ -150,7 +149,7 @@ test("config plans leave alone the optional variables the app reads and the file
 });
 
 test("in every email mode, no ignore pattern matches a variable the file declares, which the CLI refuses", async () => {
-  for (const mode of ["disabled", "smtp", "smtp-auth", "resend"]) {
+  for (const mode of emailModes) {
     const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
     const declared = graph.resources.flatMap((resource) =>
       Object.keys(resource.variables ?? {}).map((key) => [resource.name, key]));
@@ -163,6 +162,16 @@ test("in every email mode, no ignore pattern matches a variable the file declare
   }
 });
 
+test("the optional blocking-incident address belongs only to the worker in every mail mode", async () => {
+  const name = "BLOCKING_INCIDENT_OPERATOR_EMAIL";
+  for (const mode of emailModes) {
+    const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
+    assert.ok(graph.variables.ignore.some(pattern => ignores(pattern, "worker", name)));
+    assert.equal(graph.variables.ignore.some(pattern => ignores(pattern, "api", name)), false);
+    for (const service of graph.resources) assert.equal(service.variables?.[name], undefined);
+  }
+});
+
 test("the API and the worker's invitation sender get the same public origin", () => {
   for (const service of [api, worker]) {
     assert.deepEqual(service.variables.PUBLIC_ORIGIN, {
@@ -172,18 +181,14 @@ test("the API and the worker's invitation sender get the same public origin", ()
   }
 });
 
-test("the default graph disables pilot features without SMTP or recipient references", () => {
+test("the default graph keeps worker mail disabled without provider credentials or recipients", () => {
   for (const service of [api, worker]) {
-    for (const name of ["WAITLIST_INVITATIONS_ENABLED", "BLOCKING_INCIDENT_ALERTS_ENABLED"]) {
-      assert.equal(service.variables[name].value, "false");
-    }
     for (const name of [...mailSettings, ...mailCredentials, "WAITLIST_OPERATOR_EMAIL", "BLOCKING_INCIDENT_OPERATOR_EMAIL"]) {
       assert.equal(service.variables[name], undefined);
     }
   }
-  assert.equal(api.variables.WAITLIST_ENABLED, undefined);
-  assert.ok(plan.variables.ignore.some(pattern => ignores(pattern, "api", "WAITLIST_ENABLED")));
   assert.equal(worker.variables.EMAIL_TRANSPORT_BACKEND.value, "disabled");
+  assert.equal(api.variables.EMAIL_TRANSPORT_BACKEND.value, "disabled");
 });
 
 test("configured mail uses references in just the processes that consume them", () => {
@@ -199,16 +204,11 @@ test("configured mail uses references in just the processes that consume them", 
     const apiVariables = services.get("api");
     const workerVariables = services.get("worker");
     for (const variables of [apiVariables, workerVariables]) {
-      for (const name of ["WAITLIST_INVITATIONS_ENABLED", "BLOCKING_INCIDENT_ALERTS_ENABLED"]) {
-        assert.deepEqual(variables[name], { type: "sharedReference", name });
-      }
       assert.equal(variables[emailModeInput], undefined);
     }
-    for (const name of ["WAITLIST_ENABLED", "WAITLIST_OPERATOR_EMAIL"]) {
-      assert.deepEqual(apiVariables[name], { type: "sharedReference", name });
-      assert.equal(workerVariables[name], undefined);
-    }
-    for (const name of [...mailSettings, "BLOCKING_INCIDENT_OPERATOR_EMAIL"]) {
+    assert.deepEqual(apiVariables.WAITLIST_OPERATOR_EMAIL, { type: "sharedReference", name: "WAITLIST_OPERATOR_EMAIL" });
+    assert.equal(workerVariables.WAITLIST_OPERATOR_EMAIL, undefined);
+    for (const name of mailSettings) {
       assert.deepEqual(workerVariables[name], { type: "sharedReference", name });
       assert.equal(apiVariables[name], undefined);
     }
@@ -217,7 +217,7 @@ test("configured mail uses references in just the processes that consume them", 
       assert.equal(apiVariables[name], undefined);
     }
     assert.equal(workerVariables.EMAIL_TRANSPORT_BACKEND.value, "smtp");
-    assert.equal(apiVariables.EMAIL_TRANSPORT_BACKEND, undefined);
+    assert.equal(apiVariables.EMAIL_TRANSPORT_BACKEND.value, "smtp");
   }
 });
 
@@ -332,6 +332,7 @@ test("Resend credentials are referenced only by the mail worker", async () => {
   const graph = await evaluate({ ...sourceInputs, [emailModeInput]: "resend" });
   const vars = Object.fromEntries(graph.resources.map(r => [r.name, r.variables]));
   assert.equal(vars.worker.EMAIL_TRANSPORT_BACKEND.value, "resend");
+  assert.equal(vars.api.EMAIL_TRANSPORT_BACKEND.value, "resend");
   assert.deepEqual(vars.worker.RESEND_API_KEY, { type: "sharedReference", name: "RESEND_API_KEY" });
   assert.equal(vars.api.RESEND_API_KEY, undefined);
   assert.equal(vars.worker.EMAIL_SMTP_HOST, undefined);

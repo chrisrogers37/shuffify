@@ -51,6 +51,24 @@ def test_report_finds_missing_canonical_sources_before_replay_and_scopes_export(
     assert [r["record"] for r in report(runner, "export-activity", owner.id)] == ["email_settings"]
 
 
+@pytest.mark.parametrize("has_transport", [True, False])
+def test_cancel_backlog_requires_paused_transport_or_workspace_consent(db_app, has_transport):
+    from shuffify.services.activity_email import set_preference
+
+    if has_transport:
+        db_app.config["EMAIL_TRANSPORT"] = lambda message: pytest.fail("Maintenance dispatched mail")
+    owner = make_workspace("enrolled")
+    set_preference(db.session, owner.id, "shuffle", True, datetime.now(timezone.utc))
+    db.session.commit()
+    runner = db_app.test_cli_runner()
+    result = runner.invoke(args=["pause-activity-email", "--workspace", str(owner.id), "--cancel-backlog"])
+    if has_transport:
+        assert result.exit_code == 1
+        assert "Turn off this workspace's Activity email preferences" in result.output
+    else:
+        assert result.exit_code == 0
+
+
 def test_audit_covers_retained_starter_skip_and_all_linked_summaries_after_routine_deletion(db_app):
     from shuffify.services.scheduler_service import SchedulerService
     from tests.services.test_routine_incidents import make_schedule

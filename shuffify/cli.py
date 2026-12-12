@@ -85,7 +85,9 @@ def register_cli(app: Flask) -> None:
     @_workspace_option
     @click.option("--cancel-backlog", is_flag=True, help="Cancel unsubmitted work after stopping owner mail.")
     def pause_activity_email(workspace_id, cancel_backlog):
-        """Inspect the rollback backlog or cancel it while owner mail is disabled."""
+        """Inspect the queue or cancel unsubmitted mail for a paused workspace."""
+        from shuffify.models.activity_email import ActivityEmailPreference as Preference
+        from shuffify.models.activity_email import activity_email_available
         from shuffify.models.db import db
         from shuffify.services.account_closure import lock_account
         from shuffify.services.activity_audit import activity_audit, cancel_activity_backlog
@@ -94,9 +96,10 @@ def register_cli(app: Flask) -> None:
         if not cancel_backlog:
             click.echo(json.dumps(activity_audit(db.session, workspace_id)))
             return
-        if app.config["ACTIVITY_EMAIL_ENABLED"]:
-            raise click.ClickException("Disable Activity email on the writer and workers before canceling the backlog.")
         lock_account(db.session, workspace.user_id)
+        enrolled = db.select(Preference.workspace_id).where(Preference.workspace_id == workspace_id, Preference.enabled)
+        if activity_email_available(app.config) and db.session.scalar(enrolled.limit(1)) is not None:
+            raise click.ClickException("Turn off this workspace's Activity email preferences before canceling backlog.")
         result = cancel_activity_backlog(db.session, workspace_id)
         db.session.commit()
         click.echo(json.dumps(result))

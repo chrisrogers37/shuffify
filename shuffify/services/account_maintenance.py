@@ -57,8 +57,7 @@ def account_maintenance(app):
 
         while not stop.is_set():
             with app.app_context():
-                if app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
-                    _run_task(lambda: drain_incident_alerts(limit=5))
+                _run_task(lambda: drain_incident_alerts(limit=5))
                 _run_task(lambda: dispatch(limit=5))
                 _run_task(lambda: drain_verification_emails(limit=5))
                 _run_task(lambda: drain_activity_deliveries(limit=5))

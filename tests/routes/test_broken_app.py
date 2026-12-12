@@ -154,7 +154,6 @@ def test_list_read_refreshes_a_token_that_expired_after_client_construction(
     db_app, fake_spotify, connected, mocker, monkeypatch, path, fault, failure_type, expected_response, health_after,
     incidents,
 ):
-    db_app.config["BLOCKING_INCIDENT_ALERTS_ENABLED"] = True
     client, ids = connected
     with client.session_transaction() as session:
         session["spotify_token"] = {

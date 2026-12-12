@@ -2,12 +2,12 @@
 
 Activity belongs to the signed-in workspace. Its stable links open through sign-in and recheck the current owner and Spotify access. An incident's opening, review, correction and recovery share a timeline. Marking a partial reviewed records the owner's decision. A playlist hold has its own guarded review in the workshop. Once a held slot records its skip, releasing the hold leaves that slot final and restores eligibility for the next scheduled run.
 
-## Release Activity first
+## Reconcile the Activity feed
 
-1. Apply the database migrations before running the new web/API and worker versions. Keep `ACTIVITY_FEED_ENABLED=false` and `ACTIVITY_EMAIL_ENABLED=false` during the upgrade.
+1. Apply the database migrations before running the new web/API and worker versions.
 2. For each workspace run `flask audit-activity --workspace ID`. The read-only JSON report compares retained activity logs, execution history and withdrawal receipts to owner feed references. Its scheduled section reclassifies recorded commands and final skips, checks their slot facts, and looks for the opening, repeat or supporting evidence required by each qualifying outcome. It reports fixed upper source IDs and up to ten missing or mismatched execution IDs for each check. Private commands outside the Activity catalog are excluded. When the schedule has changed and its recorded interval is also missing, `cadence_unavailable` identifies slots whose adjacency can no longer be established. A deleted source has no remaining evidence to reconcile.
 3. Run `flask backfill-activity --workspace ID --page-size 100` and repeat the audit. Source high-water marks bound each pass. Concurrent current sources publish their own feed references. Historical imports carry a feed-only marker. Let the worker drain pending slot projections, then sample the reported source IDs and corresponding owner-visible entries.
-4. Enable `ACTIVITY_FEED_ENABLED=true` for the API and worker. Keep owner email off while checking an older link through sign-in, a second workspace, routine filters, withheld Spotify data, independent playlist writes, and a real worker restart in the held-slot case.
+4. Use the mail-disabled harness below to check an older link through sign-in, a second workspace, routine filters, withheld Spotify data, independent playlist writes, and a real worker restart in the held-slot case.
 
 ## Qualify email separately
 
@@ -32,7 +32,7 @@ scripts/harness.sh down
 unset HARNESS_ACTIVITY_MAIL_PORT
 ```
 
-Enable production owner mail only after the separate release authorization. A workspace owner selects each activity type in Settings. A new verified alternative pauses delivery until confirmed or canceled. Existing accounts obtain a current default recipient through a verified Google sign-in. Re-enrollment and address changes apply prospectively.
+Set the same `EMAIL_TRANSPORT_BACKEND` on the API and worker so the API can advertise the worker’s mail service. An absent setting defaults to `disabled`. Configure the sender and provider credentials on the worker. A workspace owner selects each activity type in Settings. A new verified alternative pauses delivery until confirmed or canceled. Existing accounts obtain a current default recipient through a verified Google sign-in. Re-enrollment and address changes apply prospectively.
 
 ## Investigate delivery
 
@@ -44,6 +44,6 @@ The submission boundary begins when the worker contacts the provider. A later op
 
 ## Rollback and data requests
 
-Disable `ACTIVITY_EMAIL_ENABLED` on the API and every worker. The feed can continue independently. Preview the queue with `flask pause-activity-email --workspace ID`. Run the same command with `--cancel-backlog` to cancel pending and retryable intents and clear pre-pause feed and slot markers. Repeat the audit before reactivation. Unknown and accepted records retain their reconciliation history. To roll back the feed interface, disable `ACTIVITY_FEED_ENABLED` and keep the additive schema while compatible code runs.
+An owner can turn off a type in Settings to cancel its unsubmitted deliveries. To clear all outstanding mail for one workspace, turn off every type. Disabling the deployment’s email transport on both the API and worker also allows this, and pauses every email audience. Preview the queue with `flask pause-activity-email --workspace ID`, then run the command with `--cancel-backlog`. It clears pending and retryable intents and outstanding feed and slot markers under the account lock. Unknown and accepted submissions keep their history. Activity and its incident links continue to work.
 
 For a verified owner data request, use `flask export-activity --workspace ID` to stream the owner-visible Activity, incident transitions, current enrollment and delivery outcomes as JSON Lines. Treat this output as personal data. Workspace access and grant erasure govern what can be exported. Account erasure removes the workspace's feed, alternate recipient, pending verification and delivery rows. Waitlist invitations and operator alerts retain their separate recipients, commands and queues.

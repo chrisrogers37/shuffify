@@ -21,7 +21,7 @@ from tests.workspaces import saved_workspace, session_values
 
 
 def test_operator_can_review_and_queue_once(app, client):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_INVITATIONS_ENABLED=True, PUBLIC_ORIGIN="http://localhost")
+    app.config.update(PUBLIC_ORIGIN="http://localhost")
     uri = "/api/ops/waitlist"
     assert client.post("/api/waitlist", json={"email": "listener@example.test"}).status_code == 202
     assert client.get(uri).status_code == 401
@@ -44,8 +44,6 @@ def test_operator_can_review_and_queue_once(app, client):
 
 def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
     config = dict(
-        WAITLIST_ENABLED=True,
-        WAITLIST_INVITATIONS_ENABLED=True,
         WAITLIST_TELEGRAM_BOT_TOKEN="test",
         WAITLIST_TELEGRAM_OPERATOR_ID="42",
         WAITLIST_TELEGRAM_WEBHOOK_SECRET="secret",
@@ -75,12 +73,6 @@ def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
     assert client.post(uri, headers=headers, json=body).status_code == 403
     callback["from"]["id"] = 42
     telegram.assert_not_called()
-    app.config["WAITLIST_INVITATIONS_ENABLED"] = False
-    assert client.post(uri, headers=headers, json=body).status_code == 200
-    telegram.assert_called_once_with("test", "answerCallbackQuery", {
-        "callback_query_id": "cb", "text": "Waitlist invitations are disabled",
-    })
-    app.config["WAITLIST_INVITATIONS_ENABLED"] = True
     for toast in ("Invitation queued.", "Already admitted.", "Already signed up."):
         telegram.reset_mock()
         if toast == "Already signed up.":
@@ -108,8 +100,6 @@ def test_telegram_operator_only_and_duplicate_safe(app, client, monkeypatch):
 )
 def test_resend_records_only_acknowledged_delivery(app, client, monkeypatch, status, receipt, expected):
     app.config.update(
-        WAITLIST_ENABLED=True,
-        WAITLIST_INVITATIONS_ENABLED=True,
         EMAIL_TRANSPORT_BACKEND="resend",
         EMAIL_FROM="invites@mail.example.test",
         RESEND_API_KEY="fake",
@@ -134,8 +124,6 @@ ADD = f"{OPS}/admit"
 
 def _set_up_operator(app, client):
     app.config.update(
-        WAITLIST_ENABLED=True,
-        WAITLIST_INVITATIONS_ENABLED=True,
         WAITLIST_OPERATOR_EMAIL="operator@example.test",
         PUBLIC_ORIGIN="http://localhost",
     )

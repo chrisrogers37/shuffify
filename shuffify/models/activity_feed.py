@@ -7,7 +7,7 @@ from sqlalchemy import and_, case, event, inspect, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.enums import ActivityType
-from shuffify.models.activity_email import ActivityEmailDelivery, owner_email_enabled
+from shuffify.models.activity_email import ActivityEmailDelivery, activity_email_available
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
 from shuffify.models.routine_slot_fact import RoutineSlotFact
 
@@ -55,7 +55,7 @@ _SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
 
 
 def email_enabled():
-    return has_app_context() and owner_email_enabled(current_app.config)
+    return has_app_context() and activity_email_available(current_app.config)
 
 
 def insert_feed_event(connection, *, offer_email=True, **values):

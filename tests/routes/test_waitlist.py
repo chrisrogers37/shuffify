@@ -7,10 +7,7 @@ import limits.storage.memory as limit_memory
 from shuffify.models.db import WaitlistEntry, WaitlistOperatorEmailOutbox, db
 
 
-def test_waitlist_flag_and_duplicate_acknowledgement(app, client):
-    app.config["WAITLIST_ENABLED"] = False
-    assert client.post("/api/waitlist", json={"email": "a@example.test"}).status_code == 404
-    app.config["WAITLIST_ENABLED"] = True
+def test_public_waitlist_duplicate_acknowledgement(app, client):
     app.config["WTF_CSRF_ENABLED"] = True
 
     first = client.post("/api/waitlist", json={"email": " A@Example.Test "})
@@ -25,8 +22,6 @@ def test_waitlist_flag_and_duplicate_acknowledgement(app, client):
 
 
 def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
-    app.config["WAITLIST_ENABLED"] = True
-
     assert client.post("/api/waitlist", json={"email": "a..b@example.test"}).status_code == 400
     assert client.post("/api/waitlist", json={"email": "a\ud800@example.test"}).status_code == 400
     assert client.post("/api/waitlist", data={"email": "a@example.test"}).status_code == 415
@@ -39,7 +34,7 @@ def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
 
 
 def test_waitlist_checks_the_byte_after_the_chunked_body_limit(app, client):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    app.config.update(WAITLIST_OPERATOR_EMAIL="operator@example.test")
 
     def submit(email, size):
         body = ('{"email":"' + email + '"}').encode()
@@ -58,13 +53,11 @@ def test_waitlist_checks_the_byte_after_the_chunked_body_limit(app, client):
     _assert_intake_count(app, 1)
 
 
-def test_ssr_waitlist_status_is_public_and_uncached(app, client):
-    for enabled in (False, True):
-        app.config["WAITLIST_ENABLED"] = enabled
-        response = client.get("/api/waitlist")
-        assert response.status_code == 200
-        assert response.json == {"open": enabled, "success": True}
-        assert response.headers["Cache-Control"] == "no-store"
+def test_ssr_waitlist_status_is_public_and_uncached(client):
+    response = client.get("/api/waitlist")
+    assert response.status_code == 200
+    assert response.json == {"open": True, "success": True}
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def _submit(client, index, address="192.0.2.10"):
@@ -82,7 +75,7 @@ def _assert_intake_count(app, expected):
 
 
 def test_waitlist_per_ip_minute_exact_and_one_over(app, client):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    app.config.update(WAITLIST_OPERATOR_EMAIL="operator@example.test")
     for index in range(5):
         assert _submit(client, index) == 202
     assert _submit(client, 5) == 429
@@ -90,7 +83,7 @@ def test_waitlist_per_ip_minute_exact_and_one_over(app, client):
 
 
 def test_waitlist_per_ip_day_exact_and_one_over(app, client, monkeypatch):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    app.config.update(WAITLIST_OPERATOR_EMAIL="operator@example.test")
     start = time.time()
     elapsed = 0
     monkeypatch.setattr(limit_memory, "time", SimpleNamespace(time=lambda: start + elapsed))
@@ -104,7 +97,7 @@ def test_waitlist_per_ip_day_exact_and_one_over(app, client, monkeypatch):
 
 
 def test_waitlist_global_hour_exact_and_one_over_across_addresses(app, client):
-    app.config.update(WAITLIST_ENABLED=True, WAITLIST_OPERATOR_EMAIL="operator@example.test")
+    app.config.update(WAITLIST_OPERATOR_EMAIL="operator@example.test")
     for index in range(300):
         assert _submit(client, index, f"192.0.2.{index // 5 + 1}") == 202
     assert _submit(client, 300, "192.0.2.61") == 429

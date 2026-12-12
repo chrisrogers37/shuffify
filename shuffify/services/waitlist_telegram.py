@@ -49,7 +49,7 @@ def notify(config, entry_id, email):
         logger.warning("Telegram waitlist notification queue is full")
         return
     buttons = [_review_button(config, "Review requests")]
-    if config["WAITLIST_INVITATIONS_ENABLED"]:
+    if config.get("PUBLIC_ORIGIN"):
         buttons.append({"text": "Admit", "callback_data": f"raccoon-admit:{entry_id}"})
     joined = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     payload = {"chat_id": chat, "text": f"New raccoon.fm waitlist request\n{email}\n{joined}", "protect_content": True,

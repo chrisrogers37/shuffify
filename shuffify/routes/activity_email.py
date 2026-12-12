@@ -3,6 +3,7 @@
 from flask import current_app, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
+from shuffify.models.activity_email import activity_email_available
 from shuffify.models.db import db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
 from shuffify.services import account_closure
@@ -16,9 +17,7 @@ def activity_email_settings():
     workspace = get_db_workspace()
     if workspace is None:
         return json_error("Please sign in to an active account.", 401)
-    if not current_app.config["ACTIVITY_FEED_ENABLED"]:
-        return json_error("Activity email settings are unavailable.", 404)
-    available = consent.owner_email_enabled(current_app.config)
+    available = activity_email_available(current_app.config)
     if request.method == "POST":
         payload = request.get_json(silent=True)
         requested_workspace = payload.get("workspace_id") if isinstance(payload, dict) else None

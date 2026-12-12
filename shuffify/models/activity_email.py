@@ -5,9 +5,9 @@ from shuffify.models.db import UTCDateTime, db
 UNSUBMITTED = ("pending", "retryable")
 
 
-def owner_email_enabled(config):
-    """Whether this deployment captures, offers and sends owner Activity email."""
-    return bool(config.get("ACTIVITY_FEED_ENABLED") and config.get("ACTIVITY_EMAIL_ENABLED"))
+def activity_email_available(config):
+    """The API and worker share a backend name; only the worker owns delivery credentials."""
+    return config.get("EMAIL_TRANSPORT_BACKEND") in {"smtp", "resend"} or callable(config.get("EMAIL_TRANSPORT"))
 
 
 class ActivityEmailRecipient(db.Model):

@@ -46,34 +46,34 @@ def issue(client, ws_id, sink, address):
 def sink(db_app, monkeypatch):
     messages = []
     monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT", messages.append)
-    monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     return messages
 
 
 def test_legacy_preference_and_other_types_do_not_enroll(auth_client, db_app):
-    ws = workspace_of("user123")
-    db.session.get(WorkspaceSettings, ws.id).notifications_enabled = True
+    workspace = workspace_of("user123")
+    workspace_id, subject = workspace.id, workspace.user.google_sub
+    db.session.get(WorkspaceSettings, workspace_id).notifications_enabled = True
     db.session.commit()
     response = auth_client.get(PATH)
     assert response.cache_control.no_store
     assert not response.json["available"]
     assert response.json["types"] and not any(t["enabled"] for t in response.json["types"])
-    assert choose(auth_client, ws.id, "replace", address="outside@example.test").status_code == 503
-    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
-    assert choose(auth_client, ws.id, "preference", type=["wrong"], enabled=True).status_code == 400
+    assert choose(auth_client, workspace_id, "replace", address="outside@example.test").status_code == 503
+    assert choose(auth_client, workspace_id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    assert choose(auth_client, workspace_id, "preference", type=["wrong"], enabled=True).status_code == 400
     now = closure.utcnow()
-    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, now) is None
-    UserService.sign_in_with_google(identity(ws.user.google_sub, email="owner@gmail.com"))
+    assert consent.eligible_recipient(db.session, workspace_id, PARTIAL, now) is None
+    UserService.sign_in_with_google(identity(subject, email="owner@gmail.com"))
     assert auth_client.get(PATH).json["recipient"] == "owner@gmail.com"
-    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, now) is None
+    assert consent.eligible_recipient(db.session, workspace_id, PARTIAL, now) is None
     current = closure.utcnow()
-    snap = consent.eligible_recipient(db.session, ws.id, PARTIAL, current)
+    snap = consent.eligible_recipient(db.session, workspace_id, PARTIAL, current)
     assert snap.address == "owner@gmail.com"
-    assert consent.eligible_recipient(db.session, ws.id, "shuffle", current) is None
-    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=False).status_code == 200
-    assert choose(auth_client, ws.id, "preference", type=PARTIAL, enabled=True).status_code == 200
-    assert consent.eligible_recipient(db.session, ws.id, PARTIAL, current) is None
-    new = consent.eligible_recipient(db.session, ws.id, PARTIAL, closure.utcnow())
+    assert consent.eligible_recipient(db.session, workspace_id, "shuffle", current) is None
+    assert choose(auth_client, workspace_id, "preference", type=PARTIAL, enabled=False).status_code == 200
+    assert choose(auth_client, workspace_id, "preference", type=PARTIAL, enabled=True).status_code == 200
+    assert consent.eligible_recipient(db.session, workspace_id, PARTIAL, current) is None
+    new = consent.eligible_recipient(db.session, workspace_id, PARTIAL, closure.utcnow())
     assert new.preference_version == snap.preference_version + 2
 
 
@@ -222,7 +222,6 @@ def test_concurrent_confirmation_consumes_one_challenge(postgres_app, monkeypatc
     from tests.services.operations.test_repository import race
 
     sink = []
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
     monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT", sink.append)
     with postgres_app.app_context():
         ws = make_workspace()
@@ -280,8 +279,8 @@ def test_restore_requires_current_verification_after_a_paused_sign_in(auth_clien
 
 def test_api_without_transport_queues_and_worker_delivers_only_latest_request(auth_client, db_app, monkeypatch):
     ws = workspace_of("user123")
-    monkeypatch.setitem(db_app.config, "ACTIVITY_EMAIL_ENABLED", True)
-    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", "disabled")
+    monkeypatch.setitem(db_app.config, "CONFIG_NAME", "production")
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", "resend")
     assert auth_client.get(PATH).json["available"]
     for address in ("first@example.test", "second@example.test"):
         assert choose(auth_client, ws.id, "replace", address=address).json["pending"] == address
@@ -384,8 +383,8 @@ def test_worker_maintenance_sends_a_request_queued_by_an_api_without_transport(p
         messages.append(message)
         received.set()
 
-    monkeypatch.setitem(postgres_app.config, "ACTIVITY_EMAIL_ENABLED", True)
-    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT_BACKEND", "disabled")
+    monkeypatch.setitem(postgres_app.config, "CONFIG_NAME", "production")
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT_BACKEND", "resend")
     monkeypatch.setattr(account_maintenance, "advance", lambda *cursors: cursors)
     client = postgres_app.test_client()
     with postgres_app.app_context():
