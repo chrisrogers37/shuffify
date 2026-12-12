@@ -9,6 +9,7 @@
                     <p>Google provides your account identifier, email address and verification status, display name, and profile image when you sign in. Spotify provides information about your Spotify account and playlists after you connect it. We store:</p>
                     <ul>
                         <li><strong>Waitlist and invitations:</strong> We store the email address you submit to the waitlist or the address an operator invites, along with records of the request, invitation and sign-up. After you join the waitlist, your browser can remember that you submitted a request. This browser preference contains no email address.</li>
+                        <li><strong>Activity email:</strong> You can choose which new Activity types are emailed to your verified sign-in address. If you choose an alternate address, we store it and a temporary verification record. Delivery pauses until you confirm or cancel the change. We keep your per-type choices and delivery status. Turning a type off cancels its queued emails. An email already submitted may arrive.</li>
                         <li><strong>Google sign-in:</strong> Your Google account identifier, verified email address, display name, and profile image URL</li>
                         <li><strong>Profile Information:</strong> Your Spotify user ID, display name, profile image URL, country, and Spotify subscription level</li>
                         <li><strong>Authentication Tokens:</strong> The OAuth access and refresh tokens Spotify issues so that raccoon.fm can work with your playlists</li>
@@ -47,7 +48,7 @@
                     <p><strong>What we do NOT store:</strong> We do not store your Spotify password, any audio, or any payment information. The copy of your refresh token that we keep for your schedules is encrypted at rest.</p>
                     <p><strong>Data Retention:</strong> Snapshots are capped per playlist by your settings. You can delete snapshots, schedules, raid sources, track locks, and workshop sessions in the app.</p>
                     <p><strong>Spotify withdrawal:</strong> raccoon.fm deletes covered Spotify data from its live systems promptly and within five days of the earliest withdrawal of Spotify access, including when you disconnect Spotify, request account closure, or withdraw access through Spotify.</p>
-                    <p><strong>Account closure:</strong> After raccoon.fm finishes closing your account locally, a 14-day period begins in which you can undo closure. Sign in with Google to see the exact deadline in Settings. If you let that period expire, raccoon.fm purges the remaining live account records, including your Google-linked identity and login history. If you undo closure, authorize Spotify again so raccoon.fm can read your current playlists. Routines stay disabled until you choose to enable them individually.</p>
+                    <p><strong>Account closure:</strong> After raccoon.fm finishes closing your account locally, a 14-day period begins in which you can undo closure. Sign in with Google to see the exact deadline in Settings. If you let that period expire, raccoon.fm purges the remaining live account records, including your Google-linked identity, login history, Activity feed, email preferences, alternate address, verification records, and delivery records. Closure immediately turns off Activity email and cancels queued messages. If you undo closure, authorize Spotify again so raccoon.fm can read your current playlists. Routines stay disabled until you choose to enable them individually.</p>
                     <p>These deadlines apply to raccoon.fm’s live systems. Backup copies and provider-held records, such as hosting logs or error reports, may remain for the retention periods of those services. Google and Spotify apply their own retention policies to data they hold directly. Playlist changes already made in Spotify remain in Spotify.</p>
                     <p><strong>Security Measures:</strong> We use industry-standard security practices including encrypted token storage, HTTPS transport, and server-side session management.</p>
                 </section>
@@ -56,7 +57,7 @@
                     <h2 id="third-party-services-title">5. Third-Party Services</h2>
                     <p><strong>Spotify:</strong> We integrate with Spotify's Web API to access your playlist data. Spotify's own privacy policy applies to data collected by their service.</p>
                     <p><strong>Google:</strong> Google’s privacy policy applies to the information Google collects when you sign in.</p>
-                    <p><strong>Email delivery:</strong> Resend receives the recipient address and message content to deliver invitations and operator email. When private Telegram notifications are enabled, Telegram receives the waitlist email address and request details so an authorized operator can review and approve the request.</p>
+                    <p><strong>Email delivery:</strong> Resend receives the recipient address and message content to deliver invitations, operator email, address verification, and optional Activity email. An Activity email can include the selected event’s details and a link to your signed-in workspace. When private Telegram notifications are enabled, Telegram receives the waitlist email address and request details so an authorized operator can review and approve the request.</p>
                     <p><strong>Error Monitoring:</strong> When something fails, a report of the error may be sent to our error-monitoring provider, Sentry. Reports are scrubbed of tokens and other secrets and do not include cookies.</p>
                     <p><strong>No Data Sharing:</strong> We do not sell, rent, or share your personal data with third parties for marketing or commercial purposes.</p>
                 </section>
@@ -93,6 +94,6 @@
                 </section>
 
                 <section class="legal-updated" aria-label="Last updated">
-                    <p>Last updated: December 9, 2026</p>
+                    <p>Last updated: December 11, 2026</p>
                 </section>
             </div>

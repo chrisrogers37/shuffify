@@ -38,7 +38,7 @@ _SIGN_IN_LOCK = 0x5368756666696679
 # Deleting these histories leaves the workspace, preferences and disabled definitions.
 _SPOTIFY_HISTORY = {
     "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log", "workspace_feed_events",
-    "pending_raid_tracks", "track_locks", "routine_activation_receipts",
+    "pending_raid_tracks", "track_locks", "routine_activation_receipts", "routine_slot_facts",
     "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
 
@@ -140,7 +140,7 @@ def request_close(storage, user_id, epoch):
     controls = _controls()
     for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
         control = controls.read_control(storage, workspace_id)
-        withdrawal = controls.withdraw_workspace(storage, workspace_id)
+        withdrawal = controls.withdraw_workspace(storage, workspace_id, cause="account_closed")
         if control.state == "disconnected" and withdrawal.generation != control.generation:
             # A legacy disconnect can predate the closure and its new fence.
             connection = storage.scalar(select(SpotifyConnection).where(
@@ -154,6 +154,10 @@ def request_close(storage, user_id, epoch):
         storage.add(lifecycle)
     lifecycle.requested_at = lifecycle.changed_at = now
     lifecycle.session_epoch = new_epoch()
+    from shuffify.services.activity_email import close_enrollment
+
+    close_enrollment(storage, user_id, now)
+    user.activity_email_claim_current = False
     user.is_active = False
     schedules = select(Schedule.id).where(Schedule.workspace_id.in_(_workspaces(user_id)))
     _delete_deferred_fires(storage, schedules)
@@ -163,6 +167,12 @@ def request_close(storage, user_id, epoch):
     ).values(drip_enabled=False))
     storage.flush()
     return lifecycle
+
+
+def lock_active_session(storage, user_id, epoch):
+    """Lock the account and verify that this session can still act for it."""
+    user = lock_account(storage, user_id)
+    return bool(user and user.is_active and epoch == epoch_of(lifecycle_for(storage, user_id)))
 
 
 def _authorize_write(storage, user_id, epoch):
@@ -190,6 +200,9 @@ def restore(storage, user_id, epoch):
     lifecycle.requested_at = lifecycle.settled_at = lifecycle.purge_at = None
     lifecycle.changed_at = now
     lifecycle.session_epoch = new_epoch()
+    # A paused Google return authorizes recovery without refreshing the saved profile.
+    # Older closures may still carry a verified claim from before the closure.
+    user.activity_email_claim_current = False
     user.is_active = True
     storage.flush()
     return lifecycle

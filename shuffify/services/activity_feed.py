@@ -19,6 +19,7 @@ from shuffify.models.db import (
     Workspace,
 )
 from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.connection_incidents import opening_reason
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
 from shuffify.services.page_context_service import add_starter_context
 
@@ -59,11 +60,15 @@ LOCAL_REPAIR = {
 }
 TRANSITIONS = {
     "opened": "Opened for review.",
+    "grant_ended": "Spotify access ended and routines were disabled.",
+    **{f"reason_{reason}": message for reason, (message, _) in LOCAL_REPAIR.items()},
     "reviewed": "Marked reviewed.",
     "resolved": "The issue was resolved.",
     "held": "A scheduled run was skipped because its playlist still needs review.",
+    "member_corrected": "Later evidence changed a repeat in this incident.",
     "corrected": "Later evidence corrected the scheduled outcome.",
     "repeat": "The issue was recorded again.",
+    "support": "The previous scheduled slot recorded the same issue.",
 }
 
 
@@ -116,7 +121,12 @@ def _event_rows(workspace_id, show_spotify):
     ))
     # Restrict both the index and every canonical join. A pruned or mismatched source
     # cannot supply display fields or leave a visible entry, even without FK enforcement.
+    child = Event.__table__.alias("connection_transition")
+    grant_ended = and_(Event.type == "connection_paused", select(child.c.id).where(
+        child.c.workspace_id == Event.workspace_id, child.c.root_id == Event.id, child.c.transition == "grant_ended",
+    ).exists())
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
+                       SpotifyConnection.broken_reason, grant_ended.label("grant_ended"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
                        starter_attribution.label("starter_attribution"),
                        history_visible().label("history_visible"), _recorded_origin().label("origin")).join(
@@ -188,6 +198,19 @@ def _entry(row, show_spotify):
             reason if isinstance(reason, str) else None,
             ("Check the workspace’s Spotify connection.", "/setup/problem"),
         )
+    elif event.type == "connection_paused":
+        if event.state == "resolved":
+            value["description"] = "Spotify reconnected."
+            if row.grant_ended:
+                value["description"] += " Choose targets and enable the routines you want to resume."
+            value["href"] = "/routines"
+        else:
+            reason = "access_revoked" if row.grant_ended else row.broken_reason or opening_reason(event)
+            value["description"], value["href"] = LOCAL_REPAIR.get(reason, (
+                "Check the workspace’s Spotify connection.", "/setup/problem",
+            ))
+            if row.grant_ended:
+                value["description"] += " After reconnecting, choose targets and enable your routines."
     elif event.type == "grant_withdrawal":
         value["description"] = ("Spotify access ended before the last changes could be verified."
                                 if row.outcome_unknown else "Spotify access ended for this workspace.")
@@ -198,6 +221,12 @@ def _entry(row, show_spotify):
         value["description"] = run.get("scheduled_skip", {}).get("reason") or RUN_STATUS.get(
             run["status"], "Run status unavailable.",
         )
+        value["description"] = {
+            "routine_partial": "Some changes were verified before this run stopped. Review its recorded results.",
+            "routine_unverified": "Some dispatched playlist changes could not be verified. Review this operation.",
+            "routine_unchanged_failure": "Consecutive scheduled runs failed for the same reason without changes.",
+            "routine_busy": "Consecutive scheduled runs missed their retry window while the playlist was busy.",
+        }.get(event.type, value["description"])
         if run["schedule_id"] is not None:
             value["href"] = f"/routines?routine_id={run['schedule_id']}&view=history"
     elif show_spotify and row.JobExecution is not None:
@@ -312,8 +341,11 @@ _SOURCES = {
     "activity": (ActivityLog, ActivityLog.id,
                  (ActivityLog.activity_type, ActivityLog.created_at, ActivityLog.metadata_json)),
     "execution": (JobExecution, JobExecution.id,
+                  # Slot capture reads these too. Only accepted fires need the larger journal, so it stays lazy.
                   (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at,
-                   JobExecution.starter_outcome_version)),
+                   JobExecution.scheduled_for, JobExecution.completed_at, JobExecution.state, JobExecution.status,
+                   JobExecution.result_json, JobExecution.starter_outcome_version, JobExecution.starter_incarnation,
+                   JobExecution.starter_outcome, JobExecution.starter_changed_positions)),
     "withdrawal": (SpotifyGrantErasure, SpotifyGrantErasure.generation, (SpotifyGrantErasure.observed_at,)),
 }
 

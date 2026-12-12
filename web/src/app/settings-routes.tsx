@@ -8,6 +8,7 @@ import {
 } from "../auth/SessionProvider";
 import { AppShell } from "../shell/Shell";
 import { Button } from "../components/ui/controls";
+import { ActivityEmail } from "../pages/settings/ActivityEmail";
 import { AccountControls } from "../pages/settings/AccountControls";
 import type { AccountStatus } from "../pages/settings/account";
 import { WaitlistPage } from "../pages/ops/WaitlistPage";
@@ -62,6 +63,9 @@ function WorkspaceSettings({
                 <SettingsPage />
               </div>
             )}
+            {signedIn?.activity_email_settings_enabled && account?.state === "active" && (
+              <ActivityEmail workspaceId={signedIn.workspace.id} />
+            )}
             {signedIn && (
               <section className="sh-settings-section sh-settings-account" aria-labelledby="account-settings-title">
                 <h2 className="sh-heading" id="account-settings-title">Account</h2>
@@ -78,10 +82,10 @@ function WorkspaceSettings({
                         <dt className="sh-field-label">Appearance</dt>
                         <dd className="sh-field-help">Theme selection is not available yet. Your saved preference is preserved.</dd>
                       </div>
-                      <div>
+                      {!signedIn.activity_email_settings_enabled && <div>
                         <dt className="sh-field-label">Routine notifications</dt>
                         <dd className="sh-field-help">Notifications are not available yet. Your saved preference is preserved.</dd>
-                      </div>
+                      </div>}
                     </dl>
                   </>
                 )}

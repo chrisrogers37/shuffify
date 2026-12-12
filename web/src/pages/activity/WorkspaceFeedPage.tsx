@@ -5,7 +5,8 @@ import type {
   FeedEntry,
   QuickStats,
 } from "../../api/contracts";
-import { ApiRequestError, retryDeadline } from "../../api/errors";
+import { record } from "../../api/guards";
+import { ApiRequestError, ProtocolError, retryDeadline } from "../../api/errors";
 import { useServices } from "../../auth/SessionProvider";
 import { RetainedRestorationTasks } from "../../components/results/OperationRestoration";
 import { Button, Select } from "../../components/ui/controls";
@@ -85,7 +86,33 @@ function FeedView({
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewError, setReviewError] = useState(false);
   const target = activityTarget(hash);
+  const selected = target ? entries[0] : undefined;
+  async function markReviewed(entryId: number) {
+    setReviewing(true);
+    setReviewError(false);
+    try {
+      const result = await api.request<unknown>(`/api/activity/feed/${entryId}/review`, {
+        method: "POST",
+        json: { workspace_id: workspaceId },
+      });
+      if (result.status !== "completed" || !record(result.data) ||
+          result.data.workspace_id !== workspaceId || result.data.entry_id !== entryId ||
+          result.data.state !== "reviewed") {
+        throw new ProtocolError("Activity review could not be confirmed.");
+      }
+      setAttempt((n) => n + 1);
+    } catch {
+      setReviewError(true);
+      setEntries([]);
+      onPage(null, true);
+      setAttempt((n) => n + 1);
+    } finally {
+      setReviewing(false);
+    }
+  }
   const pageScope = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -184,6 +211,13 @@ function FeedView({
           />
         ))}
       </div>
+      {selected?.type === "routine_partial" && selected.state === "open" && (
+        <div>
+          <p>Mark this result reviewed once you have checked the changes. Playlist holds have their own review.</p>
+          <Button disabled={reviewing} onClick={() => void markReviewed(selected.id)}>Mark reviewed</Button>
+        </div>
+      )}
+      {reviewError && <p role="alert">Your review could not be confirmed. Check the current status before retrying.</p>}
       {pending && <State kind="loading" title="Loading activity…" />}
       {error && (
         <ReadError

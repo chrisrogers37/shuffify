@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from shuffify.enums import ConnectionStatus
+from shuffify.models.activity_email import ActivityEmailPreference, ActivityEmailRecipient
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -39,13 +40,17 @@ NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
 def owned_rows(workspace_id):
     """One row of each kind a workspace owns."""
+    routine = Schedule(workspace_id=workspace_id, job_type="shuffle", target_playlist_id="p1")
     return [
         WorkspaceSettings(workspace_id=workspace_id),
+        ActivityEmailRecipient(workspace_id=workspace_id, version=1, effective_at=NOW, issuance_count=0),
+        ActivityEmailPreference(workspace_id=workspace_id, activity_type="routine_partial", version=1,
+                                effective_at=NOW, enabled=True),
         WorkspaceControl(workspace_id=workspace_id, generation=1, state="disconnected", changed_at=NOW),
         SpotifyGrantErasure(workspace_id=workspace_id, generation=1, observed_at=NOW),
         WorkshopSession(workspace_id=workspace_id, playlist_id="p1", session_name="Saved", track_uris_json="[]"),
         UpstreamSource(workspace_id=workspace_id, target_playlist_id="p1", source_type="own"),
-        Schedule(workspace_id=workspace_id, job_type="shuffle", target_playlist_id="p1"),
+        routine,
         RoutineActivationReceipt(workspace_id=workspace_id, request_key="key", payload_hash="hash", schedule_id=1,
                                  schedule_created_at=NOW),
         RoutineStarterVisit(workspace_id=workspace_id, eligible_at=NOW, surface="library",
@@ -59,7 +64,8 @@ def owned_rows(workspace_id):
         TrackLock(workspace_id=workspace_id, spotify_playlist_id="p1", track_uri="spotify:track:1", position=0),
         PendingRaidTrack(workspace_id=workspace_id, target_playlist_id="p1", track_uri="spotify:track:1",
                          track_name="Track"),
-        JobExecution(workspace_id=workspace_id, status="success"),
+        JobExecution(workspace_id=workspace_id, schedule=routine, scheduled_for=NOW,
+                     kind="schedule_run", state="queued", status="queued"),
     ]
 
 

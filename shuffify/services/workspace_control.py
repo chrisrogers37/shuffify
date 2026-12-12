@@ -15,6 +15,12 @@ from shuffify.enums import ConnectionStatus
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
+from shuffify.services.connection_incidents import (
+    lock_broken_grant,
+    record_enabled_routine,
+    record_withdrawal,
+    routine_affected,
+)
 from shuffify.services.starter_provenance import STARTER_OUTCOME_VERSION
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
 
@@ -122,6 +128,8 @@ def set_workspace_paused(storage, workspace_id, paused):
     status = _set_control(storage, workspace_id, state, current.generation, current=current)
     if paused:
         cancel_queued(storage, workspace_id, status.changed_at, pause_cancellation())
+    elif routine_affected(storage, workspace_id, status):
+        record_enabled_routine(storage, lock_broken_grant(storage, workspace_id, status))
     invalidate_on_commit(storage)
     return status
 
@@ -141,13 +149,14 @@ def pause_cancellation():
     return _not_written("workspace_paused", "This operation was canceled when the workspace was paused.")
 
 
-def withdraw_workspace(storage, workspace_id):
+def withdraw_workspace(storage, workspace_id, *, cause="local_withdrawal"):
     """Fence dispatch, clear the grant and cancel queued work in one transaction."""
 
     current = lock_control(storage, workspace_id)
     if current.state == "withdrawn":
         return current
     status = _set_control(storage, workspace_id, "withdrawn", current.generation + 1, current=current)
+    record_withdrawal(storage, workspace_id, current, status, cause)
     storage.execute(update(SpotifyConnection).where(SpotifyConnection.workspace_id == workspace_id).values(
         client_id=None, encrypted_refresh_token=None, status=ConnectionStatus.UNCHECKED,
         status_changed_at=status.changed_at, broken_reason=None,
@@ -192,7 +201,7 @@ def disconnect_workspace(storage, workspace_id):
     if current.state == "disconnected" and can_start_connect(storage, workspace_id, current):
         # A reconnect can already have started while the workspace is disconnected.
         return _set_control(storage, workspace_id, "disconnected", current.generation + 1, current=current)
-    return withdraw_workspace(storage, workspace_id)
+    return withdraw_workspace(storage, workspace_id, cause="owner_disconnected")
 
 
 def withdrawal_is_settled(storage, workspace_id):

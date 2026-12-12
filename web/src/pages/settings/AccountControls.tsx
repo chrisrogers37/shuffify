@@ -28,7 +28,7 @@ const confirmations: Partial<Record<AccountAction, ConfirmOptions>> = {
   },
   close: {
     title: "Close your raccoon.fm account?",
-    message: `This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. ${erasure} Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.`,
+    message: `This immediately disconnects Spotify and stops new work. A change already sent to Spotify may still happen. ${erasure} Activity email is turned off and queued emails are canceled. An email already submitted may arrive. Undoing closure does not bring them back. Your playlists stay in Spotify. You can leave this page while closure finishes. After that, sign in with Google and undo closure in Settings within 14 days.`,
     confirmLabel: actionLabels.close,
     danger: true,
   },

@@ -23,6 +23,7 @@ from shuffify.services.base import commit_failure, lock_workspace_inventory
 from shuffify.services.credential_refresher import bound_lock_wait, preserve_kept_rotation, serialize_refresh
 from shuffify.services.google_oidc import GoogleIdentity
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.waitlist import verified_google_email
 from shuffify.services.workspace_control import accept_connect
 
 logger = logging.getLogger(__name__)
@@ -278,6 +279,7 @@ class UserService:
             profile_image_url=identity.picture,
             email=identity.email,
             email_verified=identity.email_verified,
+            activity_email_claim_current=verified_google_email(identity) is not None,
             last_login_at=now,
             login_count=1,
         )
@@ -332,9 +334,14 @@ class UserService:
             person.display_name = identity.name
         if identity.picture is not None:
             person.profile_image_url = identity.picture
+        from shuffify.services.activity_email import invalidate_sign_in_recipient, verified_sign_in
+        previous_recipient = verified_sign_in(person)
+        person.activity_email_claim_current = verified_google_email(identity) is not None
         if identity.email is not None:
             person.email = identity.email
             person.email_verified = identity.email_verified
+        if previous_recipient != verified_sign_in(person):
+            invalidate_sign_in_recipient(db.session, person.id, now)
         person.last_login_at = now
         person.login_count = (person.login_count or 0) + 1
         person.updated_at = now
