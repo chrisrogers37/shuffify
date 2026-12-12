@@ -5,7 +5,6 @@ from functools import wraps
 from flask import current_app, request, session
 from sqlalchemy import select
 
-from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.routes import api_bp, get_db_workspace, json_error, json_success, no_store
@@ -19,7 +18,8 @@ def _access(workspace_id):
     return db.session.execute(
         select(Workspace.id, Workspace.user_id, SpotifyConnection.id.label("connection_id"),
                SpotifyConnection.status, SpotifyConnection.credential_generation, SpotifyConnection.control_generation,
-               WorkspaceControl.state, WorkspaceControl.generation)
+               WorkspaceControl.state, WorkspaceControl.generation,
+               activity_feed.history_visible().label("history_visible"))
         .select_from(Workspace).join(User, Workspace.user_id == User.id)
         .outerjoin(SpotifyConnection, SpotifyConnection.workspace_id == Workspace.id)
         .outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Workspace.id)
@@ -28,7 +28,7 @@ def _access(workspace_id):
 
 
 def _show_history(access):
-    return access.status == ConnectionStatus.OK and access.state not in ("withdrawn", "disconnected")
+    return bool(access.history_visible)
 
 
 def _feed_reader(view):

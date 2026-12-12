@@ -6,7 +6,7 @@ from urllib.parse import quote
 from sqlalchemy import Integer, String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
-from shuffify.enums import ActivityType, ConnectionStatus, JobType
+from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus, JobType
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.activity_feed import is_routine_run, project_source
 from shuffify.models.db import (
@@ -53,9 +53,9 @@ RUN_STATUS = {
     "skipped": "The run was skipped.",
 }
 LOCAL_REPAIR = {
-    "app_rejected": ("Spotify did not accept the workspace’s app.", "/setup/3"),
-    "user_not_allowed": ("Add your Spotify account to the app’s user list, then reconnect.", "/setup/3"),
-    "access_revoked": ("Spotify access was removed. Reconnect Spotify.", "/setup/4"),
+    BrokenReason.APP_REJECTED: ("Spotify did not accept the workspace’s app.", "/setup/3"),
+    BrokenReason.USER_NOT_ALLOWED: ("Add your Spotify account to the app’s user list, then reconnect.", "/setup/3"),
+    BrokenReason.ACCESS_REVOKED: ("Spotify access was removed. Reconnect Spotify.", "/setup/4"),
 }
 TRANSITIONS = {
     "opened": "Opened for review.",
@@ -94,17 +94,26 @@ def _recorded_origin():
     )
 
 
-def _event_rows(workspace_id, show_spotify):
-    # Restrict both the index and every canonical join. A pruned or mismatched source
-    # cannot supply display fields or leave a visible entry, even without FK enforcement.
-    history_visible = and_(
+def history_visible():
+    """Whether the outer-joined grant allows Spotify history. No connection gives NULL, which hides it."""
+    return and_(
         SpotifyConnection.status == ConnectionStatus.OK,
         or_(WorkspaceControl.state.is_(None), WorkspaceControl.state.not_in(("withdrawn", "disconnected"))),
     )
+
+
+def _event_rows(workspace_id, show_spotify):
+    # Other commands can hold whole playlists; only routine runs carry this fact.
+    starter_attribution = case((
+        or_(JobExecution.kind.is_(None), JobExecution.kind == "schedule_run"),
+        JobExecution.payload["command"]["starter_attribution"],
+    ))
+    # Restrict both the index and every canonical join. A pruned or mismatched source
+    # cannot supply display fields or leave a visible entry, even without FK enforcement.
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
-                       JobExecution.payload["command"]["starter_attribution"].label("starter_attribution"),
-                       history_visible.label("history_visible"), _recorded_origin().label("origin")).join(
+                       starter_attribution.label("starter_attribution"),
+                       history_visible().label("history_visible"), _recorded_origin().label("origin")).join(
         Workspace, Workspace.id == Event.workspace_id,
     ).join(User, User.id == Workspace.user_id).outerjoin(
         SpotifyConnection, SpotifyConnection.workspace_id == Event.workspace_id,
@@ -134,7 +143,7 @@ def _event_rows(workspace_id, show_spotify):
     # Recheck the current grant alongside the source. It can have changed since
     # the request read its session. A paused (readable) account differs from withdrawal.
     visible = Event.local_only.is_(True)
-    return statement.where(or_(visible, history_visible) if show_spotify else visible)
+    return statement.where(or_(visible, history_visible()) if show_spotify else visible)
 
 
 def _run_dto(row):
