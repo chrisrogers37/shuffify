@@ -667,11 +667,6 @@ class DurableJournal:
     def freeze_remove(self, resource, track_uris, *, expected_baseline=None):
         return self._freeze("remove", resource, uris=deepcopy(list(track_uris)), expected_baseline=expected_baseline)
 
-    def freeze_move(self, resource, track_uris, sources, *, expected_baseline=None):
-        """Freeze positional moves that rearrange existing rows without rewriting their added_at."""
-        return self._freeze("move", resource, uris=deepcopy(list(track_uris)), sources=deepcopy(list(sources)),
-                            expected_baseline=expected_baseline)
-
     def freeze_details(self, resource, *, expected_baseline=None, **details):
         return self._freeze("details", resource, details=details, expected_baseline=expected_baseline)
 

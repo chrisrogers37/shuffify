@@ -39,10 +39,10 @@ def state_hash(state):
     return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def batch(method, path, body, before, after):
+def batch(method, path, body, before, after, before_hash=None):
     return {
         "method": method, "path": path, "body": deepcopy(body),
-        "before_hash": state_hash(before), "after_hash": state_hash(after),
+        "before_hash": before_hash or state_hash(before), "after_hash": state_hash(after),
         "state": "prepared", "attempts": 0, "snapshot_before": None, "snapshot_id": None,
     }
 
@@ -98,7 +98,9 @@ def plan(kind, resource, before, *, uris=(), position=None, details=None, source
     def append(method, target, body):
         nonlocal current
         after = advance(current, {"method": method, "path": target, "body": body})
-        batches.append(batch(method, target, body, current, after))
+        # Each batch starts from the state the previous one left, so reuse its hash.
+        batches.append(batch(method, target, body, current, after,
+                             batches[-1]["after_hash"] if batches else None))
         current = after
 
     if kind == "replace":

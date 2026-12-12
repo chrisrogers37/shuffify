@@ -197,6 +197,13 @@ def check_row_sources(baseline, desired, sources):
     return sources
 
 
+def check_row_provenance(baseline, desired, sources, baseline_added_at):
+    """``check_row_sources`` plus the one-date-per-baseline-row length rule."""
+    check_row_sources(baseline, desired, sources)
+    if baseline_added_at is not None and len(baseline_added_at) != len(baseline):
+        raise ValueError("baseline_added_at must name one date per baseline row")
+
+
 class WorkshopCommitRequest(BaseModel):
     """Schema for committing workshop changes to Spotify."""
 
@@ -228,9 +235,7 @@ class WorkshopCommitRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_sources(self):
-        check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
-        if self.baseline_added_at is not None and len(self.baseline_added_at) != len(self.baseline_track_uris):
-            raise ValueError("baseline_added_at must name one date per baseline row")
+        check_row_provenance(self.baseline_track_uris, self.track_uris, self.sources, self.baseline_added_at)
         return self
 
     @field_validator("baseline_track_uris", "track_uris")

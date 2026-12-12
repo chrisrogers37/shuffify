@@ -4,7 +4,7 @@ from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from shuffify.schemas.requests import ShuffleRequest, check_row_sources
+from shuffify.schemas.requests import ShuffleRequest, check_row_provenance
 from shuffify.schemas.workshop_finalize_requests import PlaylistID
 from shuffify.services.live_review_bindings import ReviewBindingError, json_binding
 from shuffify.spotify.api import MAX_PLAYLIST_TRACKS
@@ -111,7 +111,5 @@ class WorkshopCommitCommand(Command):
 
     @model_validator(mode='after')
     def validate_sources(self):
-        check_row_sources(self.baseline_track_uris, self.track_uris, self.sources)
-        if self.baseline_added_at is not None and len(self.baseline_added_at) != len(self.baseline_track_uris):
-            raise ValueError("baseline_added_at must name one date per baseline row")
+        check_row_provenance(self.baseline_track_uris, self.track_uris, self.sources, self.baseline_added_at)
         return self
