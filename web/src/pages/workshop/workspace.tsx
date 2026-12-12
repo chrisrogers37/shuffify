@@ -4,7 +4,7 @@ import type { WorkshopController } from "./core/controller";
 import type { Occurrence, ReviewedAction, ToolId } from "./core/types";
 export interface WorkshopToolContext {
   controller: WorkshopController;
-  openReview: (review: ReviewedAction) => void;
+  openReview: (review?: ReviewedAction) => void;
   resolveDraft: (action: string) => Promise<boolean>;
   openTool: (
     id: ToolId,

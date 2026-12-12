@@ -21,6 +21,8 @@ import type {
 export const strings = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((u) => typeof u === "string");
 const nullable = (v: unknown) => v === null || typeof v === "string";
+const spotifySnapshot = (v: unknown): { snapshot_id?: string } =>
+  typeof v === "string" && v.trim() ? { snapshot_id: v } : {};
 export function parseTrack(v: unknown, current = false): WorkshopTrack {
   if (
     !record(v) ||
@@ -64,7 +66,11 @@ export function parseContext(v: unknown, id: string): WorkshopContext {
       "The Workshop response is incomplete or names a different target.",
     );
   v.tracks.forEach((t) => parseTrack(t));
-  return v as unknown as WorkshopContext;
+  const { snapshot_id, ...context } = v;
+  return {
+    ...context,
+    ...spotifySnapshot(snapshot_id),
+  } as unknown as WorkshopContext;
 }
 export function parseCurrent(v: unknown): Omit<CurrentObservation, "id"> {
   if (
@@ -90,6 +96,7 @@ export function parseCurrent(v: unknown): Omit<CurrentObservation, "id"> {
   return {
     track_uris: v.current_track_uris,
     tracks,
+    ...spotifySnapshot(v.snapshot_id),
     loaded_at: v.loaded_at,
     representable: true,
   };
@@ -107,19 +114,22 @@ export function targetResult(facts: JsonRecord | null): TargetResult | null {
   )
     return null;
   let savedTracks: TargetResult["saved_tracks"];
+  let snapshotId: string | undefined;
   if (
     "current_tracks" in v &&
     ["saved", "already_applied"].includes(String(v.target_status))
   ) {
     savedTracks = null;
     try {
-      const { tracks, track_uris } = parseCurrent(v);
+      const { tracks, track_uris, snapshot_id } = parseCurrent(v);
       if (
         strings(v.saved_track_uris) &&
         track_uris.length === v.saved_track_uris.length &&
         v.saved_track_uris.every((uri, i) => uri === track_uris[i])
-      )
+      ) {
         savedTracks = tracks;
+        snapshotId = snapshot_id;
+      }
     } catch {
       // Keep the receipt for reconciliation when its observed rows are invalid.
     }
@@ -140,6 +150,7 @@ export function targetResult(facts: JsonRecord | null): TargetResult | null {
       ? { saved_track_uris: v.saved_track_uris }
       : {}),
     ...(savedTracks !== undefined ? { saved_tracks: savedTracks } : {}),
+    ...(snapshotId !== undefined && { snapshot_id: snapshotId }),
     ...(record(v.playlist_state)
       ? { playlist_state: v.playlist_state as JsonRecord }
       : {}),
@@ -350,7 +361,7 @@ export async function loadPicker(api: ApiClient): Promise<PlaylistRef[]> {
 export function verifiedRestore(
   operation: Operation,
   review: ReviewedAction,
-): { track_uris: string[]; tracks: WorkshopTrack[] } | null {
+): { track_uris: string[]; tracks: WorkshopTrack[]; snapshot_id?: string } | null {
   if (
     review.kind !== "snapshot_restore" ||
     operation.state !== "succeeded" ||
@@ -396,7 +407,7 @@ export function verifiedRestore(
     const tracks = playlist.tracks.map((t) => parseTrack(t, true));
     return tracks.length === order.length &&
       tracks.every((t, i) => t.uri === order[i])
-      ? { track_uris: order, tracks }
+      ? { track_uris: order, tracks, ...spotifySnapshot(facts.snapshot_id) }
       : null;
   } catch {
     return null;

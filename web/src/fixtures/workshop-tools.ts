@@ -10,6 +10,7 @@ export const workshopToolsScenarios = [
   "workshop-tools",
   "workshop-tools-lock-error",
   "workshop-tools-lock-lost",
+  "workshop-tools-same-date",
   "workshop-tools-preview-stale",
   "workshop-tools-preview-invalid",
   "workshop-tools-snapshot-error",
@@ -334,6 +335,9 @@ export function createWorkshopToolsFixtures(
       const response = await base(path, method, init);
       if (!response || response.status !== 200) return response;
       const context = (await response.json()) as WorkshopContext;
+      context.snapshot_id = `fixture-${context.playlist.id}-initial`;
+      if (scenario === "workshop-tools-same-date")
+        context.tracks[2] = workshopTrack(1, "2026-01-01T07:00:00-05:00");
       context.playlist.public = isPublic;
       context.algorithms = algorithms as Algorithm[];
       context.recently_loaded = [

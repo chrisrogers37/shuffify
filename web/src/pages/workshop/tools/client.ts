@@ -180,6 +180,7 @@ export function createToolsClient(api: ApiClient, target: string) {
       position: number,
       lockId?: number,
       addedAt?: string | null,
+      expectedSnapshotId?: string,
     ): Promise<TrackLock | null> => {
       if (!trackURI(uri) || !count(position))
         throw TypeError("Choose a current track occurrence.");
@@ -190,6 +191,9 @@ export function createToolsClient(api: ApiClient, target: string) {
           position,
           ...(lockId !== undefined ? { lock_id: lockId } : {}),
           added_at: addedAt ?? null,
+          ...(lockId === undefined && expectedSnapshotId !== undefined
+            ? { expected_snapshot_id: expectedSnapshotId }
+            : {}),
         },
       });
       return v.lock === null ? null : lock(v.lock, target, uri);

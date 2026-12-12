@@ -38,6 +38,7 @@ import {
   observedOccurrences,
   remap,
   removeOccurrence,
+  sameObservedRows,
   sameOrder,
   sameRows,
   summarizeRows,
@@ -84,6 +85,7 @@ export function createWorkshopController(
     context: null,
     error: null,
     baseline: [],
+    baselineSnapshotId: undefined,
     working: [],
     revision: 0,
     configRevision: 0,
@@ -110,6 +112,7 @@ export function createWorkshopController(
   };
   let loading: Promise<boolean> | null = null,
     loadGeneration = 0,
+    currentReadGeneration = 0,
     source: SourceCoordinator | null = null,
     sourceOff: (() => void) | null = null,
     draftTicket = 0;
@@ -299,19 +302,31 @@ export function createWorkshopController(
       loading = null;
       return false;
     }
+    const baseline = state.baseline,
+      readGeneration = currentReadGeneration;
     update({ phase: "loading", error: null });
     loading = (async () => {
       try {
         const context = await client.context();
         if (generation !== loadGeneration) return false;
         if (!authenticated()) throw Error("The signed-in workspace changed.");
-        const rows = state.context && hasRetainedWork()
-          ? null
-          : observedOccurrences(state.working, context.tracks);
+        const readIsCurrent =
+          baseline === state.baseline && readGeneration === currentReadGeneration;
+        const rows =
+          readIsCurrent && (!state.context || !hasRetainedWork())
+            ? observedOccurrences(state.working, context.tracks)
+            : null;
+        const snapshotChanged =
+          readIsCurrent &&
+          context.snapshot_id !== undefined &&
+          context.snapshot_id !== state.baselineSnapshotId;
+        if (snapshotChanged) currentReadGeneration++;
         update({
           context,
+          ...(snapshotChanged && { baselineSnapshotId: undefined, observation: null }),
           ...(rows && {
             baseline: rows,
+            baselineSnapshotId: context.snapshot_id,
             working: rows,
             revision: state.revision + (state.context ? 1 : 0),
             review: null,
@@ -920,6 +935,11 @@ export function createWorkshopController(
             : `Operation ${op.id}: ${op.state.replaceAll("_", " ")}.`,
       },
     };
+    if (terminal && receipt.review.kind !== "privacy") {
+      // An inspection begun before a possible write cannot supply a new baseline.
+      currentReadGeneration++;
+      patch = { ...patch, baselineSnapshotId: undefined, observation: null };
+    }
     let commitSaved = false;
     if (
       terminal &&
@@ -953,6 +973,7 @@ export function createWorkshopController(
           patch = {
             ...patch,
             baseline: rows,
+            baselineSnapshotId: verified.snapshot_id,
             working: rows,
             revision: state.revision + 1,
             review: null,
@@ -977,6 +998,7 @@ export function createWorkshopController(
         patch = {
           ...patch,
           baseline: rows,
+          baselineSnapshotId: result.snapshot_id,
           working: rows,
           revision: state.revision + 1,
           review: null,
@@ -1032,17 +1054,28 @@ export function createWorkshopController(
   });
   async function checkCurrent() {
     if (state.checking || !accessConfirmed() || cooling()) return false;
+    const generation = currentReadGeneration,
+      baseline = state.baseline;
     update({ checking: true, observation: null, notice: "" });
     try {
       const value = await client.current();
       if (!authenticated()) throw Error("The signed-in account changed.");
+      if (generation !== currentReadGeneration || baseline !== state.baseline)
+        return false;
+      const snapshotChanged = state.baselineSnapshotId !== undefined &&
+        ((value.snapshot_id !== undefined && value.snapshot_id !== state.baselineSnapshotId) ||
+          !sameObservedRows(value.tracks, baseline));
+      if (snapshotChanged) currentReadGeneration++;
       update({
         observation: freeze({ ...value, id: ++observationIssued }),
+        ...(snapshotChanged && { baselineSnapshotId: undefined }),
         notice:
           "Current Spotify order loaded. This read does not settle a queued operation or confirm history.",
       });
       return true;
     } catch (e) {
+      if (generation !== currentReadGeneration || baseline !== state.baseline)
+        return false;
       update({
         observation: null,
         notice: asError(e).message,
@@ -1053,6 +1086,11 @@ export function createWorkshopController(
       update({ checking: false });
     }
   }
+  function invalidateBaselineSnapshot(baseline: WorkshopState["baseline"]) {
+    if (baseline !== state.baseline) return;
+    currentReadGeneration++;
+    update({ baselineSnapshotId: undefined, observation: null });
+  }
   function adoptCurrent(id: number) {
     const o = state.observation;
     if (!o || o.id !== id || refuse("history")) return false;
@@ -1062,6 +1100,7 @@ export function createWorkshopController(
       replaceBaseline(
         {
           baseline: rows,
+          baselineSnapshotId: o.snapshot_id,
           working: rows,
           revision: state.revision + 1,
           review: null,
@@ -1315,6 +1354,7 @@ export function createWorkshopController(
     retryExactRequest,
     observeReceipt,
     checkCurrent,
+    invalidateBaselineSnapshot,
     adoptCurrent,
     discardLocal,
     registerSourceCoordinator,

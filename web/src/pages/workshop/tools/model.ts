@@ -1,5 +1,25 @@
 import type { Algorithm } from "../../../api/contracts.ts";
+import type { Occurrence } from "../core/types.ts";
 import type { ExternalIntent, Snapshot, TrackLock } from "./types.ts";
+
+export const pinSnapshotRequiredMessage =
+  "Choose Check current Spotify, then Reload from Spotify before locking this copy. Your edits stay until you confirm reload.";
+
+export function requiresPinSnapshot(
+  baseline: readonly Occurrence[],
+  row: Occurrence,
+): boolean {
+  const addedAt = row.track.added_at;
+  if (!addedAt) return true;
+  const instant = stamp(addedAt) ?? addedAt;
+  return baseline.some(
+    (other) =>
+      other.key !== row.key &&
+      other.uri === row.uri &&
+      (stamp(other.track.added_at) ?? other.track.added_at) === instant,
+  );
+}
+
 export function parameterDefaults(
   algorithm: Algorithm,
 ): Record<string, string> {

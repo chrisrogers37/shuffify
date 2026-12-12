@@ -102,7 +102,7 @@ test("all seven dynamic algorithms retain controls and preview only the local du
     "2026-02-01T12:00:00Z",
   ]);
 });
-test("row lock cycles hold only the selected duplicate occurrence and unknown reply requires GET without repeating POST", async ({
+test("distinct-date copies use ordinary lock cycling and an unknown reply requires GET without repeating POST", async ({
   page,
 }) => {
   const calls = await start(page, "workshop-tools-lock-lost");
@@ -128,6 +128,7 @@ test("row lock cycles hold only the selected duplicate occurrence and unknown re
   );
   expect(sent.position).toBe(0);
   expect(sent.added_at).toBe("2026-01-01T12:00:00Z");
+  expect(sent).not.toHaveProperty("expected_snapshot_id");
   await first
     .getByRole("button", { name: "Refresh locks", exact: true })
     .click();
@@ -148,6 +149,79 @@ test("row lock cycles hold only the selected duplicate occurrence and unknown re
     first.getByRole("button", { name: "Lock for 30 days", exact: true }),
   ).toBeVisible();
   expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(3);
+});
+test("a stale same-date pin preserves the draft until same-tab Reload and uses the new snapshot", async ({ page }) => {
+  await start(page, "workshop-tools-same-date");
+  const original = workshopTrack(1);
+  const tracks = [workshopTrack(2), original, workshopTrack(1, "2026-01-01T07:00:00-05:00")];
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const sent: unknown[] = [];
+  let pin: Record<string, unknown> | null = null;
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: "current-revision", current_tracks: tracks,
+      current_track_uris: tracks.map((track) => track.uri),
+    } }),
+  );
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks: pin ? [pin] : [] } }),
+  );
+  await page.route("**/api/workshop/target/locks/toggle", (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (sent.length === 1) {
+      return route.fulfill({ status: 409, json: {
+        success: false, error_code: "stale_pin_baseline", category: "error",
+        message: "The selected copy could not be confirmed.",
+      } });
+    }
+    pin = {
+      id: 1, spotify_playlist_id: "target", track_uri: body.track_uri,
+      position: body.position, added_at: body.added_at, lock_tier: "standard",
+      created_at: "2026-02-02T12:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+    };
+    return route.fulfill({ json: { success: true, lock: pin } });
+  });
+
+  const rows = page.locator("[data-occurrence]");
+  await rows.nth(1).getByRole("button", { name: /^Actions/ }).click();
+  await rows.nth(1).getByRole("button", { name: "Remove from draft", exact: true }).click();
+  const openRow = async (position: number) => {
+    const row = rows.nth(position);
+    await row.getByRole("button", { name: /^Actions/ }).click();
+    return row.getByRole("button", { name: "Lock for 30 days", exact: true });
+  };
+  const stale = await openRow(0);
+  await stale.click();
+  await expect(stale).toBeDisabled();
+  await expect(rows.first()).toContainText("Check current Spotify, then Reload from Spotify");
+  await stale.dispatchEvent("click");
+  expect(sent).toEqual([{
+    track_uri: original.uri, position: 0, added_at: original.added_at,
+    expected_snapshot_id: "fixture-target-initial",
+  }]);
+  await expect(rows).toHaveCount(2);
+
+  await rows.first().getByRole("button", { name: "Open Spotify comparison" }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  const reload = panel(page).getByRole("button", { name: "Reload from Spotify", exact: true });
+  await reload.click();
+  const confirmation = page.getByRole("dialog", { name: "Reload from Spotify?" });
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await reload.click();
+  await confirmation.getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("Night Drive");
+  await (await openRow(1)).click();
+  await expect(rows.nth(1)).toContainText("Held");
+  expect(sent[1]).toEqual({
+    track_uri: original.uri, position: 1, added_at: original.added_at,
+    expected_snapshot_id: "current-revision",
+  });
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
 test("Reload and Newest First keep the pinned dated copy through save in the same document", async ({ page }) => {
   const calls = await start(page);

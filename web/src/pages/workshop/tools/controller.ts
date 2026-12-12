@@ -14,6 +14,8 @@ import {
   observePinGroups,
   parameterDefaults,
   parameterErrors,
+  pinSnapshotRequiredMessage,
+  requiresPinSnapshot,
   resolveLocks,
 } from "./model.ts";
 import type { PinGroupKnowledge } from "./model.ts";
@@ -429,6 +431,12 @@ export function createToolsController(
     if (position < 0 || !view.working.some((o) => o.key === key)) return;
     const row = view.baseline[position]!,
       existing = lockResolution().byKey[key];
+    const needsSnapshot = !existing && requiresPinSnapshot(view.baseline, row);
+    const expectedSnapshotId = needsSnapshot ? view.baselineSnapshotId : undefined;
+    if (needsSnapshot && !expectedSnapshotId) {
+      update("locks", { error: pinSnapshotRequiredMessage, message: "", operationId: null });
+      return;
+    }
     lockClaim();
     update("locks", { busy: true, error: "", message: "" });
     try {
@@ -437,6 +445,7 @@ export function createToolsController(
         position,
         existing?.id,
         row.track.added_at,
+        expectedSnapshotId,
       );
       if (!canRead()) return;
       const items = state.locks.items.filter(
@@ -456,6 +465,12 @@ export function createToolsController(
       confirmedLocks = items;
       installLocks();
     } catch (e) {
+      if (
+        needsSnapshot &&
+        e instanceof ConflictError &&
+        e.error.error_code === "stale_pin_baseline"
+      )
+        core.invalidateBaselineSnapshot(view.baseline);
       error("locks", e);
       if (isOutcomeUnknown(e))
         update("locks", {

@@ -163,9 +163,11 @@ test("locks and snapshots refuse cross-target or contradictory identities", asyn
 test("pin requests distinguish an undated create from cycling an existing pin", async () => {
   const { client, calls } = await build(() => response({ lock: null }));
   await client.toggleLock(uri(1), 0, undefined, null);
-  await client.toggleLock(uri(1), 0, 7, "2026-10-16T00:00:00Z");
+  await client.toggleLock(uri(1), 2, undefined, null, "opaque/revision+==");
+  await client.toggleLock(uri(1), 0, 7, "2026-10-16T00:00:00Z", "unused-revision");
   assert.deepEqual(calls.map(({ body }) => body), [
     { track_uri: uri(1), position: 0, added_at: null },
+    { track_uri: uri(1), position: 2, added_at: null, expected_snapshot_id: "opaque/revision+==" },
     { track_uri: uri(1), position: 0, lock_id: 7, added_at: "2026-10-16T00:00:00Z" },
   ]);
 });

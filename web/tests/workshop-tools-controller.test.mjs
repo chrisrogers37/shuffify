@@ -48,7 +48,7 @@ async function harness(handle = () => null) {
         (await handle(path, init)) ??
         json(
           path === "/api/workshop/target"
-            ? { ...context(), algorithms }
+            ? { ...context(), algorithms, snapshot_id: "initial-revision" }
             : path.endsWith("/locks")
               ? { success: true, locks: [] }
               : path.includes("/snapshots?")
@@ -102,6 +102,70 @@ function assertPinConflict(h, held = {}) {
   assert.equal(h.c.permission("preview").allowed, false);
   assert.equal(h.c.permission("save").allowed, false);
 }
+
+test("same-instant copies and undated tracks need the adopted baseline snapshot", async () => {
+  const tracks = [track(1), track(2, null), track(1, "2025-12-31T19:00:00-05:00"), track(3)];
+  const pins = [];
+  let collecting = false;
+  const h = await harness((path, init) => {
+    if (path === "/api/workshop/target")
+      return json({ ...context(), tracks, playlist: { ...context().playlist, snapshot_id: "legacy-metadata" } });
+    if (path.endsWith("/current-state"))
+      return json({
+        success: true, representable: true, loaded_at: "now", snapshot_id: "observed-revision",
+        current_tracks: tracks, current_track_uris: tracks.map((row) => row.uri),
+      });
+    if (path.endsWith("/locks")) return json({ success: true, locks: pins });
+    if (path.endsWith("/locks/toggle")) {
+      const body = JSON.parse(init.body);
+      if (collecting && body.expected_snapshot_id)
+        return json({
+          success: false, error_code: "playlist_busy", category: "error",
+          message: "A routine is using this playlist. Try again.",
+        }, 409);
+      const pin = {
+        ...lock(pins.length + 1), track_uri: body.track_uri,
+        position: body.position, added_at: body.added_at,
+      };
+      pins.push(pin);
+      return json({ success: true, lock: pin });
+    }
+    return null;
+  });
+  await h.t.initialize();
+  const [duplicate, undated, sibling, unique] = h.c.getSnapshot().working;
+  const sent = () => h.calls.filter(({ path }) => path.endsWith("/locks/toggle"))
+    .map(({ init }) => JSON.parse(init.body));
+  assert.equal(h.c.removeOccurrence(sibling.key), true);
+  const draft = h.c.getSnapshot().working;
+  await h.t.toggleLock(duplicate.key);
+  await h.t.toggleLock(undated.key);
+  assert.deepEqual(sent(), []);
+  assert.match(h.t.getSnapshot().locks.error, /Check current Spotify, then Reload from Spotify/);
+  assert.equal(h.c.permission("collect").allowed, true);
+  await h.t.toggleLock(unique.key);
+  assert.deepEqual(sent(), [{ track_uri: unique.uri, position: 3, added_at: unique.track.added_at }]);
+  await h.t.loadLocks();
+
+  assert.equal(await h.c.checkCurrent(), true);
+  await h.t.toggleLock(duplicate.key);
+  assert.equal(sent().length, 1);
+  assert.equal(h.c.getSnapshot().working, draft);
+  assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+  await h.t.loadLocks();
+  collecting = true;
+  await h.t.toggleLock(duplicate.key);
+  assert.equal(h.c.getSnapshot().baselineSnapshotId, "observed-revision");
+  assert.match(h.t.getSnapshot().locks.error, /routine is using this playlist/);
+  collecting = false;
+  await h.t.toggleLock(undated.key);
+  await h.t.toggleLock(duplicate.key);
+  assert.deepEqual(sent().slice(1), [
+    { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
+    { track_uri: undated.uri, position: 1, added_at: null, expected_snapshot_id: "observed-revision" },
+    { track_uri: duplicate.uri, position: 0, added_at: duplicate.track.added_at, expected_snapshot_id: "observed-revision" },
+  ]);
+});
 
 async function sameDateReload(pinKind, { slotMatches = true, partialInitial = false } = {}) {
   const date = "2026-01-01T00:00:00Z";
@@ -192,7 +256,7 @@ test("a replacement save refreshes duplicate pins and establishes the dates for 
   h.publish(operation(2001, "succeeded", {
     success: true, target_status: "saved", confirmed_batches: 1, total_batches: 1,
     saved_track_uris: saved.map((t) => t.uri), current_track_uris: saved.map((t) => t.uri),
-    current_tracks: saved, representable: true, loaded_at: newDate,
+    current_tracks: saved, representable: true, loaded_at: newDate, snapshot_id: "saved-revision",
   }));
   assert.deepEqual(h.c.getSnapshot().baseline.map((r) => r.track.added_at), saved.map((t) => t.added_at));
   assert.equal(h.c.getSnapshot().working[0].track.name, saved[0].name);
@@ -210,7 +274,7 @@ test("a replacement save refreshes duplicate pins and establishes the dates for 
   await h.t.toggleLock(added.key);
   const toggle = h.calls.find((c) => c.path.endsWith("/locks/toggle"));
   assert.deepEqual(JSON.parse(toggle.init.body), {
-    track_uri: uri(1), position: 2, added_at: newDate,
+    track_uri: uri(1), position: 2, added_at: newDate, expected_snapshot_id: "saved-revision",
   });
   assert.equal(h.t.lockFor(added.key).id, 9);
   await h.t.loadLocks();
@@ -638,6 +702,7 @@ for (const keepSibling of [true, false]) {
       if (path === "/api/workshop/target")
         return json({
           ...context(),
+          snapshot_id: "sibling-revision",
           tracks: [track(1, newDate), track(2), keepSibling ? track(1, oldDate) : track(3)],
         });
       if (path.endsWith("/locks/toggle")) return json({ success: true, lock: newPin });
@@ -659,7 +724,11 @@ for (const keepSibling of [true, false]) {
     assert.equal(h.t.lockFor(selected.key).id, newPin.id);
     assert.equal(h.t.lockFor(sibling.key)?.position, keepSibling ? 2 : undefined);
     assert.deepEqual(h.t.getSnapshot().locks.items.map((pin) => pin.id), keepSibling ? [1, 9] : [9]);
-    assert.equal(h.calls.filter((c) => c.path.endsWith("/locks/toggle")).length, 1);
+    const sent = h.calls.filter((c) => c.path.endsWith("/locks/toggle"));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(JSON.parse(sent[0].init.body), {
+      track_uri: selected.uri, position: 0, added_at: newDate,
+    });
   });
 }
 test("catalog stale response cannot replace newer input, load-more failure retains rows, additions are missing-only", async () => {

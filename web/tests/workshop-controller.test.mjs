@@ -408,11 +408,14 @@ test("snapshot local CRUD claims stay resource scoped while Pause and unrelated 
 });
 test("a complete confirmed save advances this baseline only with exact desired order", async () => {
   const h = await harness((path) =>
-    path.endsWith("/commit")
+    path === "/api/workshop/target"
+      ? json({ ...context(), snapshot_id: "initial-revision" })
+      : path.endsWith("/commit")
       ? json({ success: true, operation_id: 2001, operation: operation() }, 202)
       : null,
   );
   const { c } = h;
+  assert.equal(c.getSnapshot().baselineSnapshotId, "initial-revision");
   c.removeOccurrence(c.getSnapshot().working[1].key);
   await c.submitReviewed((await c.prepareReview()).id);
   h.finish(
@@ -434,6 +437,7 @@ test("a complete confirmed save advances this baseline only with exact desired o
     [uri(1), uri(1)],
   );
   assert.equal(c.hasDraft(), false);
+  assert.equal(c.getSnapshot().baselineSnapshotId, undefined);
 });
 test("a queued visibility change holds metadata only and never replaces an edited track draft", async () => {
   const review = {
@@ -560,6 +564,9 @@ test("snapshot restore adopts only verified resource order plus returned occurre
     },
   });
   assert.deepEqual(verifiedRestore(op, r).track_uris, [uri(2)]);
+  assert.equal(verifiedRestore(op, r).snapshot_id, undefined);
+  op.result.snapshot_id = "restored-revision";
+  assert.equal(verifiedRestore(op, r).snapshot_id, "restored-revision");
   const wrong = structuredClone(op);
   wrong.result.operation.resources[0].current_track_uris = [uri(1)];
   assert.equal(verifiedRestore(wrong, r), null);

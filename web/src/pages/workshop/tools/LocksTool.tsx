@@ -3,7 +3,12 @@ import { Button } from "../../../components/ui/controls";
 import type { WorkshopToolContext } from "../workspace";
 import type { Occurrence } from "../core/types";
 import { ToolFeedback, useRetry, useTools } from "./hooks";
-import { lockAction, lockLabel } from "./model";
+import {
+  lockAction,
+  lockLabel,
+  pinSnapshotRequiredMessage,
+  requiresPinSnapshot,
+} from "./model";
 export function LockRowAction({
   context,
   occurrence,
@@ -15,9 +20,15 @@ export function LockRowAction({
     s = state.locks,
     lock = t.lockFor(occurrence.key),
     p = context.controller.permission("locks"),
-    reason = workshop.baseline.some((row) => row.key === occurrence.key)
-      ? p.reason
-      : "Save this track to the playlist first.",
+    baselineRow = workshop.baseline.find((row) => row.key === occurrence.key),
+    needsReload =
+      baselineRow &&
+      !lock &&
+      !workshop.baselineSnapshotId &&
+      requiresPinSnapshot(workshop.baseline, baselineRow),
+    reason = !baselineRow
+      ? "Save this track to the playlist first."
+      : p.reason || (needsReload ? pinSnapshotRequiredMessage : ""),
     wait = useRetry(s.retryUntil);
   return (
     <div className="sh-tools-row-lock">
@@ -44,6 +55,11 @@ export function LockRowAction({
         <p id={`lock-rights-${occurrence.key}`} className="sh-tools-muted">
           {reason}
         </p>
+      )}
+      {needsReload && p.allowed && s.phase === "ready" && (
+        <Button variant="secondary" onClick={() => context.openReview()}>
+          Open Spotify comparison
+        </Button>
       )}
       {s.conflict && (
         <p role="alert" className="sh-tools-error">

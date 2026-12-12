@@ -178,6 +178,7 @@ export interface CurrentObservation {
   readonly id: number;
   readonly track_uris: readonly string[];
   readonly tracks: readonly DeepReadonly<WorkshopTrack>[];
+  readonly snapshot_id?: string;
   readonly loaded_at: string;
   readonly representable: true;
 }
@@ -197,6 +198,7 @@ export interface TargetResult {
   saved_track_uris?: string[];
   /** Undefined for a URI-only receipt, null when observed rows contradict it. */
   saved_tracks?: CurrentObservation["tracks"] | null;
+  snapshot_id?: string;
   playlist_state?: JsonRecord;
   /** Keep all rich worker facts, including target effects when history fails. */
   facts: JsonRecord;
@@ -243,6 +245,7 @@ export interface WorkshopState {
   readonly context: WorkshopContext | null;
   readonly error: Error | null;
   readonly baseline: readonly Occurrence[];
+  readonly baselineSnapshotId: string | undefined;
   readonly working: readonly Occurrence[];
   readonly revision: number;
   readonly configRevision: number;
