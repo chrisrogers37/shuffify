@@ -11,9 +11,9 @@ from shuffify.services.scheduled_admission import (
     AdmissionResult,
     AdmissionSkipped,
     admit_scheduled,
-    held_skip_for,
     history_skip_for,
     ineligible_fire,
+    recorded_disposition,
     utc,
 )
 from shuffify.services.starter_policy import STARTER_POLICY_VERSION
@@ -22,12 +22,17 @@ from shuffify.services.workspace_control import require_current_grant, require_r
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked
 
 
-def _record_skip(storage, schedule, due, result, now):
+def _record_skip(storage, schedule, due, result, now, *, had_waiter):
     # A history row has no queue kind or scheduled_for key. A conflicting command
     # keeps its own identity, and a later successful admission can still replay.
+    # An earlier capacity skip does not account for a later hold or a waiter
+    # reaching its deadline. Keep each actual terminal disposition once.
+    previous = history_skip_for(due)
+    if result.code in ("needs_attention", "busy") or (had_waiter and result.code == "misfire"):
+        previous = recorded_disposition(schedule, due, result.code)
     already_recorded = storage.scalar(select(JobExecution.id).where(
         JobExecution.schedule_id == schedule.id, JobExecution.workspace_id == schedule.workspace_id,
-        held_skip_for(schedule, due) if result.code == "needs_attention" else history_skip_for(due),
+        previous,
     ).limit(1))
     if already_recorded is not None:
         return
@@ -133,7 +138,7 @@ def process_scheduled_fire(repository, schedule_id, expected_cadence, scheduled_
                 result.code != "app_broken"
                 or (schedule.starter_policy_version is not None and due == schedule.starter_first_due_at)
             ):
-                _record_skip(storage, schedule, due, result, utc(clock()))
+                _record_skip(storage, schedule, due, result, utc(clock()), had_waiter=pending is not None)
             if pending is not None and pending.cadence == expected_cadence:
                 storage.delete(pending)
         # Flush can itself wait on a row lock. A retired generation must leave

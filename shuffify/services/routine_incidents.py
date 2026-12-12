@@ -67,9 +67,8 @@ def _scope(source):
 
 
 def _slot_order(row):
-    # An accepted command wins. Otherwise a final held disposition supersedes
-    # earlier retryable skip history for this workspace, routine and due.
-    return row.accepted.desc(), (row.outcome == "held").desc(), row.id
+    # Final holds and busy expiries outrank provisional capacity history.
+    return row.accepted.desc(), (row.outcome == "held").desc(), (row.outcome == "busy").desc(), row.id
 
 
 def _canonical_slot_id():

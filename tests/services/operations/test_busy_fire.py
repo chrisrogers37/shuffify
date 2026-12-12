@@ -329,6 +329,55 @@ def test_capacity_skip_does_not_occupy_fire_key_on_readmission(schedule):
     assert JobExecution.query.filter_by(kind="schedule_run").one().scheduled_for == NOW
 
 
+@pytest.mark.parametrize("release_in_grace", [False, True])
+def test_capacity_then_deferred_expiry_preserves_the_actual_streak(schedule, release_in_grace):
+    from shuffify.models.db import DeferredScheduleFire
+    from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
+    from tests.services.test_routine_incidents import drain, events
+
+    prepare(schedule)
+    repo = OperationRepository()
+    blocker = repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=["target"], payload={})
+    monday = NOW - timedelta(days=1)
+    after_grace = timedelta(hours=1, seconds=1)
+    assert attempt(repo, schedule, monday, monday).state == "deferred"
+    assert attempt(repo, schedule, monday, monday + after_grace, retry=True).code == "busy"
+    drain()
+    assert not events(db.session, "opened")
+
+    others = [repo.enqueue(kind="shuffle", workspace_id=schedule.workspace_id, targets=[f"other-{n}"], payload={})
+              for n in range(4)]
+    assert attempt(repo, schedule, NOW, NOW).code == "outstanding_operation_limit"
+    repo.finish(repo.claim(operation_id=others[0].id), "succeeded")
+    restarted = OperationRepository()
+    assert attempt(restarted, schedule, NOW, NOW + timedelta(minutes=1)).state == "deferred"
+    if release_in_grace:
+        repo.finish(repo.claim(operation_id=blocker.id), "succeeded")
+        db.session.get(JobExecution, blocker.id).completed_at = NOW + timedelta(minutes=5)
+        db.session.commit()
+    terminal = "misfire" if release_in_grace else "busy"
+    assert attempt(restarted, schedule, NOW, NOW + after_grace, retry=True).code == terminal
+    if not release_in_grace:
+        # A duplicate fire from a scheduler still at the grace boundary
+        # can defer on the same blocker and reach the same busy expiry again.
+        assert attempt(repo, schedule, NOW, NOW + timedelta(hours=1)).state == "deferred"
+        assert attempt(repo, schedule, NOW, NOW + after_grace, retry=True).code == "busy"
+    assert attempt(restarted, schedule, NOW, NOW + after_grace, retry=True).code == "retry_finished"
+    attempt(restarted, schedule, NOW, NOW + after_grace)
+    assert DeferredScheduleFire.query.count() == 0
+    history = JobExecution.query.filter_by(schedule_id=schedule.id, status="skipped").order_by(JobExecution.id).all()
+    assert [(row.started_at, row.result_json["schedule_skip_code"]) for row in history] == [
+        (monday, "busy"), (NOW, "outstanding_operation_limit"), (NOW, terminal),
+    ]
+    drain()
+    assert [db.session.get(Slot, row.id).outcome for row in history] == [
+        "busy", "other", "other" if release_in_grace else "busy",
+    ]
+    assert [e.execution_id for e in events(db.session, "opened")] == ([] if release_in_grace else [history[2].id])
+    assert [e.execution_id for e in events(db.session, "support")] == ([] if release_in_grace else [history[0].id])
+    assert not events(db.session, "repeat")
+
+
 @pytest.mark.integration
 def test_postgres_busy_capture_does_not_deadlock_with_routine_finalization(postgres_repository, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
