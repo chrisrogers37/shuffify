@@ -38,7 +38,7 @@ test("all seven algorithms use server defaults and metadata constraints", async 
     undefined,
   );
 });
-test("active URI locks preserve tiers, expiry and every duplicate position", async () => {
+test("lock labels and actions preserve tiers and expiry", async () => {
   const m = await import("../src/pages/workshop/tools/model.ts");
   const now = Date.parse("2026-10-15T12:00:00Z");
   const locks = [
@@ -54,10 +54,6 @@ test("active URI locks preserve tiers, expiry and every duplicate position", asy
     },
     { track_uri: uri(3), lock_tier: "super", expires_at: null },
   ];
-  assert.deepEqual(m.activeLockMap(locks, now), {
-    [uri(1)]: true,
-    [uri(3)]: true,
-  });
   assert.match(m.lockLabel(locks[0]), /^Locked until /u);
   assert.equal(m.lockLabel(locks[2]), "Super-locked");
   assert.equal(m.lockAction(undefined), "Lock for 30 days");
@@ -110,21 +106,24 @@ test("snapshot groups use local calendar days, keep service order, nullable date
   assert.equal(m.duration(183000), "3:03");
 });
 test("naive lock expiry uses server UTC rather than the browser timezone", async () => {
-  const { activeLockMap } = await import(
-    "../src/pages/workshop/tools/model.ts"
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const row = { key: "a", uri: "spotify:track:0000000000000000000001" };
+  const lock = {
+    id: 1,
+    spotify_playlist_id: "target",
+    track_uri: row.uri,
+    position: 0,
+    lock_tier: "standard",
+    created_at: null,
+    expires_at: "2026-01-01T12:00:00",
+  };
+  assert.deepEqual(
+    resolveLocks([row], [row], [lock], new Map(), Date.parse("2026-01-01T13:00:00Z")).held,
+    {},
   );
   assert.deepEqual(
-    activeLockMap(
-      [
-        {
-          track_uri: "spotify:track:0000000000000000000001",
-          lock_tier: "standard",
-          expires_at: "2026-01-01T12:00:00",
-        },
-      ],
-      Date.parse("2026-01-01T13:00:00Z"),
-    ),
-    {},
+    resolveLocks([row], [row], [lock], new Map(), Date.parse("2026-01-01T11:00:00Z")).held,
+    { a: true },
   );
 });
 test("resolveLocks holds the pinned copy only, reports a conflict when it cannot tell", async () => {

@@ -101,11 +101,13 @@ test("all seven dynamic algorithms retain controls and preview only the local du
     "2026-02-01T12:00:00Z",
   ]);
 });
-test("row lock cycles affect both duplicate positions and unknown reply requires GET without repeating POST", async ({
+test("row lock cycles hold only the selected duplicate occurrence and unknown reply requires GET without repeating POST", async ({
   page,
 }) => {
   const calls = await start(page, "workshop-tools-lock-lost");
   const first = page.locator("[data-occurrence]").first();
+  const sibling = page.locator("[data-occurrence]").nth(2);
+  await expect(sibling).toContainText("First Light");
   await first.getByRole("button", { name: /^Actions for / }).click();
   await first
     .getByRole("button", { name: "Lock for 30 days", exact: true })
@@ -120,12 +122,20 @@ test("row lock cycles affect both duplicate positions and unknown reply requires
     .getByRole("button", { name: "Lock for 30 days", exact: true })
     .dispatchEvent("click");
   expect(calls.filter((c) => c.path.endsWith("/locks/toggle"))).toHaveLength(1);
+  const sent = JSON.parse(
+    calls.find((c) => c.path.endsWith("/locks/toggle"))!.body!,
+  );
+  expect(sent.position).toBe(0);
+  expect(sent.added_at).toBe("2026-01-01T12:00:00Z");
   await first
     .getByRole("button", { name: "Refresh locks", exact: true })
     .click();
   await expect(
     first.getByRole("button", { name: "Lock permanently", exact: true }),
   ).toBeVisible();
+  // The original row alone is held; the sibling copy stays movable.
+  await expect(first.getByRole("button", { name: /^Drag / })).toBeDisabled();
+  await expect(sibling.getByRole("button", { name: /^Drag / })).toBeEnabled();
   await first
     .getByRole("button", { name: "Lock permanently", exact: true })
     .click();

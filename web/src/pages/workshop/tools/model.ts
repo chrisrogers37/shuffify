@@ -41,14 +41,6 @@ const lockActive = (
   l.lock_tier === "super" ||
   l.expires_at === null ||
   (snapshotDate(l.expires_at)?.getTime() ?? 0) > now;
-export function activeLockMap(
-  locks: readonly Pick<TrackLock, "track_uri" | "lock_tier" | "expires_at">[],
-  now = Date.now(),
-): Record<string, boolean> {
-  return Object.fromEntries(
-    locks.filter((l) => lockActive(l, now)).map((l) => [l.track_uri, true]),
-  );
-}
 export interface LockResolution {
   /** Draft rows held, by occurrence key. */
   held: Record<string, boolean>;

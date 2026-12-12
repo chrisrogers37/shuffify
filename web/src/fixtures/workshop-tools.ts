@@ -123,6 +123,7 @@ export function createWorkshopToolsFixtures(
   let locks: TrackLock[] = [],
     lockRead = 0,
     lockWrite = 0,
+    lockId = 0,
     previewCount = 0,
     snapshotRead = 0,
     snapshotCreates = 0,
@@ -371,21 +372,30 @@ export function createWorkshopToolsFixtures(
         );
       const b = body(),
         uri = String(b.track_uri),
-        previous = locks.find((l) => l.track_uri === uri);
-      locks = locks.filter((l) => l.track_uri !== uri);
+        addedAt = typeof b.added_at === "string" ? b.added_at : null,
+        position = Number(b.position),
+        // One pin per occurrence: same URI and the same dated Spotify addition.
+        same = (l: TrackLock) =>
+          l.track_uri === uri &&
+          (addedAt === null || l.added_at === undefined
+            ? l.position === position
+            : l.added_at === addedAt),
+        previous = locks.find(same);
+      locks = locks.filter((l) => !same(l));
       const lock: TrackLock | null =
         previous?.lock_tier === "super"
           ? null
           : {
-              id: 1,
+              id: previous?.id ?? ++lockId,
               spotify_playlist_id: "target",
               track_uri: uri,
-              position: Number(b.position),
+              position,
               lock_tier: previous ? "super" : "standard",
               created_at: new Date().toISOString(),
               expires_at: previous
                 ? null
                 : new Date(Date.now() + 30 * 86400000).toISOString(),
+              added_at: addedAt,
             };
       if (lock) locks.push(lock);
       if (scenario === "workshop-tools-lock-lost" && lockWrite === 1)
@@ -403,10 +413,10 @@ export function createWorkshopToolsFixtures(
         tracks = b.tracks as { uri: string }[],
         held = b.locked_positions as Record<string, string> | undefined;
       const order = tracks.map((t) => t.uri),
-        available = order.filter((_, i) => !held?.[i]).reverse();
-      const next = order.map((uri, i) =>
-        held?.[i] ? uri : available.shift()!,
-      );
+        free = order.map((_, i) => i).filter((i) => !held?.[i]).reverse();
+      // Source indexes say which input row lands where, so duplicates stay distinct.
+      const sources = order.map((_, i) => (held?.[i] ? i : free.shift()!)),
+        next = sources.map((i) => order[i]!);
       if (scenario === "workshop-tools-preview-stale")
         await new Promise((resolve) => setTimeout(resolve, 700));
       return json({
@@ -415,6 +425,9 @@ export function createWorkshopToolsFixtures(
           scenario === "workshop-tools-preview-invalid"
             ? [workshopURI(9)]
             : next,
+        ...(scenario === "workshop-tools-preview-invalid"
+          ? {}
+          : { shuffled_sources: sources }),
         algorithm_name:
           algorithms.find((a) => a.class_name === b.algorithm)?.name ?? "Basic",
       });
