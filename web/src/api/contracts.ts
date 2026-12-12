@@ -99,6 +99,8 @@ export interface SignedInSession extends SuccessEnvelope {
   signed_in: true;
   /** Older API versions omit the workspace feed capability. */
   activity_feed_enabled?: boolean;
+  /** Older API versions omit owner email settings. */
+  activity_email_settings_enabled?: boolean;
   user: SessionUser;
   workspace: SessionWorkspace;
   setup: WorkspaceSetup;

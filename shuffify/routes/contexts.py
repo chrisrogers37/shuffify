@@ -109,6 +109,7 @@ def session_context():
     status = connection.status if verified_app_id(connection) else ("unchecked" if pending else "none")
     return json_success(
         "Session loaded.", signed_in=True, activity_feed_enabled=current_app.config["ACTIVITY_FEED_ENABLED"],
+        activity_email_settings_enabled=current_app.config["ACTIVITY_FEED_ENABLED"],
         user={"id": str(person.id), "display_name": person.display_name, "image_url": person.profile_image_url},
         workspace={"id": workspace.id, "name": workspace.name},
         setup={

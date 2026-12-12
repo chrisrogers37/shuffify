@@ -311,3 +311,32 @@ def test_the_production_api_queues_incident_alerts_without_a_mail_transport(monk
     monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
 
     validate_required_env_vars("production")
+
+
+@pytest.mark.parametrize("backend", ["disabled", "resend"])
+def test_activity_email_enabled_worker_requires_a_usable_transport(monkeypatch, backend):
+    set_production_credentials(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "worker")
+    monkeypatch.setenv("ACTIVITY_EMAIL_ENABLED", "true")
+    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "false")
+    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", backend)
+    monkeypatch.setenv("EMAIL_FROM", "owner@example.test")
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="EMAIL_TRANSPORT_BACKEND" if backend == "disabled" else "RESEND_API_KEY"):
+        validate_required_env_vars("production")
+    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "resend")
+    monkeypatch.setenv("RESEND_API_KEY", "fixture-key")
+    monkeypatch.delenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", raising=False)
+    validate_required_env_vars("production")
+
+
+def test_activity_email_enabled_production_api_can_queue_without_provider_credentials(monkeypatch):
+    set_production_credentials(monkeypatch)
+    set_google_sign_in(monkeypatch)
+    monkeypatch.setenv("SHUFFIFY_PROCESS_ROLE", "api")
+    monkeypatch.setenv("PUBLIC_ORIGIN", "https://raccoon.fm")
+    monkeypatch.setenv("ACTIVITY_EMAIL_ENABLED", "true")
+    monkeypatch.setenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "false")
+    monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", "disabled")
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    validate_required_env_vars("production")

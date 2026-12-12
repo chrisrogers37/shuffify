@@ -75,8 +75,9 @@ def test_the_chooser_lists_every_seeded_person_and_cancel_returns_access_denied(
     assert parse_qs(back.query) == {"error": ["access_denied"], "state": [STATE]}
 
 
-@pytest.mark.parametrize("person", ["alice", "hana"])
-def test_the_exchanged_id_token_passes_the_apps_checks(client, exchange, fake, person):
+@pytest.mark.parametrize(("person", "domain"), [("alice", "harness.invalid"), ("bob", "harness.invalid"),
+                                              ("carol", None), ("hana", None)])
+def test_the_exchanged_id_token_passes_the_apps_checks(client, exchange, fake, person, domain):
     seeded = load_people()[person]
 
     token = exchange(code_for(client, person))
@@ -87,6 +88,7 @@ def test_the_exchanged_id_token_passes_the_apps_checks(client, exchange, fake, p
     assert (identity.sub, identity.email, identity.email_verified, identity.name) == (
         seeded["sub"], seeded["email"], seeded["email_verified"], seeded["name"],
     )
+    assert identity.hosted_domain == domain
     assert fake.config["VIOLATIONS"] == []
 
 
@@ -136,7 +138,7 @@ def test_the_openid_scope_alone_carries_no_email_or_name(client, fake):
     }).get_json()["id_token"]
     claims = google_oidc.decode_id_token(token)
     assert claims["sub"] == load_people()["alice"]["sub"]
-    assert not {"email", "email_verified", "name", "picture"} & claims.keys()
+    assert not {"email", "email_verified", "hd", "name", "picture"} & claims.keys()
 
 
 def test_reset_forgets_outstanding_codes(client, exchange):

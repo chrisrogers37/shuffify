@@ -183,6 +183,7 @@ function assertSession(value: unknown): asserts value is SessionContext {
   if (value.signed_in) {
     if (
       (value.activity_feed_enabled !== undefined && typeof value.activity_feed_enabled !== "boolean") ||
+      (value.activity_email_settings_enabled !== undefined && typeof value.activity_email_settings_enabled !== "boolean") ||
       !isRecord(value.user) ||
       typeof value.user.id !== "string" ||
       value.user.id.length === 0 ||

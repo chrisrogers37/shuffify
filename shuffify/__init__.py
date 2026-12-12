@@ -642,6 +642,7 @@ _SENTRY_PII_EXACT_KEYS = (
     "client_id",
     "previous_client_id",
     "dashboard_url",
+    "address",
 )
 
 # Whole query fields are redacted in structured events only.

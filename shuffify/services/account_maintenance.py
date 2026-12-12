@@ -48,6 +48,7 @@ def account_maintenance(app):
             stop.wait(TICK_SECONDS)
 
     def deliver_email():
+        from shuffify.services.activity_email import drain_verification_emails
         from shuffify.services.incident_email import drain_incident_alerts
         from shuffify.services.invitations import dispatch
 
@@ -56,6 +57,7 @@ def account_maintenance(app):
                 if app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
                     _run_task(lambda: drain_incident_alerts(limit=5))
                 _run_task(lambda: dispatch(limit=5))
+                _run_task(lambda: drain_verification_emails(limit=5))
             stop.wait(TICK_SECONDS)
 
     threads = [threading.Thread(target=advance_accounts, name="account-maintenance", daemon=True)]
