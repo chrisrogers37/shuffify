@@ -72,7 +72,9 @@ export function createSettingsFixtures(scenario: string) {
       if (!signed || scenario === "signed-out" || scenario === "signed-out-notice") {
         return json(failure("Please sign in with Google.", { error_code: "authentication_required" }), 401);
       }
-      if (action === "status" && method === "GET") return json(account);
+      if (action === "status" && method === "GET") {
+        return json({ ...account, workspace_id: signedIn.workspace.id, user_id: signedIn.user.id });
+      }
       if (action === "status" || method !== "POST") return json(failure("Method not allowed."), 405);
     }
     if (!action && method === "GET") {

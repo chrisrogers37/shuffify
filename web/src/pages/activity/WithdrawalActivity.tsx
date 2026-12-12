@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { record } from "../../api/guards";
 import { useServices } from "../../auth/SessionProvider";
 import { Button } from "../../components/ui/controls";
+import { activityRunSelection } from "./model";
 
 const statusCopy = {
   pending: ["Checking the outcome", "raccoon.fm is recording the last known outcome of outstanding work."],
@@ -17,6 +18,7 @@ function isWithdrawalStatus(value: unknown): value is WithdrawalStatus {
 
 export function WithdrawalActivity({ standalone = false }: { standalone?: boolean }) {
   const { api } = useServices();
+  const selection = activityRunSelection(useLocation().search);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<WithdrawalStatus | "loading" | "error">("loading");
 
@@ -51,6 +53,7 @@ export function WithdrawalActivity({ standalone = false }: { standalone?: boolea
     <div className="sh-container sh-foundation-page">
       {standalone && <header className="sh-foundation-heading">
         <h1 className="sh-heading" tabIndex={-1}>Activity</h1>
+        {selection !== null && <p role="status">This run is unavailable.</p>}
         <p>Spotify is disconnected. raccoon.fm can check its local withdrawal status.</p>
       </header>}
       <section className="sh-foundation-card" aria-label="Spotify withdrawal status">

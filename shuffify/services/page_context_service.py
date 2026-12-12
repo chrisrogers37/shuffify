@@ -1,5 +1,7 @@
 """Read-only projections shared by page context endpoints."""
 
+from shuffify.services.execution_result_service import serialize_starter_outcome
+from shuffify.services.starter_policy import STARTER_POLICY_VERSION
 from shuffify.services.state_service import StateService
 from shuffify.spotify.api import playlist_item_count
 
@@ -47,6 +49,41 @@ def execution_row(execution):
     row = dict(execution)
     origin = row.get("triggered_by")
     row["triggered_by"] = origin if origin in ("manual", "scheduler") else triggered_by(row.get("metadata"))
+    return row
+
+
+def serialize_activity_execution(execution):
+    """Project owned run history with its captured starter context, when present."""
+    row = execution.to_dict()
+    schedule = execution.schedule
+    if schedule is not None and schedule.workspace_id != execution.workspace_id:
+        schedule = None
+        row["schedule_id"] = None
+    metadata = execution.result_json.get("metadata") if isinstance(execution.result_json, dict) else None
+    row.update(
+        triggered_by=triggered_by(metadata),
+        schedule_name=schedule.target_playlist_name if schedule else None,
+        job_type=schedule.job_type if schedule else "unknown",
+    )
+    command = execution.payload.get("command") if isinstance(execution.payload, dict) else None
+    if (execution.kind == "schedule_run" or "scheduled_skip" in row) and isinstance(command, dict):
+        row["triggered_by"] = triggered_by(command) or row["triggered_by"]
+    captured = command.get("starter_attribution") if isinstance(command, dict) else None
+    return add_starter_context(row, execution, captured)
+
+
+def add_starter_context(row, execution, captured):
+    """Use the same retained starter evidence in exact history and the owner feed."""
+    if (execution.kind == "schedule_run" or "scheduled_skip" in row) and isinstance(captured, dict):
+        if captured.get("policy_version") == STARTER_POLICY_VERSION:
+            label, zone = captured.get("target_label"), captured.get("timezone")
+            if isinstance(label, str) and label:
+                row["schedule_name"] = label
+            if isinstance(zone, str) and zone:
+                row["starter_timezone"] = zone
+            row["job_type"] = "shuffle"
+    if row["triggered_by"] == "scheduler":
+        row.update(serialize_starter_outcome(execution))
     return row
 
 

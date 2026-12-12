@@ -757,7 +757,7 @@ class DurableJournal:
         expected, snapshot, _, _ = walk(self.doc["resources"][resource], forward)
         return {"baseline": expected, "snapshot_id": snapshot}, []
 
-    def _reconcile(self, *, on_verified=None):
+    def _reconcile(self, *, on_verified=None, final_snapshot_resource=None):
         observations, updates = {}, []
         for step in self._plans():
             if step["kind"] == "create" and step["batches"][0]["state"] == "dispatched":
@@ -772,6 +772,12 @@ class DurableJournal:
                 observed = self._read(resource)
             observations[resource] = observed
             acknowledgements, reason = reconcile_resource(base, batches, observed)
+            if reason is None and resource == final_snapshot_resource:
+                _, final_snapshot, _, _ = walk(base, batches)
+                if observed.get("snapshot_id") != final_snapshot:
+                    # The general journal accepts final content under a known earlier
+                    # snapshot. Starter proof waits for the acknowledged revision.
+                    reason = STALE_READ
             self._settle_lag(resource, reason)
             if reason and reason != "replay_settled":
                 return self._attention(reason, observations)
@@ -807,7 +813,7 @@ class DurableJournal:
             snapshot = item.get("snapshot_id")
         return snapshot
 
-    def _ack(self, step, item, response):
+    def _ack(self, step, item, response, *, direct=False):
         if item["state"] == "acknowledged":
             return
         if step["kind"] == "create":
@@ -821,6 +827,8 @@ class DurableJournal:
                 raise SpotifyWriteUnverifiedError("The playlist write has no confirmed snapshot")
         snapshot = response.get("snapshot_id") if isinstance(response, dict) else None
         item.update(state="acknowledged", snapshot_id=snapshot)
+        if direct:
+            item["direct_ack"] = True
         self._save()
 
     def resume(self, *, on_verified=None):
@@ -897,13 +905,13 @@ class DurableJournal:
         self._save()
         return self.outcome()
 
-    def verify_terminal(self, *, on_verified=None):
+    def verify_terminal(self, *, on_verified=None, final_snapshot_resource=None):
         """Reconcile terminal candidates without forward execution or compensation."""
         self._check_publication(self.get_journal() or {})
         self._defer_if_needed()
         if self.doc['status'] == 'needs_attention':
             return self.outcome()
-        conflict = self._reconcile(on_verified=on_verified)
+        conflict = self._reconcile(on_verified=on_verified, final_snapshot_resource=final_snapshot_resource)
         return conflict or self.outcome()
 
     def compensate(self):
@@ -1084,7 +1092,7 @@ class DurableJournal:
                 body = response.json() if response.content else None
             except (ValueError, AttributeError):
                 body = None
-            self._ack(step, item, body)
+            self._ack(step, item, body, direct=True)
         elif 400 <= response.status_code < 500:
             item["state"] = "rejected"
             quota = response.status_code == 429 and _quota_exceeded(response)

@@ -239,7 +239,7 @@ class Config:
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
     ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED") == "true"
     ACTIVITY_EMAIL_ENABLED = os.getenv("ACTIVITY_EMAIL_ENABLED") == "true"
-    ROUTINE_STARTER_ENABLED = os.getenv("ROUTINE_STARTER_ENABLED") == "true"
+    ROUTINE_STARTER_ENABLED = os.getenv("ROUTINE_STARTER_ENABLED", "true") == "true"
     WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
     WAITLIST_TELEGRAM_BOT_TOKEN = os.getenv("WAITLIST_TELEGRAM_BOT_TOKEN", "")
     WAITLIST_TELEGRAM_WEBHOOK_SECRET = os.getenv("WAITLIST_TELEGRAM_WEBHOOK_SECRET", "")
@@ -432,6 +432,7 @@ class HarnessConfig(Config):
     CONFIG_NAME = "harness"
     ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED", "true") == "true"
     BLOCKING_INCIDENT_ALERTS_ENABLED = False
+    ROUTINE_STARTER_ENABLED = os.getenv("HARNESS_ROUTINE_STARTER_ENABLED") == "true"
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False
     TESTING = False

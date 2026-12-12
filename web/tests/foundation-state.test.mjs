@@ -29,6 +29,90 @@ test("session bootstrap is single flight and never consumes a notice twice", asy
   assert.equal(calls, 1);
 });
 
+test("a fresh proof read supersedes older revalidation and an abandoned read cannot publish", async () => {
+  const { createSessionStore } = await import("../src/auth/session-store.ts");
+  const { default: session } = await import("../fixtures/valid/session-signed-in.json", { with: { type: "json" } });
+  const reads = [];
+  const store = createSessionStore((signal) => new Promise((resolve) => reads.push({ signal, resolve })));
+  const initial = store.load();
+  reads.shift().resolve(session);
+  await initial;
+
+  const older = store.revalidateOrThrow();
+  assert.equal(store.revalidateOrThrow(), older);
+  const grant = new AbortController();
+  const fresh = store.revalidate(grant.signal);
+  const [olderRead, freshRead] = reads.splice(0);
+  assert.equal(freshRead.signal, grant.signal);
+  const replacement = { ...session, csrf_token: "replacement" };
+  freshRead.resolve(replacement);
+  assert.equal(await fresh, replacement);
+  olderRead.resolve(session);
+  assert.equal(await older, null);
+  assert.equal(store.getSnapshot().session, replacement);
+
+  let mounted = true;
+  const abandoned = store.revalidate(grant.signal, () => mounted);
+  mounted = false;
+  reads.shift().resolve(session);
+  assert.equal(await abandoned, null);
+  assert.equal(store.getSnapshot().session, replacement);
+});
+
+test("a disposed proof read cannot replace managed CSRF provenance", async () => {
+  const { createServices } = await import("../src/app/services.ts");
+  const { default: session } = await import("../fixtures/valid/session-signed-in.json", { with: { type: "json" } });
+  const response = (value, status = 200) => new Response(JSON.stringify(value), { status });
+  const fresh = { ...session, csrf_token: "renewed" };
+  const ignored = {
+    ...session,
+    csrf_token: "ignored",
+    setup: { ...session.setup, spotify_grant_scope: "c".repeat(64) },
+  };
+  const proofReply = Promise.withResolvers();
+  const replies = [
+    response(session),
+    proofReply.promise,
+    response({
+      success: false,
+      error_code: "session_verification_expired",
+      message: "Session verification expired.",
+      category: "error",
+    }, 400),
+    response(fresh),
+    response({ success: true, saved: true }),
+  ];
+  const calls = [];
+  const services = createServices(async (path, init) => {
+    calls.push([init.method, path, new Headers(init.headers).get("X-CSRFToken")]);
+    return replies.shift();
+  });
+  await services.session.load();
+  assert.equal(services.api.getConfirmedGrantScope(session.user.id), session.setup.spotify_grant_scope);
+  assert.equal(services.api.getConfirmedGrantScope("another actor"), undefined);
+
+  let mounted = true;
+  const controller = new AbortController();
+  const proof = services.session.revalidate(controller.signal, () => mounted);
+  assert.deepEqual(calls[1], ["GET", "/api/session", null]);
+  mounted = false;
+  proofReply.resolve(response(ignored));
+  assert.equal(await proof, null);
+  assert.deepEqual(services.session.getSnapshot(), { status: "ready", session });
+  assert.equal(services.api.getConfirmedGrantScope(session.user.id), session.setup.spotify_grant_scope);
+
+  const saved = await services.api.request("/api/settings", { method: "POST", json: {} });
+  assert.deepEqual(saved, { status: "completed", data: { success: true, saved: true } });
+  assert.deepEqual(services.session.getSnapshot(), { status: "ready", session: fresh });
+  assert.deepEqual(calls, [
+    ["GET", "/api/session", null],
+    ["GET", "/api/session", null],
+    ["POST", "/api/settings", session.csrf_token],
+    ["GET", "/api/session", null],
+    ["POST", "/api/settings", fresh.csrf_token],
+  ]);
+});
+
 test("task transitions reject reentry while an asynchronous close guard is pending", async () => {
   const { createTransitionGate } =
     await import("../src/components/tasks/task-state.ts");

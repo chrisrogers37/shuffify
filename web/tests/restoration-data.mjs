@@ -66,10 +66,15 @@ export const flush = async () => {
 export async function setup(behavior = () => null, options = {}) {
   const calls = [];
   let actor = "owner",
+    workspaceId = 1,
     resolved = false,
     key = 0;
   const api = createApiClient({
     getCsrfToken: () => "csrf",
+    getConfirmedSession: () => {
+      const snapshot = session.getSnapshot();
+      return snapshot.status === "ready" ? snapshot.session : null;
+    },
     transport: async (path, init) => {
       const call = {
         path,
@@ -140,9 +145,12 @@ export async function setup(behavior = () => null, options = {}) {
       new URL("../fixtures/valid/session-signed-in.json", import.meta.url),
     ),
   );
+  let grant = signed.setup.spotify_grant_scope;
   const session = createSessionStore(async () => ({
     ...signed,
     user: { ...signed.user, id: actor },
+    workspace: { ...signed.workspace, id: workspaceId },
+    setup: { ...signed.setup, spotify_grant_scope: grant },
   }));
   await session.load();
   const operations = createOperationStore(api, {
@@ -167,6 +175,14 @@ export async function setup(behavior = () => null, options = {}) {
     operations,
     admissions,
     calls,
+    switchWorkspace: async (id) => {
+      workspaceId = id;
+      await session.revalidate();
+    },
+    switchGrant: async (scope) => {
+      grant = scope;
+      await session.revalidate();
+    },
     setActor: (value) => {
       actor = value;
     },

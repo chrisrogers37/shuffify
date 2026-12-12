@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { createRoutinesFixtures } from "../../src/fixtures/routines";
 import seed from "../../fixtures/routines/initial.json" with { type: "json" };
 import session from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
+import { deferred, proofVisibility, withdrawalTab } from "../proof-visibility";
 async function setup(
   page: Page,
   path = "/routines",
@@ -26,7 +27,9 @@ async function setup(
       raw = request.postData(),
       path = url.pathname + url.search;
     if (url.pathname === "/api/session")
-      return route.fulfill({ json: session });
+      return route.fulfill({ json: scenario.startsWith("starter-")
+        ? { ...session, setup: { ...session.setup, routine_starter_enabled: true } }
+        : session });
     calls.push({
       path,
       method,
@@ -47,7 +50,7 @@ async function setup(
         return route.abort();
       }
       let text = await response.text();
-      if (mutateList && path === "/api/routines") {
+      if (mutateList && url.pathname === "/api/routines") {
         const parsed = JSON.parse(text);
         mutateList(parsed);
         text = JSON.stringify(parsed);
@@ -68,6 +71,163 @@ async function setup(
   return { calls, unexpected };
 }
 const card = (page: Page, id: number) => page.locator(`#routine-${id}`);
+test("a grant replaced after the list cannot mix Run now or History with the old cards", async ({
+  page, context,
+}) => {
+  const original = session.setup.spotify_grant_scope;
+  const backend = createRoutinesFixtures("routines-happy");
+  const rejected: { path: string; supplied: string | undefined }[] = [];
+  const latestGrants: string[] = [];
+  let pendingSession: ReturnType<typeof deferred> | null = null;
+  const protectedRead = /^\/api\/schedules\/(?:latest-results|1\/(?:run-context|history))$/u;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const cookie = (await request.allHeaders()).cookie ?? "";
+    const grant = /(?:^|; )proof_grant=([ef])(?:;|$)/u.exec(cookie)?.[1]?.repeat(64) ?? original;
+    if (url.pathname === "/api/session") {
+      if (grant !== original && pendingSession) await pendingSession.promise;
+      return route.fulfill({ json: { ...session, setup: { ...session.setup, spotify_grant_scope: grant } } });
+    }
+    if (url.pathname === "/api/routines" || protectedRead.test(url.pathname)) {
+      const supplied = request.headers()["x-spotify-grant-scope"];
+      if (supplied !== grant) {
+        rejected.push({ path: url.pathname, supplied });
+        return route.fulfill({ status: 409, json: {
+          success: false, category: "error", error_code: "session_changed", message: "The Spotify session changed.",
+        } });
+      }
+      if (url.pathname.endsWith("/latest-results")) latestGrants.push(grant);
+    }
+    const response = await backend(url.pathname + url.search, request.method());
+    if (!response) return route.abort();
+    const json = await response.json();
+    if (url.pathname === "/api/routines")
+      json.routines[0].schedule.target_playlist_name = `Routine for grant ${grant[0]}`;
+    return route.fulfill({ status: response.status, json });
+  });
+  try {
+    await page.goto("/routines");
+    let current = original;
+    for (const [action, suffix, next] of [
+      ["Run now", "run-context", "e"],
+      ["History", "history", "f"],
+    ] as const) {
+      await expect(card(page, 1)).toContainText(`Routine for grant ${current[0]}`);
+      await expect.poll(() => latestGrants).toContain(current);
+      pendingSession = deferred();
+      await context.addCookies([{ name: "proof_grant", value: next, url: page.url() }]);
+      await card(page, 1).getByRole("button", { name: action, exact: true }).click();
+      await expect.poll(() => rejected.at(-1)).toEqual({
+        path: `/api/schedules/1/${suffix}`, supplied: current,
+      });
+      await expect(page.locator(".sh-routine-card")).toHaveCount(0);
+      await expect(page.locator(".sh-task-panel:not(.sh-panel-modal):visible")).toHaveCount(0);
+      pendingSession.resolve();
+      pendingSession = null;
+      current = next.repeat(64);
+    }
+    await expect(card(page, 1)).toContainText("Routine for grant f");
+    expect(rejected).toHaveLength(2);
+  } finally {
+    pendingSession?.resolve();
+  }
+});
+
+test("a replacement grant for the same account discards an open routine review", async ({ page, context }) => {
+  const backend = createRoutinesFixtures("routines-happy");
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const replacement = (await request.allHeaders()).cookie?.includes("proof_grant=replacement");
+    if (url.pathname === "/api/session") return route.fulfill({
+      json: replacement ? { ...session, setup: { ...session.setup, spotify_grant_scope: "e".repeat(64) } } : session,
+    });
+    const response = await backend(url.pathname + url.search, request.method());
+    if (!response) return route.abort();
+    const json = await response.json();
+    if (url.pathname.endsWith("/run-context"))
+      json.context.resources[0].resource_name = replacement ? "New grant review playlist" : "Previous grant review playlist";
+    if (url.pathname === "/api/routines") {
+      expect(request.headers()["x-spotify-grant-scope"])
+        .toBe(replacement ? "e".repeat(64) : session.setup.spotify_grant_scope);
+      json.routines[0].schedule.target_playlist_name = replacement ? "Refreshed grant routine" : "Original grant routine";
+    }
+    return route.fulfill({ status: response.status, json });
+  });
+  await page.goto("/routines");
+  await card(page, 1).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect(page.getByText(/Previous grant review playlist/u)).toBeVisible();
+  await proofVisibility(page, "hidden");
+  await expect(page.getByText(/Previous grant review playlist/u)).not.toBeVisible();
+  await context.addCookies([{ name: "proof_grant", value: "replacement", url: page.url() }]);
+  await proofVisibility(page, "visible");
+  await expect(card(page, 1)).toContainText("Refreshed grant routine");
+  await expect(page.locator(".sh-task-panel:not(.sh-panel-modal)")).toHaveCount(0);
+  await expect(page.getByText(/Previous grant review playlist/u)).toHaveCount(0);
+  await card(page, 1).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect(page.getByText(/New grant review playlist/u)).toBeVisible();
+});
+
+test("scheduled proof revalidates on return, keeps filters and drops withdrawn names on a cached restore", async ({
+  page, context,
+}) => {
+  let withdrawn = false, lists = 0, checkedWithdrawal = false;
+  const withdraw = await withdrawalTab(context, () => { withdrawn = true; });
+  const returning = deferred();
+  const checking = deferred();
+  const backend = createRoutinesFixtures("starter-proof");
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/session") {
+      if (withdrawn) {
+        checkedWithdrawal = true;
+        await checking.promise;
+        return route.fulfill({ json: { ...session, setup: { ...session.setup, spotify_connected: false } } });
+      }
+      return route.fulfill({ json: session });
+    }
+    const response = await backend(url.pathname + url.search, route.request().method());
+    if (!response) return route.abort();
+    const data = await response.json();
+    if (url.pathname === "/api/routines") {
+      lists++;
+      if (lists === 2) await returning.promise;
+      data.routines[1].schedule.target_playlist_name = lists === 1 ? "Private routine" : "Refreshed routine";
+      data.routines[1].starter_progress = { state: "delayed", execution_id: 35, changed_positions: null };
+    }
+    await route.fulfill({ status: response.status, json: data });
+  });
+  try {
+    await page.goto("/routines");
+    const filter = page.getByLabel("State", { exact: true });
+    await filter.selectOption("paused");
+    await expect(card(page, 2)).toContainText("Private routine");
+    await expect(card(page, 2).getByRole("link", { name: "View last recorded run #35" }))
+      .toHaveAttribute("href", "/activity?execution_id=35");
+    await proofVisibility(page, "hidden");
+    await expect(page.getByText("Private routine", { exact: true })).toHaveCount(0);
+    await proofVisibility(page, "visible");
+    await expect.poll(() => lists).toBe(2);
+    await expect(page.getByText("Private routine", { exact: true })).toHaveCount(0);
+    returning.resolve();
+    await expect(card(page, 2)).toContainText("Refreshed routine");
+    await expect(filter).toHaveValue("paused");
+
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await withdraw();
+    await proofVisibility(page, "visible", true);
+    await expect.poll(() => checkedWithdrawal).toBe(true);
+    await expect(page.getByText("Refreshed routine", { exact: true })).toHaveCount(0);
+    checking.resolve();
+    await expect(page.getByRole("heading", { name: "Connect Spotify" })).toBeVisible();
+    await expect(page.getByText(/Private routine|Refreshed routine/u)).toHaveCount(0);
+    expect(lists).toBe(2);
+  } finally {
+    returning.resolve();
+    checking.resolve();
+  }
+});
 test("exact cards, local filters, deep links and desired state retain identity", async ({
   page,
 }) => {
@@ -95,8 +255,8 @@ test("exact cards, local filters, deep links and desired state retain identity",
   await expect(card(page, 2).getByText("Run #1 · success")).toBeVisible();
   expect(state.unexpected).toEqual([]);
   expect(
-    state.calls.filter((value) => value.path === "/api/routines"),
-  ).toHaveLength(1);
+    state.calls.filter((value) => value.path.startsWith("/api/routines?")),
+  ).toEqual([{ path: "/api/routines?routine_id=2", method: "GET", body: null, key: null }]);
 });
 test("card timing names the zone once, explains legacy timing plainly and labels the next run's zone", async ({
   page,
@@ -822,4 +982,229 @@ test("workspace-paused routine shows its saved enable and hides the next run", a
   await expect(card(page, 1)).toContainText("Enabled for when the workspace resumes.");
   await expect(card(page, 1).getByText(/^Next run:/)).toHaveCount(0);
   await expect(card(page, 1).getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+});
+
+test("the first offer enrolls before click, and lost activation reconciles by the exact key after reload", async ({
+  page,
+}) => {
+  const state = await setup(page, "/routines", "starter-activation-unknown");
+  const offer = page.getByRole("link", { name: "Schedule your first shuffle" });
+  await expect(offer).toBeVisible();
+  await expect.poll(() => state.calls.filter((call) => call.path === "/api/routines/starter/visit").length).toBe(1);
+  await offer.click();
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await expect(page.getByText("Hold the Line", { exact: true })).toHaveCount(2);
+  await page.getByRole("button", { name: /^(review|review schedule|review activation)$/i }).click();
+  const beforeActivation = state.calls.filter((call) => call.path.endsWith("/activate") || call.path.endsWith("/run"));
+  expect(beforeActivation).toEqual([]);
+  await page.getByRole("button", { name: /^activate/i }).click();
+  const check = page.getByRole("button", { name: /^check activation/i });
+  await expect(check).toBeVisible();
+  const submissions = () => state.calls.filter((call) => call.path.endsWith("/activate"));
+  const original = submissions()[0]?.body as { request_key: string; starter_policy_version: number };
+  expect(original.starter_policy_version).toBe(1);
+  await page.reload();
+  await expect.poll(() => state.calls.some((call) =>
+    call.path.endsWith(`/activation-receipt?request_key=${encodeURIComponent(original.request_key)}`)
+  )).toBe(true);
+  await expect(page.getByRole("link", { name: /view.*routine/i })).toBeVisible();
+  expect(submissions()).toHaveLength(1);
+  expect(state.calls.filter((call) => call.path.endsWith("/run"))).toHaveLength(0);
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const status of [200, 401]) {
+  test(`leaving starter setup discards a late scoped session response (${status})`, async ({ page }) => {
+    await setup(page, "/routines", "starter-journey");
+    let finishRead!: () => void;
+    let observeRead!: () => void;
+    const started = new Promise<void>((resolve) => { observeRead = resolve; });
+    const release = new Promise<void>((resolve) => { finishRead = resolve; });
+    const failures: string[] = [];
+    page.on("requestfailed", (request) => failures.push(request.url()));
+    await page.route("**/api/routines/starter/session", async (route) => {
+      observeRead();
+      await release;
+      if (status === 200) return route.fallback();
+      await route.fulfill({
+        status,
+        json: { success: false, category: "error", error_code: "unauthorized", message: "The session ended." },
+      });
+    });
+    await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+    await started;
+
+    let finishDestination!: () => void;
+    let observeDestination!: () => void;
+    const startedDestination = new Promise<void>((resolve) => { observeDestination = resolve; });
+    const releaseDestination = new Promise<void>((resolve) => { finishDestination = resolve; });
+    let destinationReads = 0;
+    await page.route("**/api/session", async (route) => {
+      destinationReads += 1;
+      observeDestination();
+      await releaseDestination;
+      await route.fallback();
+    });
+
+    const completed = page.waitForResponse("**/api/routines/starter/session");
+    await page.getByRole("link", { name: "Back to Routines" }).click();
+    await startedDestination;
+    finishRead();
+    const late = await completed;
+    expect(late.status()).toBe(status);
+    await late.json();
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    finishDestination();
+    await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Schedule your first shuffle" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Choose a playlist" })).toHaveCount(0);
+    expect(destinationReads).toBe(1);
+    expect(failures).toEqual([]);
+  });
+}
+
+test("returning after a new login hides the old preview even if it was still loading", async ({
+  context,
+  page,
+}) => {
+  await setup(page, "/routines", "starter-journey");
+  let rechecked = false;
+  await page.route("**/api/routines/starter/session", async (route) => {
+    if (!(await route.request().headerValue("cookie"))?.includes("fixture-login=new")) {
+      return route.fallback();
+    }
+    rechecked = true;
+    return route.fulfill({ json: { success: true, scope: "c".repeat(64), available: true } });
+  });
+  await page.route("**/api/routines/starter/eligibility?surface=library", async (route) => {
+    if (!(await route.request().headerValue("cookie"))?.includes("fixture-login=new"))
+      return route.fallback();
+    return route.fulfill({ json: {
+      success: true, status: "eligible", scope: "c".repeat(64),
+      assertion: { signature: "e".repeat(64) },
+      playlists: [{ id: "target1", name: "New playlist" }],
+    } });
+  });
+  let releasePreview!: () => void;
+  const previewSent = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  let pendingPreview = false;
+  await page.route("**/api/playlist/target1/routines/starter-preview", async (route) => {
+    pendingPreview = true;
+    await previewSent;
+    const track = { position: 1, title: "Previous login’s track", artist: "", locked: false };
+    // The recheck may cancel the old request before the response reaches the browser.
+    await route.fulfill({ json: {
+      success: true, playlist: { id: "target1", name: "Old playlist" },
+      example: { before: [track], after: [track] }, candidates: [],
+    } }).catch(() => {});
+  });
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  const chooser = page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist");
+  await chooser.selectOption("target1");
+  await expect.poll(() => pendingPreview).toBe(true);
+  await page.evaluate(() => {
+    const monitor = document.createElement("meta");
+    monitor.name = "stale-preview-rendered";
+    document.head.append(monitor);
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes("Previous login’s track")) monitor.content = "yes";
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const login = await context.newPage();
+  await login.route("**/fixture-new-login", (route) => route.fulfill({
+    headers: { "Set-Cookie": "fixture-login=new; Path=/; HttpOnly" },
+    body: "Same owner, new login",
+  }));
+  await login.goto(new URL("/fixture-new-login", page.url()).href);
+  await page.bringToFront();
+  // Signal a return even on headless Chromium, which can keep both pages visible.
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  releasePreview();
+  await expect.poll(() => rechecked).toBe(true);
+  await expect(chooser).toHaveValue("");
+  await expect(page.locator('meta[name="stale-preview-rendered"]')).not.toHaveAttribute("content", "yes");
+  expect(await page.evaluate(() => sessionStorage.getItem("shuffify:starter-draft:v1"))).toBeNull();
+  await login.close();
+});
+
+test("after a lost reply and unavailable receipt, explicit activation retry reuses the exact body", async ({
+  page,
+}) => {
+  const state = await setup(page, "/routines", "starter-activation-unknown");
+  await page.route("**/api/playlist/*/routines/activation-receipt?*", (route) =>
+    route.fulfill({ status: 503, json: {
+      success: false, message: "Receipt temporarily unavailable",
+      error_code: "unavailable", category: "error", retryable: true,
+    } }),
+  );
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist").selectOption("target1");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await page.getByRole("button", { name: "Check activation", exact: true }).click();
+  const submissions = () => state.calls.filter((call) => call.path.endsWith("/activate"));
+  const original = submissions()[0];
+  expect(original).toBeDefined();
+  await expect(page.getByText("The original activation could not be checked. Try again.")).toBeVisible();
+  await page.getByRole("button", { name: "Retry original activation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  expect(submissions()).toEqual([original, original]);
+  expect(state.calls.filter((call) => call.path.endsWith("/run"))).toHaveLength(0);
+});
+
+test("returning during activation checks its receipt after the original write settles", async ({ page }) => {
+  const state = await setup(page, "/routines", "starter-journey");
+  let releaseActivation!: () => void;
+  const activation = new Promise<void>((resolve) => {
+    releaseActivation = resolve;
+  });
+  let started = false;
+  await page.route("**/api/playlist/target1/routines/activate", async (route) => {
+    started = true;
+    await activation;
+    return route.fallback();
+  });
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" }).getByLabel("Playlist").selectOption("target1");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await expect.poll(() => started).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.getByText("Checking starter playlists…")).toBeVisible();
+  expect(state.calls.filter((call) => call.path.includes("activation-receipt"))).toHaveLength(0);
+  releaseActivation();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  const settlements = state.calls.filter((call) => call.path.endsWith("/activate") || call.path.includes("activation-receipt"));
+  expect(settlements).toHaveLength(2);
+  const original = settlements[0]!.body as { request_key: string };
+  expect(settlements[1]?.path).toContain(`activation-receipt?request_key=${encodeURIComponent(original.request_key)}`);
+});
+
+test("Shuffle now is a separate reviewed action and keeps the next scheduled slot", async ({ page }) => {
+  const state = await setup(page, "/routines", "starter-journey");
+  await page.getByRole("link", { name: "Schedule your first shuffle" }).click();
+  await page.getByRole("region", { name: "Choose a playlist" })
+    .getByLabel("Playlist", { exact: true }).selectOption("target1");
+  await page.getByRole("button", { name: "Edit schedule" }).click();
+  await page.getByLabel("Time zone").fill("Asia/Tokyo");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  const signedTime = page.getByRole("region", { name: "Review your routine" }).locator("time");
+  await expect(signedTime).toContainText(/GMT\+9/);
+  const scheduledTime = await signedTime.textContent();
+  expect(scheduledTime).toBeTruthy();
+  await page.getByRole("button", { name: "Activate", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Routine #1 saved" })).toBeVisible();
+  await expect(page.getByText(/Next scheduled shuffle:/)).toContainText(scheduledTime!);
+  const runs = () => state.calls.filter((call) => call.path.endsWith("/run"));
+  expect(runs()).toEqual([]);
+  await page.getByRole("button", { name: "Shuffle now", exact: true }).click();
+  const scheduleNote = page.getByText(/the next scheduled shuffle stays at/i);
+  await expect(scheduleNote).toContainText(scheduledTime!);
+  const scheduled = await scheduleNote.textContent();
+  await page.getByRole("button", { name: "Run reviewed shuffle" }).click();
+  await expect.poll(() => runs().map((call) => call.path)).toEqual(["/api/schedules/1/run"]);
+  await expect(scheduleNote).toHaveText(scheduled ?? "");
 });

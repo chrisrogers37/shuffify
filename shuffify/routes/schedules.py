@@ -20,6 +20,7 @@ from shuffify.routes import (
     require_auth_and_db,
     require_session_and_db,
 )
+from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error
 from shuffify.routes.routine_queue import admit_schedule
 from shuffify.services.api_response import busy_error
 from shuffify.services.live_executor_context_service import (
@@ -32,6 +33,7 @@ from shuffify.services.live_operation_service import (
     rejected_result,
 )
 from shuffify.services.live_review_bindings import (
+    DIGEST,
     ReviewBindingError,
     invalid_binding_result,
     request_binding,
@@ -51,6 +53,8 @@ logger = logging.getLogger(__name__)
 @require_auth_and_db
 def latest_schedule_results(api=None, workspace=None):
     """Read each owned routine's latest execution in one bounded batch."""
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
     return json_success(
         "Latest routine results loaded",
         results=SchedulerService.get_latest_executions(workspace.id, request.args.get("playlist_id")),
@@ -137,9 +141,19 @@ def run_schedule_now(schedule_id, api=None, workspace=None):
     # An optional reviewed binding; a malformed one is refused before any read.
     try:
         binding = request_binding(request, "schedule")
+        body = request.get_json(silent=True)
+        starter_scope = None
+        if "starter_session_scope" in request.args or "starter_session_scope" in request.form:
+            raise ReviewBindingError("Starter scope outside the request body")
+        if isinstance(body, dict) and "starter_session_scope" in body:
+            starter_scope = body["starter_session_scope"]
+            if binding is None or not isinstance(starter_scope, str) or not DIGEST.fullmatch(starter_scope):
+                raise ReviewBindingError("Invalid starter scope")
     except ReviewBindingError:
         return _run_result_response(invalid_binding_result("schedule"))
-    return admit_schedule(workspace, schedule_id, reviewed=binding, on_rejection=_run_preflight_error)
+    return admit_schedule(
+        workspace, schedule_id, reviewed=binding, starter_scope=starter_scope, on_rejection=_run_preflight_error,
+    )
 
 
 @api_bp.route(
@@ -149,6 +163,8 @@ def run_schedule_now(schedule_id, api=None, workspace=None):
 @require_auth_and_db(on_preflight_error=context_preflight("schedule"))
 def run_schedule_context(schedule_id, api=None, workspace=None):
     """Read-only review of running one owned routine now; changes nothing."""
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
     try:
         reply = LiveExecutorContextService(api).schedule(schedule_id, workspace)
     except Exception:
@@ -158,11 +174,14 @@ def run_schedule_context(schedule_id, api=None, workspace=None):
 
 
 @api_bp.route("/schedules/<int:schedule_id>/history")
+@no_store
 @require_auth_and_db
 def schedule_history(
     schedule_id, api=None, workspace=None
 ):
     """Get execution history for a schedule."""
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
     history = SchedulerService.get_execution_history(
         schedule_id, workspace.id, limit=10
     )

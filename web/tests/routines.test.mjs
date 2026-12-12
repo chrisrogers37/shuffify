@@ -19,6 +19,33 @@ import signedIn from "../fixtures/valid/session-signed-in.json" with { type: "js
 import routinesSeed from "../fixtures/routines/initial.json" with { type: "json" };
 import { createApiClient } from "../src/api/client.ts";
 import { createRoutineClient } from "../src/pages/routines/client.ts";
+import {
+  clearRoutineContinuation,
+  STARTER_DRAFT_KEY,
+  STARTER_PENDING_KEY,
+  starterStorageFallback,
+} from "../src/auth/browser-storage.ts";
+
+test("sign-out clears both in-document starter records when storage is blocked", (t) => {
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      get sessionStorage() {
+        throw new Error("Storage blocked");
+      },
+    },
+  });
+  t.after(() => {
+    starterStorageFallback.clear();
+    if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow);
+    else delete globalThis.window;
+  });
+  starterStorageFallback.set(STARTER_DRAFT_KEY, "draft");
+  starterStorageFallback.set(STARTER_PENDING_KEY, "pending");
+  clearRoutineContinuation();
+  assert.equal(starterStorageFallback.size, 0);
+});
 
 test("deep links accept exact positive IDs and finite origin codes only", () => {
   assert.deepEqual(parseNavigation("?schedule_id=12&from=routines"), {
@@ -51,6 +78,45 @@ test("row state normalization reads the state code only and checks exact identit
     { ...row, state: "deleted" },
   ])
     assert.throws(() => normalizeRow(value));
+});
+test("the routines client prioritizes only a requested exact card and validates its proof", async () => {
+  const paths = [];
+  const client = createRoutineClient(createApiClient({
+    transport: async (path) => {
+      paths.push(path);
+      return Response.json(routinesSeed.list);
+    },
+  }));
+  await client.list();
+  await client.list(21);
+  assert.deepEqual(paths, ["/api/routines", "/api/routines?routine_id=21"]);
+  const row = routinesSeed.list.routines[0];
+  const progress = { state: "verified", execution_id: 41, changed_positions: 2 };
+  assert.deepEqual(normalizeRow({ ...row, starter_progress: progress }).starter_progress, progress);
+  assert.throws(() => normalizeRow({
+    ...row, starter_progress: { ...progress, execution_id: null },
+  }), { name: "ProtocolError" });
+});
+test("the three routine proof readers send a checked grant and omit it for legacy callers", async () => {
+  const backend = createRoutinesFixtures("routines-happy");
+  for (const grant of [undefined, "b".repeat(64)]) {
+    const headers = new Map();
+    const api = createApiClient({
+      transport: async (path, init) => {
+        headers.set(path, new Headers(init.headers).get("X-Spotify-Grant-Scope"));
+        return backend(path, init.method, init);
+      },
+    });
+    const client = createRoutineClient(api, grant);
+    await client.latest();
+    await client.runReview(1);
+    await client.history(1);
+    assert.deepEqual([...headers], [
+      ["/api/schedules/latest-results", grant ?? null],
+      ["/api/schedules/1/run-context", grant ?? null],
+      ["/api/schedules/1/history", grant ?? null],
+    ]);
+  }
 });
 test("an activation reply's state is its code, a deleted replay's included", async () => {
   const activate = (fields) =>
