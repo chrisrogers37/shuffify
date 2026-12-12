@@ -14,7 +14,9 @@ from sqlalchemy import and_, func, or_
 from shuffify.enums import ScheduleType
 from shuffify.models.activity_feed import WorkspaceFeedEvent, delete_feed_sources
 from shuffify.models.db import DeferredScheduleFire, JobExecution, PlaylistSnapshot, Schedule, db
+from shuffify.models.routine_slot_fact import RoutineSlotFact
 from shuffify.services.base import commit_failure, get_owned_entity, public_error, safe_commit
+from shuffify.services.connection_incidents import record_enabled_routine
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
 from shuffify.services.routine_policy import check_routine_write
 from shuffify.services.schedule_utils import DEFINITION_COLUMNS
@@ -137,7 +139,7 @@ class SchedulerService:
         with playlist_configuration_lock(target_playlist_id, timeout_s=LOCK_WAIT_S) as acquired:
             if not acquired:
                 raise public_error(ScheduleBusyError, "A routine is using this playlist. Try again.")
-            check_routine_write(workspace_id, target_playlist_id, schedule_type, schedule_value)
+            broken_grant = check_routine_write(workspace_id, target_playlist_id, schedule_type, schedule_value)
             schedule = Schedule(
                 workspace_id=workspace_id,
                 job_type=job_type,
@@ -154,6 +156,7 @@ class SchedulerService:
             )
 
             db.session.add(schedule)
+            record_enabled_routine(db.session, broken_grant)
             safe_commit(
                 f"create schedule for workspace {workspace_id}: "
                 f"{job_type} on {target_playlist_name}",
@@ -196,12 +199,15 @@ class SchedulerService:
             if kwargs.get("is_enabled") and not target:
                 raise public_error(ScheduleError, "Choose a Spotify target before enabling this routine.")
             if target and (definition_edit or kwargs.get("is_enabled")):
-                check_routine_write(workspace_id, target,
+                broken_grant = check_routine_write(workspace_id, target,
                                     kwargs.get("schedule_type", schedule.schedule_type),
                                     kwargs.get("schedule_value", schedule.schedule_value), existing_id=schedule_id)
             for key, value in kwargs.items():
                 if key in allowed_fields:
                     setattr(schedule, key, value)
+
+            if kwargs.get("is_enabled"):
+                record_enabled_routine(db.session, broken_grant)
 
             if "schedule_value" in kwargs or "schedule_type" in kwargs:
                 # Raw cron edits are advanced unless the caller identifies a preset.
@@ -240,6 +246,9 @@ class SchedulerService:
                 if db.session.get_bind().dialect.name == "sqlite":
                     # SQLite dev databases can have foreign keys disabled; a bulk
                     # delete also bypasses ORM callbacks. Expire both links and history.
+                    RoutineSlotFact.query.filter(
+                        RoutineSlotFact.workspace_id == workspace_id, RoutineSlotFact.id.in_(execution_ids),
+                    ).delete(synchronize_session=False)
                     source = WorkspaceFeedEvent.__table__.c.execution_id.in_(execution_ids)
                     delete_feed_sources(db.session.connection(), workspace_id, source)
                 PlaylistSnapshot.query.filter(

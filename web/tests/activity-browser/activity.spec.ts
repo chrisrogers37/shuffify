@@ -1019,3 +1019,32 @@ test("the disabled feed keeps the standalone withdrawal and account recovery vie
   ).toHaveAttribute("href", "/settings");
   expect(reads).toEqual(["/api/session", "/api/session", "/api/activity/withdrawal"]);
 });
+
+test("reviewing a partial updates its history without releasing the playlist hold", async ({page}) => {
+  const context = parseActivityContext(initial);
+  let entry: FeedEntry = monday;
+  const writes: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST") {
+      writes.push(path);
+      if (path.endsWith("/98/review")) {
+        expect(request.postDataJSON()).toEqual({workspace_id: 1});
+        expect(request.headers()["x-csrftoken"]).toBeTruthy();
+        entry = {...entry, state: "reviewed", history: [...entry.history, {
+          occurred_at: "2026-12-08T09:00:00Z", description: "Marked reviewed."
+        }]};
+        return route.fulfill({json: {success: true, workspace_id: 1, entry_id: 98, state: "reviewed"}});
+      }
+    }
+    if (path === "/api/session") return route.fulfill({json: signedIn});
+    if (path === "/api/activity/feed/98") return route.fulfill({json: fixtureFeed(path, [entry], context)});
+    return route.abort();
+  });
+  await page.goto("/activity#entry-98");
+  await page.getByRole("button", {name: "Mark reviewed"}).click();
+  await expect(page.getByRole("region", {name: "Activity history"})).toContainText("Marked reviewed.");
+  await expect(page.getByRole("button", {name: "Mark reviewed"})).toHaveCount(0);
+  expect(writes).toEqual(["/api/activity/feed/98/review"]);
+});

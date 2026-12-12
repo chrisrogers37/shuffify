@@ -16,6 +16,7 @@ from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.operations.starter_proof import durable_starter_readback, durable_starter_rollback
+from shuffify.services.routine_slot_evidence import classify
 from shuffify.services.routine_starter_report import starter_cohort_report
 from shuffify.services.schedule_fire_outcomes import process_scheduled_fire
 from shuffify.services.scheduled_admission import GRACE_SECONDS, build_cadence
@@ -309,6 +310,7 @@ def test_restart_never_replays_acknowledged_or_inferred_batch(started, monkeypat
         count=count if lost_reply is None else None,
     )
     assert row.state == "succeeded"
+    assert classify(row)[0] == ("unverified" if lost_reply else "success")
     methods = [batch["method"] for batch in row.journal["plans"][0]["batches"] if batch.get("inferred")]
     assert methods == ([lost_reply] if lost_reply else [])
     assert started.writes() == ([PUT] if track_count == 5 else [PUT, APPEND])
@@ -422,6 +424,7 @@ def test_partial_write_and_confirmed_rollback_cannot_qualify(started, monkeypatc
     if case == "rolled_back":
         row = assert_outcome(started, operation_id, "rolled_back")
         assert row.state == "rolled_back"
+        assert classify(row) == ("restored", None)
         assert started.playlist.uris == started.before
         assert started.writes() == [PUT, PUT, APPEND]
         assert_nonverified_consumers(started, row, outcome="rolled_back", card_state="failed")

@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from shuffify.enums import ScheduleType
 from shuffify.models.db import Schedule, db
+from shuffify.services.connection_incidents import lock_broken_grant
 from shuffify.services.workspace_control import lock_control
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, check_spotify_under_lock
 
@@ -101,6 +102,7 @@ def check_routine_write(workspace_id, target, schedule_type, value, *, existing_
         except SpotifyDispatchBlocked as error:
             raise RoutinePolicyError("spotify_not_connected", 409, "Reload the current Spotify connection.") from error
         _check_capacity(workspace_id, target, existing_id)
+        return lock_broken_grant(db.session, workspace_id, control)
     except RoutinePolicyError:
         db.session.rollback()
         raise

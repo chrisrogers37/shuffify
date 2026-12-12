@@ -38,7 +38,7 @@ _SIGN_IN_LOCK = 0x5368756666696679
 # Deleting these histories leaves the workspace, preferences and disabled definitions.
 _SPOTIFY_HISTORY = {
     "playlist_snapshots", "job_executions", "workshop_sessions", "activity_log", "workspace_feed_events",
-    "pending_raid_tracks", "track_locks", "routine_activation_receipts",
+    "pending_raid_tracks", "track_locks", "routine_activation_receipts", "routine_slot_facts",
     "playlist_pairs", "playlist_preferences", "raid_playlist_links", "upstream_sources", "routine_starter_visits",
 }
 
@@ -140,7 +140,7 @@ def request_close(storage, user_id, epoch):
     controls = _controls()
     for workspace_id in storage.scalars(_workspaces(user_id).order_by(Workspace.id)):
         control = controls.read_control(storage, workspace_id)
-        withdrawal = controls.withdraw_workspace(storage, workspace_id)
+        withdrawal = controls.withdraw_workspace(storage, workspace_id, cause="account_closed")
         if control.state == "disconnected" and withdrawal.generation != control.generation:
             # A legacy disconnect can predate the closure and its new fence.
             connection = storage.scalar(select(SpotifyConnection).where(

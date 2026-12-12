@@ -1205,3 +1205,27 @@ def test_closed_saved_gate_is_retryable_only_when_no_prior_child_effects_exist(r
     assert completed.state == "failed"
     assert result["skipped_reason"] == "drip_disabled"
     assert result["retryable"] is result["operation"]["retryable"] is expected
+
+
+@pytest.mark.parametrize("kind,expected", [("drip", None), ("raid_and_drip", "routine_partial")])
+def test_scheduled_closed_drip_projects_only_the_earlier_committed_effects(routine, kind, expected):
+    from shuffify.models.activity_feed import WorkspaceFeedEvent
+    from shuffify.services.routine_incidents import drain_routine_incidents
+    from shuffify.services.routine_slot_evidence import classify
+
+    RaidPlaylistLink.query.one().drip_enabled = False
+    db.session.commit()
+    row, _ = routine.enqueue(kind, origin="scheduler")
+    completed = routine.run(row)
+    final = completed.journal["result"]
+    assert final["skipped_reason"] == "drip_disabled"
+    assert bool(routine.world.writes) == bool(expected)
+    assert (PendingRaidTrack.query.count() > 0) == bool(expected)
+    assert drain_routine_incidents() == 1
+    opened = WorkspaceFeedEvent.query.filter_by(execution_id=row.id, transition="opened").all()
+    assert [event.type for event in opened] == ([expected] if expected else [])
+    if expected:
+        # Losing verification after the Collect would outrank its earlier
+        # positive count even when the final Drip step reported its closed gate.
+        completed.journal = {**completed.journal, "result": OperationWorker._attention(final)}
+        assert classify(completed) == ("unverified", None)

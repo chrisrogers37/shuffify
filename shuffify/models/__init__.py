@@ -30,6 +30,7 @@ from shuffify.models.db import (
     db,
 )
 from shuffify.models.playlist import Playlist
+from shuffify.models.routine_slot_fact import RoutineSlotFact
 from shuffify.models.workspace_control import WorkspaceControl
 
 __all__ = [
@@ -37,6 +38,7 @@ __all__ = [
     "User",
     "WorkspaceSettings",
     "WorkspaceControl",
+    "RoutineSlotFact",
     "WorkspaceFeedEvent",
     "WorkshopSession",
     "UpstreamSource",
