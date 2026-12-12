@@ -162,6 +162,7 @@ def test_threshold_audit_checks_authoritative_neighbors_after_deleting_all_deriv
     from tests.services.test_routine_incidents import accepted, drain, finish, make_schedule, skip
 
     routine = make_schedule(db.session)
+    skip(db.session, routine, 1, code="outstanding_operation_limit")  # The terminal busy miss follows capacity.
     a, b, repeat = [skip(db.session, routine, day) for day in (0, 1, 2)]
     skip(db.session, routine, 4)  # An unobserved day breaks the sequence.
     skip(db.session, routine, 5)
@@ -188,7 +189,7 @@ def test_threshold_audit_checks_authoritative_neighbors_after_deleting_all_deriv
     result = activity_audit(db.session, routine.workspace_id, page_size=2)
     assert result["sources"]["execution"]["missing"] == 0
     scheduled = result["scheduled"]
-    assert scheduled["missing_slots"] == scheduled["expected_slots"] == 13
+    assert scheduled["missing_slots"] == scheduled["expected_slots"] == 14
     assert scheduled["missing_memberships"] == scheduled["expected_memberships"] == 5
     assert scheduled["missing_memberships_sample"] == [a.id, b.id, repeat.id, x.id, y.id]
     assert Slot.query.count() == 0
