@@ -117,6 +117,10 @@
           "type": "boolean",
           "const": true
         },
+        "activity_feed_enabled": {
+          "type": "boolean",
+          "description": "Older API versions omit the workspace feed capability."
+        },
         "user": {
           "$ref": "#/definitions/SessionUser"
         },

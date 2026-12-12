@@ -42,6 +42,27 @@
     "endpoint": "api.activity_context"
   },
   {
+    "path": "/api/activity/feed",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed"
+  },
+  {
+    "path": "/api/activity/feed/<int:entry_id>",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed_entry"
+  },
+  {
+    "path": "/api/activity/feed/run/<int:run_id>",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed_entry"
+  },
+  {
     "path": "/api/activity/withdrawal",
     "methods": [
       "GET"

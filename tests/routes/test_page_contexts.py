@@ -79,6 +79,12 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
     assert "private@example.invalid" not in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_session_advertises_the_configured_activity_reader(auth_client, db_app, monkeypatch, enabled):
+    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", enabled)
+    assert auth_client.get("/api/session").json["activity_feed_enabled"] is enabled
+
+
 def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, db_app):
     workspace = workspace_of("user123")
     first = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
@@ -94,10 +100,12 @@ def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, d
 
 
 @pytest.mark.parametrize("path", [
-    "/api/activity", "/api/activity?execution_id", "/api/routines", "/api/inbox", "/api/account/status",
+    "/api/activity", "/api/activity?execution_id", "/api/activity/feed",
+    "/api/routines", "/api/inbox", "/api/account/status",
 ])
-def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, path):
+def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, db_app, monkeypatch, path):
     context_api.get_user_playlists.return_value = []
+    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", True)
     old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
     workspace = workspace_of("user123")
     execution_id = None
@@ -360,7 +368,14 @@ def test_withdrawal_activity_reads_only_settlement_and_the_current_receipt(auth_
     db.session.commit()
     check_status("outcome_unknown")
 
-    # The first SQL page removes the only execution evidence before it can reopen.
+    # With a one-row budget, the derived feed reference and its source occupy
+    # separate pages. The local unknown-outcome receipt remains readable across both.
+    from shuffify.models.activity_feed import WorkspaceFeedEvent
+
+    assert maintain_page(db.session, limit=1)["grants_pending"] == 1
+    assert WorkspaceFeedEvent.query.filter_by(workspace_id=owner_id, execution_id=operation.id).count() == 0
+    assert JobExecution.query.filter_by(workspace_id=owner_id).count() == 1
+    check_status("outcome_unknown")
     assert maintain_page(db.session, limit=1)["grants_pending"] == 1
     assert JobExecution.query.filter_by(workspace_id=owner_id).count() == 0
     assert read_control(db.session, owner_id).state == "withdrawn"

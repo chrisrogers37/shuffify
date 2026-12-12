@@ -77,6 +77,18 @@ test("session reads use same-origin credentials and validate signed-in/out data"
   );
 });
 
+test("a missing feed capability keeps the original reader and malformed flags are refused", async () => {
+  const { activity_feed_enabled, ...oldSession } = signedIn;
+  const client = createApiClient({ transport: scriptedTransport([
+    response(oldSession),
+    response({ ...oldSession, activity_feed_enabled: false }),
+    response({ ...oldSession, activity_feed_enabled: "true" }),
+  ]).transport });
+  assert.equal((await client.getSession()).activity_feed_enabled, undefined);
+  assert.equal((await client.getSession()).activity_feed_enabled, false);
+  await assert.rejects(client.getSession(), ProtocolError);
+});
+
 test("older workspace sessions default the pending app flag and reject malformed flags", async () => {
   const { spotify_app_pending, ...oldSetup } = signedIn.setup;
   const wire = scriptedTransport([

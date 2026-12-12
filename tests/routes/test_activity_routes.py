@@ -50,7 +50,8 @@ def test_activity_context_preserves_stats_records_and_owned_read_limits(auth_cli
     read_executions.assert_called_once_with(workspace_id, limit=20)
 
 
-def test_exact_run_survives_the_feed_limit_compaction_and_routine_deletion(auth_client, monkeypatch):
+def test_exact_run_survives_the_feed_limit_compaction_and_routine_deletion(auth_client, db_app, monkeypatch):
+    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", True)
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Activity must stay local"))
     workspace_id = workspace_of("user123").id
     other = make_workspace("other-owner")
@@ -115,6 +116,11 @@ def test_exact_run_survives_the_feed_limit_compaction_and_routine_deletion(auth_
     assert exact(run_id)["execution"] == selected
     SchedulerService.delete_schedule(schedule_id, workspace_id)
     assert exact(run_id)["execution"] == {**selected, "schedule_id": None}
+    linked = check_response(auth_client.get(f"/api/activity/feed/run/{run_id}"), "activity-feed-detail")["entry"]["run"]
+    proof_fields = ("id", "starter_outcome", "starter_changed_positions", "starter_timezone", "schedule_name")
+    for key in (*proof_fields, "triggered_by"):
+        assert linked[key] == selected[key]
+    assert linked["schedule_id"] is None and "private-command-field" not in str(linked)
 
     assert auth_client.post("/api/account/disconnect", json={}).status_code == 200
     with patch("shuffify.routes.contexts.DashboardService.get_owned_execution") as lookup:

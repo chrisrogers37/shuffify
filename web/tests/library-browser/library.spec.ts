@@ -848,8 +848,8 @@ test("accepted operation keeps polling across SPA page navigation and returns to
   page,
 }) => {
   const state = await setup(page);
-  await page.route("**/api/activity", (route) =>
-    route.fulfill({ json: activityInitial }),
+  await page.route("**/api/activity/feed", (route) =>
+    route.fulfill({ json: { success: true, workspace_id: 1, show_spotify_history: true, grant_generation: 1, entries: [], next_cursor: null, types: [], stats: activityInitial.stats } }),
   );
   const panel = await review(page);
   await panel.getByRole("button", { name: "Run shuffle", exact: true }).click();

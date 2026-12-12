@@ -222,3 +222,49 @@ def test_logged_in_pages(visit, fake):
     create_routine(alice, pid("alice-long-haul"))
     visit.check(LOGGED_IN)
     assert visit.problems == []
+
+
+def test_link_to_an_older_activity_returns_after_google_and_checks_the_new_owner(visit, fake):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from config import HarnessConfig
+    from shuffify.models.activity_feed import WorkspaceFeedEvent
+    from shuffify.models.db import ActivityLog
+
+    alice = App("alice", fake.display_name("alice"))
+    bob = App("bob", fake.display_name("bob"))
+    workspace_id = alice.ok("get", "/session")["workspace"]["id"]
+    HarnessConfig.assert_safe()
+    engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI)
+    try:
+        with Session(engine) as storage, storage.begin():
+            oldest = ActivityLog(workspace_id=workspace_id, activity_type="shuffle", description="First rehearsal")
+            storage.add(oldest)
+            storage.flush()
+            entry_id = storage.scalar(select(WorkspaceFeedEvent.id).where(WorkspaceFeedEvent.activity_id == oldest.id))
+            for _ in range(26):
+                storage.add(ActivityLog(
+                    workspace_id=workspace_id, activity_type="shuffle", description="Later rehearsal",
+                ))
+    finally:
+        engine.dispose()
+    assert entry_id and entry_id not in [entry["id"] for entry in alice.ok("get", "/activity/feed")["entries"]]
+    link = f"{APP}/activity#entry-{entry_id}"
+    for user, text in [("alice", "First rehearsal"), ("bob", "This activity is unavailable.")]:
+        if user == "bob":
+            csrf = visit.context.request.get(f"{APP}/api/session").json()["csrf_token"]
+            logged_out = visit.context.request.post(f"{APP}/logout", headers={"X-CSRFToken": csrf}, max_redirects=0)
+            assert logged_out.status == 302
+            visit.page.goto(f"{APP}/signin", wait_until="networkidle")
+        visit.page.goto(link)
+        visit.page.check("#reconnect-consent")
+        visit.page.get_by_role("button", name="Continue with Google").click()
+        visit.page.wait_for_url(f"{FAKE_GOOGLE}/o/oauth2/v2/auth*")
+        visit.page.click(f"a.user[data-user={user}]")
+        visit.page.wait_for_url(link)
+        visit.page.get_by_text(text, exact=True).first.wait_for()
+    assert visit.page.get_by_text("First rehearsal", exact=True).count() == 0
+    assert visit.problems == []
+    alice.http.close()
+    bob.http.close()

@@ -2,6 +2,7 @@ import initial from "../../fixtures/activity/initial.json" with { type: "json" }
 import signedIn from "../../fixtures/valid/session-signed-in.json" with { type: "json" };
 import signedOut from "../../fixtures/valid/session-signed-out.json" with { type: "json" };
 import { parseActivityContext } from "../pages/activity/model.ts";
+import { fixtureEntries, fixtureFeed } from "./activity-feed.ts";
 const seed = parseActivityContext(initial);
 const compactedRun = {
   ...seed.executions[5]!,
@@ -59,6 +60,7 @@ export function createActivityFixtures(scenario: string) {
       return { ...run, id };
     });
   }
+  const entries = fixtureEntries(context);
   return async (path: string, method: string): Promise<Response | null> => {
     if (
       path === "/api/session" &&
@@ -67,7 +69,8 @@ export function createActivityFixtures(scenario: string) {
     )
       return json(signed ? signedIn : signedOut);
     const url = new URL(path, "https://fixture.invalid");
-    if (url.pathname !== "/api/activity") return null;
+    const feed = /^\/api\/activity\/feed(?:[/?]|$)/u.test(path);
+    if (!feed && url.pathname !== "/api/activity") return null;
     if (method !== "GET")
       return json(
         {
@@ -125,6 +128,6 @@ export function createActivityFixtures(scenario: string) {
         limited ? { "Retry-After": "1" } : {},
       );
     }
-    return json(context);
+    return json(feed ? fixtureFeed(path, entries, context) : context);
   };
 }

@@ -16,7 +16,7 @@ function isWithdrawalStatus(value: unknown): value is WithdrawalStatus {
   return typeof value === "string" && Object.hasOwn(statusCopy, value);
 }
 
-export function WithdrawalActivity() {
+export function WithdrawalActivity({ standalone = false }: { standalone?: boolean }) {
   const { api } = useServices();
   const selection = activityRunSelection(useLocation().search);
   const [attempt, setAttempt] = useState(0);
@@ -51,11 +51,11 @@ export function WithdrawalActivity() {
 
   return (
     <div className="sh-container sh-foundation-page">
-      <header className="sh-foundation-heading">
+      {standalone && <header className="sh-foundation-heading">
         <h1 className="sh-heading" tabIndex={-1}>Activity</h1>
         {selection !== null && <p role="status">This run is unavailable.</p>}
         <p>Spotify is disconnected. raccoon.fm can check its local withdrawal status.</p>
-      </header>
+      </header>}
       <section className="sh-foundation-card" aria-label="Spotify withdrawal status">
         {status === "loading" ? (
           <p role="status">Loading withdrawal status…</p>

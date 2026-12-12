@@ -254,8 +254,10 @@ class TestGoogleCallback:
 
     @pytest.mark.parametrize("destination,operator,expected", [
         ("waitlist", True, "/ops/waitlist"), ("waitlist", False, "/"), ("https://example.test", True, "/"),
+        ("/activity#entry-72", False, "/activity#entry-72"), ("/activity#run-13", False, "/activity#run-13"),
+        ("/activity#incident-4", False, "/activity#incident-4"), ("/activity?url=elsewhere", False, "/"),
     ])
-    def test_waitlist_operator_returns_to_the_requested_page(self, db_app, destination, operator, expected):
+    def test_sign_in_returns_to_an_allowed_destination(self, db_app, destination, operator, expected):
         db_app.config.update(GOOGLE_SIGNUP_SUBJECTS={"google-sub-1"},
                              WAITLIST_OPERATOR_SUBJECTS={"google-sub-1"} if operator else set())
         with db_app.test_client() as client:
@@ -263,6 +265,7 @@ class TestGoogleCallback:
             result = google_callback(client, state=session_of(client)["google_state"])
             assert result.location == expected
             assert "google_waitlist_return" not in session_of(client)
+            assert "google_activity_return" not in session_of(client)
 
     def test_an_invited_subject_can_enroll_then_return_after_invitation_removal(self, db_app):
         db_app.config.update(CONFIG_NAME="production", GOOGLE_SIGNUP_SUBJECTS=frozenset({"google-sub-1"}))
