@@ -42,6 +42,42 @@
     "endpoint": "api.activity_context"
   },
   {
+    "path": "/api/activity/email",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "endpoint": "api.activity_email_settings"
+  },
+  {
+    "path": "/api/activity/feed",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed"
+  },
+  {
+    "path": "/api/activity/feed/<int:entry_id>",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed_entry"
+  },
+  {
+    "path": "/api/activity/feed/<int:entry_id>/review",
+    "methods": [
+      "POST"
+    ],
+    "endpoint": "api.review_feed_entry"
+  },
+  {
+    "path": "/api/activity/feed/run/<int:run_id>",
+    "methods": [
+      "GET"
+    ],
+    "endpoint": "api.owner_feed_entry"
+  },
+  {
     "path": "/api/activity/withdrawal",
     "methods": [
       "GET"

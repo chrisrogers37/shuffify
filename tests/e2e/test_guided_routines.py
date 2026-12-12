@@ -361,8 +361,17 @@ def test_activity_and_exact_history_share_composite_results_and_keep_manual_even
     assert operation["state"] == "rolled_back", operation
     execution_id = operation["id"]
     assert operation["result"]["execution_id"] == execution_id
-    alice.write(f"/playlist/{TARGET}/raid-now", json={})
+    direct = alice.queued(f"/playlist/{TARGET}/raid-now", json={})
+    assert direct["state"] == "succeeded"
+    expected_history = alice.ok("get", f"/schedules/{sid}/history")["history"]
+    assert [run["id"] for run in expected_history] == [execution_id]
+    linked = alice.ok("get", f"/activity/feed/run/{execution_id}")["entry"]
+    assert linked["run"]["result_detail"] == expected_history[0]["result_detail"]
+    assert linked["run"]["result_detail"]["steps"] == operation["result"]["result_detail"]["steps"]
+    direct_entry = alice.ok("get", f"/activity/feed/run/{direct['id']}")["entry"]
+    assert direct_entry["operation_id"] == direct["id"] and direct_entry["type"] == "raid_sync_now"
     session = open_session(width, height)
+    calls_before_reads = len(fake.calls())
     page = session.page
     page.goto(f"{APP}/activity#run-{execution_id}", wait_until="networkidle")
     expect(page.locator(".sh-activity-run")).to_have_count(1)
@@ -372,17 +381,27 @@ def test_activity_and_exact_history_share_composite_results_and_keep_manual_even
     assert "5 collected for review" in result_text
     assert result_text.index("Collect — Completed") < result_text.index("Add to playlist —")
     assert "99 tracks" not in result_text
-    page.locator("#activity-operation-filter").select_option("shuffle")
-    expect(page.get_by_text("0 of 1 loaded runs shown", exact=True)).to_be_visible()
-    page.locator("#activity-operation-filter").select_option("all")
-    page.locator("#activity-event-filter").select_option("manual")
-    events = alice.ok("get", "/activity")["activities"]
-    manual_ids = {event["id"] for event in events if event["triggered_by"] == "manual"}
-    visible = page.locator(".sh-activity-event:visible")
-    assert visible.count() > 0
-    assert {int(item.get_attribute("id").removeprefix("event-")) for item in visible.all()} == manual_ids
-    for item in visible.all():
-        expect(item.locator(".sh-activity-manual")).to_have_text("Manual action")
+    page.get_by_role("link", name="Back to activity").click()
+    expect(page.locator(f'a[href="/activity#entry-{direct_entry["id"]}"]')).to_be_visible()
+    origin = page.get_by_label("Triggered by")
+    origin.select_option("manual")
+    rows = page.locator(".sh-activity-row")
+    expect(rows).to_have_count(2)
+    expected_entries = {f"/activity#entry-{item['id']}" for item in (linked, direct_entry)}
+    links = rows.locator('a[href^="/activity#entry-"]').all()
+    assert {link.get_attribute("href") for link in links} == expected_entries
+    for item in rows.all():
+        expect(item.get_by_text("Manual action", exact=True)).to_be_visible()
+    category = page.get_by_label("Activity type")
+    category.select_option("raid_sync_now")
+    expect(rows).to_have_count(1)
+    expect(rows.get_by_role("link", name="Link to activity")).to_have_attribute(
+        "href", f"/activity#entry-{direct_entry['id']}",
+    )
+    category.select_option("shuffle")
+    expect(page.get_by_text("No activity matches these filters.", exact=True)).to_be_visible()
+    category.select_option("schedule_run_rolled_back")
+    expect(rows.locator(f'a[href="/activity#entry-{linked["id"]}"]')).to_be_visible()
     _no_sideways_scroll(page)
     _capture(page, tmp_path / f"activity-composite-{width}.png")
     page.goto(f"{APP}/routines?routine_id={sid}&view=history", wait_until="networkidle")
@@ -392,7 +411,8 @@ def test_activity_and_exact_history_share_composite_results_and_keep_manual_even
     assert history.locator(".sh-result").inner_text() == result_text
     _no_sideways_scroll(page)
     _capture(page, tmp_path / f"routine-history-{width}.png")
-    assert session.writes("POST", api_path(f"/schedules/{sid}/run")) == []
+    assert session.sent == []
+    assert all(call["operation"].startswith("GET ") for call in fake.calls()[calls_before_reads:])
     session.assert_clean()
 
 

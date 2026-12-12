@@ -71,11 +71,11 @@ def validate_required_env_vars(config_name=None):
             raise ValueError(
                 "TOKEN_ENCRYPTION_KEY is required for the production API and worker"
             )
-        # The worker sends the incident alerts both processes queue. Without a
-        # mail transport or a valid operator address it sends none, and each
-        # code's first unsent alert keeps that code from alerting again until
-        # it expires (30 days). The API only queues them, so it needs neither.
-        if process_role == "worker" and os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true":
+        # Only the worker submits operator alerts, Activity mail and alternate-address
+        # confirmations. Each enabled audience requires its own recipient rules.
+        operator_mail = os.getenv("BLOCKING_INCIDENT_ALERTS_ENABLED", "").lower() == "true"
+        activity_mail = os.getenv("ACTIVITY_EMAIL_ENABLED") == "true"
+        if process_role == "worker" and (operator_mail or activity_mail):
             from shuffify.services.email_delivery import EmailTransportError, get_email_transport
             from shuffify.services.waitlist import normalize_email
 
@@ -84,11 +84,12 @@ def validate_required_env_vars(config_name=None):
             except EmailTransportError as error:
                 raise ValueError(str(error)) from error
             if transport is None:
+                channel = "BLOCKING_INCIDENT_ALERTS_ENABLED" if operator_mail else "ACTIVITY_EMAIL_ENABLED"
                 raise ValueError(
                     "EMAIL_TRANSPORT_BACKEND must be configured on the production worker "
-                    "while BLOCKING_INCIDENT_ALERTS_ENABLED is true"
+                    f"while {channel} is true"
                 )
-            if not normalize_email(os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")):
+            if operator_mail and not normalize_email(os.getenv("BLOCKING_INCIDENT_OPERATOR_EMAIL", "")):
                 raise ValueError(
                     "BLOCKING_INCIDENT_OPERATOR_EMAIL must be a valid address on the production "
                     "worker while BLOCKING_INCIDENT_ALERTS_ENABLED is true"
@@ -236,6 +237,8 @@ class Config:
     EDGE_ORIGIN_SECRET_NEXT = os.getenv("EDGE_ORIGIN_SECRET_NEXT", "")
 
     WAITLIST_ENABLED = os.getenv("WAITLIST_ENABLED") == "true"
+    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED") == "true"
+    ACTIVITY_EMAIL_ENABLED = os.getenv("ACTIVITY_EMAIL_ENABLED") == "true"
     WAITLIST_INVITATIONS_ENABLED = os.getenv("WAITLIST_INVITATIONS_ENABLED") == "true"
     WAITLIST_TELEGRAM_BOT_TOKEN = os.getenv("WAITLIST_TELEGRAM_BOT_TOKEN", "")
     WAITLIST_TELEGRAM_WEBHOOK_SECRET = os.getenv("WAITLIST_TELEGRAM_WEBHOOK_SECRET", "")
@@ -393,6 +396,7 @@ class TestConfig(Config):
     SENTRY_DSN = ""
     BLOCKING_INCIDENT_ALERTS_ENABLED = False
     TESTING = True
+    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED", "true") == "true"
     WAITLIST_ENABLED = False
     WAITLIST_INVITATIONS_ENABLED = False
     WAITLIST_OPERATOR_EMAIL = ""
@@ -424,6 +428,7 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
+    ACTIVITY_FEED_ENABLED = os.getenv("ACTIVITY_FEED_ENABLED", "true") == "true"
     BLOCKING_INCIDENT_ALERTS_ENABLED = False
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False

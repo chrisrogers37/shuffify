@@ -220,7 +220,7 @@ class DashboardService:
                     func.count(JobExecution.id)
                 )
                 .join(Schedule)
-                .filter(Schedule.workspace_id == workspace_id)
+                .filter(Schedule.workspace_id == workspace_id, JobExecution.workspace_id == workspace_id)
                 .scalar()
             )
 

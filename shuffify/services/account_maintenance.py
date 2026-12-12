@@ -24,11 +24,13 @@ def _run_task(callback):
 
 def advance(closure_cursor=0, grant_cursor=0):
     from shuffify.services.account_closure import maintain_page
+    from shuffify.services.routine_incidents import drain_routine_incidents
 
     result = _run_task(lambda: maintain_page(
         db.session, after_id=closure_cursor, grant_after_id=grant_cursor, limit=25,
     ))
     _run_task(probe_one)
+    _run_task(drain_routine_incidents)
     if result is None:
         return closure_cursor, grant_cursor
     return result["next_after_id"] or 0, result["next_grant_after_id"] or 0
@@ -46,6 +48,7 @@ def account_maintenance(app):
             stop.wait(TICK_SECONDS)
 
     def deliver_email():
+        from shuffify.services.activity_email import drain_verification_emails
         from shuffify.services.incident_email import drain_incident_alerts
         from shuffify.services.invitations import dispatch
 
@@ -54,6 +57,7 @@ def account_maintenance(app):
                 if app.config.get("BLOCKING_INCIDENT_ALERTS_ENABLED"):
                     _run_task(lambda: drain_incident_alerts(limit=5))
                 _run_task(lambda: dispatch(limit=5))
+                _run_task(lambda: drain_verification_emails(limit=5))
             stop.wait(TICK_SECONDS)
 
     threads = [threading.Thread(target=advance_accounts, name="account-maintenance", daemon=True)]

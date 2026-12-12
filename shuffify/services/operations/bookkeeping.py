@@ -61,7 +61,8 @@ class OperationBookkeeping:
         """Record the existing activity DTO in the same transaction as its step receipt."""
         activity = ActivityLogService.log(
             self.workspace_id, activity_type, description, playlist_id=playlist_id, playlist_name=playlist_name,
-            metadata=deepcopy(metadata), session=self.session, commit=False,
+            metadata={**deepcopy(metadata or {}), "operation_id": self.operation_id},
+            session=self.session, commit=False,
         )
         return activity.to_dict()
 

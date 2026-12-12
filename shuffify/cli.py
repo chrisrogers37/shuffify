@@ -58,6 +58,32 @@ def register_cli(app: Flask) -> None:
 
     register_waitlist_cli(app)
 
+    @app.cli.command("backfill-activity")
+    @click.option("--workspace", "workspace_id", type=click.IntRange(min=1), required=True)
+    @click.option("--page-size", type=click.IntRange(1, 100), default=100, show_default=True)
+    def backfill_activity(workspace_id, page_size):
+        """Index an owner's existing Activity sources in bounded, replayable transactions."""
+        from shuffify.models.db import Workspace, db
+        from shuffify.services.activity_feed import backfill_page, backfill_watermarks
+
+        if db.session.get(Workspace, workspace_id) is None:
+            raise click.ClickException("Workspace unavailable.")
+        bounds = backfill_watermarks(db.session, workspace_id)
+        db.session.commit()
+        for source_kind, watermark in bounds.items():
+            after = 0
+            examined = inserted = 0
+            while after is not None and after < watermark:
+                page = backfill_page(
+                    db.session, workspace_id, source_kind, after=after, watermark=watermark, limit=page_size,
+                )
+                db.session.commit()
+                examined += page["examined"]
+                inserted += page["inserted"]
+                after = page["next_after"]
+            click.echo(json.dumps({"source": source_kind, "watermark": watermark,
+                                   "examined": examined, "inserted": inserted}))
+
     @app.cli.command("drain-incident-alerts")
     @click.option("--limit", type=click.IntRange(1, 100), default=25, show_default=True)
     def drain_incident_alerts(limit) -> None:

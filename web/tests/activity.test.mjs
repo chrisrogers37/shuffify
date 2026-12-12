@@ -218,3 +218,16 @@ test("Activity initial and maximum-size fixtures satisfy schema; scenarios remai
     assert.equal((await fixture("/api/activity", "GET")).status, 200);
   }
 });
+
+test("feed contracts keep local repair available and reject unscoped or mismatched links", async () => {
+  const { parseFeedPage, parseFeedDetail, activityTarget } = await import("../src/pages/activity/feed.ts");
+  const page = JSON.parse(await readFile(new URL("../fixtures/valid/activity-feed-page.json", import.meta.url)));
+  const detail = JSON.parse(await readFile(new URL("../fixtures/valid/activity-feed-detail.json", import.meta.url)));
+  assert.deepEqual(parseFeedPage(page), page);
+  const target = activityTarget("#entry-42");
+  assert.deepEqual(parseFeedDetail(detail, target), detail);
+  for (const hash of ["#run-0", "#entry--1", "#incident-2/other", "#run-9007199254740992"]) assert.equal(activityTarget(hash), null);
+  assert.throws(() => parseFeedPage({ ...page, workspace_id: null }), ProtocolError);
+  assert.throws(() => parseFeedDetail(detail, activityTarget("#run-42")), ProtocolError);
+  assert.throws(() => parseFeedDetail({...detail,entry:{...detail.entry,href:"//different.invalid/"}}, target), ProtocolError);
+});

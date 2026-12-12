@@ -1,0 +1,228 @@
+"""Sparse owner Activity index. A root is a feed entry; children are its transitions."""
+
+from sqlalchemy import and_, case, event, inspect, or_, select
+from sqlalchemy.dialects import postgresql, sqlite
+
+from shuffify.enums import ActivityType
+from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
+from shuffify.models.routine_slot_fact import RoutineSlotFact
+
+
+class WorkspaceFeedEvent(db.Model):
+    __tablename__ = "workspace_feed_events"
+    id = db.Column(db.Integer, primary_key=True)
+    workspace_id = db.Column(db.Integer, db.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    source_kind = db.Column(db.String(24), nullable=False)
+    source_id = db.Column(db.String(120), nullable=False)
+    transition = db.Column(db.String(40), nullable=False)
+    type = db.Column(db.String(50), nullable=False)
+    occurred_at = db.Column(UTCDateTime, nullable=False)
+    root_id = db.Column(db.Integer)
+    state = db.Column(db.String(12))
+    # Local entries contain only authored account/repair facts, even after withdrawal.
+    local_only = db.Column(db.Boolean, nullable=False, default=False)
+    historical = db.Column(db.Boolean, nullable=False, default=False)
+    activity_id = db.Column(db.Integer, db.ForeignKey("activity_log.id", ondelete="CASCADE"), index=True)
+    summary_activity_id = db.Column(db.Integer, db.ForeignKey("activity_log.id", ondelete="SET NULL"), index=True)
+    execution_id = db.Column(db.Integer, db.ForeignKey("job_executions.id", ondelete="CASCADE"), index=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("workspace_id", "source_kind", "source_id", "transition", name="uq_feed_source_transition"),
+        db.UniqueConstraint("workspace_id", "id", name="uq_feed_workspace_id"),
+        db.ForeignKeyConstraint(["workspace_id", "root_id"], ["workspace_feed_events.workspace_id",
+                                "workspace_feed_events.id"], name="fk_feed_own_root", ondelete="CASCADE"),
+        db.CheckConstraint("state IS NULL OR state IN ('open','reviewed','resolved')", name="ck_feed_state"),
+        db.Index("ix_feed_timeline", "workspace_id", "root_id", "occurred_at", "id"),
+        db.Index("ix_feed_local_timeline", "workspace_id", "root_id", "occurred_at", "id",
+                 postgresql_where=local_only.is_(True), sqlite_where=local_only.is_(True)),
+        db.Index("ix_feed_type_timeline", "workspace_id", "root_id", "type", "occurred_at", "id"),
+        db.Index("ix_feed_state_timeline", "workspace_id", "root_id", "state", "occurred_at", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+_SOURCE_KEY = ("workspace_id", "source_kind", "source_id", "transition")
+
+
+def insert_feed_event(connection, **values):
+    """Append once in the caller's transaction. Never dispatch a business operation."""
+    table = WorkspaceFeedEvent.__table__
+    insert = postgresql.insert if connection.dialect.name == "postgresql" else sqlite.insert
+    return connection.execute(
+        insert(table).values(**values).on_conflict_do_nothing(index_elements=_SOURCE_KEY)
+    ).rowcount
+
+
+def is_routine_run(row):
+    return row.kind == "schedule_run" or (
+        row.kind is None and (row.schedule_id is not None or row.starter_outcome_version is not None)
+    )
+
+
+# Each owner-visible command has one typed feed representation. Other commands
+# remain private unless their producer explicitly joins this catalog.
+OPERATION_TYPES = {
+    "operation_restore": "operation_restore", "pending_dismiss": "raid_dismiss", "pair_create": "pair_create",
+    "raid_link_create": "raid_link_create", "setup_playlist_create": "playlist_setup_create",
+    "unarchive": "unarchive_tracks", "shuffle": "shuffle", "undo": "undo", "visibility": "playlist_visibility",
+    "snapshot_restore": "snapshot_restore", "workshop_commit": "workshop_commit", "schedule_run": "schedule_run",
+    "raid_now": "raid_sync_now", "drip_now": "raid_drip", "raid_and_drip": "raid_and_drip",
+    "workshop_finalize_raids": "raid_promote", "workshop_archive_append": "archive_tracks",
+    "workshop_finalize_restore": "unarchive_tracks",
+}
+_KNOWN_ACTIVITY_TYPES = frozenset(ActivityType) | frozenset(OPERATION_TYPES.values())
+_RUN_LOG_TYPES = {ActivityType.SCHEDULE_RUN, ActivityType.SCHEDULE_RUN_ROLLED_BACK}
+
+
+def _execution_values(row):
+    kind = "schedule_run" if is_routine_run(row) else OPERATION_TYPES.get(row.kind)
+    if kind is None:
+        return None
+    return dict(workspace_id=row.workspace_id, source_kind="execution", source_id=str(row.id), transition="recorded",
+                execution_id=row.id, type=kind, occurred_at=row.started_at, local_only=False)
+
+
+def _link_summary(connection, activity, kind, linked_id):
+    if type(linked_id) is not int or not 0 < linked_id <= 2_147_483_647:
+        return None
+    run = connection.execute(select(
+        JobExecution.id, JobExecution.kind, JobExecution.workspace_id,
+        JobExecution.schedule_id, JobExecution.started_at, JobExecution.starter_outcome_version,
+    ).where(JobExecution.id == linked_id, JobExecution.workspace_id == activity.workspace_id)).one_or_none()
+    values = _execution_values(run) if run is not None else None
+    if values is None:
+        return None
+    run_log = kind in _RUN_LOG_TYPES and (is_routine_run(run) or run.kind in ("raid_now", "drip_now", "raid_and_drip"))
+    if not run_log and kind != values["type"]:
+        return None
+    # If an old producer wrote the run before deployment, importing its Activity
+    # summary first must create the same historical root a run-first import would.
+    inserted = insert_feed_event(connection, **values, historical=True)
+    table = WorkspaceFeedEvent.__table__
+    run_root = and_(
+        table.c.workspace_id == run.workspace_id, table.c.source_kind == "execution",
+        table.c.source_id == str(run.id), table.c.transition == "recorded",
+    )
+    statement = table.update().where(
+        run_root, or_(table.c.summary_activity_id.is_(None), table.c.summary_activity_id <= activity.id),
+    )
+    update = {"summary_activity_id": activity.id}
+    if is_routine_run(run):
+        # An incident projector can give this row a more specific type later.
+        update["type"] = case((table.c.type.in_(_RUN_LOG_TYPES), kind), else_=table.c.type)
+    connection.execute(statement.values(**update))
+    # A legacy log may have been indexed before the run's durable journal
+    # receipt was reconciled. Keep its old link as an alias, not another opening.
+    root = select(table.c.id).where(run_root).scalar_subquery()
+    connection.execute(table.update().where(
+        table.c.workspace_id == run.workspace_id, table.c.source_kind == "activity",
+        table.c.source_id == str(activity.id), table.c.transition == "recorded", table.c.root_id.is_(None),
+    ).values(root_id=root))
+    return inserted
+
+
+def _link_legacy_receipt(connection, run):
+    """Recognize sparse, typed finalizer receipts retained by older application versions."""
+    if run.kind not in {"shuffle", "snapshot_restore", "workshop_commit"}:
+        return
+    steps = JobExecution.journal["runtime"]["local_steps"]
+    receipt = steps["workshop.activity.v1"]["value"] if run.kind == "workshop_commit" else steps["direct.activity.v1"]
+    receipt_id, stamp = connection.execute(select(receipt["id"], receipt["created_at"]).where(
+        JobExecution.workspace_id == run.workspace_id, JobExecution.id == run.id,
+    )).one()
+    if type(receipt_id) is not int or not isinstance(stamp, str):
+        return
+    # SQLite versions predating this index could reuse ActivityLog IDs. Check
+    # the timestamp saved by the producer as well as the exact owner, kind and ID.
+    activity = connection.execute(select(ActivityLog.id, ActivityLog.workspace_id, ActivityLog.activity_type,
+                                         ActivityLog.created_at).where(
+        ActivityLog.id == receipt_id, ActivityLog.workspace_id == run.workspace_id,
+        ActivityLog.activity_type == OPERATION_TYPES[run.kind],
+    )).one_or_none()
+    if activity is not None and activity.created_at.isoformat() == stamp:
+        _link_summary(connection, activity, activity.activity_type, run.id)
+
+
+def project_source(connection, row, *, historical):
+    """Project one authoritative source or its explicitly linked operation summary."""
+    values = {"workspace_id": row.workspace_id, "historical": historical, "transition": "recorded"}
+    if isinstance(row, ActivityLog):
+        kind = row.activity_type if row.activity_type in _KNOWN_ACTIVITY_TYPES else "workspace_activity"
+        metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+        key = metadata.get("execution_id" if kind in _RUN_LOG_TYPES else "operation_id")
+        linked = _link_summary(connection, row, kind, key)
+        if linked is not None:
+            return linked
+        if historical and connection.scalar(select(WorkspaceFeedEvent.id).where(
+            WorkspaceFeedEvent.workspace_id == row.workspace_id, WorkspaceFeedEvent.summary_activity_id == row.id,
+        ).limit(1)) is not None:
+            return 0
+        values.update(source_kind="activity", source_id=str(row.id), activity_id=row.id, type=kind,
+                      occurred_at=row.created_at, local_only=kind == ActivityType.SPOTIFY_APP_BROKEN)
+    elif isinstance(row, JobExecution):
+        values = _execution_values(row)
+        if values is None:
+            return 0
+        inserted = insert_feed_event(connection, **values, historical=historical)
+        if row.schedule_id is not None:
+            from shuffify.services.routine_slot_evidence import capture_slot
+
+            capture_slot(connection, row, historical=historical)
+        if historical:
+            _link_legacy_receipt(connection, row)
+        return inserted
+    elif isinstance(row, SpotifyGrantErasure):
+        values.update(source_kind="withdrawal", source_id=str(row.generation), type="grant_withdrawal",
+                      occurred_at=row.observed_at, local_only=True)
+    else:
+        raise TypeError("Unsupported owner activity source")
+    return insert_feed_event(connection, **values)
+
+
+@event.listens_for(ActivityLog, "after_update")
+@event.listens_for(ActivityLog, "after_insert")
+@event.listens_for(JobExecution, "after_insert")
+@event.listens_for(SpotifyGrantErasure, "after_insert")
+def _index_new_source(_mapper, connection, row):
+    project_source(connection, row, historical=False)
+
+
+@event.listens_for(JobExecution, "after_update")
+def _capture_terminal(_mapper, connection, run):
+    if run.kind == "operation_restore" and inspect(run).attrs.state.history.has_changes():
+        from shuffify.services.routine_slot_evidence import capture_verified_restoration
+
+        capture_verified_restoration(connection, run)
+    if (run.kind == "schedule_run" and run.scheduled_for is not None and run.completed_at is not None
+            and any(inspect(run).attrs[key].history.has_changes() for key in
+                    ("state", "completed_at", "result_json", "journal"))):
+        from shuffify.services.routine_slot_evidence import capture_slot
+
+        capture_slot(connection, run, historical=False)
+
+
+@event.listens_for(JobExecution, "before_delete")
+@event.listens_for(ActivityLog, "before_delete")
+def _expire_source(_mapper, connection, row):
+    # Production foreign keys cascade on bulk deletes. Dev/test SQLite can have
+    # FK enforcement disabled; drop the public reference before a source ID is reused.
+    if connection.dialect.name != "sqlite":
+        return
+    table = WorkspaceFeedEvent.__table__
+    if isinstance(row, JobExecution):
+        slots = RoutineSlotFact.__table__
+        connection.execute(slots.delete().where(slots.c.workspace_id == row.workspace_id, slots.c.id == row.id))
+    if isinstance(row, ActivityLog):
+        connection.execute(table.update().where(table.c.summary_activity_id == row.id).values(summary_activity_id=None))
+    reference = table.c.execution_id if isinstance(row, JobExecution) else table.c.activity_id
+    delete_feed_sources(connection, row.workspace_id, reference == row.id)
+
+
+def delete_feed_sources(connection, workspace_id, source):
+    """Expire one workspace's matching references on SQLite installations without FK enforcement."""
+    table = WorkspaceFeedEvent.__table__
+    owned = table.c.workspace_id == workspace_id
+    connection.execute(table.delete().where(
+        owned, table.c.root_id.in_(select(table.c.id).where(owned, source)),
+    ))
+    connection.execute(table.delete().where(owned, source))

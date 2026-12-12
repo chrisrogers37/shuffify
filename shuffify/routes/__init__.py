@@ -527,6 +527,8 @@ def load_schedule_context(workspace):
 
 from shuffify.routes import (  # noqa: E402, F401
     account,
+    activity_email,
+    activity_feed,
     contexts,
     core,
     operations,

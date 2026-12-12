@@ -8,6 +8,10 @@ from shuffify.models.db import db
 WORKSPACE_TABLES = {
     "workspace_settings",
     "workspace_controls",
+    "workspace_feed_events",
+    "routine_slot_facts",
+    "activity_email_recipients",
+    "activity_email_preferences",
     "spotify_grant_erasures",
     "workshop_sessions",
     "upstream_sources",
@@ -42,5 +46,8 @@ def test_each_product_table_requires_its_workspace_and_goes_with_it(name):
     column = db.metadata.tables[name].columns["workspace_id"]
 
     assert column.nullable is False
-    assert [key.target_fullname for key in column.foreign_keys] == ["workspaces.id"]
-    assert [key.ondelete for key in column.foreign_keys] == ["CASCADE"]
+    expected = {"workspaces.id"}
+    if name == "workspace_feed_events":
+        expected.add("workspace_feed_events.workspace_id")  # A child transition also belongs to its root
+    assert {key.target_fullname for key in column.foreign_keys} == expected
+    assert all(key.ondelete == "CASCADE" for key in column.foreign_keys)

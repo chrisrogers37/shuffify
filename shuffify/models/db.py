@@ -114,6 +114,8 @@ class User(db.Model):
     # Google's stable subject identifier: the person's identity. Sign-in finds
     # the person by it, never by the email address.
     google_sub = db.Column(db.String(255), nullable=False)
+    # Whether the current Google sign-in attests ownership of this mailbox.
+    activity_email_claim_current = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     # Whether Google has verified `email`.
     email_verified = db.Column(
         db.Boolean, nullable=False, default=False, server_default=db.false()
@@ -902,6 +904,7 @@ class JobExecution(db.Model):
             "ix_job_executions_blocking_targets", db.cast(targets, JSONB), postgresql_using="gin",
             postgresql_where=kind.is_not(None) & state.in_(("queued", "running", "compensating", "needs_attention")),
         ).ddl_if(dialect="postgresql"),
+        {"sqlite_autoincrement": True},
     )
 
     def to_dict(self) -> Dict[str, Any]:

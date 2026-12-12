@@ -13,6 +13,7 @@ from shuffify.services.base import begin_sqlite_write
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 from shuffify.services.credential_refresher import CredentialRefresher, bound_lock_wait
 from shuffify.services.spotify_connection_health import SpotifyConnectionHealth
+from shuffify.services.workspace_control import lock_control, withdraw_workspace
 from shuffify.spotify.auth import SpotifyAuthManager
 from shuffify.spotify.credentials import SpotifyCredentials
 from shuffify.spotify.deadline import spotify_deadline
@@ -70,28 +71,33 @@ def claim_due(now):
 
 
 def _withdraw_revoked(grant):
-    from shuffify.services.workspace_control import disconnect_workspace, lock_control
-
     with Session(db.engine) as storage, storage.begin():
         # Check before and after locking, since the owner can close or rebind while a probe is in flight.
         if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is None:
             return
         try:
-            lock_control(storage, grant.workspace_id)
+            control = lock_control(storage, grant.workspace_id)
         except NoResultFound:
             return
-        if storage.scalar(select(SpotifyConnection.id).where(*grant.matches())) is not None:
-            disconnect_workspace(storage, grant.workspace_id)
+        current = select(SpotifyConnection.id).where(*grant.matches()).with_for_update(key_share=True)
+        if control.generation == grant.control_generation and storage.scalar(current) is not None:
+            withdraw_workspace(storage, grant.workspace_id, cause="provider_revoked")
 
 
 def _record_rejected_app(claim, next_probe):
     with Session(db.engine) as storage, storage.begin():
         bound_lock_wait(storage)
+        try:
+            control = lock_control(storage, claim.workspace_id)
+        except NoResultFound:
+            return False
+        if control.blocks_spotify or control.generation != claim.control_generation:
+            return False
         connection = storage.scalar(select(SpotifyConnection).where(*claim.matches()).with_for_update(key_share=True))
         if connection is None:
             return False
         connection.grant_probe_at = next_probe
-        return SpotifyConnectionHealth.mark_locked_broken(storage, connection, BrokenReason.APP_REJECTED)
+        return SpotifyConnectionHealth.mark_locked_broken(storage, connection, BrokenReason.APP_REJECTED, control)
 
 
 def probe_one(*, now=None):

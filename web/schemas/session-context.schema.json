@@ -117,6 +117,14 @@
           "type": "boolean",
           "const": true
         },
+        "activity_feed_enabled": {
+          "type": "boolean",
+          "description": "Older API versions omit the workspace feed capability."
+        },
+        "activity_email_settings_enabled": {
+          "type": "boolean",
+          "description": "Older API versions omit owner email settings."
+        },
         "user": {
           "$ref": "#/definitions/SessionUser"
         },

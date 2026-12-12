@@ -97,6 +97,10 @@ export interface SignedOutSession extends SuccessEnvelope {
 }
 export interface SignedInSession extends SuccessEnvelope {
   signed_in: true;
+  /** Older API versions omit the workspace feed capability. */
+  activity_feed_enabled?: boolean;
+  /** Older API versions omit owner email settings. */
+  activity_email_settings_enabled?: boolean;
   user: SessionUser;
   workspace: SessionWorkspace;
   setup: WorkspaceSetup;
@@ -289,6 +293,36 @@ export interface ActivityContext extends SuccessEnvelope {
   executions: ActivityExecution[];
 }
 export interface ActivityRunContext extends SuccessEnvelope { execution: ActivityExecution | null }
+
+export type AttentionState = 'open' | 'reviewed' | 'resolved';
+export interface FeedEntry {
+  id: DatabaseId;
+  operation_id?: DatabaseId;
+  triggered_by?: TriggeredBy;
+  type: string;
+  title: string;
+  occurred_at: Timestamp;
+  state: AttentionState | null;
+  description: string;
+  href: string | null;
+  run: ActivityExecution | null;
+  activity: Activity | null;
+  history: { occurred_at: Timestamp; description: string }[];
+}
+export interface FeedScope extends SuccessEnvelope {
+  workspace_id: DatabaseId;
+  show_spotify_history: boolean;
+  grant_generation: Count;
+}
+export interface ActivityFeedPage extends FeedScope {
+  entries: FeedEntry[];
+  next_cursor: string | null;
+  types: { value: string; label: string }[];
+  stats?: QuickStats;
+}
+export interface ActivityFeedDetail extends FeedScope {
+  entry: FeedEntry | null;
+}
 
 /** Shared playlist projection used by the library and user-playlist picker. */
 export interface PlaylistSummary {

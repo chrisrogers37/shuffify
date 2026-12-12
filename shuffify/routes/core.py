@@ -4,6 +4,7 @@ Sign-in, Spotify connect, logout and process health routes.
 
 import hmac
 import logging
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -285,7 +286,11 @@ def login():
 
     state = f"{account_closure.utcnow().isoformat()}|{secrets.token_urlsafe(32)}"
     session["google_state"] = state
-    if request.args.get("next") == "waitlist":
+    destination = request.args.get("next", "")
+    session.pop("google_activity_return", None)
+    if re.fullmatch(r"/activity(?:#(?:entry|incident|run)-[1-9][0-9]{0,9})?", destination):
+        session["google_activity_return"] = {"state": state, "path": destination}
+    if destination == "waitlist":
         session["google_waitlist_return"] = state
     else:
         session.pop("google_waitlist_return", None)
@@ -307,11 +312,7 @@ def login():
 
 def _lock_signed_in_account(user_id, account_epoch):
     """Lock the account if it is still the one that signed in, else roll back."""
-    current = account_closure.lock_account(db.session, user_id)
-    lifecycle = account_closure.lifecycle_for(db.session, user_id) if current else None
-    if current is None or not current.is_active or account_epoch != (
-        lifecycle.session_epoch if lifecycle else None
-    ):
+    if not account_closure.lock_active_session(db.session, user_id, account_epoch):
         db.session.rollback()
         return False
     return True
@@ -330,6 +331,7 @@ def google_callback():
     Google subject and their first workspace written to it. Login history and
     activity are best effort, and name the person by internal id only.
     """
+    activity_return = session.pop("google_activity_return", None)
     waitlist_return = session.pop("google_waitlist_return", None)
     stored_state = session.pop("google_state", None)
     invitation = session.pop("google_invitation", None)
@@ -435,6 +437,8 @@ def google_callback():
     logger.info("User %s authenticated successfully", user_id)
     if waitlist_return == stored_state and identity.sub in config["WAITLIST_OPERATOR_SUBJECTS"]:
         return redirect("/ops/waitlist")
+    if activity_return and activity_return["state"] == stored_state:
+        return redirect(activity_return["path"])
     return redirect("/")
 
 
