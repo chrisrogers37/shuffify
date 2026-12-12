@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -263,16 +264,25 @@ def test_unique_uri_reorder_and_legacy_commands_keep_the_replace_write(queued):
     assert [list(body) for _, body in queued.world.requests] == [["uris"]]
 
 
-def test_pins_follow_their_own_row_through_positional_moves(queued):
-
-    db.session.add(TrackLock(workspace_id=queued.workspace.id, spotify_playlist_id="playlist",
-                             track_uri=X, position=4))
+@pytest.mark.parametrize(("dated", "before_slot", "after_slot", "stamp"), [
+    (True, 4, 0, "N"), (False, 1, 1, "O"),
+])
+def test_pins_follow_their_own_row_through_positional_moves(queued, dated, before_slot, after_slot, stamp):
+    # The dated pin selects N. The legacy pin was made when O was the only X.
+    expected_date = datetime.fromisoformat(STAMPS[stamp])
+    pin = TrackLock(
+        workspace_id=queued.workspace.id, spotify_playlist_id="playlist", track_uri=X, position=before_slot,
+        occurrence_added_at=expected_date if dated else None,
+        created_at=datetime.fromisoformat(STAMPS["N" if dated else "H"]),
+    )
+    db.session.add(pin)
     db.session.commit()
     _operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     result = run(queued.runtime(lease))
     assert result.result["target_status"] == "saved"
     assert result.result["bookkeeping"]["locks"] == "completed"
-    assert TrackLock.query.filter_by(workspace_id=queued.workspace.id).one().position == 0
+    saved_pin = TrackLock.query.filter_by(workspace_id=queued.workspace.id).one()
+    assert (saved_pin.id, saved_pin.position, saved_pin.occurrence_added_at) == (pin.id, after_slot, expected_date)
 
 
 def test_planner_advance_matches_the_frozen_moves():
@@ -373,6 +383,29 @@ def test_unknown_metadata_must_still_match(queued):
         run(queued.runtime(lease))
     assert raised.value.result["error_code"] == "stale_draft"
     assert queued.world.requests == []
+
+
+def test_readding_a_removed_copy_with_identical_uris_cannot_be_reported_already_applied(queued):
+    _, lease = queued.accept(list(queued.world.uris), [0, 1, 2, 3, None], added_at=list(queued.world.stamps))
+    with pytest.raises(OperationAborted) as stopped:
+        run(queued.runtime(lease))
+    assert stopped.value.result["error_code"] == "same_uri_replacement"
+    assert not queued.world.requests
+
+
+def test_removing_a_duplicate_rejects_source_indices_from_before_a_spotify_swap(queued):
+    baseline_dates = list(queued.world.stamps)
+    queued.world.stamps[1], queued.world.stamps[4] = queued.world.stamps[4], queued.world.stamps[1]
+    pin = TrackLock(workspace_id=queued.workspace.id, spotify_playlist_id="playlist", track_uri=X,
+                    position=1, occurrence_added_at=datetime.fromisoformat(STAMPS["O"]))
+    db.session.add(pin)
+    db.session.commit()
+    _, lease = queued.accept([K, X, H, FOURTH], [0, 1, 2, 3], added_at=baseline_dates)
+    with pytest.raises(OperationAborted) as stopped:
+        run(queued.runtime(lease))
+    assert stopped.value.result["error_code"] == "stale_draft"
+    assert not queued.world.requests
+    assert TrackLock.query.one().id == pin.id
 
 
 def test_legacy_commands_without_baseline_added_at_keep_working(queued):

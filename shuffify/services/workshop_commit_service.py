@@ -178,9 +178,9 @@ class WorkshopCommitService:
         The lock is owned by the caller. Each occurrence's track representation
         is frozen separately, including added_at; URI-indexed reconstruction
         would lose the provenance of duplicates. ``baseline_added_at`` is the
-        ordered added_at of the rows the draft was loaded from; a pure
-        duplicate permutation is checked against it, since its URIs alone cannot
-        show that two copies were swapped meanwhile. Absent means a legacy draft.
+        ordered added_at of the rows the draft was loaded from. A replacement
+        with this evidence must still match its source rows, even if a swap
+        left the URI order unchanged. Absent means a legacy draft.
         """
         baseline, desired = tuple(baseline_track_uris), tuple(track_uris)
         try:
@@ -203,19 +203,33 @@ class WorkshopCommitService:
         }
         if positional and self._needs_positional_move(baseline, desired, sources):
             return self._prepare_positional(prepared, observed, baseline, desired, sources, baseline_added_at)
-        if observed.track_uris == desired:
+        if baseline_added_at is not None and (
+            observed.track_uris != baseline or observed.track_added_at != list(baseline_added_at)
+        ):
+            prepared["initial_result"] = self._stale_draft(observed)
+        elif observed.track_uris == desired == baseline and sources is not None and None in sources:
+            # A URI-only no-op cannot prove a requested removal and re-addition.
+            prepared["initial_result"] = asdict(WorkshopTargetResult(
+                "not_written", "To replace a track with the same song, save the removal before adding it again.",
+                409, "same_uri_replacement", extra=observed.response_fields(),
+            ))
+        elif observed.track_uris == desired:
             prepared["initial_outcome"] = "already_applied"
         elif observed.track_uris != baseline:
-            prepared["initial_result"] = asdict(WorkshopTargetResult(
-                "not_written",
-                "Spotify changed since this draft was loaded. Your draft is "
-                "still here. Review the current playlist before saving.",
-                409, "stale_draft", True, extra=observed.response_fields(),
-            ))
+            prepared["initial_result"] = self._stale_draft(observed)
         else:
             prepared["initial_outcome"] = "saved"
             prepared["changed"] = True
         return prepared
+
+    @staticmethod
+    def _stale_draft(observed):
+        return asdict(WorkshopTargetResult(
+            "not_written",
+            "Spotify changed since this draft was loaded. Your draft is "
+            "still here. Review the current playlist before saving.",
+            409, "stale_draft", True, extra=observed.response_fields(),
+        ))
 
     @staticmethod
     def _needs_positional_move(baseline, desired, sources):
@@ -233,12 +247,7 @@ class WorkshopCommitService:
         Equal URI lists do not mean equal rows: a swap of two copies leaves the URIs unchanged.
         """
         fresh = fingerprints(observed.tracks)
-        stale = asdict(WorkshopTargetResult(
-            "not_written",
-            "Spotify changed since this draft was loaded. Your draft is "
-            "still here. Review the current playlist before saving.",
-            409, "stale_draft", True, extra=observed.response_fields(),
-        ))
+        stale = self._stale_draft(observed)
         if baseline_added_at is None:
             if observed.track_uris != baseline:
                 # A legacy draft has no evidence of which copies belonged in the desired order.
@@ -333,7 +342,7 @@ class WorkshopCommitService:
             ))
         result = self._write_and_verify(
             playlist_id, workspace, session, before, desired, execution=execution, plan_id=plan_id,
-            sources=prepared.get("sources"), moving=moving, before_tracks=before.tracks,
+            sources=prepared.get("sources"), moving=moving,
         )
         if snapshot is not None:
             result = replace(result, extra={**result.extra, "bookkeeping": {
@@ -468,7 +477,7 @@ class WorkshopCommitService:
         }
 
     def _write_and_verify(self, playlist_id, workspace, session, before, desired, *, execution=None, plan_id=None,
-                          sources=None, moving=False, before_tracks=()):
+                          sources=None, moving=False):
         total = max(1, (len(desired) + _BATCH_SIZE - 1) // _BATCH_SIZE)
         if execution is not None:
             total = len(execution.journal.doc["plans"][plan_id]["batches"])
@@ -517,7 +526,7 @@ class WorkshopCommitService:
         if moving:
             final_batch = execution.journal.doc["plans"][plan_id]["batches"][-1]
             if observed.snapshot_id != final_batch["snapshot_id"] or not verify_occurrences(
-                fingerprints(before_tracks), sources, fingerprints(observed.tracks),
+                fingerprints(before.tracks), sources, fingerprints(observed.tracks),
             ):
                 return self._unknown(total, total, observed.response_fields())
         if execution is not None:
@@ -577,8 +586,8 @@ class WorkshopCommitService:
         row_identity = {
             "sources": sources if status == "saved" else None,
             "before_uris": list(pin_baseline.track_uris),
-            "before_added_at": [row.get("added_at") for row in pin_baseline.tracks],
-            "after_added_at": [row.get("added_at") for row in observed.tracks],
+            "before_added_at": pin_baseline.track_added_at,
+            "after_added_at": observed.track_added_at,
         }
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:

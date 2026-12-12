@@ -83,32 +83,21 @@ def split_locked_tracks(
     return validated, [tracks[i] for i in free]
 
 
-def assign_occurrence_sources(
-    tracks: List[Dict[str, Any]],
-    uris: List[str],
-    held: Dict[int, str],
-) -> List[int]:
+def assign_occurrence_sources(tracks: List[Dict[str, Any]], uris: List[str]) -> List[int]:
     """
     Say which input row fills each slot of a URI result.
 
-    Held slots keep their own row. Free slots take the unheld rows with the
-    same URI in their original order, so an algorithm that returns only URIs
-    never relabels one copy as another. Raises ValueError unless ``uris`` is
-    a rearrangement of the input.
+    Rows with the same URI are taken in their original order, so an algorithm
+    that returns only URIs never relabels one copy as another. Raises
+    ValueError unless ``uris`` is a rearrangement of the input.
     """
     if len(uris) != len(tracks):
         raise ValueError("An order must keep every row.")
     queues: Dict[str, deque[int]] = {}
     for i, track in enumerate(tracks):
-        if i not in held:
-            queues.setdefault(track.get("uri"), deque()).append(i)
+        queues.setdefault(track.get("uri"), deque()).append(i)
     sources = []
-    for slot, uri in enumerate(uris):
-        if slot in held:
-            if held[slot] != uri:
-                raise ValueError("A held slot changed.")
-            sources.append(slot)
-            continue
+    for uri in uris:
         if not queues.get(uri):
             raise ValueError("An order must be a rearrangement of the input.")
         sources.append(queues[uri].popleft())

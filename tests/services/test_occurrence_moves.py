@@ -5,13 +5,21 @@ import itertools
 import pytest
 
 from shuffify.services.occurrence_moves import (
-    apply_moves,
     fingerprints,
     plan_moves,
     verify_occurrences,
 )
 
 ROWS = [("K", "2024-05"), ("O", "2020-01"), ("H", "2024-04"), ("I", "2024-03"), ("N", "2024-06")]
+
+
+def apply_moves(rows, moves):
+    """Apply ``plan_moves`` output the way Spotify does, for checking."""
+    rows = list(rows)
+    for start, before in moves:
+        row = rows.pop(start)
+        rows.insert(before - 1 if before > start else before, row)
+    return rows
 
 
 def test_fixture_moves_the_new_copy_first_and_keeps_the_pinned_original():

@@ -64,14 +64,14 @@ def test_stale_pin_uri_is_not_honoured_on_another_copy():
 
 def test_assignment_is_stable_for_algorithms_without_occurrence_order():
     tracks = [_track("a", DUP, None), _track("b", "spotify:track:x", None), _track("c", DUP, None)]
-    assert assign_occurrence_sources(tracks, [DUP, "spotify:track:x", DUP], {}) == [0, 1, 2]
-    assert assign_occurrence_sources(tracks, ["spotify:track:x", DUP, DUP], {}) == [1, 0, 2]
+    assert assign_occurrence_sources(tracks, [DUP, "spotify:track:x", DUP]) == [0, 1, 2]
+    assert assign_occurrence_sources(tracks, ["spotify:track:x", DUP, DUP]) == [1, 0, 2]
 
 
 def test_assignment_rejects_a_result_that_is_not_a_permutation():
     tracks = [_track("a", DUP, None), _track("b", "spotify:track:x", None)]
     with pytest.raises(ValueError):
-        assign_occurrence_sources(tracks, [DUP, DUP], {})
+        assign_occurrence_sources(tracks, [DUP, DUP])
 
 
 @pytest.mark.parametrize("algorithm", ["BasicShuffle", "NewestFirstShuffle"])

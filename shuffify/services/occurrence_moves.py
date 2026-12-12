@@ -34,15 +34,6 @@ def plan_moves(sources: Sequence[Optional[int]]) -> List[Tuple[int, int]]:
     return moves
 
 
-def apply_moves(rows: Sequence, moves: Sequence[Tuple[int, int]]) -> list:
-    """Apply ``plan_moves`` output the way Spotify does, for checking."""
-    rows = list(rows)
-    for start, before in moves:
-        row = rows.pop(start)
-        rows.insert(before - 1 if before > start else before, row)
-    return rows
-
-
 def fingerprints(tracks: Sequence[dict]) -> List[Fingerprint]:
     """(uri, added_at) per row: the identity Spotify lets us observe."""
     return [(track["uri"], track.get("added_at")) for track in tracks]

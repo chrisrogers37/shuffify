@@ -140,7 +140,7 @@ class ShuffleService:
                 order = algorithm.shuffle_indices(movable, **params)
             else:
                 shuffled = list(algorithm.shuffle(movable, **params))
-                order = assign_occurrence_sources(movable, shuffled, {})
+                order = assign_occurrence_sources(movable, shuffled)
 
             # Keep provider positions until reassembly so omitted URI-less
             # rows don't shift a valid pin or renumber returned source indices.
