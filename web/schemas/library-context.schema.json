@@ -723,6 +723,34 @@
         "triggered_by": {
           "$ref": "#/definitions/TriggeredBy",
           "description": "Null means no persisted origin is known; readers must never guess an origin."
+        },
+        "starter_timezone": {
+          "type": "string"
+        },
+        "starter_outcome_version": {
+          "type": "number",
+          "const": 1
+        },
+        "starter_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StarterOutcome"
+            },
+            {
+              "type": "string",
+              "const": "rolled_back"
+            }
+          ]
+        },
+        "starter_changed_positions": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1020,6 +1048,16 @@
         "status"
       ],
       "additionalProperties": false
+    },
+    "StarterOutcome": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "unchanged",
+        "skipped",
+        "failed",
+        "uncertain"
+      ]
     }
   }
 }

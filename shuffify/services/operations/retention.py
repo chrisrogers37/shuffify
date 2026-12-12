@@ -96,7 +96,8 @@ def cleanup_page(engine, *, after_id=0, limit=MAX_PAGE, now=None):
             if _referenced(storage, row):
                 continue
             if row.kind is None:
-                if not row.journal and row.request_key is None and row.scheduled_for is None:
+                if (not row.journal and row.request_key is None and row.scheduled_for is None
+                        and row.starter_outcome_version is None):
                     storage.delete(row)
                     deleted += 1
                 continue

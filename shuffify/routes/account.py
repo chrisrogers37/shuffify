@@ -5,6 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shuffify.models.db import db
 from shuffify.routes import api_bp, get_db_workspace, json_error, no_store
+from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error
 from shuffify.services import account_closure
 from shuffify.services.blocking_incidents import BlockingIncident, report_blocking_incident
 
@@ -15,8 +16,13 @@ def account_status():
     workspace = get_db_workspace(allow_paused=True)
     if workspace is None:
         return json_error("Please sign in with Google.", 401)
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
     lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
-    return jsonify(account_closure.status(db.session, workspace, lifecycle))
+    return jsonify(
+        workspace_id=workspace.id, user_id=str(workspace.user_id),
+        **account_closure.status(db.session, workspace, lifecycle),
+    )
 
 
 def _change(change):

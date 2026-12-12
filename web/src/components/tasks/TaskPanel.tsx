@@ -50,7 +50,6 @@ export function TaskProvider({ children }: { children: ReactNode }) {
       typeof window !== "undefined" &&
       matchMedia(workspaceMediaQuery()).matches,
   );
-  const { open: modalOpen } = useConfirm();
   const primaryScroll = useRef(0);
   const update = (value: Entry[]) => {
     entries.current = value;
@@ -106,13 +105,28 @@ export function TaskProvider({ children }: { children: ReactNode }) {
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
+  return (
+    <Context value={{ openTask, closeTask, active: stack.length > 0, narrow, stack }}>
+      {children}
+      {/* The task layer is rendered by Workspace beside its primary content. */}
+      <div hidden data-task-count={stack.length} />
+    </Context>
+  );
+}
+export function Workspace({ children, hideTasks = false }: { children: ReactNode; hideTasks?: boolean }) {
+  const tasks = useTasks();
+  const { open: modalOpen } = useConfirm();
+  const active = tasks.stack.at(-1);
+  const activeHeading = useRef<HTMLHeadingElement>(null),
+    body = useRef<HTMLDivElement>(null);
+  const { closeTask } = tasks;
   useEffect(() => {
+    if (!active || hideTasks || modalOpen) return;
     const escape = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
-        entries.current.length &&
-        !modalOpen &&
+        !activeHeading.current?.closest("[hidden],[inert]") &&
         !document.querySelector("dialog:modal")
       ) {
         event.preventDefault();
@@ -121,22 +135,7 @@ export function TaskProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [closeTask, modalOpen]);
-  const active = stack.at(-1);
-  return (
-    <Context value={{ openTask, closeTask, active: !!active, narrow, stack }}>
-      {children}
-      {/* The task layer is rendered by Workspace beside its primary content. */}
-      <div hidden data-task-count={stack.length} />
-    </Context>
-  );
-}
-export function Workspace({ children }: { children: ReactNode }) {
-  const tasks = useTasks();
-  const { open: modalOpen } = useConfirm();
-  const active = tasks.stack.at(-1);
-  const activeHeading = useRef<HTMLHeadingElement>(null),
-    body = useRef<HTMLDivElement>(null);
+  }, [active, closeTask, hideTasks, modalOpen]);
   useLayoutEffect(() => {
     activeHeading.current?.focus({ preventScroll: true });
     if (active && body.current) body.current.scrollTop = active.scroll;
@@ -153,12 +152,12 @@ export function Workspace({ children }: { children: ReactNode }) {
   }, [active, tasks.narrow]);
   return (
     <div
-      className={`sh-workspace ${tasks.active ? "sh-workspace-panel-open" : ""} ${tasks.narrow ? "sh-panel-narrow" : ""}`}
+      className={`sh-workspace ${!hideTasks && tasks.active ? "sh-workspace-panel-open" : ""} ${tasks.narrow ? "sh-panel-narrow" : ""}`}
     >
       <div
         data-panel-primary
-        hidden={tasks.narrow && tasks.active}
-        inert={tasks.narrow && tasks.active}
+        hidden={!hideTasks && tasks.narrow && tasks.active}
+        inert={!hideTasks && tasks.narrow && tasks.active}
       >
         {children}
       </div>
@@ -168,8 +167,8 @@ export function Workspace({ children }: { children: ReactNode }) {
           <section
             key={task.id}
             className="sh-task-panel"
-            hidden={!selected}
-            inert={!selected || modalOpen}
+            hidden={hideTasks || !selected}
+            inert={hideTasks || !selected || modalOpen}
             aria-labelledby={`task-${task.id}-title`}
           >
             <div className="sh-panel-header">

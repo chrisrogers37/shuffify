@@ -17,6 +17,9 @@ import {
   parseFeedPage,
   readFeed,
 } from "./feed";
+import type { useProofReadAuthority } from "../../auth/useProofReadAuthority";
+import { SelectedActivityRun } from "./ActivityPage";
+import { activityRunSelection } from "./model";
 import { FeedRow } from "./FeedRow";
 import { WithdrawalActivity } from "./WithdrawalActivity";
 
@@ -91,15 +94,20 @@ function FeedView({
   state,
   origin,
   hash,
+  grant, connected, recheck, reject,
   onPage,
 }: FeedProps & {
   type: string;
   state: string;
   origin: string;
   hash: string;
+  grant: string | undefined;
+  connected: boolean;
+  recheck: () => void;
+  reject: () => void;
   onPage: (page: ActivityFeedPage | null, first: boolean) => void;
 }) {
-  const { api, session } = useServices();
+  const { api } = useServices();
   const [entries, setEntries] = useState<FeedEntry[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [cursor, setCursor] = useState("");
@@ -127,15 +135,18 @@ function FeedView({
           api,
           "/api/activity/feed" + path,
           controller.signal,
+          grant,
         );
         if (controller.signal.aborted) return;
         if (linked) {
           const result = parseFeedDetail(response, linked);
-          if (result.workspace_id !== workspaceId) {
-            void session.refresh();
+          if (result.workspace_id !== workspaceId || (!connected && result.show_spotify_history)) {
+            recheck();
             return;
           }
-          setEntries(result.entry ? [result.entry] : []);
+          const run = result.entry?.run;
+          const visible = grant !== undefined || !(run?.starter_timezone || run?.starter_outcome);
+          setEntries(result.entry && visible ? [result.entry] : []);
         } else {
           const page = parseFeedPage(response);
           const scope = JSON.stringify([
@@ -143,11 +154,11 @@ function FeedView({
             page.grant_generation,
           ]);
           if (
-            page.workspace_id !== workspaceId ||
+            page.workspace_id !== workspaceId || (!connected && page.show_spotify_history) ||
             (cursor && pageScope.current !== scope)
           ) {
             // Drop all loaded pages immediately when the workspace or grant changes.
-            void session.refresh();
+            recheck();
             return;
           }
           pageScope.current = scope;
@@ -156,7 +167,8 @@ function FeedView({
             const ids = new Set(previous.map((item) => item.id));
             return [
               ...previous,
-              ...page.entries.filter((item) => !ids.has(item.id)),
+              ...page.entries.filter((item) => !ids.has(item.id) &&
+                (grant !== undefined || !(item.run?.starter_timezone || item.run?.starter_outcome))),
             ];
           });
           setNext(page.next_cursor);
@@ -164,6 +176,10 @@ function FeedView({
         setPending(false);
       } catch (problem) {
         if (controller.signal.aborted) return;
+        if (problem instanceof ApiRequestError && problem.error.error_code === "session_changed") {
+          reject();
+          return;
+        }
         // A permission change can occur between reading two pages. Drop prior
         // results before exposing retry, including previously loaded totals.
         setEntries([]);
@@ -184,7 +200,7 @@ function FeedView({
     }
     void load();
     return () => controller.abort();
-  }, [api, session, workspaceId, type, state, origin, hash, cursor, attempt, onPage]);
+  }, [api, grant, connected, recheck, reject, workspaceId, type, state, origin, hash, cursor, attempt, onPage]);
 
   return (
     <>
@@ -243,9 +259,15 @@ function FeedView({
 export function WorkspaceFeedPage({
   actor,
   workspaceId,
-  connected,
-}: FeedProps & { connected: boolean }) {
-  const { hash } = useLocation();
+  connected, authority,
+}: FeedProps & { connected: boolean; authority: ReturnType<typeof useProofReadAuthority> }) {
+  const { hash, search } = useLocation();
+  const selection = activityRunSelection(search);
+  const grant = authority.owner?.grant;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (selection === null && !activityTarget(hash)) heading.current?.focus({ preventScroll: true });
+  }, [hash, selection]);
   const target = activityTarget(hash);
   const [type, setType] = useState("");
   const [state, setState] = useState("");
@@ -263,10 +285,15 @@ export function WorkspaceFeedPage({
     <div className="sh-activity-page">
       {connected && <RetainedRestorationTasks />}
       <header className="sh-container sh-activity-header">
-        <h1 className="sh-heading" tabIndex={-1}>
+        <h1 className="sh-heading" ref={heading} tabIndex={-1}>
           Activity
         </h1>
       </header>
+      {selection !== null && (
+        connected && grant !== undefined ? (
+          <SelectedActivityRun key={selection} selection={selection} actor={actor} signal={authority.signal} grant={grant} />
+        ) : <p className="sh-container" role="status">This run is unavailable.</p>
+      )}
       {!connected && <WithdrawalActivity />}
       {connected && !target && !type && !state && !origin && stats && (
         <ActivityStats stats={stats} />
@@ -338,6 +365,10 @@ export function WorkspaceFeedPage({
           <FeedView
             key={JSON.stringify([hash, type, state, origin])}
             hash={hash}
+            grant={grant}
+            connected={connected}
+            recheck={authority.recheck}
+            reject={authority.reject}
             actor={actor}
             workspaceId={workspaceId}
             type={type}

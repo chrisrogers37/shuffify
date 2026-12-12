@@ -68,11 +68,16 @@ export const connectNoticeCodes = [
   'spotify_account_in_use_elsewhere', 'app_in_use_elsewhere', 'authentication_failed',
 ] as const;
 export type ConnectNoticeCode = (typeof connectNoticeCodes)[number];
+/** @pattern ^[0-9a-f]{64}$ */
+export type SpotifyGrantScope = string;
 export interface WorkspaceSetup {
   spotify_app: SpotifyAppStatus;
   // Whether the workspace's Spotify connection can act: an account connected,
   // its refresh token stored, and not broken.
   spotify_connected: boolean;
+  /** Signed browser binding to this login and retained Spotify grant. */
+  spotify_grant_scope?: SpotifyGrantScope | null;
+  routine_starter_enabled?: boolean;
   // This session has an app awaiting a successful connect.
   spotify_app_pending: boolean;
   // The site's public origin plus /spotify/callback; null when none is configured.
@@ -250,6 +255,17 @@ export interface ActivityExecution extends JobExecution {
   job_type: JobType | 'unknown';
   /** Null means no persisted origin is known; readers must never guess an origin. */
   triggered_by: TriggeredBy;
+  starter_timezone?: string;
+  starter_outcome_version?: 1;
+  starter_outcome?: StarterOutcome | 'rolled_back';
+  starter_changed_positions?: Count | null;
+}
+export type StarterOutcome = 'verified' | 'unchanged' | 'skipped' | 'failed' | 'uncertain';
+export type StarterProgressState = StarterOutcome | 'pending' | 'waiting' | 'delayed' | 'running' | 'unavailable';
+export interface StarterProgress {
+  state: StarterProgressState;
+  execution_id: DatabaseId | null;
+  changed_positions: Count | null;
 }
 export interface Activity {
   id: DatabaseId;
@@ -274,6 +290,7 @@ export interface ActivityContext extends SuccessEnvelope {
   /** @maxItems 20 */
   executions: ActivityExecution[];
 }
+export interface ActivityRunContext extends SuccessEnvelope { execution: ActivityExecution | null }
 
 export type AttentionState = 'open' | 'reviewed' | 'resolved';
 export interface FeedEntry {
@@ -406,6 +423,7 @@ export interface RoutineRow {
   schedule_revision: string;
   timing: RoutineTiming;
   registration: RoutineRegistration;
+  starter_progress?: StarterProgress;
   state: 'active' | 'paused' | 'workspace_paused' | 'needs_attention';
   state_label: 'Active' | 'Paused' | 'Workspace paused' | 'Saved—registration needs attention';
 }

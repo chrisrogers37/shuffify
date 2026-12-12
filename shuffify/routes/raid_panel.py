@@ -17,13 +17,16 @@ from shuffify.routes import (
     json_reply,
     json_success,
     log_activity,
+    no_store,
     require_auth_and_db,
     require_session_and_db,
     validate_json,
 )
 from shuffify.routes.asset_queue import admit_asset
 from shuffify.routes.finalizer_queue import admit_finalizer
+from shuffify.routes.operations import can_show_spotify_history
 from shuffify.routes.playlist_editor import playlist_editor_request_error, read_editor_playlist
+from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error
 from shuffify.routes.routine_queue import admit_direct
 from shuffify.schemas.pending_raid_requests import (
     DismissTracksRequest,
@@ -580,6 +583,21 @@ def raid_and_drip(playlist_id, api=None, workspace=None):
 # =============================================================
 # Pending Raid Tracks (Track Inbox)
 # =============================================================
+
+
+@api_bp.get("/inbox")
+@no_store
+@require_session_and_db
+def workspace_inbox(workspace=None):
+    """Read local pending finds for the signed-in workspace."""
+    if proof_read_scope_changed(workspace):
+        return proof_read_scope_error()
+    if not can_show_spotify_history(workspace):
+        return json_error("Spotify details are unavailable for this workspace.", 403)
+    after = request.args.get("after")
+    if after is not None and (len(after) > 255 or "\x00" in after):
+        return json_error("Invalid inbox cursor.", 400)
+    return jsonify(success=True, workspace_id=workspace.id, **PendingRaidService.inbox_summary(workspace.id, after))
 
 
 @api_bp.route(

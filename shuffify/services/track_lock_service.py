@@ -241,9 +241,8 @@ class TrackLockService:
         """
         Reconcile lock positions after a playlist reorder.
 
-        Updates position for locks whose track still exists
-        in the playlist. Deletes locks for tracks that were
-        removed.
+        Keep a lock at its saved position when the URI still matches.
+        Otherwise reconcile by URI and delete locks for removed tracks.
 
         Args:
             new_uri_order: The new ordered list of track URIs.
@@ -269,7 +268,12 @@ class TrackLockService:
 
         updated = 0
         for lock in locks:
-            new_pos = uri_to_position.get(lock.track_uri)
+            position = lock.position
+            new_pos = (
+                position
+                if 0 <= position < len(new_uri_order) and new_uri_order[position] == lock.track_uri
+                else uri_to_position.get(lock.track_uri)
+            )
             if new_pos is None:
                 storage.delete(lock)
                 logger.info(

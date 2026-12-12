@@ -4,6 +4,7 @@ from flask import abort, request
 from pydantic import ValidationError
 
 from shuffify.error_handlers import format_validation_error
+from shuffify.models.db import db
 from shuffify.routes import (
     api_bp,
     context_preflight,
@@ -13,12 +14,16 @@ from shuffify.routes import (
     no_store,
     require_auth_and_db,
 )
+from shuffify.schemas.playlist_setup_requests import is_playlist_id
 from shuffify.schemas.routine_requests import (
     RoutineActivateRequest,
     RoutineReviewRequest,
     RoutineStateRequest,
 )
 from shuffify.services.routine_activation_service import RoutineActivationService
+from shuffify.services.routine_starter_eligibility import starter_available, starter_grant
+from shuffify.services.routine_starter_preview import starter_preview
+from shuffify.services.starter_policy import starter_unavailable
 
 
 def _navigation():
@@ -46,6 +51,24 @@ def _body(schema):
                   for item in error.errors()]
         return None, ({"success": False, "error_code": "invalid_request",
                        "message": format_validation_error(error), "field_errors": fields}, 400)
+
+
+def _starter_preview_input():
+    if not is_playlist_id(request.view_args["playlist_id"]):
+        return None, json_error("Choose a valid playlist.", 400)
+    workspace = get_db_workspace()
+    grant = starter_grant(workspace)
+    if not starter_available(db.session, workspace.id, grant):
+        return None, json_reply(starter_unavailable())
+    return grant, None
+
+
+@api_bp.get("/playlist/<playlist_id>/routines/starter-preview")
+@no_store
+@require_auth_and_db(parse_body=_starter_preview_input)
+def routine_starter_preview(playlist_id, api=None, workspace=None, body=None):
+    """Illustrate the shuffle on one current, owned playlist."""
+    return json_reply(starter_preview(api, workspace, playlist_id, body))
 
 
 @api_bp.route("/playlist/<playlist_id>/routines/context", methods=["GET"])

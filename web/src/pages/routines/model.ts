@@ -11,6 +11,7 @@ import type {
 import { ProtocolError } from "../../api/errors.ts";
 import { countRange, digest, id, record } from "../../api/guards.ts";
 import type { CountRange } from "../../api/guards.ts";
+import { isStarterProgressState } from "../activity/model.ts";
 export const labels: Record<JobType, string> = {
   raid: "Collect",
   shuffle: "Shuffle",
@@ -71,6 +72,16 @@ export function normalizeRow(value: unknown): RoutineRow {
   // Only an activation reply reports a deleted routine; a row never does.
   if (!state || state === "deleted")
     throw new ProtocolError("The routine state is unavailable.");
+  const progress = value.starter_progress;
+  if (progress !== undefined && (
+    !record(progress) ||
+    !isStarterProgressState(progress.state) ||
+    (progress.execution_id !== null && !id(progress.execution_id)) ||
+    (progress.state === "verified"
+      ? !id(progress.execution_id) || !id(progress.changed_positions)
+      : progress.changed_positions !== null)
+  ))
+    throw new ProtocolError("The scheduled result is incomplete.");
   return {
     ...value,
     state,
@@ -202,6 +213,16 @@ export interface RunReview {
   }[];
   [name: string]: unknown;
 }
+
+export function matchesReviewedShuffle(review: RunReview, scheduleId: number, target: string): boolean {
+  return review.kind === "schedule" &&
+    record(review.schedule) &&
+    review.schedule.id === scheduleId &&
+    review.schedule.job_type === "shuffle" &&
+    record(review.target) &&
+    review.target.id === target;
+}
+
 export function parseSetup(value: unknown): SetupContext {
   if (
     !record(value) ||

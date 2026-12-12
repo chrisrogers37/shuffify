@@ -9,6 +9,7 @@ from shuffify.enums import ConnectionStatus
 from shuffify.models.db import SpotifyConnection, User, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.routes import api_bp, get_db_workspace, json_error, json_success, no_store
+from shuffify.routes.proof_scope import proof_read_scope_changed, proof_read_scope_error
 from shuffify.services import DashboardService, activity_feed
 
 
@@ -41,6 +42,8 @@ def _feed_reader(view):
         workspace = get_db_workspace(allow_paused=True)
         if workspace is None:
             return json_error("Please log in first.", 401)
+        if proof_read_scope_changed(workspace):
+            return proof_read_scope_error()
         access = _access(workspace.id)
         if access is None:
             return json_error("Activity is unavailable for this account.", 403)
