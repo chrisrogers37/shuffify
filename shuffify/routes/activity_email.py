@@ -10,14 +10,6 @@ from shuffify.services import account_closure
 from shuffify.services import activity_email as consent
 
 
-def _lock_owner(workspace):
-    owner = account_closure.lock_account(db.session, workspace.user_id)
-    lifecycle = account_closure.lifecycle_for(db.session, workspace.user_id)
-    session_epoch = session.get(account_closure.SESSION_EPOCH_KEY)
-    if not owner or not owner.is_active or session_epoch != account_closure.epoch_of(lifecycle):
-        raise consent.ConsentError("This account cannot change Activity email settings.", 409)
-
-
 @api_bp.route("/activity/email", methods=["GET", "POST"])
 @no_store
 def activity_email_settings():
@@ -31,7 +23,9 @@ def activity_email_settings():
         if type(requested_workspace) is not int or requested_workspace != workspace.id:
             return json_error("Reload Settings for the current workspace.", 409)
         try:
-            _lock_owner(workspace)
+            epoch = session.get(account_closure.SESSION_EPOCH_KEY)
+            if not account_closure.lock_active_session(db.session, workspace.user_id, epoch):
+                raise consent.ConsentError("This account cannot change Activity email settings.", 409)
             now = account_closure.utcnow()
             action = payload.get("action")
             if action == "preference":

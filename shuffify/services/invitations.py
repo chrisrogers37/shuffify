@@ -172,8 +172,8 @@ def _issue_one(entry_id, *, resend, idempotent):
     return invitation_id
 
 
-def redeem(token, identity, person):
-    """Attach a claim to a new person in the caller's signup transaction."""
+def lock_for_signup(token, identity):
+    """Verify mailbox authority and lock the live invitation before creating an account."""
     # A valid invitation token proves mailbox access for third-party consumer addresses.
     email = verified_google_email(identity, require_mailbox_authority=token is None)
     if email is None:
@@ -193,7 +193,13 @@ def redeem(token, identity, person):
     now = now_utc()
     if not _live(invitation, now):
         raise InvitationRefused("Invitation required")
+    return invitation
+
+
+def consume_for_signup(invitation, person):
+    """Attach the locked invitation to its new owner in the same transaction."""
     db.session.flush()
+    now = now_utc()
     invitation.consumed_at = now
     invitation.consumed_user_id = person.id
     _cancel_pending(invitation.id, now)
