@@ -1,18 +1,32 @@
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
 import type { Operation } from "../../api/contracts";
 import { useServices, useSession } from "../../auth/SessionProvider";
+import { ProofScopeContext } from "../../auth/useProofReadAuthority";
 import { confirmedWorkspace } from "../../auth/workspace";
 import { Button } from "../ui/controls";
+import { State } from "../ui/States";
 import { useTasks } from "../tasks/TaskPanel";
 import { getAdmissionRegistry } from "../../operations/admissions";
 import { getRestorationWorkspace } from "../../operations/restoration/controller";
 import type { RestorationController } from "../../operations/restoration/controller";
 import { RestorationPanel } from "./RestorationPanel";
 
+function ScopedRestorationPanel({ controller }: { controller: RestorationController }) {
+  const session = useSession();
+  if (confirmedWorkspace(session, controller.actor) === controller.workspaceId && !controller.inScope())
+    return <State kind="error" title="Confirm the original Spotify grant" />;
+  return <RestorationPanel controller={controller} />;
+}
+
 function useOpenRestoration(actor: string) {
   const { api, session } = useServices(),
     tasks = useTasks();
-  const workspace = getRestorationWorkspace(api, session, actor);
+  const snapshot = useSession();
+  const scope = useContext(ProofScopeContext) ??
+    (snapshot.status === "ready" && snapshot.session.signed_in && snapshot.session.user.id === actor
+      ? snapshot.session.setup.spotify_grant_scope ?? null
+      : null);
+  const workspace = getRestorationWorkspace(api, session, actor, scope);
   const controllers = useSyncExternalStore(
     workspace.subscribe,
     workspace.getSnapshot,
@@ -29,7 +43,7 @@ function useOpenRestoration(actor: string) {
         trigger,
         fallback: document.querySelector("#main-content h1"),
         scrollKey: taskKey,
-        content: <RestorationPanel controller={controller} />,
+        content: <ScopedRestorationPanel controller={controller} />,
       },
       "push",
     );

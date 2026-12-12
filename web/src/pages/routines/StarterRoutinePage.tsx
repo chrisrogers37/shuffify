@@ -86,10 +86,10 @@ export function StarterRoutinePage() {
 }
 
 function StarterJourney({ actor }: { actor: string }) {
-  const { api } = useServices();
+  const { api, session } = useServices();
   const client = useMemo(() => createRoutineClient(api), [api]);
   const heading = useRef<HTMLHeadingElement>(null);
-  const task = useRef<AbortController | null>(null);
+  const task = useRef<{ view: AbortController; reads: AbortController } | null>(null);
   const scope = useRef<string | null | undefined>(undefined);
   const original = useRef<Review | null>(null);
   const [authority, setAuthority] = useState<StarterSession | null>(null);
@@ -126,14 +126,15 @@ function StarterJourney({ actor }: { actor: string }) {
     action: (signal: AbortSignal) => Promise<void>,
   ) {
     if (task.current) return;
-    const controller = new AbortController();
-    task.current = controller;
+    const active = { view: new AbortController(), reads: new AbortController() };
+    const signal = active.view.signal;
+    task.current = active;
     setWork(kind);
     setError("");
     try {
-      await action(controller.signal);
+      await action(signal);
     } catch (problem) {
-      if (!controller.signal.aborted)
+      if (!signal.aborted)
         setError(
           problemMessage(
             problem,
@@ -141,15 +142,25 @@ function StarterJourney({ actor }: { actor: string }) {
           ),
         );
     } finally {
-      if (task.current === controller) {
+      if (task.current === active) {
         task.current = null;
         setWork(null);
       }
     }
   }
 
+  function readOptions(signal: AbortSignal) {
+    signal.throwIfAborted();
+    return {
+      signal: task.current?.reads.signal ?? null,
+      onUnauthorized: () => {
+        if (!signal.aborted) void session.refresh();
+      },
+    };
+  }
+
   async function currentSession(signal: AbortSignal) {
-    const current = await readStarterSession(api, signal);
+    const current = await readStarterSession(api, readOptions(signal));
     signal.throwIfAborted();
     if (scope.current !== current.scope) {
       scope.current = current.scope;
@@ -190,7 +201,7 @@ function StarterJourney({ actor }: { actor: string }) {
     setPreview(null);
     setReview(null);
     setAnother(false);
-    const answer = await readStarterPreview(api, targetId, signal);
+    const answer = await readStarterPreview(api, targetId, readOptions(signal));
     signal.throwIfAborted();
     setPreview(answer);
   }
@@ -206,7 +217,7 @@ function StarterJourney({ actor }: { actor: string }) {
     setAnother(false);
     if (!current.available) return;
     // The Routines offer requires an empty list. The picker must still work after a routine is added.
-    const eligibility = await readStarterEligibility(api, "library", signal);
+    const eligibility = await readStarterEligibility(api, "library", readOptions(signal));
     signal.throwIfAborted();
     if (eligibility.status === "eligible" && eligibility.scope !== current.scope) {
       throw new ProtocolError("Your starter session changed. Check your connection again.");
@@ -252,7 +263,8 @@ function StarterJourney({ actor }: { actor: string }) {
   }
 
   async function refreshRegistration(answer: Accepted, signal: AbortSignal) {
-    const list = await client.list();
+    const options = readOptions(signal);
+    const list = await client.list(null, options.signal ?? undefined, options.onUnauthorized);
     signal.throwIfAborted();
     const exact = list.routines.find(
       (row) =>
@@ -279,7 +291,7 @@ function StarterJourney({ actor }: { actor: string }) {
     const canRetryOriginal = current.available && original.current?.body.request_key === saved.key;
     let receipt;
     try {
-      receipt = await readStarterReceipt(api, saved.target, saved.key, signal);
+      receipt = await readStarterReceipt(api, saved.target, saved.key, readOptions(signal));
     } catch (problem) {
       signal.throwIfAborted();
       if (
@@ -349,7 +361,8 @@ function StarterJourney({ actor }: { actor: string }) {
     function checkOnReturn() {
       // Superseded reads and writes must not publish their results to this tab.
       // Activation keeps its original receipt key until the in-flight answer settles.
-      task.current?.abort();
+      task.current?.view.abort();
+      task.current?.reads.abort();
       setAuthority(null);
       setError("");
       setCheckingAuthority(true);
@@ -365,7 +378,8 @@ function StarterJourney({ actor }: { actor: string }) {
       document.removeEventListener("visibilitychange", checkOnReturn);
       window.removeEventListener("focus", checkOnReturn);
       window.removeEventListener("pageshow", restored);
-      task.current?.abort();
+      // Ordinary navigation can finish read-only requests without publishing their results.
+      task.current?.view.abort();
       task.current = null;
     };
   }, []);
@@ -427,7 +441,7 @@ function StarterJourney({ actor }: { actor: string }) {
       newCandidates.length ||
       (answer.candidate_schedule_ids.length && !another)
     ) {
-      const fresh = await readStarterPreview(api, target, signal);
+      const fresh = await readStarterPreview(api, target, readOptions(signal));
       signal.throwIfAborted();
       setPreview({
         ...fresh,

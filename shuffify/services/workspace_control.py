@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import NoResultFound, OperationalError
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from shuffify.enums import ConnectionStatus
 from shuffify.models.db import JobExecution, Schedule, SpotifyConnection, Workspace, db
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.base import begin_sqlite_write, lock_not_available, lock_workspace_inventory, set_lock_timeout
+from shuffify.services.starter_provenance import STARTER_OUTCOME_VERSION
 from shuffify.spotify.dispatch_guard import SpotifyDispatchBlocked, SpotifyDispatchBusy, check_spotify_under_lock
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,10 @@ def cancel_queued(storage, workspace_id, now, result, *, operation_id=None):
     canceled = storage.scalars(update(JobExecution).where(JobExecution.id.in_(queued)).values(
         state="failed", status="failed", completed_at=now, error_message=result["message"],
         lease_owner=None, lease_expires_at=None, heartbeat_at=None, journal={"result": result},
+        starter_outcome_version=case((JobExecution.starter_incarnation.is_not(None), STARTER_OUTCOME_VERSION),
+                                     else_=JobExecution.starter_outcome_version),
+        starter_outcome=case((JobExecution.starter_incarnation.is_not(None), "failed"),
+                             else_=JobExecution.starter_outcome),
     ).returning(JobExecution.id)).all()
     if storage.get_bind().dialect.name == "postgresql":
         for canceled_id in canceled:

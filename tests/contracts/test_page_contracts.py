@@ -100,7 +100,7 @@ def test_signed_in_session_projects_only_public_profile_fields(auth_client):
     assert set(payload["workspace"]) == {"id", "name"}
     assert set(payload["setup"]) == {
         "spotify_app", "spotify_connected", "spotify_app_pending", "redirect_url",
-        "connect_notice", "broken_reason", "enabled_schedule_count", "routine_starter_enabled",
+        "connect_notice", "broken_reason", "enabled_schedule_count", "routine_starter_enabled", "spotify_grant_scope",
     }
     assert payload["csrf_token"]
 

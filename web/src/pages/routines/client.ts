@@ -1,4 +1,5 @@
 import type { ApiClient, ApiResult } from "../../api/client.ts";
+import { spotifyGrantHeaders } from "../../api/client.ts";
 import type { JsonRecord, RoutinesContext } from "../../api/contracts.ts";
 import { ProtocolError } from "../../api/errors.ts";
 import { digest, record } from "../../api/guards.ts";
@@ -20,7 +21,7 @@ import type {
   SetupChange,
   SetupReview,
 } from "./model.ts";
-export function createRoutineClient(api: ApiClient) {
+export function createRoutineClient(api: ApiClient, grant?: string) {
   async function completed<T>(
     path: string,
     init: Parameters<ApiClient["request"]>[1] = {},
@@ -33,9 +34,16 @@ export function createRoutineClient(api: ApiClient) {
     return reply.data;
   }
   const base = (target: string) => "/api" + playlistPath(target);
+  const proofRead = (signal?: AbortSignal) => ({
+    signal: signal ?? null,
+    headers: spotifyGrantHeaders(grant),
+  });
   return {
-    list: async () =>
-      parseRoutines(await completed<RoutinesContext>("/api/routines")),
+    list: async (routineId: number | null = null, signal?: AbortSignal, onUnauthorized?: () => void) =>
+      parseRoutines(await completed<RoutinesContext>(
+        routineId === null ? "/api/routines" : `/api/routines?routine_id=${routineId}`,
+        { ...proofRead(signal), ...(onUnauthorized ? { onUnauthorized } : {}) },
+      )),
     guided: async (target: string, query: string) => {
       const value = parseGuided(
         await completed(base(target) + "/routines/context" + query),
@@ -53,15 +61,17 @@ export function createRoutineClient(api: ApiClient) {
       ),
     remove: (id: number) =>
       completed(`/api/schedules/${id}`, { method: "DELETE" }),
-    history: async (id: number) =>
-      parseHistory(await completed(`/api/schedules/${id}/history`)),
-    latest: () =>
+    history: async (id: number, signal?: AbortSignal) =>
+      parseHistory(await completed(`/api/schedules/${id}/history`, proofRead(signal))),
+    latest: (signal?: AbortSignal) =>
       completed<{ success: true; results: Record<string, unknown> }>(
         "/api/schedules/latest-results",
+        proofRead(signal),
       ),
     runReview: async (id: number): Promise<RunReview> => {
       const value = await completed<{ success: true; context: RunReview }>(
         `/api/schedules/${id}/run-context`,
+        proofRead(),
       );
       if (
         !record(value.context) ||

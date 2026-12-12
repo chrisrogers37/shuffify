@@ -1,4 +1,4 @@
-import type { ApiClient } from "../../api/client.ts";
+import { spotifyGrantHeaders, type ApiClient } from "../../api/client.ts";
 import { ProtocolError } from "../../api/errors.ts";
 import { id, record } from "../../api/guards.ts";
 
@@ -61,12 +61,14 @@ export async function loadInbox(
   after: string | null,
   signal: AbortSignal,
   onUnauthorized: () => void,
+  grant?: string,
 ): Promise<InboxSummary> {
   const query = after === null ? "" : "?" + new URLSearchParams({ after });
   const response = await api.request<unknown>("/api/inbox" + query, {
     signal,
     cache: "no-store",
     onUnauthorized,
+    headers: spotifyGrantHeaders(grant),
   });
   const value = response.status === "completed" && response.data;
   if (

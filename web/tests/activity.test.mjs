@@ -6,6 +6,8 @@ import { ProtocolError } from "../src/api/errors.ts";
 import {
   parseActivityContext,
   loadActivity,
+  loadActivityRun,
+  parseActivityRunContext,
   exactDetail,
   runCategory,
   runOperation,
@@ -132,6 +134,39 @@ test("Activity reads use completed contexts and perform no queued-operation obse
   });
   assert.deepEqual(await loadActivity(api), base);
   assert.equal(calls, 1);
+});
+
+test("the selected run endpoint binds the returned ID and the scheduled outcome to retained evidence", async () => {
+  const run = {
+    ...base.executions[0],
+    triggered_by: "scheduler",
+    starter_timezone: "America/New_York",
+    starter_outcome_version: 1,
+    starter_outcome: "verified",
+    starter_changed_positions: 4,
+  };
+  const payload = { success: true, execution: run };
+  const api = createApiClient({
+    transport: async (path, init) => {
+      assert.equal(path, `/api/activity?execution_id=${run.id}`);
+      assert.equal(init.cache, "no-store");
+      return Response.json(payload);
+    },
+  });
+  assert.deepEqual(await loadActivityRun(api, String(run.id)), run);
+  assert.equal(runTitle(run), "Scheduled shuffle verified · 4 positions changed");
+  assert.equal(runCategory(run), "complete");
+  assert.throws(() => parseActivityRunContext(payload, run.id + 1), ProtocolError);
+  assert.throws(() => parseActivityRunContext({
+    ...payload, execution: { ...run, starter_changed_positions: 0 },
+  }, run.id), ProtocolError);
+  assert.throws(() => parseActivityRunContext({
+    ...payload, execution: { ...run, triggered_by: "manual" },
+  }, run.id), ProtocolError);
+  const historical = { ...base.executions[0], triggered_by: "scheduler", starter_timezone: "UTC" };
+  assert.equal(runTitle(historical), "Could not verify the scheduled shuffle");
+  assert.equal(runCategory(historical), "unknown");
+  assert.equal(await loadActivityRun(api, "2147483648"), null);
 });
 
 test("Activity initial and maximum-size fixtures satisfy schema; scenarios remain read-only and deterministic", async () => {

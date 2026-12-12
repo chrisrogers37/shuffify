@@ -791,6 +791,8 @@ class RoutineStarterVisit(db.Model):
     credential_generation = db.Column(db.Integer, nullable=False)
     control_generation = db.Column(db.Integer, nullable=False)
 
+    __table_args__ = (db.Index("ix_routine_starter_visits_eligible", "eligible_at", "id"),)
+
 
 class DeferredScheduleFire(db.Model):
     """An observed busy slot still eligible for admission by the scheduler leader."""
@@ -800,6 +802,15 @@ class DeferredScheduleFire(db.Model):
     scheduled_for = db.Column(UTCDateTime, primary_key=True)
     cadence = db.Column(db.String(64), nullable=False)
     blocking_operation_id = db.Column(db.Integer, nullable=False)
+
+
+# Keep the index predicate literal so PostgreSQL can use the partial indexes
+# for parameterized lookups, including when it chooses a generic plan.
+STARTER_VERIFIED_EXECUTION = db.text(
+    "starter_incarnation IS NOT NULL AND scheduled_for IS NOT NULL AND completed_at IS NOT NULL "
+    "AND status = 'success' AND starter_outcome_version = 1 "
+    "AND starter_outcome = 'verified' AND starter_changed_positions > 0"
+)
 
 
 class JobExecution(db.Model):
@@ -852,6 +863,12 @@ class JobExecution(db.Model):
     last_claimed_at = db.Column(UTCDateTime, nullable=True)
     request_key = db.Column(db.String(128), nullable=True)
     scheduled_for = db.Column(UTCDateTime, nullable=True)
+    # Scheduler-only identity and terminal proof survive schedule deletion and
+    # private journal compaction. Legacy and manual rows leave them unset.
+    starter_incarnation = db.Column(db.String(80), nullable=True)
+    starter_outcome_version = db.Column(db.Integer, nullable=True)
+    starter_outcome = db.Column(db.String(24), nullable=True)
+    starter_changed_positions = db.Column(db.Integer, nullable=True)
 
     # Relationships
     schedule = db.relationship(
@@ -867,6 +884,20 @@ class JobExecution(db.Model):
         db.Index("ix_job_executions_owner_turn", "workspace_id", "last_claimed_at",
                  postgresql_where=last_claimed_at.is_not(None), sqlite_where=last_claimed_at.is_not(None)),
         db.Index("ix_job_executions_queue_lease", "state", "lease_expires_at"),
+        db.Index(
+            "ix_job_executions_starter_first", "workspace_id", "starter_incarnation",
+            db.func.coalesce(completed_at, started_at), "id",
+            postgresql_where=STARTER_VERIFIED_EXECUTION, sqlite_where=STARTER_VERIFIED_EXECUTION,
+        ),
+        db.Index(
+            "ix_job_executions_starter_cohort", "workspace_id", "completed_at", "id",
+            postgresql_where=STARTER_VERIFIED_EXECUTION, sqlite_where=STARTER_VERIFIED_EXECUTION,
+        ),
+        db.Index(
+            "ix_job_executions_starter_latest", "workspace_id", "starter_incarnation",
+            db.func.coalesce(scheduled_for, started_at), "id",
+            postgresql_where=starter_incarnation.is_not(None), sqlite_where=starter_incarnation.is_not(None),
+        ),
         db.Index(
             "ix_job_executions_blocking_targets", db.cast(targets, JSONB), postgresql_using="gin",
             postgresql_where=kind.is_not(None) & state.in_(("queued", "running", "compensating", "needs_attention")),

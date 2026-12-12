@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createWorkshopController } from "../src/pages/workshop/core/controller.ts";
+import { context as workshopContext, operation as workshopOperation } from "./workshop-data.mjs";
 import {
   setup,
   retainParent,
@@ -60,6 +62,56 @@ test("lost admission retains the exact body/key without inventing a child or aut
   assert.equal(posts(value)[0].key, posts(value)[1].key);
   assert.deepEqual(posts(value)[0].body, posts(value)[1].body);
 });
+
+for (const acceptedBeforeLoss of [false, true]) {
+  test(`grant replacement leaves a lost restoration behind and ${acceptedBeforeLoss ? "honors the server's existing admission" : "allows fresh admission"}`, async () => {
+    let submissions = 0;
+    const value = await setup((call) => {
+      if (!call.path.endsWith("/restore")) return null;
+      if (++submissions === 1) throw Error("response lost");
+      return acceptedBeforeLoss
+        ? error("restoration_attempt_unresolved", 409, { operation_id: 8 })
+        : null;
+    });
+    const { getRestorationWorkspace } = await import("../src/operations/restoration/controller.ts");
+    const workspace = () => getRestorationWorkspace(value.api, value.session, "owner");
+    const old = workspace().get(7);
+    await old.loadReview();
+    await old.confirm();
+    const original = old.getSnapshot().attempts[0];
+    assert.equal(old.getSnapshot().phase, "unknown");
+
+    const replacementGrant = "e".repeat(64);
+    await value.switchGrant(replacementGrant);
+    const fresh = workspace().get(7);
+    assert.notEqual(fresh, old);
+    assert.equal(fresh.admissions, old.admissions);
+    assert.deepEqual(fresh.getSnapshot().attempts, []);
+    await old.retryExact();
+    await assert.rejects(
+      fresh.admissions.retry(original.key, "owner", undefined, replacementGrant),
+      /Your restoration session changed/,
+    );
+    assert.equal(posts(value).length, 1);
+    await fresh.loadReview();
+    assert.equal(fresh.getSnapshot().phase, "ready");
+    await fresh.confirm();
+    await flush();
+
+    assert.equal(posts(value).length, 2);
+    assert.notEqual(posts(value)[1].key, original.key);
+    const retained = old.admissions.getSnapshot().get(original.key);
+    assert.equal(retained.status, "unknown");
+    assert.equal(retained.restoration.resolved, false);
+    if (acceptedBeforeLoss) {
+      assert.equal(fresh.getSnapshot().phase, "refused");
+      assert.equal(fresh.getSnapshot().relatedChildId, 8);
+    } else {
+      assert.equal(fresh.getSnapshot().phase, "resolved");
+      assert.equal(fresh.getSnapshot().child.id, 8);
+    }
+  });
+}
 
 for (const fault of ["server", "malformed", "wrong_kind", "wrong_targets"]) {
   test(`${fault} admission stays unknown and never observes an unproved child`, async () => {
@@ -386,6 +438,57 @@ test("a late acceptance stays with the original workspace and resumes without an
   assert.deepEqual(restored.attempts[0].body, request.body);
   assert.equal(restored.child.id, 8);
   assert.equal(restored.phase, "resolved");
+  assert.equal(posts(value).length, 1);
+});
+
+test("a late restoration acceptance under a replaced grant does not block a fresh Workshop save", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let savedTracks;
+  const value = await setup(async (call) => {
+    if (call.path.endsWith("/restore")) {
+      started.resolve();
+      await release.promise;
+    }
+    if (call.path === "/api/workshop/target") return json(workshopContext());
+    if (call.path.includes("/source-context"))
+      return json({ success: true, target: { id: "target", name: "Evening Collection" }, raid: null, archive: null });
+    if (call.path === "/api/workshop/target/commit") {
+      savedTracks = call.body.track_uris;
+      return json({ success: true, operation_id: 2001, operation: workshopOperation() }, 202);
+    }
+    if (call.path === "/api/operations/2001") return json({ success: true, operation: workshopOperation(2001, "succeeded", {
+      success: true, target_status: "saved", saved_track_uris: savedTracks,
+    }) });
+    return null;
+  });
+  const { getRestorationController } = await import("../src/operations/restoration/controller.ts");
+  const restore = getRestorationController(value.api, value.session, "owner", 7);
+  const workshop = createWorkshopController(value.api, value.session, "owner", "target");
+  await workshop.load();
+  assert.equal(workshop.removeOccurrence(workshop.getSnapshot().working[0].key), true);
+  await restore.loadReview();
+  const send = restore.confirm();
+  await started.promise;
+  const original = restore.getSnapshot().attempts[0];
+  assert.equal(workshop.permission("review").allowed, false);
+  try {
+    await value.switchGrant("e".repeat(64));
+  } finally {
+    release.resolve();
+    await send;
+  }
+  assert.equal(restore.admissions.getSnapshot().get(original.key).status, "accepted");
+  assert.equal(restore.getSnapshot().child, null);
+  assert.equal(workshop.permission("review").allowed, true);
+  const reviewed = await workshop.prepareReview();
+  await workshop.submitReviewed(reviewed.id);
+  assert.equal(value.calls.filter((call) => call.path === "/api/workshop/target/commit").length, 1);
+
+  await value.switchGrant("b".repeat(64));
+  await flush();
+  assert.equal(restore.getSnapshot().attempts[0].key, original.key);
+  assert.equal(restore.getSnapshot().child.id, 8);
   assert.equal(posts(value).length, 1);
 });
 

@@ -5,13 +5,16 @@ import { createInboxReader } from "../pages/inbox/reader.ts";
 import type { Services } from "../auth/SessionProvider";
 export function createServices(transport?: Transport): Services {
   let services: Services;
+  const getConfirmedSession = () => {
+    const state = services.session.getSnapshot();
+    return state.status === "ready" ? state.session : null;
+  };
   const api = createApiClient({
     ...(transport ? { transport } : {}),
+    getConfirmedSession,
     getCsrfToken: () => {
-      const state = services.session.getSnapshot();
-      return state.status === "ready" && state.session.signed_in
-        ? state.session.csrf_token
-        : null;
+      const session = getConfirmedSession();
+      return session?.signed_in ? session.csrf_token : null;
     },
     refreshCsrfToken: async () => {
       const session = await services.session.revalidate();
@@ -21,7 +24,7 @@ export function createServices(transport?: Transport): Services {
       void services.session.refresh();
     },
   });
-  const session = createSessionStore(() => api.getSession());
+  const session = createSessionStore((signal) => api.getSession({ signal: signal ?? null }));
   services = { api, session, inbox: createInboxReader(api, session) };
   return services;
 }
