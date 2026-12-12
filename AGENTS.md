@@ -20,6 +20,8 @@ scripts/harness.sh down
 
 Choose a test that covers the changed behavior and check that it ran. For a
 dedicated suite outside normal discovery, pass its test file explicitly.
+If CI gives that suite its own setup, use the same environment for both
+`setup` and `e2e`.
 Report the test, result and observed effect, such as how many writes fake
 Spotify recorded after a worker restart. For browser tests, install Chromium
 as described in the harness guide.
