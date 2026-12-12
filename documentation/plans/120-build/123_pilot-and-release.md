@@ -34,8 +34,8 @@ Keep evidence free of secrets, tokens and participant identifiers.
 - [ ] Verify closed enrollment and the waitlist end to end. Check successful
   signup, duplicate submission, invalid input and rate-limit handling.
   Confirm a waitlist entry creates no account or workspace and confers
-  no invitation. Exercise the transition from a closed invitation gate
-  to an approved invitation using synthetic identities.
+  no invitation. Use a synthetic identity to verify first sign-in is refused
+  before an operator issues an invitation and succeeds after redemption.
 
 Run the named local suites with the project interpreter and PostgreSQL
 binaries on PATH. Use the test-owned local PostgreSQL fixture and the suite's
@@ -71,13 +71,11 @@ python -m pytest -q -rs --fail-on-skip tests/routes/test_invited_byo_acceptance.
 - [ ] Accept the owner cutover separately with Google in Testing. Before
   starting the connected pilot, record the basis for applying Spotify's
   terms to this hosted BYO arrangement. The published language leaves
-  applicability open. Keep connected invitations closed until this
+  applicability open. Withhold connected invitations until this
   decision, the offline checks, the [operator delivery gate](#operator-delivery-gate)
   and the owner's approval of a private pilot batch are recorded. Keep Google in Testing for the private pilot.
-  Send the newcomer a private invitation through the normal waitlist
-  operator commands. A production intake flag is independent of pilot
-  authorization. Arrange the approved pilot entry through controlled
-  intake if the public waitlist is still closed.
+  Have the approved newcomer join the public waitlist, then use the
+  waitlist operator commands to issue their private invitation.
   [Spotify Developer Terms](https://developer.spotify.com/terms)
 
 - [ ] Use two consenting owners on the invite-only production path, with
@@ -252,18 +250,17 @@ eligible pending rows.
 
 With the signals retention change, anonymized alert rows expire after
 30 days. Each row contains a fixed code, creation time, row ID and delivery
-state. A new enqueue or an enabled drain
-prunes expired rows in batches of up to 100. Expired rows are ineligible
+state. Each new enqueue and each worker drain prunes up to 100 expired rows. Expired rows are ineligible
 for delivery even if a batch has yet to remove them. Review outstanding
 claims before expiry. This window covers the application queue. Record mail
 provider, mailbox, backup and log retention separately.
 
 ### Controlled waitlist notice
 
-For controlled intake while the public switch is off, prefer an existing
-approved entry. If needed, use the deployed **API** shell in `/app` and
-create one operator-approved entry through the same storage and
-notification path:
+Use an existing approved entry for a controlled pilot invitation. To
+exercise the waitlist notice with a fresh operator-approved address, use
+the public waitlist or create the entry through the deployed **API** shell
+in `/app`. Both paths use the same storage and notification logic.
 
 ```sh
 flask --app run.py shell
