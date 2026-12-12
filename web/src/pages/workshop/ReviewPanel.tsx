@@ -106,6 +106,7 @@ export function ReviewPanel({
       );
     }
   }
+  if (!c.accessConfirmed()) return null;
   const current = s.observation;
   return (
     <ActorTask actor={c.actor}>

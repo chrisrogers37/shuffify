@@ -20,6 +20,7 @@ from shuffify.models.db import (
 )
 from shuffify.models.workspace_control import WorkspaceControl
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
+from shuffify.services.page_context_service import add_starter_context
 
 FEED_TYPES = {
     **{kind.value: kind.value.replace("_", " ").capitalize() for kind in ActivityType},
@@ -111,6 +112,7 @@ def _event_rows(workspace_id, show_spotify):
     statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
                        SpotifyConnection.broken_reason, grant_ended.label("grant_ended"),
                        Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
+                       JobExecution.payload["command"]["starter_attribution"].label("starter_attribution"),
                        history_visible.label("history_visible"), _recorded_origin().label("origin")).join(
         Workspace, Workspace.id == Event.workspace_id,
     ).join(User, User.id == Workspace.user_id).outerjoin(
@@ -135,7 +137,9 @@ def _event_rows(workspace_id, show_spotify):
     ).options(load_only(JobExecution.id, JobExecution.result_json, JobExecution.scheduled_for,
                          JobExecution.started_at, JobExecution.completed_at, JobExecution.status,
                          JobExecution.kind, JobExecution.schedule_id, JobExecution.state,
-                         JobExecution.tracks_added, JobExecution.tracks_total))
+                         JobExecution.tracks_added, JobExecution.tracks_total,
+                         JobExecution.starter_incarnation, JobExecution.starter_outcome_version,
+                         JobExecution.starter_outcome, JobExecution.starter_changed_positions))
     # Recheck the current grant alongside the source. It can have changed since
     # the request read its session. A paused (readable) account differs from withdrawal.
     visible = Event.local_only.is_(True)
@@ -160,7 +164,7 @@ def _run_dto(row):
     code = evidence.get("schedule_skip_code")
     if run.status == "skipped" and isinstance(code, str) and code in SCHEDULE_SKIP_REASONS:
         value["scheduled_skip"] = {"scheduled_for": value["started_at"], "reason": SCHEDULE_SKIP_REASONS[code]}
-    return value
+    return add_starter_context(value, run, row.starter_attribution)
 
 
 def _entry(row, show_spotify):
@@ -321,7 +325,8 @@ _SOURCES = {
     "activity": (ActivityLog, ActivityLog.id,
                  (ActivityLog.activity_type, ActivityLog.created_at, ActivityLog.metadata_json)),
     "execution": (JobExecution, JobExecution.id,
-                  (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at)),
+                  (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at,
+                   JobExecution.starter_outcome_version)),
     "withdrawal": (SpotifyGrantErasure, SpotifyGrantErasure.generation, (SpotifyGrantErasure.observed_at,)),
 }
 

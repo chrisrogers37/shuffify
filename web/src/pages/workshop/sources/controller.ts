@@ -119,6 +119,8 @@ export function createSourcesController(
   const cooling = () => Date.now() < state.retryUntil;
   let bootRelease: (() => void) | null = null,
     pairPromise: Promise<void> | null = null,
+    initialization: Promise<void> | null = null,
+    initializationTicket = 0,
     booted = false,
     reading = new Map<string, number>();
   function bootClaim() {
@@ -211,13 +213,36 @@ export function createSourcesController(
         if (state.pair.phase === "idle") void loadPair();
       });
   });
-  async function initialize() {
+  function initialize({ inboxHandoff = false } = {}) {
+    if (initialization && !inboxHandoff) return initialization;
+    const ticket = ++initializationTicket;
+    initialization = bootstrap(inboxHandoff, ticket).finally(() => {
+      if (ticket === initializationTicket) initialization = null;
+    });
+    return initialization;
+  }
+  async function bootstrap(inboxHandoff: boolean, ticket: number) {
     if (!booted) {
       booted = true;
       bootClaim();
     }
-    await c.load();
-    if (active()) await Promise.all([loadPair(), loadStatus(), loadPending()]);
+    if (inboxHandoff) {
+      // Even during a retry delay an older read must not restore cached rows.
+      reading.set("pending", (reading.get("pending") ?? 0) + 1);
+      update({
+        pending: cooling()
+          ? {
+              phase: "error",
+              value: [],
+              error: "Wait before refreshing pending tracks.",
+              retryUntil: state.retryUntil,
+            }
+          : initial([]),
+      });
+    }
+    await c.load({ recheckAccess: inboxHandoff });
+    if (ticket !== initializationTicket || !active()) return;
+    await Promise.all([loadPair(), loadStatus(), loadPending()]);
   }
   const heldPending = () =>
     new Set(

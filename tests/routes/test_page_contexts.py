@@ -62,12 +62,16 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
     db.session.commit()
     response = auth_client.get("/api/session")
     assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json["signed_in"] is True
     assert response.json["user"] == {"id": str(workspace.user_id), "display_name": "Test User",
                                      "image_url": "https://example.com/user.png"}
     assert response.json["workspace"] == {"id": workspace.id, "name": "My workspace"}
+    scope = response.json["setup"]["spotify_grant_scope"]
+    assert len(scope) == 64
     assert response.json["setup"] == {
         "spotify_app": "ok", "spotify_app_pending": False, "spotify_connected": True,
+        "spotify_grant_scope": scope, "routine_starter_enabled": False,
         "redirect_url": None, "connect_notice": None,
         "broken_reason": None, "enabled_schedule_count": 0,
     }
@@ -79,6 +83,72 @@ def test_signed_in_session_projects_profile_and_issues_csrf(auth_client):
 def test_session_advertises_the_configured_activity_reader(auth_client, db_app, monkeypatch, enabled):
     monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", enabled)
     assert auth_client.get("/api/session").json["activity_feed_enabled"] is enabled
+
+
+def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, db_app):
+    workspace = workspace_of("user123")
+    first = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    assert first == auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    workspace.spotify_connection.credential_generation += 1
+    db.session.commit()
+    second = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    assert second and second != first
+    with auth_client.session_transaction() as saved:
+        db_app.session_interface.regenerate(saved)
+    third = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    assert third and third not in {first, second}
+
+
+@pytest.mark.parametrize("path", [
+    "/api/activity", "/api/activity?execution_id", "/api/activity/feed",
+    "/api/routines", "/api/inbox", "/api/account/status",
+])
+def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, db_app, monkeypatch, path):
+    context_api.get_user_playlists.return_value = []
+    monkeypatch.setitem(db_app.config, "ACTIVITY_FEED_ENABLED", True)
+    old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    workspace = workspace_of("user123")
+    execution_id = None
+    if "execution_id" in path:
+        run = JobExecution(workspace_id=workspace.id, status="success")
+        db.session.add(run)
+        db.session.flush()
+        execution_id = run.id
+        path = f"{path}={execution_id}"
+    workspace.spotify_connection.credential_generation += 1
+    db.session.commit()
+    response = auth_client.get(path, headers={"X-Spotify-Grant-Scope": old_scope})
+    assert response.headers["Cache-Control"] == "no-store"
+    if execution_id is not None:
+        assert response.status_code == 200 and response.json["execution"] is None
+    else:
+        assert response.status_code == 409 and response.json["error_code"] == "session_changed"
+        assert "executions" not in response.json and "routines" not in response.json
+        assert "destinations" not in response.json and "user_id" not in response.json
+    current_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    current = auth_client.get(path, headers={"X-Spotify-Grant-Scope": current_scope})
+    assert current.status_code == 200
+    if execution_id is not None:
+        assert current.json["execution"]["id"] == execution_id
+    assert auth_client.get(path).status_code == 200
+
+
+@pytest.mark.parametrize("path, read", [
+    ("/api/schedules/latest-results", "SchedulerService.get_latest_executions"),
+    ("/api/schedules/1/history", "SchedulerService.get_execution_history"),
+    ("/api/schedules/1/run-context", "LiveExecutorContextService.schedule"),
+])
+def test_routine_task_reads_reject_a_replaced_grant(auth_client, context_api, monkeypatch, path, read):
+    workspace = workspace_of("user123")
+    old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
+    workspace.spotify_connection.credential_generation += 1
+    db.session.commit()
+    lookup = Mock(side_effect=RuntimeError("stale read reached the routine"))
+    monkeypatch.setattr(f"shuffify.routes.schedules.{read}", lookup)
+    response = auth_client.get(path, headers={"X-Spotify-Grant-Scope": old_scope})
+    assert response.status_code == 409 and response.json["error_code"] == "session_changed"
+    assert response.headers["Cache-Control"] == "no-store"
+    lookup.assert_not_called()
 
 
 def test_a_connect_notice_is_reported_on_every_read_and_only_from_its_list(auth_client):
@@ -116,6 +186,7 @@ def test_a_person_whose_spotify_connection_cannot_act_is_signed_in_and_not_conne
     assert response.json["signed_in"] is True
     assert response.json["setup"]["spotify_app"] == spotify_app
     assert response.json["setup"]["spotify_connected"] is False
+    assert response.json["setup"]["spotify_grant_scope"] is None
     assert response.json["csrf_token"]
 
 

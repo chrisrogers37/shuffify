@@ -15,6 +15,7 @@
   "setup": {
     "spotify_app": "ok",
     "spotify_connected": true,
+    "spotify_grant_scope": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "spotify_app_pending": false,
     "redirect_url": "https://raccoon.example/spotify/callback",
     "connect_notice": null,

@@ -12,7 +12,11 @@ from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.models.db import JobExecution, Schedule
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
-from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
+from shuffify.services.execution_result_service import (
+    SCHEDULE_SKIP_REASONS,
+    serialize_execution_detail,
+    serialize_starter_outcome,
+)
 from shuffify.services.scheduled_admission import build_cadence
 
 
@@ -30,6 +34,13 @@ def classify(run):
     final = _object(journal.get("result"))
     if run.completed_at is None or run.state not in {"succeeded", "failed", "rolled_back", "needs_attention"}:
         return "admitted", None
+    starter = serialize_starter_outcome(run).get("starter_outcome")
+    # Starter terminal proof survives journal compaction. Its verified restoration
+    # supersedes forward batches that recorded changes before compensation.
+    if starter == "rolled_back" and run.state == "rolled_back":
+        return "restored", None
+    if starter in ("verified", "unchanged") and run.state == "succeeded":
+        return "success", None
     operation = _object(final.get("operation"))
     detail = serialize_execution_detail(final.get("result_detail") if final else run.result_json)
     steps = detail["steps"] if detail.get("execution_id") == run.id and detail.get("run_state") != "running" else []
@@ -39,6 +50,11 @@ def classify(run):
                for b in _records(plan.get("batches"))]
     if (any(f.get("dispatched") is True and f.get("status") == "unknown" for f in resources)
             or any(b.get("state") == "dispatched" for b in batches)):
+        return "unverified", None
+    if (starter == "uncertain" and run.state == "succeeded"
+            and (any(b.get("state") == "acknowledged" for b in batches)
+                 or any(fact.get("dispatched") is True for fact in resources))):
+        # An inferred acknowledgement can settle the worker without proving its write.
         return "unverified", None
     if any(b.get("state") == "acknowledged" for b in batches) and not resources:
         return "unverified", None

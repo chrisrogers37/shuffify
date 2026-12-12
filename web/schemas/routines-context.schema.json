@@ -57,6 +57,9 @@
         "registration": {
           "$ref": "#/definitions/RoutineRegistration"
         },
+        "starter_progress": {
+          "$ref": "#/definitions/StarterProgress"
+        },
         "state": {
           "type": "string",
           "enum": [
@@ -663,6 +666,81 @@
         "scheduled_for"
       ],
       "additionalProperties": false
+    },
+    "StarterProgress": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/StarterProgressState"
+        },
+        "execution_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DatabaseId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed_positions": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "execution_id",
+        "changed_positions"
+      ],
+      "additionalProperties": false
+    },
+    "StarterProgressState": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/StarterOutcome"
+        },
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "waiting"
+        },
+        {
+          "type": "string",
+          "const": "delayed"
+        },
+        {
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "type": "string",
+          "const": "unavailable"
+        }
+      ]
+    },
+    "StarterOutcome": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "unchanged",
+        "skipped",
+        "failed",
+        "uncertain"
+      ]
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
     },
     "PlaylistRef": {
       "type": "object",

@@ -1,4 +1,4 @@
-import type { ApiClient } from "../../api/client.ts";
+import { spotifyGrantHeaders, type ApiClient } from "../../api/client.ts";
 import type {
   ActivityFeedDetail,
   ActivityFeedPage,
@@ -105,9 +105,11 @@ export async function readFeed(
   api: ApiClient,
   path: string,
   signal: AbortSignal,
+  grant?: string,
 ) {
   const result = await api.request<unknown>(path, {
     signal,
+    headers: spotifyGrantHeaders(grant),
     cache: "no-store",
   });
   if (result.status !== "completed")

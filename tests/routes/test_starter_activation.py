@@ -397,3 +397,52 @@ def test_unchanged_save_after_due_keeps_reviewed_occurrence_eligible(auth_client
     )
     assert result.state == "admitted", result
     assert starter.writes == []
+
+
+@pytest.mark.parametrize("backend", ["db_app", pytest.param("starter_pg_app", marks=pytest.mark.integration)])
+def test_manual_starter_replay_checks_grant_under_admission_lock(backend, request):
+    app = request.getfixturevalue(backend)
+    app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=True)
+    with app.app_context():
+        workspace = saved_workspace()
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session.update(session_values(workspace))
+        schedule = Schedule(
+            workspace_id=workspace.id, job_type="shuffle", target_playlist_id="target",
+            algorithm_name="BasicShuffle", starter_policy_version=1, timezone="UTC",
+            starter_first_due_at=FIRST_SLOT,
+        )
+        db.session.add(schedule)
+        db.session.commit()
+        url = api_path(f"/schedules/{schedule.id}/run")
+        original = client.get("/api/routines/starter/session").json["scope"]
+        assert isinstance(original, str)
+        body = {"reviewed_scope": "a" * 64, "starter_session_scope": original}
+        key = {"Idempotency-Key": "lost-starter-run"}
+
+        # The client has passed its scope read, but the original POST never arrived.
+        # Replace the grant before letting the identical retry reach the queue.
+        workspace.spotify_connection.credential_generation += 1
+        db.session.commit()
+        with patch("shuffify.services.AuthService.get_authenticated_api", autospec=True) as authenticate:
+            refused = client.post(url, headers=key, json=body)
+            assert refused.status_code == 409, refused.json
+            assert "starter session changed" in refused.json["message"]
+            assert JobExecution.query.count() == 0
+
+            body["starter_session_scope"] = client.get("/api/routines/starter/session").json["scope"]
+            accepted = client.post(url, headers=key, json=body)
+            assert accepted.status_code == 202, accepted.json
+            operation = JobExecution.query.one()
+            assert operation.payload["command"]["triggered_by"] == "manual"
+            assert body["starter_session_scope"] not in operation.payload["intent"].values()
+
+            # Accepted copies are replayed before capture by the exact same key and body.
+            workspace.spotify_connection.credential_generation += 1
+            db.session.commit()
+            replay = client.post(url, headers=key, json=body)
+            assert replay.status_code == 202
+            assert replay.json["operation_id"] == accepted.json["operation_id"]
+            assert JobExecution.query.count() == 1
+            authenticate.assert_not_called()

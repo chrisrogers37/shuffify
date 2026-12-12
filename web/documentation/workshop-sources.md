@@ -4,6 +4,10 @@ Inbox, Archive and Routines share the Workshop's occurrence order, review, Save 
 
 ## Staging and Save
 
+Library’s **New finds** inbox groups stored pending tracks by destination. Each group shows its pending count and up to three recent arrivals. The source label comes from the pending row. When two playlists receive the same track, each has its own pending row and review decision.
+
+**Review in Workshop** opens the destination’s Inbox. A track already staged in the local draft still counts in New finds until promotion or dismissal, while Workshop offers only tracks available to stage. Returning to New finds refreshes the counts.
+
 Adding pending tracks stages exact inbox row IDs. Adding archive rows stages their captured archive ID and ordered URI selections. Draft additions append missing URIs through the Workshop controller; repeated inbox IDs and physical archive rows remain distinct selections. Manual removal queues only saved occurrences for auto-archive. Appending those tracks back cancels excess queued copies. Loading a named draft or comparing Spotify does not fabricate archive removals.
 
 Save reviews the exact target order and the source tasks together. The admission registry reserves the target and every frozen source request atomically. Only the original successful target operation with the reviewed saved order activates the source chain. Promotion, archive restoration and archiving run in order; an append to a shared source waits for its preceding removals. Each source task keeps its original request key, body, dependencies and accepted operation ID. A source failure leaves the target save recorded.

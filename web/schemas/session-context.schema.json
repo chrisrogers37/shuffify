@@ -215,6 +215,20 @@
         "spotify_connected": {
           "type": "boolean"
         },
+        "spotify_grant_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SpotifyGrantScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Signed browser binding to this login and retained Spotify grant."
+        },
+        "routine_starter_enabled": {
+          "type": "boolean"
+        },
         "spotify_app_pending": {
           "type": "boolean"
         },
@@ -267,6 +281,10 @@
         "ok",
         "broken"
       ]
+    },
+    "SpotifyGrantScope": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "ConnectNoticeCode": {
       "type": "string",

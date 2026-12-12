@@ -140,6 +140,9 @@ export function createLibraryFixtures(scenario: string) {
     string,
     { fingerprint: string; operation: Operation; intent: Intent; polls: number }
   >();
+  if (scenario.startsWith("starter-")) {
+    value.greeting = { ...value.greeting, is_returning_user: false, is_new_user: true };
+  }
   if (scenario === "library-empty")
     value.sections = { favorites: [], playlists: [], hidden: [] };
   if (scenario === "library-no-default")
@@ -156,6 +159,9 @@ export function createLibraryFixtures(scenario: string) {
       scenario === "library-auth-loss"
     )
       return json(signed ? signedIn : signedOut);
+    if (path === "/api/routines/starter/eligibility?surface=library" && method === "GET") {
+      return json({ success: true, status: "unavailable" });
+    }
     if (
       (path === "/api/library" || path === "/api/library?refresh=1") &&
       method === "GET"

@@ -107,10 +107,11 @@ exact slot for one hour, then records a history-only skip if it was never
 admitted. Registration distinguishes pending, future, due and missed timing.
 The execution record carries the worker’s verified playlist outcome.
 
-`ROUTINE_STARTER_ENABLED` defaults to `false` on the API and worker. Keep it
-closed until the starter journey and its scheduled-run verification are ready.
-For a rollback to an older worker, close the gate on every API and worker and
-stop any process still using the open configuration. Keep a compatible worker
+`ROUTINE_STARTER_ENABLED` defaults to `true` on the API and worker. Setting it
+to `false` pauses new starter activation and admission of starter runs. The
+starter stays visible and explains the pause when opened.
+For a rollback to an older worker, set it to `false` on every API and worker and
+stop any process still using the enabled configuration. Keep a compatible worker
 running to settle accepted starter executions. Run
 `flask check-starter-rollback --disable` on a compatible release to disable saved
 starters and clear their unadmitted slots. Run `flask check-starter-rollback`

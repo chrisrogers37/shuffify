@@ -8,7 +8,7 @@ export interface WorkshopToolContext {
   resolveDraft: (action: string) => Promise<boolean>;
   openTool: (
     id: ToolId,
-    trigger: HTMLElement,
+    trigger?: HTMLElement,
     mode?: "push" | "replace",
   ) => void;
   fallback: HTMLElement | null;
