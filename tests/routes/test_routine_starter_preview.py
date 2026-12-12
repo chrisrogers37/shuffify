@@ -132,6 +132,30 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
     }
 
 
+@pytest.mark.parametrize("lock_order", ["AB", "BA"])
+@pytest.mark.parametrize("slot_zero", ["A", "B"])
+def test_preview_holds_the_exact_row_when_legacy_locks_share_a_slot(auth_client, spotify, lock_order, slot_zero):
+    api, _ = spotify
+    stale = "B" if slot_zero == "A" else "A"
+    items = [_item(slot_zero, "Matching row"), _item(stale), _item(slot_zero, "Other copy"), _item("C")]
+    _order(api, [{**item, "added_at": "2026-01-01T00:00:00Z"} for item in items])
+    workspace_id = workspace_of("user123").id
+    db.session.add_all([
+        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=_item(letter)["item"]["uri"],
+                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"))
+        for letter in lock_order
+    ])
+    db.session.commit()
+
+    response = auth_client.get(PREVIEW)
+
+    assert response.status_code == 200, response.json
+    before, after = (response.json["example"][key] for key in ("before", "after"))
+    assert before[0] == after[0] == {"position": 1, "title": "Matching row", "artist": "Artist", "locked": True}
+    assert [row["position"] for row in before if row["locked"]] == [1]
+    assert [row["position"] for row in after if row["locked"]] == [1]
+
+
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy-only", "with-dated-pin"])
 def test_preview_matches_routine_slots_for_relocated_copies(auth_client, spotify, mixed):
     api, _ = spotify

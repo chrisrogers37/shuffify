@@ -67,6 +67,11 @@ def has_occurrence_pins(locks):
     return any(lock.occurrence_added_at is not None or lock.occurrence_snapshot_id is not None for lock in locks)
 
 
+def pin_slots_need_observation(locks):
+    """A saved slot alone cannot resolve an occurrence pin or competing legacy locks."""
+    return has_occurrence_pins(locks) or len({lock.position for lock in locks}) != len(locks)
+
+
 def _positions_by_value(values):
     positions = {}
     for index, value in enumerate(values):
@@ -107,11 +112,12 @@ class ObservedPinRows:
         """Map current slots to pin identities, refusing overlapping claims."""
         positions = {}
         legacy_slots = None
+        mixed = has_occurrence_pins(locks)
         for lock in locks:
             stored_date, revision = lock.occurrence_added_at, lock.occurrence_snapshot_id
             date = _utc(stored_date) if isinstance(stored_date, datetime) else occurrence_date_from_spotify(stored_date)
             position = self.pin_position(lock.position, lock.track_uri, date, revision)
-            if stored_date is None and revision is None and lock.created_at is not None:
+            if mixed and stored_date is None and revision is None and lock.created_at is not None:
                 if legacy_slots is None:
                     legacy_slots = _positions_by_value(uri for uri, _ in self.keys)
                     dates = [date for _, date in self.keys]
@@ -595,7 +601,7 @@ class TrackLockService:
     def get_observed_locked_positions(workspace_id, playlist_id, tracks, snapshot_id):
         """Resolve locks against the current playlist using their observed identity."""
         locks = TrackLockService.get_locks_for_playlist(workspace_id, playlist_id)
-        if not has_occurrence_pins(locks):
+        if not pin_slots_need_observation(locks):
             # Routine execution uses the saved slots for legacy-only playlists.
             return {lock.position: lock.track_uri for lock in locks}
         pins = ObservedPinRows(tracks, snapshot_id).resolve_locks(locks)

@@ -29,7 +29,7 @@ from shuffify.services.operations.executors.shuffle import ShuffleConfig, execut
 from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
-from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, pin_slots_need_observation
 from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
@@ -87,7 +87,10 @@ def _terminal_control(error):
 
 
 def _review_binds_pins(command):
-    return command.reviewed is not None and "shuffle" in command.steps and has_occurrence_pins(command.config.locks)
+    return (
+        command.reviewed is not None and "shuffle" in command.steps
+        and pin_slots_need_observation(command.config.locks)
+    )
 
 
 def _require_pin_review(command, tracks, snapshot_id):

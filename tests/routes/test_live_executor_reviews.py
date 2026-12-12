@@ -697,7 +697,8 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
     workshop.register.assert_not_called()
 
 
-def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, monkeypatch):
+@pytest.mark.parametrize("second_slot", [False, True], ids=["one-lock", "two-unique-slots"])
+def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, monkeypatch, second_slot):
     from shuffify.shuffle_algorithms.basic import BasicShuffle
 
     monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
@@ -706,10 +707,14 @@ def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, m
     workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
     workshop.api.occurrence_dates["target"] = [february, january, january, january]
     row = routine(workshop.workspace, JobType.SHUFFLE)
-    db.session.add(TrackLock(
-        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
-        created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"),
-    ))
+    locks = [{"position": 0, "track_uri": uri(1)}]
+    if second_slot:
+        locks.append({"position": 3, "track_uri": uri(3)})
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target",
+                  created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"), **lock)
+        for lock in locks
+    ])
     db.session.commit()
 
     reviewed = scope(routine_review(workshop.client, row.id))
@@ -719,8 +724,66 @@ def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, m
 
     assert response.operation["state"] == "succeeded"
     stored = db.session.get(JobExecution, response.operation["id"])
-    assert stored.payload["command"]["config"]["locks"] == [{"position": 0, "track_uri": uri(1)}]
+    assert stored.payload["command"]["config"]["locks"] == locks
+    expected_sources = [0, 2, 1, 3] if second_slot else [0, 3, 2, 1]
+    assert stored.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == expected_sources
+
+
+@pytest.fixture(params=[(1, 2), (2, 1)], ids=["insert-1-then-2", "insert-2-then-1"])
+def shared_legacy_slot(workshop, request):
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(track),
+                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"))
+        for track in request.param
+    ])
+    db.session.commit()
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    workshop.api.occurrence_dates["target"] = ["2026-01-01T00:00:00Z"] * 4
+    return routine(workshop.workspace, JobType.SHUFFLE)
+
+
+@pytest.mark.parametrize("slot_zero", [1, 2])
+def test_reviewed_shuffle_holds_the_exact_row_when_legacy_locks_share_a_slot(
+    workshop, shared_legacy_slot, monkeypatch, slot_zero,
+):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    matching = uri(slot_zero)
+    stale = uri(2 if slot_zero == 1 else 1)
+    workshop.api.playlists["target"] = [matching, stale, matching, uri(3)]
+    path = api_path(f"/schedules/{shared_legacy_slot.id}/run")
+
+    reviewed = scope(routine_review(workshop.client, shared_legacy_slot.id))
+    review_reads = workshop.api.track_reads.copy()
+    response = post_and_run(workshop.client, workshop.api, path, json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [("replace", "target", [matching, uri(3), matching, stale])]
+    stored = db.session.get(JobExecution, response.operation["id"])
     assert stored.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [0, 3, 2, 1]
+    assert "target" in review_reads
+
+
+@pytest.mark.parametrize("move_slot", [0, 2], ids=["changed-match", "same-match-new-revision"])
+def test_reviewed_shuffle_refuses_relocation_with_legacy_locks_sharing_a_slot(
+    workshop, shared_legacy_slot, move_slot,
+):
+    tracks = [uri(1), uri(2), uri(3), uri(4)]
+    workshop.api.playlists["target"] = tracks
+    reviewed = scope(routine_review(workshop.client, shared_legacy_slot.id))
+    tracks[move_slot], tracks[1] = tracks[1], tracks[move_slot]
+    workshop.api.revisions["target"] += 1
+    fresh_scope = scope(routine_review(workshop.client, shared_legacy_slot.id))
+
+    response = post_and_run(
+        workshop.client, workshop.api, api_path(f"/schedules/{shared_legacy_slot.id}/run"),
+        json={"reviewed_scope": reviewed},
+    )
+
+    assert_review_changed(response, "schedule")
+    assert_nothing_ran(workshop.api, rows=1)
+    assert fresh_scope != reviewed
 
 
 @pytest.fixture

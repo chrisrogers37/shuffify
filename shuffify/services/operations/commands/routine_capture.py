@@ -20,7 +20,7 @@ from shuffify.services.live_review_scope import (
     routine_parts,
     schedule_scope,
 )
-from shuffify.services.track_lock_service import has_occurrence_pins
+from shuffify.services.track_lock_service import pin_slots_need_observation
 
 from .routine_schemas import DripNowCommand, RaidAndDripCommand, RaidNowCommand, ScheduleRunCommand
 
@@ -216,7 +216,7 @@ def require_review(command, *, pins=None, snapshot_id=None):
         return None
     try:
         parts = command_parts(command)
-        if "shuffle" in parts and has_occurrence_pins(command.config.locks):
+        if "shuffle" in parts and pin_slots_need_observation(command.config.locks):
             if pins is None:
                 raise ReviewChanged()
             parts["shuffle"] = observed_shuffle_part(parts["shuffle"], pins, snapshot_id)
@@ -258,6 +258,9 @@ def configuration_digest(command, steps=None):
             parts[step] = {"valid": True, "part": _part(command, step)}
         except InvalidSettings:
             parts[step] = {"valid": False, "raw": _raw_part(command, step)}
+        if step == "shuffle":
+            # Every saved claim matters, even when two legacy rows share a slot.
+            parts[step]["saved_locks"] = sorted([lock.position, lock.track_uri] for lock in command.config.locks)
     return fingerprint({"purpose": "shuffify.operation.routine-config.v1", "kind": command.kind,
                         "playlist_id": command.playlist_id, "schedule_id": command.definition.schedule_id,
                         "job_type": command.definition.job_type, "parts": parts})

@@ -9,7 +9,7 @@ from shuffify.services.operations.commands.routine_capture import CaptureRejecte
 from shuffify.services.operations.commands.routine_schemas import RoutineConfig, ScheduleRunCommand
 from shuffify.services.operations.planner import TRACK_ADDED_AT, content
 from shuffify.services.shuffle_service import ShuffleService
-from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, pin_slots_need_observation
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 from shuffify.shuffle_algorithms.utils import split_locked_indices
@@ -59,7 +59,7 @@ def prepare_shuffle(runtime, config, *, prepare_key):
                 or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
         locked_positions = config.locked_positions
-        if captured is not None and has_occurrence_pins(captured.locks):
+        if captured is not None and pin_slots_need_observation(captured.locks):
             pin_rows = ObservedPinRows(observed.tracks, observed.snapshot_id)
             try:
                 pins = pin_rows.resolve_locks(captured.locks)

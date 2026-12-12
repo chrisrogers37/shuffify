@@ -35,7 +35,7 @@ from shuffify.services.live_review_scope import (
 )
 from shuffify.services.playlist_service import PlaylistService
 from shuffify.services.scheduler_service import ScheduleNotFoundError, SchedulerService
-from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
+from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, pin_slots_need_observation
 from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
 
@@ -192,7 +192,7 @@ class LiveExecutorContextService:
         scope = _configured(lambda: schedule_scope(schedule.id, schedule.job_type, target_id, parts))
         ids, names = self._playlists(workspace, target_id, rows)
         pins = rows.get("pins", ())
-        if has_occurrence_pins(pins):
+        if pin_slots_need_observation(pins):
             try:
                 observed = self.workshop.read_complete(target_id, workspace.spotify_connection.spotify_id)
             except Exception as error:
