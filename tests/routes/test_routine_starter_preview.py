@@ -8,7 +8,7 @@ from unittest.mock import Mock, call
 import pytest
 from sqlalchemy import event
 
-from shuffify.models.db import Schedule, db
+from shuffify.models.db import Schedule, TrackLock, db
 from shuffify.services.track_lock_service import TrackLockService
 from shuffify.services.workspace_control import set_workspace_paused, withdraw_workspace
 from tests.workspaces import saved_workspace, workspace_of
@@ -130,6 +130,30 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
         "example": None,
         "candidates": [{"id": exact.id, "label": f"Shuffle routine #{exact.id}", "timing": "Every 6 hours"}],
     }
+
+
+def test_preview_resolves_relocated_legacy_and_dated_copies(auth_client, spotify):
+    api, _ = spotify
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    items = [{**_item("A", "February"), "added_at": february}, _item("B"),
+             {**_item("A", "January"), "added_at": january}, _item("C")]
+    _order(api, items)
+    workspace_id = workspace_of("user123").id
+    uri = items[0]["item"]["uri"]
+    db.session.add_all([
+        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z")),
+        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                  position=2, occurrence_added_at=datetime.fromisoformat(february)),
+    ])
+    db.session.commit()
+
+    response = auth_client.get(PREVIEW)
+
+    assert response.status_code == 200, response.json
+    before, after = (response.json["example"][key] for key in ("before", "after"))
+    assert [row["title"] for row in before if row["locked"]] == ["February", "January"]
+    assert before[0] == after[0] and before[2] == after[2]
 
 
 @pytest.mark.parametrize(("rows", "locked_slot"), [

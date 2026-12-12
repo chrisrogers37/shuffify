@@ -64,6 +64,7 @@ class CapturedLock(CapturedModel):
     track_uri: Identifier
     occurrence_added_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     occurrence_snapshot_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    created_at: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RoutineConfig(CapturedModel):
@@ -71,6 +72,11 @@ class RoutineConfig(CapturedModel):
     pair: CapturedPair | None
     sources: list[CapturedSource]
     locks: list[CapturedLock]
+
+    @property
+    def legacy_lock_creation_times(self) -> tuple[tuple[int, str, str], ...]:
+        return tuple(sorted((lock.position, lock.track_uri, lock.created_at)
+                            for lock in self.locks if lock.created_at is not None))
 
     @property
     def dated_locks(self) -> tuple[tuple[int, str, str], ...]:

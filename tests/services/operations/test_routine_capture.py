@@ -94,8 +94,10 @@ def test_only_shuffle_captures_optional_pin_dates(saved):
     document = captured.model_dump(mode="json")
     assert document["config"]["locks"][0].pop("occurrence_added_at") == date.isoformat()
     assert "occurrence_added_at" not in document["config"]["locks"][1]
+    assert document["config"]["locks"][1].pop("created_at") == saved.locks[1].created_at.isoformat()
     legacy = ScheduleRunCommand.model_validate(document)
     assert legacy.config.dated_locks == ()
+    assert legacy.config.legacy_lock_creation_times == ()
     assert legacy.model_dump(mode="json") == document
     assert recapture(saved.storage, 1, legacy, now=saved.now).config == captured.config
 

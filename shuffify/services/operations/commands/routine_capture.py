@@ -68,6 +68,10 @@ def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
                     UpstreamSource.target_playlist_id == target)
     locks = _read(storage, TrackLock, TrackLock.workspace_id == workspace_id, TrackLock.spotify_playlist_id == target,
                   or_(TrackLock.expires_at.is_(None), TrackLock.expires_at > now))
+    # Only mixed pin sets use observed occurrence matching during a routine run.
+    capture_legacy_times = capture_pin_dates and any(
+        row["occurrence_snapshot_id"] is not None or row["occurrence_added_at"] is not None for row in locks
+    )
     captured_locks = []
     for row in locks:
         lock = _fields(row, ("position", "track_uri"))
@@ -76,6 +80,8 @@ def _config(storage, workspace_id, target, now, *, capture_pin_dates=False):
                 lock["occurrence_snapshot_id"] = row["occurrence_snapshot_id"]
             if row["occurrence_added_at"] is not None:
                 lock["occurrence_added_at"] = row["occurrence_added_at"].isoformat()
+            elif row["occurrence_snapshot_id"] is None and capture_legacy_times:
+                lock["created_at"] = row["created_at"].isoformat()
         captured_locks.append(lock)
     config = {
         "link": _fields(links[0], ("id", "raid_playlist_id", "raid_playlist_name", "drip_count", "drip_enabled"))
@@ -277,6 +283,10 @@ def assert_revalidated(captured, current, steps=None):
         or (
             captured.config.revision_lock_dates
             and captured.config.revision_lock_dates != current.config.revision_lock_dates
+        )
+        or (
+            captured.config.legacy_lock_creation_times
+            and captured.config.legacy_lock_creation_times != current.config.legacy_lock_creation_times
         )
     ):
         raise CaptureChanged()

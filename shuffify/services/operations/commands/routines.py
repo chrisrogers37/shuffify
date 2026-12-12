@@ -148,6 +148,7 @@ def _step_inputs(runtime, command, name):
                 (not saved.config.dated_locks and current.config.dated_locks)
                 or (not saved.config.revision_locks and current.config.revision_locks)
                 or (not saved.config.revision_lock_dates and current.config.revision_lock_dates)
+                or (not saved.config.legacy_lock_creation_times and current.config.legacy_lock_creation_times)
             ):
                 # Persist newly available proof before freezing the plan.
                 values[key]["command"]["config"]["locks"] = current.config.model_dump(mode="json")["locks"]

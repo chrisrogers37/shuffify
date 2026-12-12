@@ -106,10 +106,18 @@ class ObservedPinRows:
     def resolve_locks(self, locks):
         """Map current slots to pin identities, refusing overlapping claims."""
         positions = {}
+        legacy_slots = None
         for lock in locks:
             stored_date, revision = lock.occurrence_added_at, lock.occurrence_snapshot_id
             date = _utc(stored_date) if isinstance(stored_date, datetime) else occurrence_date_from_spotify(stored_date)
             position = self.pin_position(lock.position, lock.track_uri, date, revision)
+            if stored_date is None and revision is None and lock.created_at is not None:
+                if legacy_slots is None:
+                    legacy_slots = _positions_by_value(uri for uri, _ in self.keys)
+                    dates = [date for _, date in self.keys]
+                    dated_uris = {uri for uri, date in self.keys if date is not None}
+                if lock.track_uri in dated_uris:
+                    position = TrackLockService._legacy_before_slot(lock, legacy_slots[lock.track_uri], dates)
             if position is None or (stored_date is not None and date is None):
                 if stored_date is None and revision is None:
                     continue  # An unmatched legacy slot remains best-effort.
@@ -826,7 +834,12 @@ class TrackLockService:
         if len(known) != len(slots):
             # An undated sibling might also have been present when the pin was made.
             return None
-        predating = [pos for pos in known if dates[pos] <= lock.created_at]
+        created_at = lock.created_at
+        if isinstance(created_at, str):
+            created_at = occurrence_date_from_spotify(created_at)
+        if created_at is None:
+            return None
+        predating = [pos for pos in known if dates[pos] <= created_at]
         if len(predating) == 1:
             return predating[0]
         if lock.position in predating and len({dates[pos] for pos in predating}) == 1:

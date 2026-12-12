@@ -27,7 +27,7 @@ from shuffify.models.db import (
     db,
 )
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
-from shuffify.services.operations.commands.routine_facts import BINDING_KEY, plan_key
+from shuffify.services.operations.commands.routine_facts import BINDING_KEY, input_key, plan_key
 from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
@@ -697,6 +697,23 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
     workshop.register.assert_not_called()
 
 
+def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop):
+    row = routine(workshop.workspace, JobType.SHUFFLE)
+    db.session.add(TrackLock(
+        workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
+    ))
+    db.session.commit()
+
+    reviewed = scope(routine_review(workshop.client, row.id))
+    assert workshop.api.track_reads == []
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "succeeded"
+    stored = db.session.get(JobExecution, response.operation["id"])
+    assert stored.payload["command"]["config"]["locks"] == [{"position": 0, "track_uri": uri(1)}]
+
+
 @pytest.fixture
 def moved_pin(workshop):
     date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
@@ -732,6 +749,72 @@ def test_fresh_review_runs_a_uniquely_dated_pin_at_its_moved_slot(workshop, move
     assert workshop.api.writes == [("replace", "target", [uri(3), uri(2), uri(1), uri(1)])]
     saved = db.session.get(JobExecution, response.operation["id"])
     assert saved.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [3, 1, 2, 0]
+
+
+@pytest.mark.parametrize("restart", [None, "collect", "old_shuffle_inputs"])
+def test_fresh_review_and_run_resolve_relocated_legacy_and_dated_copies(workshop, monkeypatch, restart):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    legacy_created = datetime.fromisoformat("2026-01-15T00:00:00Z")
+    duplicate = uri(1)
+    workshop.api.playlists["target"] = [duplicate, uri(2), duplicate, uri(3)]
+    workshop.api.playlists["persisted"] = [uri(8)]
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 2)
+    # Spotify moved the February copy to the legacy pin's old slot before the review.
+    workshop.api.occurrence_dates["target"] = [february, january, january, january]
+    db.session.add_all([
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+                  position=0, created_at=legacy_created),
+        TrackLock(workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=duplicate,
+                  position=2, occurrence_added_at=datetime.fromisoformat(february)),
+    ])
+    db.session.commit()
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    accepted = workshop.client.post(api_path(f"/schedules/{row.id}/run"), json={"reviewed_scope": reviewed})
+    assert accepted.status_code == 202
+    operation_id = accepted.get_json()["operation"]["id"]
+
+    if restart:
+        prepare, ensure_add = OperationRuntime.prepare, DurableJournal.ensure_add
+
+        def crash_after_collect_freeze(journal, *args, **kwargs):
+            ensure_add(journal, *args, **kwargs)
+            raise Crash("before the frozen collection add was sent")
+
+        def freeze_old_inputs(runtime, name, calculate):
+            def without_creation_times():
+                value = calculate()
+                for lock in value["command"]["config"]["locks"]:
+                    lock.pop("created_at", None)
+                return value
+
+            if name == plan_key("shuffle"):
+                raise Crash("before the shuffle plan was frozen")
+            return prepare(runtime, name, without_creation_times if name == input_key("shuffle") else calculate)
+
+        with monkeypatch.context() as cut:
+            if restart == "collect":
+                cut.setattr(DurableJournal, "ensure_add", crash_after_collect_freeze)
+            else:
+                cut.setattr(OperationRuntime, "prepare", freeze_old_inputs)
+            with pytest.raises(Crash):
+                run_operation(workshop.client, workshop.api, operation_id, accepted)
+        expire_lease(OperationRepository(), operation_id)
+
+    response = run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    assert response.operation["state"] == "succeeded", response.get_json()
+    assert workshop.api.writes == [
+        ("add", "collection", [uri(8)]), ("replace", "target", [duplicate, uri(3), duplicate, uri(2)]),
+    ]
+    stored = db.session.get(JobExecution, operation_id)
+    prepared = stored.journal["runtime"]["prepared"]
+    assert prepared[plan_key("shuffle")]["sources"] == [0, 3, 2, 1]
+    locks = prepared[input_key("shuffle")]["command"]["config"]["locks"]
+    assert locks[0]["created_at"] == legacy_created.isoformat()
 
 
 @pytest.mark.parametrize("job_type", [JobType.SHUFFLE, JobType.RAID_AND_SHUFFLE])
@@ -845,12 +928,13 @@ def test_replay_sends_only_a_collect_frozen_against_the_reviewed_revision(
         assert [write for write in workshop.api.writes if write[1] == "collection"] == [("add", "collection", [uri(8)])]
 
 
-def test_review_and_worker_refuse_two_pins_claiming_the_moved_slot(workshop, moved_pin):
+def test_review_and_worker_refuse_two_dated_pins_claiming_the_moved_slot(workshop, moved_pin):
     row = routine(workshop.workspace, JobType.SHUFFLE)
     moved_pin()
     reviewed = scope(routine_review(workshop.client, row.id))
     db.session.add(TrackLock(
         workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=2,
+        occurrence_added_at=datetime.fromisoformat("2026-01-02T00:00:00Z"),
     ))
     db.session.commit()
 
