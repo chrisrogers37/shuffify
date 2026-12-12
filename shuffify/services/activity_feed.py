@@ -85,10 +85,16 @@ def _recorded_origin():
         JobExecution.kind.in_(("schedule_run", "raid_now", "raid_and_drip", "drip_now")),
         own_receipt, receipt["triggered_by"].as_string() == "manual",
     )
+    command = JobExecution.payload["command"]
+    manual_schedule = and_(
+        JobExecution.kind == "schedule_run", cast(JobExecution.payload["version"], String) == "1",
+        cast(command["definition"]["schedule_id"], String) == cast(JobExecution.schedule_id, String),
+        command["triggered_by"].as_string() == "manual",
+    )
     return case(
         (Event.local_only.is_(True), None),
         (JobExecution.scheduled_for.is_not(None), "scheduler"),
-        (manual_result, "manual"),
+        (or_(manual_result, manual_schedule), "manual"),
         (summary.in_(ORIGINS), summary),
         (legacy.in_(ORIGINS), legacy),
     )
