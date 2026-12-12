@@ -122,7 +122,7 @@ def test_target_errors_match_setup(auth_client, api, target, status, code):
     (SpotifyReadTransientError, 503, "prerequisites_unavailable", "spotify_unavailable"),
 ])
 def test_routine_playlist_reads_classify_failures_before_changing_state(
-    db_app, auth_client, workspace, api, phase, playlist_id, failure, status, code, incident,
+    auth_client, workspace, api, phase, playlist_id, failure, status, code, incident,
 ):
     add_pair(workspace)
     params = {"target_size": 100}
@@ -156,7 +156,7 @@ def test_routine_playlist_reads_classify_failures_before_changing_state(
     assert api.writes == []
 
 
-def test_an_inaccessible_archive_leaves_other_routine_capabilities_available(db_app, auth_client, workspace, api):
+def test_an_inaccessible_archive_leaves_other_routine_capabilities_available(auth_client, workspace, api):
     add_pair(workspace)
     api.read_failures["arc1"] = SpotifyForbiddenError("archive access refused")
     with patch("shuffify.routes.require_auth", return_value=api):

@@ -76,14 +76,13 @@ class _Reporter:
                 self.postgres_engine = _incident_postgres_engine(engine)
             return self.postgres_engine
 
-    def log_once(self, incident, outcome):
+    def log_enqueue_failure(self, incident):
         with self.lock:
             now = monotonic()
-            key = incident, outcome
-            if now < self.local_until.get(key, 0):
+            if now < self.local_until.get(incident, 0):
                 return
-            self.local_until[key] = now + _WINDOW_SECONDS
-        log_incident(incident, outcome)
+            self.local_until[incident] = now + _WINDOW_SECONDS
+        log_incident(incident, "enqueue_failed")
 
     def report(self, incident, *, request_finished=False):
         try:
@@ -101,7 +100,7 @@ class _Reporter:
         except Exception:
             # A failed or uncertain commit never changes the caller's outcome.
             # The next report checks durable state before making another intent.
-            self.log_once(incident, "enqueue_failed")
+            self.log_enqueue_failure(incident)
 
 
 def _enqueue(incident, engine):

@@ -50,7 +50,7 @@ def test_activity_context_preserves_stats_records_and_owned_read_limits(auth_cli
     read_executions.assert_called_once_with(workspace_id, limit=20)
 
 
-def test_exact_run_survives_the_feed_limit_compaction_and_routine_deletion(auth_client, db_app, monkeypatch):
+def test_exact_run_survives_the_feed_limit_compaction_and_routine_deletion(auth_client, monkeypatch):
     monkeypatch.setattr("shuffify.routes.require_auth", lambda: pytest.fail("Activity must stay local"))
     workspace_id = workspace_of("user123").id
     other = make_workspace("other-owner")

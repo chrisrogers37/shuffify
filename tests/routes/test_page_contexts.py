@@ -102,7 +102,7 @@ def test_session_scope_changes_with_the_grant_and_the_local_login(auth_client, d
     "/api/activity", "/api/activity?execution_id", "/api/activity/feed",
     "/api/routines", "/api/inbox", "/api/account/status",
 ])
-def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, db_app, monkeypatch, path):
+def test_proof_read_rejects_a_scope_from_the_previous_grant(auth_client, context_api, path):
     context_api.get_user_playlists.return_value = []
     old_scope = auth_client.get("/api/session").json["setup"]["spotify_grant_scope"]
     workspace = workspace_of("user123")

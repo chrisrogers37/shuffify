@@ -22,7 +22,6 @@ def test_public_waitlist_duplicate_acknowledgement(app, client):
 
 
 def test_waitlist_rejects_invalid_payloads_before_storage(app, client):
-
     assert client.post("/api/waitlist", json={"email": "a..b@example.test"}).status_code == 400
     assert client.post("/api/waitlist", json={"email": "a\ud800@example.test"}).status_code == 400
     assert client.post("/api/waitlist", data={"email": "a@example.test"}).status_code == 415

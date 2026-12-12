@@ -173,7 +173,6 @@ def test_google_callback_distinguishes_refusal_from_outage(app, monkeypatch, pro
 
 
 def test_anonymous_waitlist_failure_is_grouped_under_its_explicit_code(app, monkeypatch):
-
     def unavailable(email):
         raise SQLAlchemyError("simulated waitlist write failure")
 
@@ -342,7 +341,6 @@ def test_request_alert_never_commits_unfinished_sqlite_work(app):
 
 
 def test_internal_server_failure_does_not_log_request_or_exception_text(app, caplog):
-
     def fail(private):
         raise RuntimeError("private payload synthetic-playlist-content")
 
@@ -387,7 +385,6 @@ def caused_by(error, cause):
 def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
     app, shuffify_logs, refusal, status, level
 ):
-
     def refuse():
         raise refusal
 
@@ -418,7 +415,6 @@ def test_a_request_spotify_refuses_is_answered_as_a_refusal_without_an_alert(
     SpotifyAPIError("synthetic unexpected failure"),
 ], ids=["server-error", "unverified-write", "partial-write-withdrawn-grant", "other"])
 def test_any_other_spotify_failure_still_raises_the_spotify_alert(app, failure):
-
     def fail():
         raise failure
 

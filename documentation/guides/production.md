@@ -40,8 +40,8 @@ earlier version of the file, which also passed `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REDIRECT_URI` to both, `railway config plan`
 proposes removing those three references from `api` and `worker`; the shared
 values themselves stay. Update shared settings in the target environment.
-Optional mail and release switches follow the [Railway configuration
-guide](../../.railway/README.md#optional-waitlist-and-incident-email).
+Optional mail settings follow the [Railway configuration
+guide](../../.railway/README.md#email-transport-and-recipients).
 
 Vercel preview deployments also forward to the production API. They can render
 pages. Sign-in returns to the configured `PUBLIC_ORIGIN`, and the API

@@ -7,6 +7,7 @@ import definition from "../railway.ts";
 const repoInput = "SHUFFIFY_RAILWAY_GITHUB_REPO";
 const branchInput = "SHUFFIFY_RAILWAY_GITHUB_BRANCH";
 const emailModeInput = "SHUFFIFY_RAILWAY_EMAIL_MODE";
+const emailModes = ["disabled", "smtp", "smtp-auth", "resend"];
 const authoringInputs = [repoInput, branchInput, emailModeInput];
 const mailSettings = ["EMAIL_FROM", "EMAIL_SMTP_HOST", "EMAIL_SMTP_PORT"];
 const mailCredentials = ["EMAIL_SMTP_USERNAME", "EMAIL_SMTP_PASSWORD"];
@@ -148,7 +149,7 @@ test("config plans leave alone the optional variables the app reads and the file
 });
 
 test("in every email mode, no ignore pattern matches a variable the file declares, which the CLI refuses", async () => {
-  for (const mode of ["disabled", "smtp", "smtp-auth", "resend"]) {
+  for (const mode of emailModes) {
     const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
     const declared = graph.resources.flatMap((resource) =>
       Object.keys(resource.variables ?? {}).map((key) => [resource.name, key]));
@@ -163,7 +164,7 @@ test("in every email mode, no ignore pattern matches a variable the file declare
 
 test("the optional blocking-incident address belongs only to the worker in every mail mode", async () => {
   const name = "BLOCKING_INCIDENT_OPERATOR_EMAIL";
-  for (const mode of ["disabled", "smtp", "smtp-auth", "resend"]) {
+  for (const mode of emailModes) {
     const graph = await evaluate({ ...sourceInputs, [emailModeInput]: mode });
     assert.ok(graph.variables.ignore.some(pattern => ignores(pattern, "worker", name)));
     assert.equal(graph.variables.ignore.some(pattern => ignores(pattern, "api", name)), false);

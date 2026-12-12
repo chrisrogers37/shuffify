@@ -45,7 +45,7 @@ EXTERNAL_URL = {"url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
     (SpotifyUserNotAllowed, 401, "spotify_unavailable"),
 ])
 def test_playlist_read_refusals_stay_quiet_and_outages_queue_spotify_incidents(
-    db_app, auth_client, monkeypatch, path, body, spotify_call, forbidden_status, failure, status, incident,
+    auth_client, monkeypatch, path, body, spotify_call, forbidden_status, failure, status, incident,
 ):
     workspace = workspace_of("user123")
     db.session.add(PlaylistPair(

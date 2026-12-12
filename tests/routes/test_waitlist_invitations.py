@@ -32,6 +32,7 @@ CLAIM = "/api/waitlist/claim"
 
 @pytest.fixture
 def waitlist_entry_id(app):
+    """Production signup rules, a public origin and one waiting entry."""
     app.config.update(CONFIG_NAME="production", PUBLIC_ORIGIN="http://localhost")
     with app.app_context():
         waitlist.join(EMAIL)
