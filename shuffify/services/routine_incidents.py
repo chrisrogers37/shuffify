@@ -66,12 +66,25 @@ def _scope(source):
     return (Slot.workspace_id == source.workspace_id, Slot.schedule_id == source.schedule_id)
 
 
+def _slot_order(row):
+    # An accepted command wins. Otherwise a final held disposition supersedes
+    # earlier retryable skip history for this workspace, routine and due.
+    return row.accepted.desc(), (row.outcome == "held").desc(), row.id
+
+
+def _canonical_slot_id():
+    candidate = aliased(Slot)
+    return select(candidate.id).where(
+        candidate.workspace_id == Slot.workspace_id, candidate.schedule_id == Slot.schedule_id,
+        candidate.due == Slot.due,
+    ).order_by(*_slot_order(candidate)).limit(1).correlate(Slot).scalar_subquery()
+
+
 def _slot(storage, source, due):
     if due is None:
         return None
-    # Accepted commands supersede skip history for the same original due.
     return storage.scalar(select(Slot).where(*_scope(source), Slot.due == due)
-                          .order_by(Slot.accepted.desc(), Slot.id).limit(1))
+                          .order_by(*_slot_order(Slot)).limit(1))
 
 
 def _previous(storage, source):
@@ -89,16 +102,11 @@ def _connected(storage, opening, member):
     if not _same_streak(member, opening):
         return False
     lower, upper = sorted((opening.due, member.due))
-    candidate = aliased(Slot)
-    canonical = select(candidate.id).where(
-        candidate.workspace_id == Slot.workspace_id, candidate.schedule_id == Slot.schedule_id,
-        candidate.due == Slot.due,
-    ).order_by(candidate.accepted.desc(), candidate.id).limit(1).correlate(Slot).scalar_subquery()
     boundary = select(Slot.id).where(
         *_scope(member), Slot.due.between(lower, upper),
         or_(Slot.outcome != member.outcome, Slot.cadence.is_distinct_from(member.cadence),
             Slot.reason.is_distinct_from(member.reason)),
-        Slot.id == canonical,
+        Slot.id == _canonical_slot_id(),
     ).limit(1)
     return storage.scalar(boundary) is None
 
@@ -290,7 +298,8 @@ def _project(storage, source):
                 _resolve_restored(storage, root, source)
             # A held skip in a different routine can be captured and drained first.
             held_slots = storage.scalars(select(Slot).where(
-                Slot.workspace_id == source.workspace_id, Slot.blocker == source.id, Slot.outcome == "held",
+                Slot.workspace_id == source.workspace_id, Slot.blocker == source.id,
+                Slot.outcome == "held", Slot.id == _canonical_slot_id(),
             )).all()
             episode = _episode(storage, source) if held_slots else None
             if episode is not None:
