@@ -7,7 +7,7 @@ import { useConfirm } from "../../components/tasks/ConfirmDialog";
 import { useWorkshop } from "./workspace";
 import type { WorkshopController } from "./core/controller";
 import type { Occurrence } from "./core/types";
-import { sameOrder, uris } from "./core/occurrences";
+import { sameObservedRows } from "./core/occurrences";
 import { OperationRestoration } from "../../components/results/OperationRestoration";
 import { useClock } from "../library/hooks";
 export function ActorTask({
@@ -406,7 +406,7 @@ export function ReviewPanel({
             <>
               <p>
                 Loaded {current.loaded_at}.{" "}
-                {sameOrder(current.track_uris, uris(s.working))
+                {sameObservedRows(current.tracks, s.working)
                   ? "Current order matches this draft."
                   : "Current order differs from this draft."}
               </p>

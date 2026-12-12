@@ -3,6 +3,37 @@ import type { DeepReadonly, Occurrence, OrderSummary } from "./types.ts";
 let issued = 0;
 export const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((u, i) => u === b[i]);
+/** Same rows in the same order: a swap of two copies of one URI is a difference. */
+export const sameRows = (a: readonly Occurrence[], b: readonly Occurrence[]) =>
+  a.length === b.length && a.every((r, i) => r.key === b[i]!.key);
+/** The URI summary, plus a reorder that moves rows without changing the URI list. */
+export function summarizeRows(
+  before: readonly Occurrence[],
+  after: readonly Occurrence[],
+): OrderSummary {
+  const summary = summarize(uris(before), uris(after));
+  if (summary.order_changed) return summary;
+  const kept = new Set(after.map((r) => r.key)),
+    was = new Set(before.map((r) => r.key));
+  return {
+    ...summary,
+    order_changed: !sameOrder(
+      before.filter((r) => kept.has(r.key)).map((r) => r.key),
+      after.filter((r) => was.has(r.key)).map((r) => r.key),
+    ),
+  };
+}
+/** Whether Spotify's rows are the draft's rows: same URI and added date per slot. */
+export const sameObservedRows = (
+  observed: readonly { readonly uri: string; readonly added_at?: string | null }[],
+  rows: readonly Occurrence[],
+) =>
+  observed.length === rows.length &&
+  observed.every(
+    (t, i) =>
+      t.uri === rows[i]!.uri &&
+      (t.added_at ?? null) === (rows[i]!.track.added_at ?? null),
+  );
 export const uris = (rows: readonly Occurrence[]) => rows.map((r) => r.uri);
 export function freeze<T>(value: T): DeepReadonly<T> {
   if (value && typeof value === "object") {

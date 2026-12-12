@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from shuffify.enums import ActivityType, SnapshotType
 from shuffify.services.activity_log_service import ActivityLogService
+from shuffify.services.occurrence_moves import fingerprints, plan_moves, verify_occurrences
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.playlist_lock import playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistService
@@ -35,6 +36,8 @@ _TRACK_URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
 _LOCK_WAIT_SECONDS = 2.0
 _BATCH_SIZE = 100
 _READ_PAGE_SIZE = 50
+# Every positional move is one Spotify request, so a larger rearrangement is refused rather than rewritten.
+MAX_POSITIONAL_MOVES = 200
 
 
 def _owner_id(playlist):
@@ -164,7 +167,8 @@ class WorkshopCommitService:
                 retryable=True,
             )
 
-    def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris, sources=None):
+    def prepare_commit(self, playlist_id, workspace, baseline_track_uris, track_uris, sources=None, *,
+                       positional=False):
         """Read and calculate a complete JSON action without performing any effects.
 
         The lock is owned by the caller. Each occurrence's track representation
@@ -180,7 +184,7 @@ class WorkshopCommitService:
             "version": 1, "kind": "workshop_commit", "target_id": playlist_id,
             "before": None, "desired_track_uris": list(desired), "changed": False,
             "sources": None if sources is None else list(sources),
-            "initial_outcome": None, "initial_result": None,
+            "mode": "replace", "initial_outcome": None, "initial_result": None,
         }
         if failure:
             prepared["initial_result"] = asdict(failure)
@@ -190,6 +194,8 @@ class WorkshopCommitService:
             "tracks": deepcopy(list(observed.tracks)), "loaded_at": observed.loaded_at,
             "snapshot_id": observed.snapshot_id, "metadata": deepcopy(observed.metadata),
         }
+        if positional and self._needs_positional_move(baseline, desired, sources):
+            return self._prepare_positional(prepared, observed, baseline, desired, sources)
         if observed.track_uris == desired:
             prepared["initial_outcome"] = "already_applied"
         elif observed.track_uris != baseline:
@@ -202,6 +208,46 @@ class WorkshopCommitService:
         else:
             prepared["initial_outcome"] = "saved"
             prepared["changed"] = True
+        return prepared
+
+    @staticmethod
+    def _needs_positional_move(baseline, desired, sources):
+        """A pure rearrangement of a playlist that repeats a URI: a URI list cannot say which copy goes where."""
+        return (
+            sources is not None and len(sources) == len(baseline) == len(desired)
+            and len(set(baseline)) < len(baseline)
+            and all(type(source) is int for source in sources)
+            and sorted(sources) == list(range(len(sources)))
+        )
+
+    def _prepare_positional(self, prepared, observed, baseline, desired, sources):
+        """Decide, from the fresh rows' own (uri, added_at), whether positional moves are needed.
+
+        Equal URI lists do not mean equal rows: a swap of two copies leaves the URIs unchanged.
+        """
+        fresh = fingerprints(observed.tracks)
+        if observed.track_uris == baseline:
+            if verify_occurrences(fresh, sources, fresh):
+                prepared["initial_outcome"] = "already_applied"
+                return prepared
+            if len(plan_moves(sources)) > MAX_POSITIONAL_MOVES:
+                prepared["initial_result"] = asdict(WorkshopTargetResult(
+                    "not_written",
+                    "This reorder is too large to save without resetting when tracks were added. "
+                    "Your draft is still here; reorder fewer tracks and save again.",
+                    409, "too_many_moves",
+                ))
+                return prepared
+            prepared.update(mode="move", initial_outcome="saved", changed=True)
+        elif observed.track_uris == desired:
+            prepared["initial_outcome"] = "already_applied"
+        else:
+            prepared["initial_result"] = asdict(WorkshopTargetResult(
+                "not_written",
+                "Spotify changed since this draft was loaded. Your draft is "
+                "still here. Review the current playlist before saving.",
+                409, "stale_draft", True, extra=observed.response_fields(),
+            ))
         return prepared
 
     def apply_prepared(self, prepared, workspace, session, *, execution=None):
@@ -230,21 +276,34 @@ class WorkshopCommitService:
                 "already_applied", playlist_id, workspace, session, before, observed, 0, execution=execution,
             )
         plan_id, snapshot = None, None
+        moving = prepared.get("mode") == "move"
+        if moving and execution is None:
+            # No journal can freeze or verify the moves, and a replace would reset every added_at.
+            return WorkshopTargetResult(
+                "not_written", "This reorder could not be saved safely. Your draft is still here.",
+                502, "prewrite_failed", retryable=True,
+            )
         if execution is None:
             self._snapshot(workspace.id, playlist_id, before)
         else:
             execution.check_pending_control()
-            plan_id = execution.journal.ensure_replace(playlist_id, desired, expected_baseline={
+            expected = {
                 "track_uris": list(before.track_uris), "snapshot_id": before.snapshot_id,
                 "metadata": deepcopy(before.metadata),
-            })
+            }
+            if moving:
+                plan_id = execution.journal.ensure_move(
+                    playlist_id, desired, prepared["sources"], expected_baseline=expected,
+                )
+            else:
+                plan_id = execution.journal.ensure_replace(playlist_id, desired, expected_baseline=expected)
             snapshot = self._optional_local_step(execution, "snapshot", lambda bookkeeping: bookkeeping.snapshot(
                 playlist_id, before.name, list(before.track_uris), SnapshotType.AUTO_PRE_COMMIT,
                 "Before workshop commit", auto=True,
             ))
         result = self._write_and_verify(
             playlist_id, workspace, session, before, desired, execution=execution, plan_id=plan_id,
-            sources=prepared.get("sources"),
+            sources=prepared.get("sources"), moving=moving, before_tracks=before.tracks,
         )
         if snapshot is not None:
             result = replace(result, extra={**result.extra, "bookkeeping": {
@@ -379,13 +438,16 @@ class WorkshopCommitService:
         }
 
     def _write_and_verify(self, playlist_id, workspace, session, before, desired, *, execution=None, plan_id=None,
-                          sources=None):
+                          sources=None, moving=False, before_tracks=()):
         total = max(1, (len(desired) + _BATCH_SIZE - 1) // _BATCH_SIZE)
         if execution is not None:
             total = len(execution.journal.doc["plans"][plan_id]["batches"])
         verified = self._verified_result("saved", desired, total)
         try:
-            self.playlists.update_playlist_tracks(playlist_id, list(desired))
+            if moving:
+                self.api.reorder_playlist_tracks(playlist_id, list(desired), list(sources))
+            else:
+                self.playlists.update_playlist_tracks(playlist_id, list(desired))
             if execution is not None:
                 execution.check_pending_control()
         except SpotifyPartialBatchError as error:
@@ -422,11 +484,16 @@ class WorkshopCommitService:
             return self._unknown(total, total)
         if observed.track_uris != desired:
             return self._unknown(total, total, observed.response_fields())
+        if moving and not verify_occurrences(
+            fingerprints(before_tracks), sources, fingerprints(observed.tracks),
+        ):
+            # The URIs match but the rows are not the ones the draft placed there: not a verified save.
+            return self._unknown(total, total, observed.response_fields())
         if execution is not None:
             execution.protect_verified("direct.publication.v1", verified)
         return self._confirmed(
             "saved", playlist_id, workspace, session, before, observed, total, execution=execution,
-            sources=sources,
+            sources=sources, moving=moving,
         )
 
     @staticmethod
@@ -470,7 +537,8 @@ class WorkshopCommitService:
         return self._unknown(0, total)
 
     @staticmethod
-    def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None, sources=None):
+    def _confirmed(status, playlist_id, workspace, session, before, observed, batches, *, execution=None, sources=None,
+                   moving=False):
         before_uris, saved_uris = list(before.track_uris), list(observed.track_uris)
         extra = {**observed.response_fields(), "saved_track_uris": saved_uris}
         if execution is not None:
@@ -511,8 +579,10 @@ class WorkshopCommitService:
                 )
                 facts["activity"] = activity["status"]
             extra["bookkeeping"] = facts
+            saved = ("Playlist saved to Spotify! Tracks were moved in place, so each keeps its added date."
+                     if moving else "Playlist saved to Spotify!")
             return WorkshopTargetResult(
-                status, "Playlist saved to Spotify!" if status == "saved" else "This order is already on Spotify.",
+                status, saved if status == "saved" else "This order is already on Spotify.",
                 confirmed_batches=batches, total_batches=batches, extra=extra,
             )
         # Bookkeeping cannot turn a verified Spotify save into a retry prompt.

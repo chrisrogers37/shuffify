@@ -38,7 +38,8 @@ import {
   remap,
   removeOccurrence,
   sameOrder,
-  summarize,
+  sameRows,
+  summarizeRows,
   uris,
 } from "./occurrences.ts";
 import { receiptNeedsAttention, workshopPermission } from "./permissions.ts";
@@ -204,6 +205,7 @@ export function createWorkshopController(
   const cooling = () => Date.now() < state.retryUntil;
   const hasDraft = () =>
     !sameOrder(uris(state.baseline), uris(state.working)) ||
+    !sameRows(state.baseline, state.working) ||
     state.staging.some((s) =>
       s.kind === "raid_promotion"
         ? s.pending_rows.length > 0
@@ -447,17 +449,15 @@ export function createWorkshopController(
       const byKey = new Map(state.working.map((r) => [r.key, r]));
       if (sources) {
         const taken = new Set<number>();
-        rows = sources.map((s, i) => {
+        if (sources.length !== next.length) return refused();
+        const placed: Occurrence[] = [];
+        for (const [i, s] of sources.entries()) {
           const row = byKey.get(input.keys[s] ?? "");
-          if (!row || taken.has(s) || row.uri !== next[i]) return undefined!;
+          if (!row || taken.has(s) || row.uri !== next[i]) return refused();
           taken.add(s);
-          return row;
-        });
-        if (
-          sources.length !== next.length ||
-          rows.some((r) => !r)
-        )
-          return refused();
+          placed.push(row);
+        }
+        rows = placed;
       } else {
         rows = remap(state.working, next);
       }
@@ -470,7 +470,7 @@ export function createWorkshopController(
     return replace(next, {
       expectedRevision: input.draftRevision,
       expectedLockRevision: input.lockRevision,
-      rows,
+      ...(rows ? { rows } : {}),
     });
   }
   function setLocks(
@@ -508,7 +508,7 @@ export function createWorkshopController(
       baseline: [...state.baseline],
       desired: [...state.working],
       staging: structuredClone(state.staging),
-      summary: summarize(uris(state.baseline), uris(state.working)),
+      summary: summarizeRows(state.baseline, state.working),
     };
   }
   const reviewCoordinators = new Map<number, SourceCoordinator>();

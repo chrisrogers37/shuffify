@@ -69,3 +69,21 @@ test("adopting an observed order keeps FIFO keys but replaces each occurrence pr
     ["new-first", "new-second"],
   );
 });
+
+test("a swap of two copies of one URI is a draft change, a summary change and a mismatch with Spotify", async () => {
+  const m = await import("../src/pages/workshop/core/occurrences.ts");
+  const uri = `spotify:track:${"x".repeat(22)}`;
+  const rows = m.occurrences([
+    { ...m.placeholder(uri), added_at: "2026-01-01T00:00:00Z" },
+    { ...m.placeholder(uri), added_at: "2026-01-02T00:00:00Z" },
+  ]);
+  const swapped = [rows[1], rows[0]];
+  assert.equal(m.sameOrder(m.uris(rows), m.uris(swapped)), true);
+  assert.equal(m.sameRows(rows, swapped), false);
+  assert.equal(m.sameRows(rows, rows), true);
+  assert.equal(m.summarizeRows(rows, swapped).order_changed, true);
+  assert.equal(m.summarizeRows(rows, rows).order_changed, false);
+  const spotify = rows.map((r) => r.track);
+  assert.equal(m.sameObservedRows(spotify, rows), true);
+  assert.equal(m.sameObservedRows(spotify, swapped), false);
+});
