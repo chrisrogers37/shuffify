@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import ActivityEmailPreference as Preference
 from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
-from shuffify.models.activity_email import cancel_deliveries
+from shuffify.models.activity_email import owner_email_enabled
 from shuffify.models.db import User, Workspace, db
 from shuffify.services import account_closure
 from shuffify.services.activity_feed import FEED_TYPES, type_options
-from shuffify.services.activity_mail_fence import mail_lock_busy, try_mail_submission
+from shuffify.services.activity_mail_fence import cancel_deliveries, mail_lock_busy, try_mail_submission
 from shuffify.services.email_delivery import EmailMessage, EmailTransportError, get_email_transport
 from shuffify.services.waitlist import normalize_email
 
@@ -38,10 +38,6 @@ class RecipientSnapshot:
     address: str = field(repr=False)
     recipient_version: int
     preference_version: int
-
-
-def owner_email_enabled(config):
-    return config["ACTIVITY_FEED_ENABLED"] and config["ACTIVITY_EMAIL_ENABLED"]
 
 
 def transport_for_owner(config):

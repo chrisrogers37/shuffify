@@ -2,8 +2,6 @@
 
 from contextlib import ExitStack
 from datetime import timedelta
-from hashlib import sha256
-from json import dumps
 from uuid import uuid4
 
 from flask import current_app
@@ -14,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import UNSUBMITTED
 from shuffify.models.activity_email import ActivityEmailDelivery as Delivery
-from shuffify.models.activity_email import cancel_deliveries as cancel_deliveries
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.db import Workspace, db
 from shuffify.services.account_closure import lock_account, utcnow
@@ -24,6 +21,7 @@ from shuffify.services.activity_feed import lookup_entry
 from shuffify.services.activity_mail_fence import mail_lock_busy, try_mail_submission
 from shuffify.services.base import begin_sqlite_write
 from shuffify.services.email_delivery import EmailAcceptance, PermanentEmailRefusal, TransientEmailRefusal
+from shuffify.services.live_review_bindings import fingerprint
 from shuffify.services.workspace_control import lock_control
 
 MAX_ATTEMPTS = 3
@@ -81,30 +79,26 @@ def _message(storage, event, key):
     smtp_endpoint = [config.get("EMAIL_SMTP_HOST"), str(config.get("EMAIL_SMTP_PORT")),
                      config.get("EMAIL_SMTP_USERNAME")] if backend == "smtp" else []
     payload = [key, backend, sender, smtp_endpoint, msg.recipient, msg.subject, msg.body]
-    digest = sha256(dumps(payload, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return recipient, msg, digest
+    return recipient, msg, fingerprint(payload)
 
 
-def discard_paused_deliveries(*, limit=100):
+def _discard_paused_deliveries(limit):
     """Cancel one page of unsubmitted intents during an independent mail rollback."""
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise ValueError("Invalid Activity email cancellation limit")
     with Session(db.engine) as storage, storage.begin():
         if db.engine.dialect.name == "sqlite":
             begin_sqlite_write(storage)
         page = select(Delivery.id).where(Delivery.state.in_(UNSUBMITTED)).order_by(Delivery.id).limit(limit)
         page = page.with_for_update(skip_locked=True)
-        return storage.execute(update(Delivery).where(Delivery.id.in_(page), Delivery.state.in_(UNSUBMITTED))
-                               .values(state="canceled").execution_options(synchronize_session=False)).rowcount
+        storage.execute(update(Delivery).where(Delivery.id.in_(page), Delivery.state.in_(UNSUBMITTED))
+                        .values(state="canceled").execution_options(synchronize_session=False))
 
 
 def reconcile_activity_email(*, limit=100):
     """Consume bounded per-event markers. Late commits never fall behind a watermark."""
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid Activity email reconciliation limit")
-    enabled = transport_for_owner(current_app.config) is not None
-    if not enabled:
-        discard_paused_deliveries(limit=limit)
+    if transport_for_owner(current_app.config) is None:
+        _discard_paused_deliveries(limit)
         with Session(db.engine) as storage, storage.begin():
             page = select(Event.id).where(Event.email_pending.is_(True)).order_by(Event.id).limit(limit)
             storage.execute(update(Event).where(Event.id.in_(page.with_for_update(skip_locked=True)))

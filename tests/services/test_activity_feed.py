@@ -404,6 +404,23 @@ def test_origin_filter_uses_authoritative_optional_facts_before_pagination(owner
     assert not list_entries(db.session, owner.id, show_spotify=False, origin="manual")["entries"]
 
 
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_captured_manual_routine_origin_is_visible_before_completion(owner, state):
+    schedule = Schedule(workspace_id=owner.id, job_type="shuffle", target_playlist_id="daily",
+                        schedule_type="interval", schedule_value="1h")
+    db.session.add(schedule)
+    db.session.flush()
+    run = JobExecution(workspace_id=owner.id, schedule_id=schedule.id, kind="schedule_run", state=state,
+                       status=state, payload={"version": 1, "command": {
+                           "definition": {"schedule_id": schedule.id}, "triggered_by": "manual",
+                       }})
+    db.session.add(run)
+    db.session.flush()
+    assert [row["run"]["id"] for row in page(owner, origin="manual")["entries"]] == [run.id]
+    assert page(owner, origin="unknown")["entries"] == []
+    assert entry(owner, run_id=run.id)["run"]["triggered_by"] == "manual"
+
+
 @pytest.mark.parametrize("receipt", [
     {"execution_id": 999, "triggered_by": "manual"},
     {"execution_id": "malformed", "triggered_by": "manual"},

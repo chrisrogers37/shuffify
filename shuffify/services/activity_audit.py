@@ -11,9 +11,9 @@ from shuffify.models.activity_feed import OPERATION_TYPES, linked_run_id, summar
 from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure
 from shuffify.models.routine_slot_fact import RoutineSlotFact as Slot
-from shuffify.services.activity_deliveries import cancel_deliveries
 from shuffify.services.activity_email import settings
 from shuffify.services.activity_feed import FEED_TYPES, TRANSITIONS, _entry, _event_rows, backfill_watermarks
+from shuffify.services.activity_mail_fence import cancel_deliveries
 from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS
 from shuffify.services.routine_incidents import THRESHOLDS, TYPES
 from shuffify.services.routine_slot_evidence import _cadence, classify

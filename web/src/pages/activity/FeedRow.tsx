@@ -117,10 +117,9 @@ export function FeedRow({
               )}
             </>
           )}
-          <HistoricalOperationRestoration
-            operationId={operationId}
-            actor={actor}
-          />
+          {!run?.scheduled_skip && (
+            <HistoricalOperationRestoration operationId={operationId} actor={actor} />
+          )}
         </div>
       )}
       {selected && entry.history.length > 0 && (
