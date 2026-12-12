@@ -94,3 +94,17 @@ def test_routine_keeps_the_second_identically_dated_copy(routine, dates_after_wr
     with Session(db.engine) as storage:
         saved = storage.get(TrackLock, second)
         assert (saved.position, saved.occurrence_added_at) == (len(expected) - 1, datetime.fromisoformat(OLD))
+
+
+def test_drip_keeps_last_known_date_when_spotify_omits_it_on_a_mapped_unique_row(routine, dates_after_writes):  # noqa: F811
+    target = routine.world.playlists["target"]
+    target.update(track_uris=[uri(1), uri(2)], track_added_at=[OLD, None])
+    original = pin(routine.workspace.id, "target", 2, 1)
+    dates_after_writes["POST", "/playlists/target/items"] = [NEW, NEW, OLD, None]
+    row, _ = routine.enqueue("drip")
+
+    assert routine.run(row).state == "succeeded"
+    assert target["track_uris"] == [uri(4), uri(4), uri(1), uri(2)]
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, original)
+        assert (saved.position, saved.occurrence_added_at) == (3, datetime.fromisoformat(OLD))

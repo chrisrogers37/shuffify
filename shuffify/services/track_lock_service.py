@@ -446,6 +446,12 @@ class TrackLockService:
                 if dated:
                     matches = before_slots_by_date.get((uri, lock.occurrence_added_at), [])
                     old_pos = TrackLockService._matching_slot(matches, lock.position)
+                    if not matches and new_by_old is not None:
+                        # A mapped unique row survives an incremental edit even when
+                        # Spotify omits its date. Keep the stored date until verified.
+                        slots = before_slots.get(uri, [])
+                        if len(slots) == 1 and before_dates[slots[0]] is None:
+                            old_pos = slots[0]
                 else:
                     old_pos = TrackLockService._legacy_before_slot(
                         lock, before_slots.get(uri, []), before_dates,
@@ -461,7 +467,7 @@ class TrackLockService:
                 new_pos = new_by_old.get(old_pos)
                 if new_pos is None or new_uri_order[new_pos] != uri:
                     continue
-                if after_dates is not None:
+                if after_dates is not None and (not dated or old_date is not None):
                     new_date = after_dates[new_pos]
             elif before_dates is not None and after_dates is not None:
                 remaining = after_slots.get(uri, [])
