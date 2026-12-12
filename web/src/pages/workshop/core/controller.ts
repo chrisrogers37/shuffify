@@ -55,6 +55,8 @@ import type {
   ToolId,
   WorkshopState,
 } from "./types.ts";
+type ResolveHeldRows = (view: Pick<WorkshopState, "baseline" | "working">) => WorkshopState["locks"];
+
 let reviewIssued = 0,
   observationIssued = 0;
 const asError = (e: unknown) =>
@@ -115,8 +117,15 @@ export function createWorkshopController(
   } | null = null;
   let atomicDepth = 0,
     notificationPending = false;
+  let resolveHeldRows: ResolveHeldRows | null = null;
   const update = (patch: Partial<WorkshopState>) => {
-    state = freeze({ ...state, ...patch }) as WorkshopState;
+    const next = { ...state, ...patch };
+    // Publish the new rows and their holds together. An observation can reuse a
+    // draft key for a different occurrence of the same Spotify track.
+    if (resolveHeldRows && (patch.working || patch.baseline)) {
+      next.locks = resolveHeldRows(next);
+    }
+    state = freeze(next) as WorkshopState;
     if (atomicDepth) notificationPending = true;
     else listeners.forEach((fn) => fn());
   };
@@ -475,7 +484,7 @@ export function createWorkshopController(
     });
   }
   function setLocks(
-    locks: Readonly<Record<string, boolean>>,
+    locks: WorkshopState["locks"] | ResolveHeldRows,
     expectedRevision?: number,
   ) {
     if (
@@ -484,7 +493,11 @@ export function createWorkshopController(
         expectedRevision !== state.lockRevision)
     )
       return false;
-    update({ locks: { ...locks }, lockRevision: state.lockRevision + 1 });
+    resolveHeldRows = typeof locks === "function" ? locks : null;
+    update({
+      locks: typeof locks === "function" ? locks(state) : { ...locks },
+      lockRevision: state.lockRevision + 1,
+    });
     return true;
   }
   const configurationChanged = () =>

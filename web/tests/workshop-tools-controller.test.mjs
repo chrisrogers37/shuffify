@@ -145,6 +145,41 @@ test("a pin holds its own copy of a duplicated track and the other copy stays fr
   assert.equal(h.c.getSnapshot().locks[second.key], undefined);
   assert.equal(h.t.lockFor(second.key), undefined);
 });
+test("adopting current Spotify immediately holds the dated original in both the row and shuffle preview", async () => {
+  const original = track(1, "2026-10-16T02:39:41Z");
+  const newer = track(1, "2026-12-11T23:42:00Z");
+  const before = [newer, original, track(2), track(3), track(4)];
+  let observed = [before[2], original, before[3], before[4], newer];
+  const h = await harness((path) => {
+    if (path === "/api/workshop/target") return json({ ...context(), tracks: before, algorithms });
+    if (path.endsWith("/locks")) return json({
+      success: true, locks: [{ ...lock(), position: 1, added_at: original.added_at }],
+    });
+    if (path.endsWith("/current-state")) return json({
+      success: true, representable: true, loaded_at: "now",
+      current_tracks: observed, current_track_uris: observed.map(t => t.uri),
+    });
+    return null;
+  });
+  await h.t.initialize();
+  async function adoptAndCheck() {
+    assert.equal(await h.c.checkCurrent(), true);
+    assert.equal(h.c.adoptCurrent(h.c.getSnapshot().observation.id), true);
+    const view = h.c.getSnapshot();
+    for (const row of view.working) {
+      const pinned = row.track.added_at === original.added_at && row.uri === original.uri;
+      assert.equal(Boolean(h.t.lockFor(row.key)), pinned);
+      assert.equal(Boolean(view.locks[row.key]), pinned);
+    }
+    const index = observed.indexOf(original);
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, index < 0 ? {} : { [index]: original.uri });
+  }
+  await adoptAndCheck();
+  observed = observed.filter(t => t !== original);
+  await adoptAndCheck();
+  observed = before;
+  await adoptAndCheck();
+});
 test("a pin whose slot no longer names its track is a visible conflict that blocks preview, not a guess or an all-copies hold", async () => {
   const h = await harness((path) =>
     path.endsWith("/locks")

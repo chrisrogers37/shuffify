@@ -6,7 +6,7 @@ import {
 } from "../../../api/errors.ts";
 import type { WorkshopController } from "../core/controller.ts";
 import { freeze } from "../core/occurrences.ts";
-import type { DeepReadonly } from "../core/types.ts";
+import type { DeepReadonly, WorkshopState } from "../core/types.ts";
 import { createToolsClient } from "./client.ts";
 import type { ToolsClient } from "./client.ts";
 import {
@@ -145,8 +145,10 @@ export function createToolsController(
     claimingLocks = false;
   // The row each pin was last set on in this draft; saved slots decide the rest.
   const pinnedRows = new Map<number, string>();
-  const lockResolution = (items: readonly TrackLock[] = state.locks.items) => {
-    const view = core.getSnapshot();
+  const lockResolution = (
+    items: readonly TrackLock[] = state.locks.items,
+    view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
+  ) => {
     return resolveLocks(
       view.baseline,
       view.working.map((o) => ({
@@ -203,7 +205,7 @@ export function createToolsController(
     installing = true;
     const items = confirmedLocks;
     release();
-    if (core.permission("locks").allowed && core.setLocks(lockResolution(items).held)) {
+    if (core.permission("locks").allowed && core.setLocks(view => lockResolution(items, view).held)) {
       confirmedLocks = null;
       update("locks", {
         items,
