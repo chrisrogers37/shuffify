@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from shuffify.schemas.requests import check_row_sources
 from shuffify.services.executors.base_executor import JobExecutionError, PlaylistVerificationError
 from shuffify.services.live_review_scope import ReviewChanged
 from shuffify.services.operations.commands.routine_capture import CaptureRejected, require_review
@@ -27,6 +28,37 @@ class ShuffleConfig:
     locked_positions: dict[int, str]
     captured_config: RoutineConfig | None = None
     reviewed_command: ScheduleRunCommand | None = None
+
+
+def validate_frozen_legacy_shuffle(prepared, target, locks, *, anchor, plans):
+    """Prove that an undispatched shuffle preserves the rows held by its frozen baseline."""
+    baseline = prepared["before"][target]
+    before = content(baseline)["track_uris"]
+    desired = content(prepared["desired"][target])["track_uris"]
+    revision = baseline["snapshot_id"]
+    if not isinstance(revision, str) or not revision:
+        raise ValueError("The frozen shuffle has no playlist revision")
+    if plans and anchor is None:
+        raise ValueError("The journaled replacement has no baseline")
+    if anchor is not None and (anchor["snapshot_id"] != revision or anchor["baseline"]["track_uris"] != before):
+        raise ValueError("The frozen shuffle differs from its journal baseline")
+    if len(plans) > 1 or any(
+        plan["resource"] != target or plan["kind"] != "replace"
+        or plan["baseline"]["track_uris"] != before or plan["desired"]["track_uris"] != desired
+        for plan in plans
+    ):
+        raise ValueError("The journaled replacement differs from the frozen shuffle")
+
+    pins = ObservedPinRows(({"uri": uri} for uri in before), revision).resolve_locks(locks)
+    if desired == before and not any(plan["batches"] for plan in plans):
+        return pins, revision  # A URI-order no-op issues no replacement.
+    sources = prepared.get("sources")
+    if not isinstance(sources, list) or len(before) != len(desired) or None in sources:
+        raise ValueError("The frozen shuffle has no complete source mapping")
+    check_row_sources(before, desired, sources)
+    if any(sources[position] != position for position in pins):
+        raise ValueError("The frozen shuffle moves a locked row")
+    return pins, revision
 
 
 def prepare_shuffle(runtime, config, *, prepare_key):

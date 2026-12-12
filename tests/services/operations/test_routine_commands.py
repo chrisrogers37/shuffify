@@ -342,6 +342,41 @@ def test_scheduled_shuffle_keeps_pin_identity_when_duplicate_uri_order_does_not_
         assert (saved.position, saved.occurrence_added_at) == (1, datetime.fromisoformat(dates[1]))
 
 
+def test_scheduled_shuffle_refuses_a_frozen_legacy_plan_that_moves_a_held_row(routine, monkeypatch):
+    from shuffify.services.operations.executors import shuffle
+
+    db.session.add_all([
+        TrackLock(workspace_id=routine.workspace.id, spotify_playlist_id="target", track_uri=uri(track), position=0)
+        for track in (1, 2)
+    ])
+    db.session.commit()
+    row, _ = routine.enqueue("shuffle", origin="scheduler")
+    prepare = OperationRuntime.prepare
+
+    def stop_after_freezing(runtime, name, calculate):
+        value = prepare(runtime, name, calculate)
+        if name == plan_key("shuffle"):
+            raise Crash()
+        return value
+
+    with monkeypatch.context() as old:
+        old.setattr(shuffle, "pin_slots_need_observation", lambda locks: False)
+        old.setattr(OperationRuntime, "prepare", stop_after_freezing)
+        with pytest.raises(Crash):
+            routine.run(row)
+    frozen = routine.repository.get(row.id).journal
+    assert frozen["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [2, 1, 0]
+    assert frozen["plans"] == []
+
+    expire_lease(routine.repository, row.id)
+    completed = routine.run(row)
+
+    assert completed.state == "failed"
+    assert completed.journal["result"]["error_code"] == "configuration_changed"
+    assert routine.world.writes == []
+    assert PlaylistSnapshot.query.count() == 0
+
+
 def test_scheduled_shuffle_resolves_unique_moved_pin(routine):
     duplicate = uri(1)
     date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"

@@ -12,7 +12,13 @@ from shuffify.enums import ActivityType, SnapshotType
 from shuffify.models.db import ActivityLog, Schedule
 from shuffify.schemas.playlist_setup_requests import DRIP_COUNT_RANGE
 from shuffify.services.live_review_bindings import REVIEW_CHANGED
-from shuffify.services.live_review_scope import ReviewChanged, drip_forced, effective_drip_count, rotation_settings
+from shuffify.services.live_review_scope import (
+    InvalidSettings,
+    ReviewChanged,
+    drip_forced,
+    effective_drip_count,
+    rotation_settings,
+)
 from shuffify.services.operations.bookkeeping import OperationBookkeeping, verified_lock_rows
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.operations.executors.collect_storage import (
@@ -25,11 +31,21 @@ from shuffify.services.operations.executors.drip import DripConfig, PendingRow, 
 from shuffify.services.operations.executors.raid import RaidConfig, RaidSource, execute_raid, prepare_raid
 from shuffify.services.operations.executors.resources import observe_resources
 from shuffify.services.operations.executors.rotate import RotateConfig, execute_rotate, prepare_rotate
-from shuffify.services.operations.executors.shuffle import ShuffleConfig, execute_shuffle, prepare_shuffle
+from shuffify.services.operations.executors.shuffle import (
+    ShuffleConfig,
+    execute_shuffle,
+    prepare_shuffle,
+    validate_frozen_legacy_shuffle,
+)
 from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
-from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, pin_slots_need_observation
+from shuffify.services.track_lock_service import (
+    ObservedPinRows,
+    TrackLockConflict,
+    has_occurrence_pins,
+    pin_slots_need_observation,
+)
 from shuffify.services.workshop_commit_service import WorkshopCommitService
 from shuffify.spotify.exceptions import (
     SpotifyAuthError,
@@ -49,6 +65,7 @@ from .routine_capture import (
     CaptureNotFound,
     CaptureRejected,
     assert_revalidated,
+    command_scope,
     recapture,
     require_review,
 )
@@ -110,6 +127,25 @@ def _require_collect_review(command, target):
         raise ReviewChanged()
     rows = ({"uri": uri, "added_at": date} for uri, date in zip(uris, dates, strict=True))
     _require_pin_review(command, rows, target.get("snapshot_id"))
+
+
+def _require_frozen_shuffle_review(command, pins, snapshot_id):
+    try:
+        require_review(command, pins=pins, snapshot_id=snapshot_id)
+    except ReviewChanged:
+        # An older review hashed the last saved claim per slot. Its effective holds must
+        # agree with every hold proved by this baseline before it can authorize a write.
+        saved = {lock.position: lock.track_uri for lock in command.config.locks}
+        if has_occurrence_pins(command.config.locks) or any(
+            saved.get(position) != uri for position, (uri, _, _) in pins.items()
+        ):
+            raise
+        try:
+            if command_scope(command) == command.reviewed["reviewed_scope"]:
+                return
+        except InvalidSettings:
+            pass
+        raise
 
 
 def _initial_binding(runtime, command):
@@ -361,14 +397,18 @@ class RoutineHandler:
         self.schema = schema
 
     def check_forward_replay(self, runtime, document):
-        """Check frozen Collect plans before recovery can send a remaining batch."""
+        """Check frozen routine intent before recovery can send a batch."""
         current = document.get("boundaries", {}).get("current")
-        if (self.schema is not ScheduleRunCommand or document.get("phase") != "forward"
-                or current is None or current["name"] != "raid"
-                or not any(batch["state"] != "acknowledged" for plan in document["plans"][current["start"]:]
-                           for batch in plan["batches"])):
+        if self.schema is not ScheduleRunCommand or document.get("phase") != "forward" or current is None:
             return None
         prepared = document.get("runtime", {}).get("prepared", {})
+        if current["name"] == "shuffle":
+            return self._check_shuffle_replay(runtime, document, current, prepared)
+        if current["name"] != "raid" or not any(
+            batch["state"] != "acknowledged" for plan in document["plans"][current["start"]:]
+            for batch in plan["batches"]
+        ):
+            return None
         command = self.schema.model_validate(prepared[BINDING_KEY]["command"])
         if not _review_binds_pins(command):
             return None
@@ -381,6 +421,39 @@ class RoutineHandler:
         except ReviewChanged:
             return build_result(runtime, command, "failed", error_code="review_changed", http_status=409,
                                 message=REVIEW_CHANGED)
+        return None
+
+    def _check_shuffle_replay(self, runtime, document, current, prepared):
+        # An accepted Collect is outside this child's dispatch boundary.
+        scope = runtime.journal.compensation_scope(document)
+        plans = document["plans"][scope["start"]:scope["end"]]
+        if runtime.journal.compensation_has_effects(document) or any(
+            batch.get("attempts", 0) for plan in plans for batch in plan["batches"]
+        ):
+            return None
+        frozen = prepared.get(plan_key("shuffle"))
+        if frozen is None and not plans:
+            return None
+        command = self.schema.model_validate(prepared[BINDING_KEY]["command"])
+        inputs = self.schema.model_validate(prepared[input_key("shuffle")]["command"])
+        if not any(pin_slots_need_observation(locks) and not has_occurrence_pins(locks)
+                   for locks in (command.config.locks, inputs.config.locks)):
+            return None
+        try:
+            assert_revalidated(command, inputs, steps=("shuffle",))
+            if has_occurrence_pins(inputs.config.locks):
+                raise ValueError("The legacy shuffle acquired an occurrence pin before preparation")
+            target = command.playlist_id
+            pins, revision = validate_frozen_legacy_shuffle(
+                frozen, target, inputs.config.locks, anchor=current["baselines"].get(target), plans=plans,
+            )
+            _require_frozen_shuffle_review(command, pins, revision)
+        except (ReviewChanged, TrackLockConflict, KeyError, TypeError, ValueError):
+            if command.reviewed is not None:
+                return build_result(runtime, command, "failed", error_code="review_changed", http_status=409,
+                                    message=REVIEW_CHANGED)
+            return build_result(runtime, command, "failed", error_code="configuration_changed", http_status=409,
+                                message="The saved Shuffle cannot prove that it keeps the locked rows in place.")
         return None
 
     def __call__(self, runtime):
