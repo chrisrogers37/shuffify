@@ -5,7 +5,10 @@ Provides common operations used across multiple algorithms to avoid
 code duplication and ensure consistent behavior.
 """
 
-from typing import Any, Dict, List, Tuple
+from collections import deque
+from typing import Any, Dict, List, Tuple, TypeVar
+
+Row = TypeVar("Row")
 
 
 def extract_uris(tracks: List[Dict[str, Any]]) -> List[str]:
@@ -95,10 +98,10 @@ def assign_occurrence_sources(
     """
     if len(uris) != len(tracks):
         raise ValueError("An order must keep every row.")
-    queues: Dict[str, List[int]] = {}
+    queues: Dict[str, deque[int]] = {}
     for i, track in enumerate(tracks):
         if i not in held:
-            queues.setdefault(track.get("uri"), []).append(i)
+            queues.setdefault(track.get("uri"), deque()).append(i)
     sources = []
     for slot, uri in enumerate(uris):
         if slot in held:
@@ -108,18 +111,17 @@ def assign_occurrence_sources(
             continue
         if not queues.get(uri):
             raise ValueError("An order must be a rearrangement of the input.")
-        sources.append(queues[uri].pop(0))
+        sources.append(queues[uri].popleft())
     return sources
 
 
 def reassemble_with_locks(
-    shuffled_uris: List[str],
-    locked_positions: Dict[int, str],
+    shuffled_uris: List[Row],
+    locked_positions: Dict[int, Row],
     total_length: int,
-) -> List[str]:
+) -> List[Row]:
     """
-    Reassemble a full URI list by placing locked tracks at their
-    positions and filling remaining slots with shuffled URIs.
+    Reassemble URIs or source indices, leaving held rows at their positions.
 
     Args:
         shuffled_uris: URIs from the shuffle algorithm (unlocked only).

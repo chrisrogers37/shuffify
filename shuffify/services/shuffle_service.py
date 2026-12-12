@@ -118,6 +118,7 @@ class ShuffleService:
         """
         from shuffify.shuffle_algorithms.utils import (
             assign_occurrence_sources,
+            reassemble_with_locks,
             split_locked_indices,
         )
 
@@ -131,44 +132,23 @@ class ShuffleService:
 
             held, free = split_locked_indices(tracks, locked_positions or {})
 
-            if held and not free:
-                logger.info(
-                    "All tracks locked — returning original order for %s",
-                    algorithm_name,
-                )
-                kept = [i for i, t in enumerate(tracks) if t.get("uri")]
-                return ShuffleResult([tracks[i]["uri"] for i in kept], kept)
-
+            free = [i for i in free if tracks[i].get("uri")]
             movable = [tracks[i] for i in free]
-            if hasattr(type(algorithm), "shuffle_indices"):
-                order = [free[i] for i in algorithm.shuffle_indices(movable, **params)]
-                uris = [tracks[i]["uri"] for i in order]
+            if held and not movable:
+                order = []
+            elif hasattr(type(algorithm), "shuffle_indices"):
+                order = algorithm.shuffle_indices(movable, **params)
             else:
-                uris = list(algorithm.shuffle(movable, **params))
-                order = None
+                shuffled = list(algorithm.shuffle(movable, **params))
+                order = assign_occurrence_sources(movable, shuffled, {})
 
-            if held:
-                total = len(tracks)
-                slots = iter(uris)
-                full = [held[i] if i in held else next(slots) for i in range(total)]
-                if order is None:
-                    sources = assign_occurrence_sources(tracks, full, held)
-                else:
-                    rest = iter(order)
-                    sources = [i if i in held else next(rest) for i in range(total)]
-                uris = full
-                logger.info(
-                    "Executed %s on %d tracks (%d locked)",
-                    algorithm_name, total, len(held),
-                )
-            else:
-                sources = (
-                    order if order is not None
-                    else assign_occurrence_sources(tracks, uris, {})
-                )
-                logger.info("Executed %s on %d tracks", algorithm_name, len(tracks))
-
-            return ShuffleResult(uris, sources)
+            # Keep provider positions until reassembly so omitted URI-less
+            # rows don't shift a valid pin or renumber returned source indices.
+            sources = reassemble_with_locks(
+                [free[i] for i in order], {i: i for i in held}, len(tracks),
+            )
+            logger.info("Executed %s on %d tracks (%d locked)", algorithm_name, len(tracks), len(held))
+            return ShuffleResult([tracks[i]["uri"] for i in sources], sources)
 
         except InvalidAlgorithmError:
             raise

@@ -72,3 +72,16 @@ def test_assignment_rejects_a_result_that_is_not_a_permutation():
     tracks = [_track("a", DUP, None), _track("b", "spotify:track:x", None)]
     with pytest.raises(ValueError):
         assign_occurrence_sources(tracks, [DUP, DUP], {})
+
+
+@pytest.mark.parametrize("algorithm", ["BasicShuffle", "NewestFirstShuffle"])
+@pytest.mark.parametrize("with_pin", [False, True])
+def test_uri_less_rows_preserve_supported_tracks_and_original_source_indices(algorithm, with_pin):
+    tracks = [BASELINE[0], {"name": "Unavailable"}, BASELINE[1], BASELINE[4]]
+    result = ShuffleService.execute_occurrences(
+        algorithm, tracks, locked_positions={2: DUP} if with_pin else {},
+    )
+    assert sorted(result.sources) == [0, 2, 3]
+    assert result.uris == [tracks[i]["uri"] for i in result.sources]
+    if with_pin:
+        assert result.sources[2] == 2
