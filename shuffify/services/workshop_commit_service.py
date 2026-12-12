@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from shuffify.enums import ActivityType, SnapshotType
 from shuffify.services.activity_log_service import ActivityLogService
-from shuffify.services.occurrence_moves import fingerprints, verify_occurrences
+from shuffify.services.occurrence_moves import fingerprints, positional_save_fits_budget, verify_occurrences
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.playlist_lock import playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistService
@@ -265,7 +265,15 @@ class WorkshopCommitService:
         elif fresh == target:
             prepared["initial_outcome"] = "already_applied"
         elif fresh == loaded:
-            prepared.update(mode="move", initial_outcome="saved", changed=True)
+            if positional_save_fits_budget(sources, read_page_size=_READ_PAGE_SIZE):
+                prepared.update(mode="move", initial_outcome="saved", changed=True)
+            else:
+                prepared["initial_result"] = asdict(WorkshopTargetResult(
+                    "not_written",
+                    "This reorder needs too many Spotify requests to save safely. Your draft is still here. "
+                    "Save smaller changes or reorder directly in Spotify.",
+                    422, "positional_save_too_large",
+                ))
         else:
             prepared["initial_result"] = stale
         prepared["desired_added_at"] = [stamp for _, stamp in target]

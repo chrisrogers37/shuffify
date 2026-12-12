@@ -147,6 +147,44 @@ def test_same_uri_only_swap_is_written_not_treated_as_a_no_op(queued):
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"])]
 
 
+def _large_duplicate_playlist(world):
+    size = 3_000
+    world.uris[:] = [X, X, *(f"spotify:track:{index:022d}" for index in range(size - 2))]
+    world.stamps[:] = [STAMPS["O"], STAMPS["N"], *([STAMPS["K"]] * (size - 2))]
+    return world.rows()
+
+
+def test_large_positional_save_with_one_move_preserves_the_rows(queued):
+    before = _large_duplicate_playlist(queued.world)
+    sources = [*range(1, len(before)), 0]
+    desired = [before[source] for source in sources]
+    _, lease = queued.accept([uri for uri, _ in desired], sources, added_at=list(queued.world.stamps))
+    result = run(queued.runtime(lease))
+    assert result.state == "succeeded"
+    assert queued.world.requests == [
+        ("PUT", {"range_start": 0, "insert_before": len(before), "range_length": 1, "snapshot_id": "1"}),
+    ]
+    assert queued.world.rows() == desired
+    assert len(queued.world.reads) + len(queued.world.requests) == 750
+
+
+def test_large_positional_save_over_budget_aborts_before_freezing_or_writing(queued):
+    before = _large_duplicate_playlist(queued.world)
+    sources = list(reversed(range(len(before))))
+    desired = [before[source][0] for source in sources]
+    _, lease = queued.accept(desired, sources, added_at=list(queued.world.stamps))
+    runtime = queued.runtime(lease)
+    with pytest.raises(OperationAborted) as stopped:
+        run(runtime)
+    assert stopped.value.result["error_code"] == "positional_save_too_large"
+    assert stopped.value.result["target_status"] == "not_written"
+    assert stopped.value.result["retryable"] is False
+    assert runtime.journal.compensate()["state"] == "failed"
+    assert runtime.journal.doc["plans"] == []
+    assert queued.world.requests == []
+    assert queued.world.rows() == before
+
+
 def test_paired_runtime_reads_reject_a_same_uri_swap_under_the_same_snapshot(queued, monkeypatch):
     queued.world.uris[:] = [X, X]
     queued.world.stamps[:] = [STAMPS["O"], STAMPS["N"]]

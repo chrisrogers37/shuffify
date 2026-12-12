@@ -7,6 +7,7 @@ import pytest
 from shuffify.services.occurrence_moves import (
     fingerprints,
     plan_moves,
+    positional_save_fits_budget,
     verify_occurrences,
 )
 
@@ -30,13 +31,42 @@ def test_fixture_moves_the_new_copy_first_and_keeps_the_pinned_original():
     assert moves == [(4, 0), (2, 1)]  # N to the front, then O back to slot 1
 
 
-@pytest.mark.parametrize("sources", list(itertools.permutations(range(5)))[::7])
+@pytest.mark.parametrize("sources", list(itertools.permutations(range(5))))
 def test_every_permutation_is_reached_by_moves(sources):
-    assert apply_moves(ROWS, plan_moves(sources)) == [ROWS[i] for i in sources]
+    moves = plan_moves(sources)
+    longest_increasing = max(
+        len(subsequence)
+        for size in range(len(sources) + 1)
+        for subsequence in itertools.combinations(sources, size)
+        if subsequence == tuple(sorted(subsequence))
+    )
+    assert len(moves) == len(sources) - longest_increasing
+    assert apply_moves(ROWS, moves) == [ROWS[i] for i in sources]
 
 
 def test_identity_needs_no_moves():
     assert plan_moves([0, 1, 2]) == []
+
+
+def test_one_move_can_relocate_the_first_row_to_the_end():
+    size = 3_000
+    sources = [*range(1, size), 0]
+    assert plan_moves(sources) == [(0, size)]
+    assert apply_moves(range(size), plan_moves(sources)) == sources
+
+
+def test_swapping_the_ends_of_a_large_order_takes_two_moves():
+    size = 3_000
+    sources = [size - 1, *range(1, size - 1), 0]
+    moves = plan_moves(sources)
+    assert len(moves) == 2
+    assert apply_moves(range(size), moves) == sources
+
+
+def test_save_budget_counts_playlist_pages_and_minimum_moves():
+    assert positional_save_fits_budget([*range(1, 3_000), 0], read_page_size=50)
+    assert not positional_save_fits_budget([*range(1, 3_001), 0], read_page_size=50)
+    assert not positional_save_fits_budget([*range(2, 3_000), 0, 1], read_page_size=50)
 
 
 @pytest.mark.parametrize("sources", [[0, None], [0, 0], [1, 2]])
