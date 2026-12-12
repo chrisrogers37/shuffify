@@ -54,32 +54,63 @@ export interface LockResolution {
 const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
 type LockRow = { key: string; uri: string; added_at?: string | null };
+type PinCopy = { key: string; date: number | null };
+export type PinGroupKnowledge =
+  | { kind: "verified"; date: number; count: number }
+  | { kind: "contracted" };
 
-/** A smaller group of same-date copies cannot prove which pinned row survived. */
-export function pinsWithFewerMatchingCopies(
-  before: readonly LockRow[],
-  after: readonly LockRow[],
+function pinCopies(rows: readonly LockRow[], lock: TrackLock): PinCopy[] {
+  return rows.filter((row) => row.uri === lock.track_uri)
+    .map((row) => ({ key: row.key, date: stamp(row.added_at) }));
+}
+
+function legacyCandidates(copies: readonly PinCopy[], made: number | null) {
+  return copies.filter(({ date }) => made !== null && date !== null && date <= made);
+}
+
+function sharedDate(copies: readonly PinCopy[]) {
+  const date = copies[0]?.date ?? null;
+  return copies.every((copy) => copy.date === date) ? date : null;
+}
+
+/**
+ * Keep each pin's last complete group count. A verified loss with survivors
+ * makes the pin unresolved until the pin is replaced or a save is confirmed.
+ */
+export function observePinGroups(
+  rows: readonly LockRow[],
   locks: readonly TrackLock[],
-): number[] {
-  const now = Date.now();
-  const legacyPins = locks.filter((lock) => stamp(lock.added_at) === null);
-  // Use the saved rows even if the pinned row was removed from the local draft.
-  const previous = legacyPins.length
-    ? resolveLocks(before, before, legacyPins, undefined, now)
-    : undefined;
-  return locks.flatMap((lock) => {
-    if (!lockActive(lock, now)) return [];
-    const previousKey = previous?.keysByLock[lock.id]?.[0];
-    const fingerprint = stamp(lock.added_at) ??
-      stamp(before.find((row) => row.key === previousKey)?.added_at);
-    if (fingerprint === null) return [];
-    const matches = (row: LockRow) =>
-      row.uri === lock.track_uri && stamp(row.added_at) === fingerprint;
-    const previousCount = before.filter(matches).length;
-    if (previousCount < 2) return [];
-    const remainingCount = after.filter(matches).length;
-    return remainingCount > 0 && remainingCount < previousCount ? [lock.id] : [];
-  });
+  previous: ReadonlyMap<number, PinGroupKnowledge>,
+  now = Date.now(),
+): Map<number, PinGroupKnowledge> {
+  const groups = new Map<number, PinGroupKnowledge>();
+  for (const lock of locks) {
+    if (!lockActive(lock, now)) continue;
+    const prior = previous.get(lock.id);
+    if (prior?.kind === "contracted") {
+      groups.set(lock.id, prior);
+      continue;
+    }
+    const fingerprint = stamp(lock.added_at);
+    const verified = prior && (fingerprint === null || prior.date === fingerprint)
+      ? prior
+      : undefined;
+    const copies = pinCopies(rows, lock);
+    if (copies.some((copy) => copy.date === null)) {
+      if (verified) groups.set(lock.id, verified);
+      continue;
+    }
+    // Legacy candidates can agree on the date even when the saved slot is stale.
+    const date = fingerprint ?? verified?.date ??
+      sharedDate(legacyCandidates(copies, stamp(lock.created_at)));
+    if (date === null) continue;
+    const count = copies.filter((copy) => copy.date === date).length;
+    if (count === 0) continue;
+    groups.set(lock.id, verified && count < verified.count
+      ? { kind: "contracted" }
+      : { kind: "verified", date, count });
+  }
+  return groups;
 }
 
 /**
@@ -94,7 +125,7 @@ export function resolveLocks(
   locks: readonly TrackLock[],
   known: ReadonlyMap<number, string> = new Map(),
   now = Date.now(),
-  reloadConflicts?: ReadonlySet<number>,
+  groups?: ReadonlyMap<number, PinGroupKnowledge>,
 ): LockResolution {
   const out: LockResolution = {
     held: {},
@@ -106,34 +137,30 @@ export function resolveLocks(
   const inDraft = new Map(working.map((r) => [r.key, r.uri]));
   for (const lock of locks) {
     if (!lockActive(lock, now)) continue;
-    const copies = baseline.filter((r) => r.uri === lock.track_uri),
+    const copies = pinCopies(baseline, lock),
       pinned = saved.get(known.get(lock.id) ?? ""),
       pinnedRow = pinned?.uri === lock.track_uri ? pinned : undefined,
       atSlot = baseline[lock.position],
       slotRow = atSlot?.uri === lock.track_uri ? atSlot : undefined,
-      fingerprint = stamp(lock.added_at);
+      fingerprint = stamp(lock.added_at),
+      group = groups?.get(lock.id),
+      unknown = copies.some((copy) => copy.date === null);
     let keys: string[] | null;
-    if (reloadConflicts?.has(lock.id)) {
+    if (group?.kind === "contracted") {
       keys = null;
     } else if (fingerprint !== null) {
-      const match = copies.filter((r) => stamp(r.added_at) === fingerprint);
-      if (match.length === 0 && copies.some((r) => stamp(r.added_at) === null)) keys = null;
+      const match = copies.filter((copy) => copy.date === fingerprint);
+      const verifiedCount = group?.date === fingerprint ? group.count : 1;
+      if (unknown && match.length < verifiedCount) keys = null;
       else if (match.length <= 1) keys = match.map((r) => r.key);
-      else keys = slotRow && match.includes(slotRow) ? [slotRow.key] : null;
-    } else if (copies.some((r) => stamp(r.added_at) !== null)) {
-      const made = stamp(lock.created_at),
-        before = copies.filter((r) => {
-          const at = stamp(r.added_at);
-          return made !== null && at !== null && at <= made;
-        }),
-        unknown = copies.some((r) => stamp(r.added_at) === null);
+      else keys = slotRow && match.some((copy) => copy.key === slotRow.key) ? [slotRow.key] : null;
+    } else if (group || copies.some((copy) => copy.date !== null)) {
+      const made = stamp(lock.created_at);
+      const before = legacyCandidates(copies, made);
       if (unknown || made === null) keys = null;
-      else if (before.length <= 1) keys = before.map((r) => r.key);
-      else if (
-        slotRow &&
-        before.includes(slotRow) &&
-        before.every((r) => stamp(r.added_at) === stamp(slotRow.added_at))
-      ) keys = [slotRow.key];
+      else if (before.length <= 1) keys = before.map((copy) => copy.key);
+      else if (slotRow && sharedDate(before) !== null && before.some((copy) => copy.key === slotRow.key))
+        keys = [slotRow.key];
       else keys = null;
     } else if (pinnedRow) {
       keys = [pinnedRow.key];

@@ -11,11 +11,12 @@ import { createToolsClient } from "./client.ts";
 import type { ToolsClient } from "./client.ts";
 import {
   externalIntent,
+  observePinGroups,
   parameterDefaults,
   parameterErrors,
-  pinsWithFewerMatchingCopies,
   resolveLocks,
 } from "./model.ts";
+import type { PinGroupKnowledge } from "./model.ts";
 import type { ExternalResult, Snapshot, TrackLock } from "./types.ts";
 interface Action {
   busy: boolean;
@@ -148,13 +149,14 @@ export function createToolsController(
     claimingLocks = false;
   // The row each pin was last set on in this draft; saved slots decide the rest.
   const pinnedRows = new Map<number, string>();
-  const reloadConflicts = new Set<number>();
+  let pinGroups = new Map<number, PinGroupKnowledge>();
   let pinnedBaseline: WorkshopState["baseline"] | undefined;
   const lockRows = (rows: WorkshopState["baseline"]) =>
     rows.map((o) => ({ key: o.key, uri: o.uri, added_at: o.track.added_at }));
   const lockResolution = (
     items: readonly TrackLock[] = state.locks.items,
     view: Pick<WorkshopState, "baseline" | "working"> = core.getSnapshot(),
+    groups = pinGroups,
   ) => {
     return resolveLocks(
       lockRows(view.baseline),
@@ -162,7 +164,7 @@ export function createToolsController(
       items,
       pinnedBaseline === view.baseline ? pinnedRows : undefined,
       undefined,
-      reloadConflicts,
+      groups,
     );
   };
   // An unresolvable pin blocks preview and save until the user unlocks it.
@@ -215,14 +217,17 @@ export function createToolsController(
     try {
       core.atomic(() => {
         release();
+        const groups = observePinGroups(
+          lockRows(core.getSnapshot().baseline),
+          items,
+          pinGroups,
+        );
         if (
           core.permission("locks").allowed &&
-          core.setLocks((view) => lockResolution(items, view).held)
+          core.setLocks((view) => lockResolution(items, view, groups).held)
         ) {
           confirmedLocks = null;
-          for (const id of reloadConflicts) {
-            if (!items.some((pin) => pin.id === id)) reloadConflicts.delete(id);
-          }
+          pinGroups = groups;
           const conflict = lockConflict(items);
           syncConflictClaim(conflict);
           update("locks", {
@@ -252,18 +257,8 @@ export function createToolsController(
       installing = false;
     }
   }
-  core.onBaselineReplaced((previous, reason) => {
-    if (reason === "save") {
-      reloadConflicts.clear();
-    } else {
-      const ambiguousPins = pinsWithFewerMatchingCopies(
-        lockRows(previous),
-        lockRows(core.getSnapshot().baseline),
-        state.locks.items,
-      );
-      // A second Reload only sees the reduced group. Keep the evidence by pin ID.
-      for (const id of ambiguousPins) reloadConflicts.add(id);
-    }
+  core.onBaselineReplaced((_previous, reason) => {
+    if (reason === "save") pinGroups = new Map();
     // Reload or save can leave the cached pins out of sync with the new rows.
     lockReadGeneration++;
     lockPending = null;
@@ -449,6 +444,7 @@ export function createToolsController(
       ) as TrackLock[];
       if (existing) pinnedRows.delete(existing.id);
       if (value) {
+        if (!existing) pinGroups.delete(value.id);
         if (pinnedBaseline !== view.baseline) pinnedRows.clear();
         pinnedBaseline = view.baseline;
         items.push(value);
