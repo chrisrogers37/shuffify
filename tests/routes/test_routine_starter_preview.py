@@ -132,7 +132,8 @@ def test_preview_lists_existing_shuffle_when_pins_prevent_a_new_one(auth_client,
     }
 
 
-def test_preview_resolves_relocated_legacy_and_dated_copies(auth_client, spotify):
+@pytest.mark.parametrize("mixed", [False, True], ids=["legacy-only", "with-dated-pin"])
+def test_preview_matches_routine_slots_for_relocated_copies(auth_client, spotify, mixed):
     api, _ = spotify
     january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
     items = [{**_item("A", "February"), "added_at": february}, _item("B"),
@@ -140,20 +141,23 @@ def test_preview_resolves_relocated_legacy_and_dated_copies(auth_client, spotify
     _order(api, items)
     workspace_id = workspace_of("user123").id
     uri = items[0]["item"]["uri"]
-    db.session.add_all([
-        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
-                  position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z")),
-        TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
-                  position=2, occurrence_added_at=datetime.fromisoformat(february)),
-    ])
+    db.session.add(TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                             position=0, created_at=datetime.fromisoformat("2026-01-15T00:00:00Z")))
+    if mixed:
+        db.session.add(TrackLock(workspace_id=workspace_id, spotify_playlist_id="target", track_uri=uri,
+                                 position=2, occurrence_added_at=datetime.fromisoformat(february)))
     db.session.commit()
 
     response = auth_client.get(PREVIEW)
 
     assert response.status_code == 200, response.json
     before, after = (response.json["example"][key] for key in ("before", "after"))
-    assert [row["title"] for row in before if row["locked"]] == ["February", "January"]
-    assert before[0] == after[0] and before[2] == after[2]
+    expected = ["February", "January"] if mixed else ["February"]
+    for rows in (before, after):
+        assert [row["title"] for row in rows if row["locked"]] == expected
+    assert before[0] == after[0]
+    if mixed:
+        assert before[2] == after[2]
 
 
 @pytest.mark.parametrize(("rows", "locked_slot"), [

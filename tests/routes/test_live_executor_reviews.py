@@ -697,10 +697,18 @@ def test_reviewed_routine_runs_once_and_stays_paused(workshop, job_type, params)
     workshop.register.assert_not_called()
 
 
-def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop):
+def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop, monkeypatch):
+    from shuffify.shuffle_algorithms.basic import BasicShuffle
+
+    monkeypatch.setattr(BasicShuffle, "shuffle", lambda self, tracks, **kw: [t["uri"] for t in reversed(tracks)])
+    workshop.api.playlists["target"] = [uri(1), uri(2), uri(1), uri(3)]
+    january, february = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
+    workshop.api.occurrence_dates["target"] = [february, january, january, january]
     row = routine(workshop.workspace, JobType.SHUFFLE)
     db.session.add(TrackLock(
         workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
+        created_at=datetime.fromisoformat("2026-01-15T00:00:00Z"),
     ))
     db.session.commit()
 
@@ -712,6 +720,7 @@ def test_legacy_only_shuffle_review_keeps_its_metadata_only_contract(workshop):
     assert response.operation["state"] == "succeeded"
     stored = db.session.get(JobExecution, response.operation["id"])
     assert stored.payload["command"]["config"]["locks"] == [{"position": 0, "track_uri": uri(1)}]
+    assert stored.journal["runtime"]["prepared"][plan_key("shuffle")]["sources"] == [0, 3, 2, 1]
 
 
 @pytest.fixture

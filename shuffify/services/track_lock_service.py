@@ -594,8 +594,11 @@ class TrackLockService:
     @staticmethod
     def get_observed_locked_positions(workspace_id, playlist_id, tracks, snapshot_id):
         """Resolve locks against the current playlist using their observed identity."""
-        observed = ObservedPinRows(tracks, snapshot_id)
-        pins = observed.resolve_locks(TrackLockService.get_locks_for_playlist(workspace_id, playlist_id))
+        locks = TrackLockService.get_locks_for_playlist(workspace_id, playlist_id)
+        if not has_occurrence_pins(locks):
+            # Routine execution uses the saved slots for legacy-only playlists.
+            return {lock.position: lock.track_uri for lock in locks}
+        pins = ObservedPinRows(tracks, snapshot_id).resolve_locks(locks)
         return {position: uri for position, (uri, _, _) in pins.items()}
 
     @staticmethod
