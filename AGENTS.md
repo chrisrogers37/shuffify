@@ -2,6 +2,8 @@
 
 For visual edits, run `npm ci` and `npm run dev -- --mode fixture` in
 `web/`. Open the affected screen with its recorded data.
+Use local fixtures or the harness for interactive testing. Hosted previews
+can reach production.
 
 For changes to sign-in, playlist writes, scheduling, Activity or email, run
 the affected journey through the [local harness](documentation/guides/testing-harness.md).
