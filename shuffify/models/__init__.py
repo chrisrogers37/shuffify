@@ -10,6 +10,7 @@ Usage:
     from shuffify.models import Playlist  # dataclass
 """
 
+from shuffify.models.activity_feed import WorkspaceFeedEvent
 from shuffify.models.db import (
     ActivityLog,
     JobExecution,
@@ -36,6 +37,7 @@ __all__ = [
     "User",
     "WorkspaceSettings",
     "WorkspaceControl",
+    "WorkspaceFeedEvent",
     "WorkshopSession",
     "UpstreamSource",
     "Schedule",

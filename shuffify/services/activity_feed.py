@@ -1,0 +1,341 @@
+"""Workspace Activity presentation and bounded historical reconciliation."""
+
+from datetime import datetime
+from urllib.parse import quote
+
+from sqlalchemy import Integer, String, and_, case, cast, func, or_, select, tuple_
+from sqlalchemy.orm import load_only
+
+from shuffify.enums import ActivityType, BrokenReason, ConnectionStatus, JobType
+from shuffify.models.activity_feed import WorkspaceFeedEvent as Event
+from shuffify.models.activity_feed import is_routine_run, project_source
+from shuffify.models.db import (
+    ActivityLog,
+    JobExecution,
+    Schedule,
+    SpotifyConnection,
+    SpotifyGrantErasure,
+    User,
+    Workspace,
+)
+from shuffify.models.workspace_control import WorkspaceControl
+from shuffify.services.execution_result_service import SCHEDULE_SKIP_REASONS, serialize_execution_detail
+from shuffify.services.page_context_service import add_starter_context
+
+FEED_TYPES = {
+    **{kind.value: kind.value.replace("_", " ").capitalize() for kind in ActivityType},
+    "schedule_run": "Routine run",
+    "schedule_run_rolled_back": "Routine rollback recorded",
+    "undo": "Undo playlist changes",
+    "operation_restore": "Restore a playlist operation",
+    "playlist_visibility": "Playlist visibility",
+    "raid_and_drip": "Collect and add tracks",
+    "spotify_app_broken": "Spotify connection needs repair",
+    "grant_withdrawal": "Spotify access ended",
+    "workspace_activity": "Workspace activity",
+    "routine_partial": "Routine partly completed",
+    "routine_unverified": "Routine changes unverified",
+    "routine_unchanged_failure": "Repeated routine failure",
+    "routine_busy": "Repeated busy playlist",
+    "connection_paused": "Routine connection paused",
+}
+MAX_PAGE = 100
+OPERATION_LABELS = {
+    "raid": "Collect for review", "shuffle": "Reorder existing tracks", "raid_and_shuffle": "Collect then reorder",
+    "raid_and_drip": "Collect then add to playlist", "drip": "Add collected tracks", "rotate": "Rotate with archive",
+}
+RUN_STATUS = {
+    "queued": "The run is queued.",
+    "running": "The run is in progress.",
+    "success": "The run completed.",
+    "failed": "The run failed.",
+    "failed_rolled_back": "The run recorded a rollback. Review its details for the verified outcome.",
+    "skipped": "The run was skipped.",
+}
+LOCAL_REPAIR = {
+    BrokenReason.APP_REJECTED: ("Spotify did not accept the workspace’s app.", "/setup/3"),
+    BrokenReason.USER_NOT_ALLOWED: ("Add your Spotify account to the app’s user list, then reconnect.", "/setup/3"),
+    BrokenReason.ACCESS_REVOKED: ("Spotify access was removed. Reconnect Spotify.", "/setup/4"),
+}
+TRANSITIONS = {
+    "opened": "Opened for review.",
+    "reviewed": "Marked reviewed.",
+    "resolved": "The issue was resolved.",
+    "held": "A scheduled run was skipped because its playlist still needs review.",
+    "corrected": "Later evidence corrected the scheduled outcome.",
+    "repeat": "The issue was recorded again.",
+}
+
+
+def type_options():
+    return [{"value": kind, "label": label} for kind, label in sorted(FEED_TYPES.items(), key=lambda item: item[1])]
+
+
+ORIGINS = ("manual", "scheduler")
+
+
+def _recorded_origin():
+    """Resolve the same source-backed origin for both filtering and presentation."""
+    summary = ActivityLog.metadata_json["triggered_by"].as_string()
+    legacy = JobExecution.result_json["metadata"]["triggered_by"].as_string()
+    receipt = JobExecution.journal["result"]
+    # Check the execution identity without casting potentially malformed legacy JSON to an integer.
+    own_receipt = cast(receipt["execution_id"], String) == cast(JobExecution.id, String)
+    manual_result = and_(
+        JobExecution.kind.in_(("schedule_run", "raid_now", "raid_and_drip", "drip_now")),
+        own_receipt, receipt["triggered_by"].as_string() == "manual",
+    )
+    command = JobExecution.payload["command"]
+    manual_schedule = and_(
+        JobExecution.kind == "schedule_run", cast(JobExecution.payload["version"], String) == "1",
+        cast(command["definition"]["schedule_id"], String) == cast(JobExecution.schedule_id, String),
+        command["triggered_by"].as_string() == "manual",
+    )
+    return case(
+        (Event.local_only.is_(True), None),
+        (JobExecution.scheduled_for.is_not(None), "scheduler"),
+        (or_(manual_result, manual_schedule), "manual"),
+        (summary.in_(ORIGINS), summary),
+        (legacy.in_(ORIGINS), legacy),
+    )
+
+
+def history_visible():
+    """Whether the outer-joined grant allows Spotify history. No connection gives NULL, which hides it."""
+    return and_(
+        SpotifyConnection.status == ConnectionStatus.OK,
+        or_(WorkspaceControl.state.is_(None), WorkspaceControl.state.not_in(("withdrawn", "disconnected"))),
+    )
+
+
+def _event_rows(workspace_id, show_spotify):
+    # Other commands can hold whole playlists; only routine runs carry this fact.
+    starter_attribution = case((
+        or_(JobExecution.kind.is_(None), JobExecution.kind == "schedule_run"),
+        JobExecution.payload["command"]["starter_attribution"],
+    ))
+    # Restrict both the index and every canonical join. A pruned or mismatched source
+    # cannot supply display fields or leave a visible entry, even without FK enforcement.
+    statement = select(Event, ActivityLog, JobExecution, Schedule.id.label("schedule_id"),
+                       Schedule.target_playlist_name, Schedule.job_type, SpotifyGrantErasure.outcome_unknown,
+                       starter_attribution.label("starter_attribution"),
+                       history_visible().label("history_visible"), _recorded_origin().label("origin")).join(
+        Workspace, Workspace.id == Event.workspace_id,
+    ).join(User, User.id == Workspace.user_id).outerjoin(
+        SpotifyConnection, SpotifyConnection.workspace_id == Event.workspace_id,
+    ).outerjoin(WorkspaceControl, WorkspaceControl.workspace_id == Event.workspace_id).outerjoin(
+        ActivityLog, and_(ActivityLog.id == func.coalesce(Event.activity_id, Event.summary_activity_id),
+                          ActivityLog.workspace_id == Event.workspace_id),
+    ).outerjoin(
+        JobExecution, and_(JobExecution.id == Event.execution_id, JobExecution.workspace_id == Event.workspace_id),
+    ).outerjoin(
+        Schedule, and_(Schedule.id == JobExecution.schedule_id, Schedule.workspace_id == Event.workspace_id),
+    ).outerjoin(
+        SpotifyGrantErasure, and_(
+            SpotifyGrantErasure.workspace_id == Event.workspace_id,
+            SpotifyGrantErasure.generation == case((Event.source_kind == "withdrawal", cast(Event.source_id, Integer))),
+        ),
+    ).where(
+        Event.workspace_id == workspace_id, User.is_active.is_(True),
+        or_(Event.activity_id.is_(None), ActivityLog.id.is_not(None)),
+        or_(Event.execution_id.is_(None), JobExecution.id.is_not(None)),
+        or_(Event.source_kind != "withdrawal", SpotifyGrantErasure.workspace_id.is_not(None)),
+    ).options(load_only(JobExecution.id, JobExecution.result_json, JobExecution.scheduled_for,
+                         JobExecution.started_at, JobExecution.completed_at, JobExecution.status,
+                         JobExecution.kind, JobExecution.schedule_id, JobExecution.state,
+                         JobExecution.tracks_added, JobExecution.tracks_total,
+                         JobExecution.starter_incarnation, JobExecution.starter_outcome_version,
+                         JobExecution.starter_outcome, JobExecution.starter_changed_positions))
+    # Recheck the current grant alongside the source. It can have changed since
+    # the request read its session. A paused (readable) account differs from withdrawal.
+    visible = Event.local_only.is_(True)
+    return statement.where(or_(visible, history_visible()) if show_spotify else visible)
+
+
+def _run_dto(row):
+    run = row.JobExecution
+    evidence = run.result_json if isinstance(run.result_json, dict) else {}
+    detail = serialize_execution_detail(evidence)
+    if detail.get("execution_id", run.id) != run.id:
+        detail = serialize_execution_detail(None)
+    # The journal, payload, raw error text and cross-workspace blocker ID are private.
+    value = {
+        "id": run.id, "started_at": run.started_at.isoformat(), "completed_at": (
+            run.completed_at.isoformat() if run.completed_at else None
+        ), "status": run.status, "tracks_added": run.tracks_added, "tracks_total": run.tracks_total,
+        "error_message": None, "result_detail": detail, "schedule_id": row.schedule_id,
+        "schedule_name": row.target_playlist_name, "job_type": row.job_type if row.job_type in JobType else "unknown",
+        "triggered_by": row.origin,
+    }
+    code = evidence.get("schedule_skip_code")
+    if run.status == "skipped" and isinstance(code, str) and code in SCHEDULE_SKIP_REASONS:
+        value["scheduled_skip"] = {"scheduled_for": value["started_at"], "reason": SCHEDULE_SKIP_REASONS[code]}
+    return add_starter_context(value, run, row.starter_attribution)
+
+
+def _entry(row, show_spotify):
+    event, activity = row.WorkspaceFeedEvent, row.ActivityLog
+    show_spotify = show_spotify and row.history_visible
+    title = FEED_TYPES.get(event.type, FEED_TYPES["workspace_activity"])
+    value = {"id": event.id, "type": event.type, "title": title, "occurred_at": event.occurred_at.isoformat(),
+             "state": event.state, "description": title, "href": None, "run": None, "activity": None, "history": []}
+    if row.origin is not None:
+        value["triggered_by"] = row.origin
+    if event.type == "spotify_app_broken" and activity is not None:
+        metadata = activity.metadata_json if isinstance(activity.metadata_json, dict) else {}
+        reason = metadata.get("reason")
+        value["description"], value["href"] = LOCAL_REPAIR.get(
+            reason if isinstance(reason, str) else None,
+            ("Check the workspace’s Spotify connection.", "/setup/problem"),
+        )
+    elif event.type == "grant_withdrawal":
+        value["description"] = ("Spotify access ended before the last changes could be verified."
+                                if row.outcome_unknown else "Spotify access ended for this workspace.")
+        value["href"] = "/settings"
+    elif show_spotify and row.JobExecution is not None and is_routine_run(row.JobExecution):
+        run = _run_dto(row)
+        value["run"] = run
+        value["description"] = run.get("scheduled_skip", {}).get("reason") or RUN_STATUS.get(
+            run["status"], "Run status unavailable.",
+        )
+        if run["schedule_id"] is not None:
+            value["href"] = f"/routines?routine_id={run['schedule_id']}&view=history"
+    elif show_spotify and row.JobExecution is not None:
+        value["operation_id"] = row.JobExecution.id
+        value["description"] = {
+            "queued": "Queued.", "running": "In progress.", "compensating": "Restoration in progress.",
+            "succeeded": "Completed.", "failed": "The operation failed.", "rolled_back": "A rollback was recorded.",
+            "needs_attention": "This operation needs review.",
+        }.get(row.JobExecution.state, "Operation status unavailable.")
+    if show_spotify and activity is not None and value["run"] is None and event.type != "spotify_app_broken":
+        # Read the existing owner-visible description, never arbitrary producer metadata or raw errors.
+        description = activity.description if event.type != "workspace_activity" else title
+        origin = row.origin
+        if origin == "manual" and description.startswith("Manual "):
+            operation, separator, detail = description[7:].partition(":")
+            if separator and operation in OPERATION_LABELS:
+                description = f"Manual {OPERATION_LABELS[operation]}:{detail}"
+        value["description"] = (
+            f"{description} · {value['description']}" if row.JobExecution is not None else description
+        )
+        value["activity"] = {
+            "id": activity.id, "activity_type": event.type, "description": description,
+            "playlist_id": activity.playlist_id, "playlist_name": activity.playlist_name,
+            "created_at": activity.created_at.isoformat(), "metadata": None,
+            "triggered_by": origin,
+        }
+        if activity.playlist_id:
+            value["href"] = "/workshop/" + quote(activity.playlist_id, safe="")
+    return value
+
+
+def _cursor(value):
+    if not isinstance(value, str) or len(value) > 80:
+        raise ValueError("Invalid feed cursor")
+    date, marker, suffix = value.partition("|")
+    moment = datetime.fromisoformat(date)
+    if marker != "|" or not suffix.isascii() or not suffix.isdecimal() or moment.tzinfo is None:
+        raise ValueError("Invalid feed cursor")
+    row_id = int(suffix)
+    if not 0 < row_id <= 2_147_483_647:
+        raise ValueError("Invalid feed cursor")
+    return moment, row_id
+
+
+def list_entries(storage, workspace_id, *, show_spotify, activity_type=None, state=None, origin=None,
+                 cursor=None, limit=25):
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+        raise ValueError("Invalid page size")
+    query = _event_rows(workspace_id, show_spotify).where(Event.root_id.is_(None))
+    if activity_type not in (None, "all"):
+        if activity_type not in FEED_TYPES:
+            raise ValueError("Invalid activity type")
+        query = query.where(Event.type == activity_type)
+    if state not in (None, "all"):
+        if state not in ("open", "reviewed", "resolved"):
+            raise ValueError("Invalid attention state")
+        query = query.where(Event.state == state)
+    if origin not in (None, "all"):
+        if origin not in (*ORIGINS, "unknown"):
+            raise ValueError("Invalid activity origin")
+        recorded = _recorded_origin()
+        query = query.where(recorded.is_(None) if origin == "unknown" else recorded == origin)
+    if cursor is not None:
+        query = query.where(tuple_(Event.occurred_at, Event.id) < _cursor(cursor))
+    rows = storage.execute(query.order_by(Event.occurred_at.desc(), Event.id.desc()).limit(limit + 1)).all()
+    entries = [_entry(row, show_spotify) for row in rows[:limit]]
+    next_cursor = None
+    if len(rows) > limit:
+        last = entries[-1]
+        next_cursor = f"{last['occurred_at']}|{last['id']}"
+    return {"entries": entries, "next_cursor": next_cursor, "types": type_options()}
+
+
+def lookup_entry(storage, workspace_id, *, show_spotify, entry_id=None, run_id=None):
+    if (entry_id is None) == (run_id is None):
+        raise ValueError("Choose exactly one feed target")
+    base = _event_rows(workspace_id, show_spotify)
+    query = base
+    if run_id is not None:
+        query = query.where(Event.root_id.is_(None), Event.execution_id == run_id, Event.source_kind == "execution")
+    else:
+        query = query.where(Event.id == entry_id)
+    row = storage.execute(query).one_or_none()
+    if row is None:
+        return None
+    if row.WorkspaceFeedEvent.root_id is not None:
+        # Only an old, coalesced app-event bookmark is an alias. Ordinary incident
+        # transition IDs are never an alternate entry point to a root.
+        if row.WorkspaceFeedEvent.source_kind != "activity" or row.WorkspaceFeedEvent.transition != "recorded":
+            return None
+        row = storage.execute(base.where(
+            Event.id == row.WorkspaceFeedEvent.root_id, Event.root_id.is_(None),
+        )).one_or_none()
+        if row is None:
+            return None
+    entry = _entry(row, show_spotify)
+    if entry["state"] is not None:
+        rows = storage.execute(base.with_only_columns(Event.occurred_at, Event.transition).where(
+            Event.root_id == entry["id"], Event.transition.in_(TRANSITIONS),
+        ).order_by(
+            Event.occurred_at.desc(), Event.id.desc(),
+        ).limit(MAX_PAGE))
+        entry["history"] = [
+            {"occurred_at": moment.isoformat(), "description": TRANSITIONS[transition]} for moment, transition in rows
+        ]
+    if entry_id is not None:
+        entry["id"] = entry_id
+    return entry
+
+
+_SOURCES = {
+    "activity": (ActivityLog, ActivityLog.id,
+                 (ActivityLog.activity_type, ActivityLog.created_at, ActivityLog.metadata_json)),
+    "execution": (JobExecution, JobExecution.id,
+                  (JobExecution.kind, JobExecution.schedule_id, JobExecution.started_at,
+                   JobExecution.starter_outcome_version)),
+    "withdrawal": (SpotifyGrantErasure, SpotifyGrantErasure.generation, (SpotifyGrantErasure.observed_at,)),
+}
+
+
+def backfill_watermarks(storage, workspace_id):
+    """Capture a fixed upper bound for each source. New ORM inserts index themselves transactionally."""
+    return {kind: storage.scalar(select(func.max(key)).where(model.workspace_id == workspace_id)) or 0
+            for kind, (model, key, _) in _SOURCES.items()}
+
+
+def backfill_page(storage, workspace_id, source_kind, *, after=0, watermark, limit=100):
+    """Import one owner-scoped page as history only, sharing the durable producer identity."""
+    if source_kind not in _SOURCES or after < 0 or watermark < 0 or not 1 <= limit <= MAX_PAGE:
+        raise ValueError("Invalid historical page")
+    # Match grant erasure's workspace-before-source lock order. Concurrent
+    # backfills can share this lock until the page's inserts commit.
+    storage.execute(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update(read=True, key_share=True))
+    model, key, fields = _SOURCES[source_kind]
+    rows = storage.scalars(select(model).where(
+        model.workspace_id == workspace_id, key > after, key <= watermark,
+    ).options(load_only(model.workspace_id, key, *fields)).order_by(key).limit(limit).with_for_update(read=True)).all()
+    connection = storage.connection()
+    added = sum(project_source(connection, row, historical=True) for row in rows)
+    return {"examined": len(rows), "inserted": added,
+            "next_after": getattr(rows[-1], key.key) if len(rows) == limit else None}

@@ -2,6 +2,7 @@
   "success": true,
   "category": "success",
   "signed_in": true,
+  "activity_feed_enabled": true,
   "user": {
     "id": "alice",
     "display_name": "Alice",

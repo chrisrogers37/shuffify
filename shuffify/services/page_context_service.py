@@ -68,8 +68,14 @@ def serialize_activity_execution(execution):
     command = execution.payload.get("command") if isinstance(execution.payload, dict) else None
     if (execution.kind == "schedule_run" or "scheduled_skip" in row) and isinstance(command, dict):
         row["triggered_by"] = triggered_by(command) or row["triggered_by"]
-        captured = command.get("starter_attribution")
-        if isinstance(captured, dict) and captured.get("policy_version") == STARTER_POLICY_VERSION:
+    captured = command.get("starter_attribution") if isinstance(command, dict) else None
+    return add_starter_context(row, execution, captured)
+
+
+def add_starter_context(row, execution, captured):
+    """Use the same retained starter evidence in exact history and the owner feed."""
+    if (execution.kind == "schedule_run" or "scheduled_skip" in row) and isinstance(captured, dict):
+        if captured.get("policy_version") == STARTER_POLICY_VERSION:
             label, zone = captured.get("target_label"), captured.get("timezone")
             if isinstance(label, str) and label:
                 row["schedule_name"] = label

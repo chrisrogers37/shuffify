@@ -84,7 +84,7 @@ export function isConnected(snapshot: SessionState): boolean {
     snapshot.session.setup.spotify_connected
   );
 }
-export function AuthGuard({ children }: { children: ReactNode }) {
+export function AuthGuard({ children, returnTo }: { children: ReactNode; returnTo?: string }) {
   const snapshot = useSession(),
     { session } = useServices(),
     signedIn = snapshot.status === "ready" && snapshot.session.signed_in,
@@ -128,6 +128,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
                 method="get"
                 data-navigation
               >
+                {returnTo && <input type="hidden" name="next" value={returnTo} />}
                 <ConsentCheckbox id="reconnect-consent" />
                 <Button type="submit">Continue with Google</Button>
               </form>

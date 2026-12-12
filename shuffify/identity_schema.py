@@ -12,6 +12,7 @@ def rebuild_guidance(target):
 
 
 SQLITE_REBUILD = rebuild_guidance("SQLite file")
+UPGRADE_COMMAND = "`FLASK_APP=run:app SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db upgrade`."
 
 
 def workspace_owner_problem(connection):
@@ -48,10 +49,15 @@ def startup_problem(connection, *, creates_tables):
         for check in schema.get_check_constraints("spotify_connections")
     ):
         if MigrationContext.configure(connection).get_current_heads():
-            return (
-                "The Spotify app bindings require migration. Run "
-                "`FLASK_APP=run:app SCHEDULER_ENABLED=false SHUFFIFY_MIGRATION_STEP=1 flask db upgrade`."
-            )
+            return f"The Spotify app bindings require migration. Run {UPGRADE_COMMAND}"
         target = "SQLite file" if sqlite else "PostgreSQL database"
         return f"This unstamped database has legacy Spotify app bindings. {rebuild_guidance(target)}"
+    if sqlite and creates_tables:
+        execution_ddl = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'job_executions'"
+        ).scalar_one_or_none()
+        if execution_ddl and "AUTOINCREMENT" not in execution_ddl.upper():
+            if MigrationContext.configure(connection).get_current_heads():
+                return f"SQLite run IDs require migration for stable Activity links. Run {UPGRADE_COMMAND}"
+            return f"This unstamped database has reusable SQLite run IDs. {SQLITE_REBUILD}"
     return None

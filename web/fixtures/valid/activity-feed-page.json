@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "workspace_id": 1,
+  "show_spotify_history": false,
+  "grant_generation": 0,
+  "entries": [
+    {
+      "id": 42,
+      "type": "connection_paused",
+      "title": "Routine connection paused",
+      "description": "Reconnect Spotify to review your enabled routines.",
+      "href": "/setup/4",
+      "state": "open",
+      "occurred_at": "2026-12-07T09:00:00Z",
+      "history": [],
+      "activity": null,
+      "run": null
+    }
+  ],
+  "next_cursor": null,
+  "types": [
+    {
+      "value": "connection_paused",
+      "label": "Routine connection paused"
+    }
+  ]
+}

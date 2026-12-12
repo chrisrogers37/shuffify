@@ -899,3 +899,54 @@ class TestUpgradeNeverBuildsADatabase:
 
         assert result.exit_code == 0, result.output
         assert _revision(new_database_app) == real_head
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_development_preserves_legacy_run_ids_until_explicit_upgrade(new_database_app, monkeypatch, stamped):
+    from shuffify import create_app
+    from shuffify.models.db import JobExecution, db
+    from tests.workspaces import make_workspace
+
+    runner = new_database_app.test_cli_runner()
+    assert runner.invoke(args=["create-schema"]).exit_code == 0
+    with new_database_app.app_context():
+        workspace = make_workspace()
+        run = JobExecution(workspace_id=workspace.id, status="success")
+        db.session.add(run)
+        db.session.commit()
+        run_id = run.id
+    result = runner.invoke(args=["db", "downgrade", "301000000001"])
+    assert result.exit_code == 0, result.output
+    with new_database_app.app_context(), db.engine.begin() as conn:
+        if not stamped:
+            conn.exec_driver_sql("DROP TABLE alembic_version")
+        before = list(conn.connection.driver_connection.iterdump())
+        assert not sa.inspect(conn).has_table("workspace_feed_events")
+    configure_development_database(monkeypatch, new_database_app)
+    guidance = ("flask db upgrade" if stamped else
+                "Keep the original database.*new, empty SQLite file.*flask create-schema")
+    with pytest.raises(SchemaOutOfDateError, match=guidance):
+        create_app("development")
+    with new_database_app.app_context(), db.engine.connect() as conn:
+        assert list(conn.connection.driver_connection.iterdump()) == before
+
+    if stamped:
+        monkeypatch.setenv(MIGRATION_STEP_VAR, "1")
+        result = create_app("development").test_cli_runner().invoke(args=["db", "upgrade"])
+        assert result.exit_code == 0, result.output
+        monkeypatch.delenv(MIGRATION_STEP_VAR)
+        with create_app("development").app_context(), db.engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT id, status FROM job_executions").one() == (run_id, "success")
+            assert sa.inspect(conn).has_table("workspace_feed_events")
+
+
+def test_fresh_unstamped_development_database_supports_stable_run_ids(new_database_app, monkeypatch):
+    from shuffify import create_app
+    from shuffify.models.db import db
+
+    configure_development_database(monkeypatch, new_database_app)
+    create_app("development")
+    with create_app("development").app_context(), db.engine.connect() as conn:
+        ddl = conn.exec_driver_sql("SELECT sql FROM sqlite_master WHERE name = 'job_executions'").scalar_one()
+        assert "AUTOINCREMENT" in ddl.upper()
+        assert sa.inspect(conn).has_table("workspace_feed_events")
