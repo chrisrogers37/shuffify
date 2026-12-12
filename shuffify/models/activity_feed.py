@@ -5,6 +5,7 @@ from sqlalchemy import case, event, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from shuffify.enums import ActivityType
+from shuffify.models.activity_email import ActivityEmailDelivery
 from shuffify.models.db import ActivityLog, JobExecution, SpotifyGrantErasure, UTCDateTime, db
 
 
@@ -245,8 +246,6 @@ def delete_feed_sources(connection, workspace_id, owned_source):
     """Expire scoped SQLite source references on installations without FK enforcement."""
     table = WorkspaceFeedEvent.__table__
     owned = table.c.workspace_id == workspace_id
-    from shuffify.models.activity_email import ActivityEmailDelivery
-
     source_ids = select(table.c.id).where(owned, owned_source)
     children = table.c.root_id.in_(source_ids)
     deliveries = ActivityEmailDelivery.__table__

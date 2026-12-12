@@ -1,6 +1,10 @@
 """The owner's workspace-scoped Activity email settings."""
 
+from sqlalchemy import update
+
 from shuffify.models.db import UTCDateTime, db
+
+UNSUBMITTED = ("pending", "retryable")
 
 
 class ActivityEmailRecipient(db.Model):
@@ -56,3 +60,14 @@ class ActivityEmailDelivery(db.Model):
                            name="ck_activity_email_state"),
         db.Index("ix_activity_email_work", "state", "available_at", "id"),
     )
+
+
+def cancel_deliveries(storage, workspace_id, *, activity_type=None, event_ids=None):
+    """Cancel a workspace's unsubmitted mail in the caller's transaction."""
+    query = update(ActivityEmailDelivery).where(ActivityEmailDelivery.workspace_id == workspace_id,
+                                                ActivityEmailDelivery.state.in_(UNSUBMITTED))
+    if activity_type is not None:
+        query = query.where(ActivityEmailDelivery.activity_type == activity_type)
+    if event_ids is not None:
+        query = query.where(ActivityEmailDelivery.event_id.in_(event_ids))
+    return storage.execute(query.values(state="canceled").execution_options(synchronize_session=False)).rowcount

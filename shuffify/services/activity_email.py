@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from shuffify.models.activity_email import ActivityEmailPreference as Preference
 from shuffify.models.activity_email import ActivityEmailRecipient as Recipient
+from shuffify.models.activity_email import cancel_deliveries
 from shuffify.models.db import User, Workspace, db
 from shuffify.services import account_closure
 from shuffify.services.activity_feed import FEED_TYPES, type_options
@@ -99,8 +100,6 @@ def _recipient(storage, workspace_id, now):
 
 def invalidate_recipient(storage, recipient, now):
     """Advance the fence after any change to the effective recipient."""
-    from shuffify.services.activity_deliveries import cancel_deliveries
-
     cancel_deliveries(storage, recipient.workspace_id)
     recipient.version += 1
     recipient.effective_at = now
@@ -122,8 +121,6 @@ def set_preference(storage, workspace_id, activity_type, enabled, now):
             storage.add(Preference(workspace_id=workspace_id, activity_type=activity_type,
                                    enabled=True, version=1, effective_at=now))
     elif preference.enabled != enabled:
-        from shuffify.services.activity_deliveries import cancel_deliveries
-
         if not enabled:
             cancel_deliveries(storage, workspace_id, activity_type=activity_type)
         preference.enabled = enabled
