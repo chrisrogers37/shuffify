@@ -5,7 +5,7 @@ run compares its review with the current state is exercised where it happens.
 """
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -37,7 +37,7 @@ from shuffify.services.source_resolver import SourceResolver
 from shuffify.services.source_resolver.direct_api_pathway import DirectAPIPathway
 from shuffify.services.upstream_source_service import UpstreamSourceService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
-from shuffify.spotify.exceptions import SpotifyAPIError, SpotifyNotFoundError
+from shuffify.spotify.exceptions import SpotifyAPIError, SpotifyNotFoundError, SpotifyRateLimitError
 from shuffify.worker import OperationWorker
 from tests.paths import api_path
 from tests.queued_operations import post_and_run, run_operation, scoped_history, worker_api
@@ -794,12 +794,15 @@ def test_reviewed_shuffle_refuses_relocation_with_legacy_locks_sharing_a_slot(
     (JobType.SHUFFLE, "prepared", "holds", False, "failed"),
     (JobType.SHUFFLE, "prepared", "missing", True, "failed"),
     (JobType.SHUFFLE, "prepared", "wrong-uris", True, "failed"),
+    (JobType.RAID_AND_SHUFFLE, "rate-limited", "moves", False, "failed"),
+    (JobType.RAID_AND_SHUFFLE, "rate-limited", "holds", True, "succeeded"),
     (JobType.SHUFFLE, "attempted", "moves", False, "needs_attention"),
     (JobType.SHUFFLE, "lost-response", "moves", False, "succeeded"),
     (JobType.SHUFFLE, "acknowledged", "moves", False, "succeeded"),
 ], ids=[
     "moving-after-collect", "inputs-after-collect", "valid-legacy-plan", "valid-legacy-batch", "unproved-legacy-review",
-    "missing-sources", "sources-disagree-with-uris", "attempted", "lost-response", "acknowledged",
+    "missing-sources", "sources-disagree-with-uris", "rate-limited-unsafe", "rate-limited-safe",
+    "attempted", "lost-response", "acknowledged",
 ])
 def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_intent(
     workshop, monkeypatch, job_type, cut, mapping, review_matches, outcome,
@@ -854,6 +857,9 @@ def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_inte
             replace(playlist_id, uris)
         raise Crash()
 
+    def reject_replace(playlist_id, uris):
+        raise SpotifyRateLimitError("Retry the rejected Shuffle write", retry_after=60)
+
     def stop_after_ack(journal, step, *args, **kwargs):
         ack(journal, step, *args, **kwargs)
         if step["resource"] == "target":
@@ -866,6 +872,8 @@ def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_inte
         old.setattr(OperationRuntime, "prepare", freeze)
         if cut == "prepared":
             old.setattr(DurableJournal, "ensure_replace", stop_after_preparing)
+        elif cut == "rate-limited":
+            old.setattr(workshop.api, "update_playlist_tracks", reject_replace)
         elif cut in {"attempted", "lost-response"}:
             old.setattr(workshop.api, "update_playlist_tracks", stop_during_replace)
         elif cut == "acknowledged":
@@ -875,8 +883,12 @@ def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_inte
         accepted = workshop.client.post(path, json={"reviewed_scope": reviewed})
         assert accepted.status_code == 202
         operation_id = accepted.get_json()["operation"]["id"]
-        with pytest.raises(Crash):
-            run_operation(workshop.client, workshop.api, operation_id, accepted)
+        if cut == "rate-limited":
+            deferred = run_operation(workshop.client, workshop.api, operation_id, accepted)
+            assert deferred.operation["state"] == "running"
+        else:
+            with pytest.raises(Crash):
+                run_operation(workshop.client, workshop.api, operation_id, accepted)
 
     repository = OperationRepository()
     frozen = repository.get(operation_id).journal
@@ -887,16 +899,27 @@ def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_inte
     target_batches = [batch for plan in frozen["plans"] if plan["resource"] == "target" for batch in plan["batches"]]
     expected_state = {
         "prepared": "prepared",
+        "rate-limited": "rejected",
         "attempted": "dispatched",
         "lost-response": "dispatched",
         "acknowledged": "acknowledged",
     }.get(cut)
     assert [batch["state"] for batch in target_batches] == ([expected_state] if expected_state else [])
-    if cut in {"attempted", "lost-response"}:
+    if cut in {"attempted", "lost-response", "rate-limited"}:
         assert target_batches[0]["attempts"] == 1
     collect_writes = [("add", "collection", [uri(8)])] if job_type == JobType.RAID_AND_SHUFFLE else []
     target_write = ("replace", "target", desired)
     assert workshop.api.writes == collect_writes + ([target_write] if cut in {"lost-response", "acknowledged"} else [])
+    if cut == "rate-limited":
+        rejected = target_batches[0]
+        assert rejected["last_http_status"] == 429
+        assert rejected["next_attempt_at"]
+        assert [step["name"] for step in frozen["boundaries"]["accepted"]] == ["raid"]
+        assert workshop.api.playlists["target"] == baseline
+        # Make the durable provider deadline due without waiting or bypassing recovery.
+        rejected["next_attempt_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        with repository.engine.begin() as connection:
+            connection.execute(update(JobExecution).where(JobExecution.id == operation_id).values(journal=frozen))
 
     monkeypatch.setattr(BasicShuffle, "shuffle", lambda *args, **kwargs: pytest.fail("Shuffle was recomputed"))
     expire_lease(repository, operation_id)
@@ -913,6 +936,8 @@ def test_restarted_legacy_collision_shuffle_checks_only_undispatched_target_inte
         assert [step["name"] for step in steps] == (["raid"] if collect_writes else [])
     elif outcome == "needs_attention":
         assert stored["recovery"]["reason"] == "unsettled_dispatch"
+    elif cut == "rate-limited":
+        assert [step["name"] for step in stored["boundaries"]["accepted"]] == ["raid", "shuffle"]
 
 
 @pytest.fixture

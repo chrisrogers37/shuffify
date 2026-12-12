@@ -427,9 +427,8 @@ class RoutineHandler:
         # An accepted Collect is outside this child's dispatch boundary.
         scope = runtime.journal.compensation_scope(document)
         plans = document["plans"][scope["start"]:scope["end"]]
-        if runtime.journal.compensation_has_effects(document) or any(
-            batch.get("attempts", 0) for plan in plans for batch in plan["batches"]
-        ):
+        # A definitive rejection has no target effect. Recheck before sending its retry.
+        if runtime.journal.compensation_has_effects(document):
             return None
         frozen = prepared.get(plan_key("shuffle"))
         if frozen is None and not plans:
