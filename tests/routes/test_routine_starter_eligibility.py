@@ -71,9 +71,9 @@ def _add_disabled_routine(workspace):
     db.session.commit()
 
 
-def test_default_off_has_no_offer_or_spotify_preflight(auth_client, db_app, provider):
+def test_paused_starter_has_no_offer_or_spotify_preflight(auth_client, db_app, provider):
     _, auth = provider
-    db_app.config["SCHEDULER_ENABLED"] = True
+    db_app.config.update(ROUTINE_STARTER_ENABLED=False, SCHEDULER_ENABLED=True)
     for surface in ("library", "routines"):
         offer = _offer(auth_client, surface)
         assert offer["status"] == "unavailable"
@@ -150,15 +150,15 @@ def test_starter_session_preserves_scope_on_rollout_pause_and_breakage(auth_clie
     active = auth_client.get(SESSION).json
     unavailable = {**active, "available": False}
     db_app.config["ROUTINE_STARTER_ENABLED"] = False
-    assert auth_client.get(SESSION).json == unavailable
+    assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "starter_paused"}
     db_app.config.update(ROUTINE_STARTER_ENABLED=True, SCHEDULER_ENABLED=False)
-    assert auth_client.get(SESSION).json == unavailable
+    assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "scheduler_paused"}
     db_app.config["SCHEDULER_ENABLED"] = True
 
     workspace = workspace_of("user123")
     set_workspace_paused(db.session, workspace.id, True)
     db.session.commit()
-    assert auth_client.get(SESSION).json == unavailable
+    assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "workspace_paused"}
     set_workspace_paused(db.session, workspace.id, False)
     db.session.commit()
     assert auth_client.get(SESSION).json == active
@@ -167,7 +167,7 @@ def test_starter_session_preserves_scope_on_rollout_pause_and_breakage(auth_clie
     connection.status = ConnectionStatus.BROKEN
     connection.broken_reason = BrokenReason.APP_REJECTED
     db.session.commit()
-    assert auth_client.get(SESSION).json == unavailable
+    assert auth_client.get(SESSION).json == {**unavailable, "unavailable_reason": "spotify_unavailable"}
     connection.credential_generation += 1
     db.session.commit()
     assert auth_client.get(SESSION).json["scope"] != active["scope"]
