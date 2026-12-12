@@ -19,7 +19,7 @@ from shuffify.spotify.http_client import SpotifyHTTPClient
 from tests.services.test_workshop_commit_service import PlaylistAPI
 from tests.workspaces import new_workspace
 
-K, X, H, I = ("spotify:track:" + c * 22 for c in "kxhi")
+K, X, H, FOURTH = ("spotify:track:" + c * 22 for c in "kxhi")
 STAMPS = {"K": "2026-01-01T00:00:00Z", "O": "2026-01-02T00:00:00Z", "H": "2026-01-03T00:00:00Z",
           "I": "2026-01-04T00:00:00Z", "N": "2026-01-05T00:00:00Z"}
 
@@ -51,7 +51,7 @@ def queued(db_app):
     db.session.flush()
     db.session.add(WorkspaceSettings(workspace_id=workspace.id, auto_snapshot_enabled=True))
     db.session.commit()
-    world = World([(K, STAMPS["K"]), (X, STAMPS["O"]), (H, STAMPS["H"]), (I, STAMPS["I"]), (X, STAMPS["N"])])
+    world = World([(K, STAMPS["K"]), (X, STAMPS["O"]), (H, STAMPS["H"]), (FOURTH, STAMPS["I"]), (X, STAMPS["N"])])
     api = object.__new__(SpotifyAPI)
     api._cache, api._user_id = None, None
     api._ensure_valid_token = lambda: None
@@ -112,7 +112,7 @@ def run(runtime):
 
 def test_two_positional_writes_reorder_duplicates_and_keep_every_added_at(queued):
     # [K,O,H,I,N] -> [N,O,K,H,I]; O and N share a URI.
-    _operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3])
+    _operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     result = run(queued.runtime(lease))
     assert result.state == "succeeded"
     assert result.result["target_status"] == "saved"
@@ -124,7 +124,7 @@ def test_two_positional_writes_reorder_duplicates_and_keep_every_added_at(queued
     ]
     assert all(method == "PUT" for method, _ in queued.world.requests)
     assert queued.world.rows() == [(X, STAMPS["N"]), (X, STAMPS["O"]), (K, STAMPS["K"]),
-                                   (H, STAMPS["H"]), (I, STAMPS["I"])]
+                                   (H, STAMPS["H"]), (FOURTH, STAMPS["I"])]
 
 
 def test_same_uri_only_swap_is_written_not_treated_as_a_no_op(queued):
@@ -164,7 +164,7 @@ def test_a_move_spotify_acknowledges_but_did_not_apply_is_not_a_verified_save(qu
 
 def test_failure_after_one_move_reports_partial_and_compensation_never_replaces(queued):
     queued.world.fail_after = 1
-    operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3])
+    operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     with pytest.raises(OperationAborted) as raised:
         run(queued.runtime(lease))
     assert raised.value.result["target_status"] == "partial"
@@ -178,21 +178,20 @@ def test_failure_after_one_move_reports_partial_and_compensation_never_replaces(
 
 
 def test_unique_uri_reorder_and_legacy_commands_keep_the_replace_write(queued):
-    queued.world.uris[:] = [K, H, I]
+    queued.world.uris[:] = [K, H, FOURTH]
     queued.world.stamps[:] = [STAMPS["K"], STAMPS["H"], STAMPS["I"]]
-    _operation, lease = queued.accept([I, K, H], [2, 0, 1])
+    _operation, lease = queued.accept([FOURTH, K, H], [2, 0, 1])
     result = run(queued.runtime(lease))
     assert result.result["target_status"] == "saved"
     assert [list(body) for _, body in queued.world.requests] == [["uris"]]
 
 
 def test_pins_follow_their_own_row_through_positional_moves(queued):
-    from shuffify.models.db import TrackLock
 
     db.session.add(TrackLock(workspace_id=queued.workspace.id, spotify_playlist_id="playlist",
                              track_uri=X, position=4))
     db.session.commit()
-    _operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3])
+    _operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     result = run(queued.runtime(lease))
     assert result.result["target_status"] == "saved"
     assert result.result["bookkeeping"]["locks"] == "completed"
@@ -200,18 +199,18 @@ def test_pins_follow_their_own_row_through_positional_moves(queued):
 
 
 def test_planner_advance_matches_the_frozen_moves():
-    before = {"track_uris": [K, X, H, I, X], "metadata": {}}
-    desired, batches = plan("move", "playlist", before, uris=[X, X, K, H, I], sources=[4, 1, 0, 2, 3])
-    assert desired["track_uris"] == [X, X, K, H, I]
+    before = {"track_uris": [K, X, H, FOURTH, X], "metadata": {}}
+    desired, batches = plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=[4, 1, 0, 2, 3])
+    assert desired["track_uris"] == [X, X, K, H, FOURTH]
     assert len(batches) == 2
     state = before
     for item in batches:
         state = advance(state, item)
     assert state == desired
     with pytest.raises(ValueError):
-        plan("move", "playlist", before, uris=[X, X, K, H, I], sources=[0, 1, 2, 3, 4])
+        plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=[0, 1, 2, 3, 4])
     with pytest.raises(ValueError):
-        plan("move", "playlist", before, uris=[X, X, K, H, I], sources=None)
+        plan("move", "playlist", before, uris=[X, X, K, H, FOURTH], sources=None)
 
 
 @pytest.mark.parametrize("snapshot", ["1", "2"])
@@ -227,7 +226,7 @@ def test_dispatched_same_uri_move_is_never_inferred_from_content(snapshot):
 
 
 def test_each_positional_put_carries_the_snapshot_its_preflight_verified(queued):
-    _operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3], added_at=[
+    _operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3], added_at=[
         STAMPS[name] for name in "KOHIN"])
     assert run(queued.runtime(lease)).state == "succeeded"
     snapshots = [body["snapshot_id"] for _, body in queued.world.requests]
@@ -289,10 +288,10 @@ def test_a_positional_save_does_not_advertise_restore(queued):
     from shuffify.services.operations.restoration import RestoreUnavailable, capture_restore
 
     queued.world.fail_after = 1
-    operation, lease = queued.accept([X, X, K, H, I], [4, 1, 0, 2, 3])
+    operation, lease = queued.accept([X, X, K, H, FOURTH], [4, 1, 0, 2, 3])
     with pytest.raises(OperationAborted):
         run(queued.runtime(lease))
     queued.runtime(lease).journal.compensate()
-    row = OperationRepository().get(operation.id) if hasattr(OperationRepository, "get") else operation
+    row = OperationRepository().get(operation.id)
     with pytest.raises(RestoreUnavailable):
         capture_restore(row, queued.workspace.id)

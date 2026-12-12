@@ -861,7 +861,9 @@ class DurableJournal:
                     if self._verdict(resource, observed, before) != CURRENT:
                         return self._attention("external_edit", {resource: observed})
                     item["snapshot_before"] = observed.get("snapshot_id")
-                    if self._is_move(item) and not (isinstance(item["snapshot_before"], str) and item["snapshot_before"]):
+                    if self._is_move(item) and not (
+                        isinstance(item["snapshot_before"], str) and item["snapshot_before"]
+                    ):
                         # A positional write is only safe against the exact playlist version just verified.
                         return self._attention("external_edit", {resource: observed})
                 try:

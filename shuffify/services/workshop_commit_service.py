@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from shuffify.enums import ActivityType, SnapshotType
 from shuffify.services.activity_log_service import ActivityLogService
-from shuffify.services.occurrence_moves import fingerprints, plan_moves, verify_occurrences
+from shuffify.services.occurrence_moves import fingerprints, verify_occurrences
 from shuffify.services.operations.control import propagate_control
 from shuffify.services.playlist_lock import playlist_lock
 from shuffify.services.playlist_service import PlaylistAccessError, PlaylistService
