@@ -28,6 +28,7 @@ from shuffify.models.db import (
 )
 from shuffify.services.operations.commands.registry import COMMAND_HANDLERS
 from shuffify.services.operations.commands.routine_facts import BINDING_KEY, plan_key
+from shuffify.services.operations.journal import DurableJournal
 from shuffify.services.operations.repository import OperationRepository
 from shuffify.services.operations.runtime import OperationRuntime
 from shuffify.services.playlist_snapshot_service import PlaylistSnapshotService
@@ -42,6 +43,7 @@ from tests.paths import api_path
 from tests.queued_operations import post_and_run, run_operation, scoped_history, worker_api
 from tests.routes.live_review_helpers import binding_bundle, history, post_context, seed_history, serving
 from tests.routes.test_live_raid_outcomes import MutableSpotify, uri
+from tests.services.operations.test_crash_recovery import Crash, expire_lease
 from tests.workspaces import new_workspace, workspace_of
 
 DIGEST = "a" * 64
@@ -64,7 +66,7 @@ class Spotify(MutableSpotify):
         if playlist_id in self.failing:
             raise self.failing[playlist_id]
         metadata = super().get_playlist(playlist_id, **kwargs)
-        if playlist_id in self.occurrence_dates:
+        if hasattr(self, "revisions"):
             metadata["snapshot_id"] = str(self.revisions[playlist_id])
         if playlist_id in self.foreign:
             metadata["owner"] = {"id": "someone-else"}
@@ -88,6 +90,11 @@ class Spotify(MutableSpotify):
             self.revisions[playlist_id] += 1
             self.occurrence_dates[playlist_id] = ["2026-01-04T00:00:00Z"] * len(uris)
         return result
+
+    def playlist_add_items(self, playlist_id, uris, position=None):
+        super().playlist_add_items(playlist_id, uris, position)
+        if hasattr(self, "revisions"):
+            self.revisions[playlist_id] += 1
 
 
 @pytest.fixture
@@ -695,8 +702,7 @@ def moved_pin(workshop):
     date, other = "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"
     workshop.api.playlists["target"] = [uri(1), uri(2), uri(1), uri(3)]
     workshop.api.occurrence_dates["target"] = [date, other, other, other]
-    workshop.api.revisions = {name: repr(uris) for name, uris in workshop.api.playlists.items()}
-    workshop.api.revisions["target"] = 1
+    workshop.api.revisions = dict.fromkeys(workshop.api.playlists, 1)
     db.session.add(TrackLock(
         workspace_id=workshop.workspace.id, spotify_playlist_id="target", track_uri=uri(1), position=0,
         occurrence_added_at=datetime.fromisoformat(date),
@@ -760,6 +766,83 @@ def test_move_after_worker_binding_still_refuses_before_shuffle_dispatch(worksho
 
     assert response.get_json()["operation"]["error_code"] == "review_changed"
     assert workshop.api.writes == []
+
+
+def test_move_between_binding_and_collect_observation_prevents_collection_add(workshop, moved_pin, monkeypatch):
+    workshop.api.playlists["persisted"] = [uri(8)]
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    read = OperationRuntime.read_resource
+
+    def move_before_collect_reads(runtime, resource):
+        if resource == "target" and workshop.api.revisions["target"] == 1:
+            assert BINDING_KEY in runtime.get_journal()["runtime"]["prepared"]
+            moved_pin()
+        return read(runtime, resource)
+
+    monkeypatch.setattr(OperationRuntime, "read_resource", move_before_collect_reads)
+    response = post_and_run(workshop.client, workshop.api, api_path(f"/schedules/{row.id}/run"),
+                            json={"reviewed_scope": reviewed})
+
+    assert response.operation["state"] == "failed"
+    assert response.get_json()["operation"]["error_code"] == "review_changed"
+    assert workshop.api.writes == []
+    stored = db.session.get(JobExecution, response.operation["id"])
+    collect = stored.journal["runtime"]["prepared"][plan_key("raid")]
+    assert collect["before"]["target"]["snapshot_id"] == "2"
+    assert [action["resource"] for action in collect["actions"]] == ["collection"]
+
+
+@pytest.mark.parametrize("legacy_mismatch", [False, True])
+def test_replay_sends_only_a_collect_frozen_against_the_reviewed_revision(
+    workshop, moved_pin, monkeypatch, legacy_mismatch,
+):
+    from shuffify.services.operations.commands import routines
+
+    workshop.api.playlists["persisted"] = [uri(8)]
+    row = routine(workshop.workspace, JobType.RAID_AND_SHUFFLE)
+    reviewed = scope(routine_review(workshop.client, row.id))
+    accepted = workshop.client.post(api_path(f"/schedules/{row.id}/run"), json={"reviewed_scope": reviewed})
+    assert accepted.status_code == 202
+    operation_id = accepted.get_json()["operation"]["id"]
+    ensure_add = DurableJournal.ensure_add
+    prepare = OperationRuntime.prepare
+
+    def crash_after_freeze(journal, resource, *args, **kwargs):
+        ensure_add(journal, resource, *args, **kwargs)
+        assert resource == "collection"
+        raise Crash("before the frozen collection add was sent")
+
+    def move_after_binding(runtime, name, calculate):
+        value = prepare(runtime, name, calculate)
+        if name == BINDING_KEY:
+            moved_pin()
+        return value
+
+    with monkeypatch.context() as cut:
+        cut.setattr(DurableJournal, "ensure_add", crash_after_freeze)
+        if legacy_mismatch:
+            # Create the frozen plan the previous code could leave behind on a crash.
+            cut.setattr(routines, "_require_collect_review", lambda *args: None)
+            cut.setattr(OperationRuntime, "prepare", move_after_binding)
+        with pytest.raises(Crash):
+            run_operation(workshop.client, workshop.api, operation_id, accepted)
+    repository = OperationRepository()
+    stored = repository.get(operation_id)
+    assert stored.journal["boundaries"]["current"]["name"] == "raid"
+    plan, = stored.journal["plans"]
+    assert (plan["resource"], plan["batches"][0]["state"], workshop.api.writes) == ("collection", "prepared", [])
+
+    expire_lease(repository, operation_id)
+    response = run_operation(workshop.client, workshop.api, operation_id, accepted)
+
+    if legacy_mismatch:
+        assert response.operation["state"] == "failed"
+        assert response.get_json()["operation"]["error_code"] == "review_changed"
+        assert workshop.api.writes == []
+    else:
+        assert response.operation["state"] == "succeeded", response.get_json()
+        assert [write for write in workshop.api.writes if write[1] == "collection"] == [("add", "collection", [uri(8)])]
 
 
 def test_review_and_worker_refuse_two_pins_claiming_the_moved_slot(workshop, moved_pin):

@@ -175,6 +175,31 @@ test("one visible date match with an unknown sibling needs proof for this Spotif
   }
 });
 
+test("all pins that claim the same saved row are unresolved regardless of read order", async () => {
+  const { resolveLocks } = await import("../src/pages/workshop/tools/model.ts");
+  const newer = { key: "newer", uri: uri(1), added_at: "2026-02-01T00:00:00Z" };
+  const older = { key: "older", uri: uri(1), added_at: "2026-01-01T00:00:00Z" };
+  const other = { key: "other", uri: uri(2), added_at: older.added_at };
+  const rows = [newer, other, older];
+  const dated = {
+    id: 41, track_uri: older.uri, position: 0, lock_tier: "super",
+    expires_at: null, added_at: older.added_at,
+  };
+  const legacy = {
+    ...dated, id: 42, position: 2, added_at: null, created_at: "2026-01-15T00:00:00Z",
+  };
+  const unrelated = { ...dated, id: 43, track_uri: other.uri, position: 1 };
+  const locks = [dated, legacy, unrelated];
+  const result = resolveLocks(rows, rows, locks);
+  assert.deepEqual(result, resolveLocks(rows, rows, [...locks].reverse()));
+  assert.deepEqual(result.held, { other: true });
+  assert.deepEqual(result.byKey, { other: unrelated });
+  assert.deepEqual(result.keysByLock, { 41: [], 42: [], 43: ["other"] });
+  assert.deepEqual(Object.keys(result.conflicts), ["41", "42"]);
+  assert.match(result.overlappingRows.older, /Remove this lock/);
+  assert.deepEqual(resolveLocks(rows, [newer, other], locks).conflicts, result.conflicts);
+});
+
 test("all seven algorithms use server defaults and metadata constraints", async () => {
   const m = await import("../src/pages/workshop/tools/model.ts");
   assert.equal(algorithms.length, 7);

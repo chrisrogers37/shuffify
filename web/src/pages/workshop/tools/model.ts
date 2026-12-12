@@ -103,6 +103,8 @@ export interface LockResolution {
   keysByLock: Record<number, string[]>;
   /** Pins whose row cannot be told from another copy; they hold nothing. */
   conflicts: Record<number, string>;
+  /** Saved rows claimed by more than one pin. */
+  overlappingRows: Record<string, string>;
 }
 const stamp = (value: string | null | undefined) =>
   snapshotDate(value ?? null)?.getTime() ?? null;
@@ -228,9 +230,11 @@ export function resolveLocks(
     byKey: {},
     keysByLock: {},
     conflicts: {},
+    overlappingRows: {},
   };
   const saved = new Map(baseline.map((r) => [r.key, r]));
   const inDraft = new Map(working.map((r) => [r.key, r.uri]));
+  const claims = new Map<string, TrackLock[]>();
   for (const lock of locks) {
     if (!lockActive(lock, now)) continue;
     const copies = pinCopies(baseline, lock),
@@ -279,20 +283,34 @@ export function resolveLocks(
     } else if (slotRow) {
       keys = [slotRow.key];
     } else keys = copies.length <= 1 ? copies.map((r) => r.key) : null;
+    out.keysByLock[lock.id] = [];
     if (keys === null) {
-      out.keysByLock[lock.id] = [];
       out.conflicts[lock.id] =
         occurrenceSnapshotId !== undefined || group?.kind === "snapshot-bound"
           ? "Workshop cannot tell which copy was pinned. Check current Spotify, then Reload from Spotify. If the pin is still unresolved, choose Remove this lock in Track locks and pin the copy you want."
           : "Workshop cannot tell which copy was pinned. Choose Remove this lock in Track locks, then pin the copy you want.";
       continue;
     }
-    keys = keys.filter((key) => inDraft.get(key) === lock.track_uri);
-    out.keysByLock[lock.id] = keys;
     for (const key of keys) {
-      out.held[key] = true;
-      out.byKey[key] ??= lock;
+      const pins = claims.get(key);
+      if (pins) pins.push(lock);
+      else claims.set(key, [lock]);
     }
+  }
+  // Evaluate overlap on the saved rows before projecting any holds into the draft.
+  for (const [key, pins] of claims) {
+    if (pins.length > 1) {
+      const message =
+        "More than one saved lock points to this copy. In Track locks, use Remove this lock on the lock you want to release.";
+      out.overlappingRows[key] = message;
+      for (const pin of pins) out.conflicts[pin.id] = message;
+      continue;
+    }
+    const pin = pins[0]!;
+    if (inDraft.get(key) !== pin.track_uri) continue;
+    out.keysByLock[pin.id] = [key];
+    out.held[key] = true;
+    out.byKey[key] = pin;
   }
   return out;
 }

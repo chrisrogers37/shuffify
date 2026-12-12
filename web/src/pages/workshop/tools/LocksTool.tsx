@@ -33,7 +33,7 @@ export function LockRowAction({
       requiresPinSnapshot(workshop.baseline, occurrence.key),
     reason = !baselineRow
       ? "Save this track to the playlist first."
-      : p.reason || (needsCompleteDates
+      : p.reason || resolution.overlappingRows[occurrence.key] || (needsCompleteDates
         ? pinCompleteDatesRequiredMessage
         : needsReload ? pinSnapshotRequiredMessage : ""),
     wait = useRetry(s.retryUntil);
@@ -68,7 +68,7 @@ export function LockRowAction({
           Open Spotify comparison
         </Button>
       )}
-      {s.conflict && (
+      {s.conflict && s.conflict !== reason && (
         <p role="alert" className="sh-tools-error">
           {s.conflict}
         </p>
@@ -166,7 +166,7 @@ export function LocksTool({ controller: c, openReview }: WorkshopToolContext) {
               <h4>{track?.name ?? lock.track_uri}</h4>
               <p>{lockLabel(lock)}</p>
               {unresolved ? (
-                <p className="sh-tools-muted">Pinned copy unconfirmed.</p>
+                <p className="sh-tools-muted">Pinned copy unconfirmed. Saved position {lock.position + 1}.</p>
               ) : (
                 <p className="sh-tools-muted">
                   {rows.length} matching{" "}

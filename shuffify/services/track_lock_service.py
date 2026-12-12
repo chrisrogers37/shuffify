@@ -759,10 +759,10 @@ class TrackLockService:
 
             new_snapshot = None
             if anchored or (
-                new_by_old is not None and before_dates is not None and after_snapshot_id and (dated or new_date)
+                new_by_old is not None and old_date is not None and after_snapshot_id and (dated or new_date)
             ):
-                # Carry exact row proof whenever the remaining same-URI rows
-                # cannot distinguish this copy by date alone.
+                # Mapping a slot proves where its row went. Bind a new revision
+                # only when the pin also identified that row before the write.
                 siblings = [after_dates[pos] for pos in after_slots[uri]] if after_dates is not None else []
                 if not occurrence_date_is_unique(new_date, siblings):
                     new_snapshot = after_snapshot_id

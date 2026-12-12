@@ -26,6 +26,7 @@ from shuffify.services.operations.executors.raid import RaidConfig, RaidSource, 
 from shuffify.services.operations.executors.resources import observe_resources
 from shuffify.services.operations.executors.rotate import RotateConfig, execute_rotate, prepare_rotate
 from shuffify.services.operations.executors.shuffle import ShuffleConfig, execute_shuffle, prepare_shuffle
+from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
 from shuffify.services.track_lock_service import ObservedPinRows, TrackLockConflict, has_occurrence_pins
@@ -85,6 +86,29 @@ def _terminal_control(error):
         propagate_control(error)
 
 
+def _review_binds_pins(command):
+    return command.reviewed is not None and "shuffle" in command.steps and has_occurrence_pins(command.config.locks)
+
+
+def _require_pin_review(command, tracks, snapshot_id):
+    try:
+        pins = ObservedPinRows(tracks, snapshot_id).resolve_locks(command.config.locks)
+    except TrackLockConflict:
+        raise ReviewChanged() from None
+    require_review(command, pins=pins, snapshot_id=snapshot_id)
+
+
+def _require_collect_review(command, target):
+    """Verify the exact target observation that gates a reviewed composite's Collect."""
+    if not _review_binds_pins(command):
+        return
+    uris, dates = target.get("track_uris"), target.get(TRACK_ADDED_AT)
+    if not isinstance(uris, list) or not isinstance(dates, list) or len(uris) != len(dates):
+        raise ReviewChanged()
+    rows = ({"uri": uri, "added_at": date} for uri, date in zip(uris, dates, strict=True))
+    _require_pin_review(command, rows, target.get("snapshot_id"))
+
+
 def _initial_binding(runtime, command):
     def capture():
         with Session(runtime.repository.engine) as storage:
@@ -98,17 +122,13 @@ def _initial_binding(runtime, command):
                 )
                 if not enabled:
                     raise CaptureRejected("schedule_disabled", "This scheduled routine is paused.")
-        pins, snapshot_id = None, None
-        if current.reviewed and "shuffle" in current.steps and has_occurrence_pins(current.config.locks):
+        if _review_binds_pins(current):
             observed = WorkshopCommitService(runtime.api).read_complete(
                 current.playlist_id, runtime.workspace.spotify_connection.spotify_id,
             )
-            snapshot_id = observed.snapshot_id
-            try:
-                pins = ObservedPinRows(observed.tracks, snapshot_id).resolve_locks(current.config.locks)
-            except TrackLockConflict:
-                raise ReviewChanged() from None
-        require_review(current, pins=pins, snapshot_id=snapshot_id)
+            _require_pin_review(current, observed.tracks, observed.snapshot_id)
+        else:
+            require_review(current)
         return {"command": current.model_dump(mode="json"), "run_started": True}
 
     return type(command).model_validate(runtime.prepare(BINDING_KEY, capture)["command"])
@@ -249,6 +269,8 @@ def _apply(runtime, command, name):
     prepare, execute = EXECUTORS[name]
     first_prepare = plan_key(name) not in runtime.get_journal().get("runtime", {}).get("prepared", {})
     prepared = prepare(runtime, config, prepare_key=plan_key(name))
+    if name == "raid":
+        _require_collect_review(command, prepared["before"][command.playlist_id])
     if first_prepare:
         if name == "shuffle":
             command = ScheduleRunCommand.model_validate(values["command"])
@@ -333,6 +355,29 @@ def _commit(runtime, name, storage, applied):
 class RoutineHandler:
     def __init__(self, schema):
         self.schema = schema
+
+    def check_forward_replay(self, runtime, document):
+        """Check frozen Collect plans before recovery can send a remaining batch."""
+        current = document.get("boundaries", {}).get("current")
+        if (self.schema is not ScheduleRunCommand or document.get("phase") != "forward"
+                or current is None or current["name"] != "raid"
+                or not any(batch["state"] != "acknowledged" for plan in document["plans"][current["start"]:]
+                           for batch in plan["batches"])):
+            return None
+        prepared = document.get("runtime", {}).get("prepared", {})
+        command = self.schema.model_validate(prepared[BINDING_KEY]["command"])
+        if not _review_binds_pins(command):
+            return None
+        target = prepared.get(plan_key("raid"), {}).get("before", {}).get(command.playlist_id, {})
+        anchor = current["baselines"].get(command.playlist_id, {})
+        try:
+            _require_collect_review(command, target)
+            if target["snapshot_id"] != anchor.get("snapshot_id"):
+                raise ReviewChanged()
+        except ReviewChanged:
+            return build_result(runtime, command, "failed", error_code="review_changed", http_status=409,
+                                message=REVIEW_CHANGED)
+        return None
 
     def __call__(self, runtime):
         try:

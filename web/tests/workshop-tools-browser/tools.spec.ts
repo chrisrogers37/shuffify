@@ -315,6 +315,63 @@ test("an unresolved dated lock can be removed without unlocking the other lock",
   await expect(rows.nth(1)).toContainText("Held");
   await expect(rows.first().getByRole("button", { name: /^Drag/ })).toBeEnabled();
 });
+test("overlapping dated and legacy pins only offer removal by their own saved IDs", async ({ page }) => {
+  const calls = await start(page);
+  const older = workshopTrack(1);
+  const newer = workshopTrack(1, "2026-02-01T12:00:00Z");
+  const other = workshopTrack(2);
+  const current = [newer, other, older];
+  const dated = {
+    id: 41, spotify_playlist_id: "target", track_uri: older.uri, position: 0,
+    added_at: older.added_at, lock_tier: "super", created_at: null, expires_at: null,
+  };
+  const legacy = { ...dated, id: 42, position: 2, added_at: null, created_at: "2026-01-15T12:00:00Z" };
+  const unrelated = { ...dated, id: 43, track_uri: other.uri, position: 1, added_at: other.added_at };
+  let locks = [dated, legacy, unrelated];
+  const removed: number[] = [];
+  await page.route("**/api/workshop/target/current-state", (route) =>
+    route.fulfill({ json: {
+      success: true, representable: true, loaded_at: "2026-02-02T12:00:00Z",
+      snapshot_id: "external-revision", current_tracks: current,
+      current_track_uris: current.map((track) => track.uri),
+    } }),
+  );
+  await page.route("**/api/workshop/target/locks", (route) =>
+    route.fulfill({ json: { success: true, locks } }),
+  );
+  await page.route("**/api/workshop/target/locks/42", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    removed.push(42);
+    locks = [dated, unrelated];
+    return route.fulfill({ json: { success: true, count: 1 } });
+  });
+  await page.getByRole("button", { name: "Compare Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Check current Spotify", exact: true }).click();
+  await panel(page).getByRole("button", { name: "Reload from Spotify", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reload from Spotify?" })
+    .getByRole("button", { name: "Discard edits and reload", exact: true }).click();
+  await close(page);
+
+  const disputedRow = page.locator("[data-occurrence]").nth(2);
+  await expect(disputedRow.getByRole("button", { name: /^Drag/ })).toBeEnabled();
+  await disputedRow.getByRole("button", { name: /^Actions/ }).click();
+  const rowAction = disputedRow.getByRole("button", { name: "Lock for 30 days", exact: true });
+  await expect(rowAction).toBeDisabled();
+  await rowAction.dispatchEvent("click");
+  await open(page, "Track locks");
+  const cards = panel(page).getByRole("listitem").filter({ hasText: older.name });
+  await expect(cards.getByRole("button", { name: "Unlock", exact: true })).toHaveCount(0);
+  await expect(cards.getByRole("button", { name: "Remove this lock", exact: true })).toHaveCount(2);
+  await cards.filter({ hasText: "Saved position 3." })
+    .getByRole("button", { name: "Remove this lock", exact: true }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
+  expect(removed).toEqual([42]);
+  expect(calls.filter((call) => call.path.endsWith("/locks/toggle"))).toHaveLength(0);
+  await close(page);
+  await expect(disputedRow).toContainText("Held");
+  await expect(page.locator("[data-occurrence]").nth(1)).toContainText("Held");
+});
 test("incomplete sibling dates preserve preview holds and disable an unanchored tier change", async ({ page }, info) => {
   const calls = await start(page);
   const dated = workshopTrack(1);

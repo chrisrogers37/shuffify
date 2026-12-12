@@ -436,8 +436,14 @@ export function createToolsController(
     const view = core.getSnapshot();
     const position = view.baseline.findIndex((o) => o.key === key);
     if (position < 0 || !view.working.some((o) => o.key === key)) return;
+    const resolution = lockResolution();
+    const overlap = resolution.overlappingRows[key];
+    if (overlap) {
+      update("locks", { error: overlap, message: "", operationId: null });
+      return;
+    }
     const row = view.baseline[position]!,
-      existing = lockResolution().byKey[key];
+      existing = resolution.byKey[key];
     if (existing && pinTierChangeNeedsCompleteDates(view.baseline, existing)) {
       update("locks", { error: pinCompleteDatesRequiredMessage, message: "", operationId: null });
       return;

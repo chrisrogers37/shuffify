@@ -230,6 +230,11 @@ class OperationWorker:
                     if document.get("abort"):
                         return self._record_failure(lease, runtime, result=document["abort"].get("result"))
                     runtime.check_pending_control()
+                    check_replay = getattr(handler, "check_forward_replay", None)
+                    if check_replay is not None:
+                        refused = check_replay(runtime, document)
+                        if refused is not None:
+                            return self._record_failure(lease, runtime, result=refused)
                     self._protect_recovery(runtime, document)
                     recovered = runtime.journal.resume(
                         on_verified=lambda: self._retain_recovered_proof(runtime),

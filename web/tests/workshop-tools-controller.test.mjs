@@ -361,6 +361,46 @@ test("removing an unresolved saved pin preserves the draft and other pins, and a
   assert.equal(h.c.permission("preview").allowed, true);
 });
 
+for (const removeFirst of [41, 42]) {
+  test(`a conflicting pin can be removed by ID ${removeFirst} without toggling either pin or changing the draft`, async () => {
+    const older = track(1);
+    const newer = track(1, "2026-02-01T00:00:00Z");
+    const other = track(2);
+    const dated = { ...lock(), id: 41, position: 0, added_at: older.added_at };
+    const legacy = { ...lock(), id: 42, position: 2, added_at: null, created_at: "2026-01-15T00:00:00Z" };
+    const unrelated = { ...lock(2), id: 43, position: 1, added_at: other.added_at };
+    let pins = removeFirst === 41 ? [dated, legacy, unrelated] : [legacy, dated, unrelated];
+    const removed = [];
+    const h = await harness((path, init) => {
+      if (path === "/api/workshop/target")
+        return json({ ...context(), tracks: [newer, other, older], snapshot_id: "current-revision" });
+      if (path.endsWith("/locks")) return json({ success: true, locks: pins });
+      if (init.method === "DELETE" && path.endsWith(`/locks/${removeFirst}`)) {
+        removed.push(removeFirst);
+        pins = pins.filter((pin) => pin.id !== removeFirst);
+        return json({ success: true, count: 1 });
+      }
+      return null;
+    });
+    await h.t.initialize();
+    assert.equal(h.c.appendTracks([track(8)], { mode: "append", origin: "catalog" }), true);
+    const draft = h.c.getSnapshot().working;
+    assert.deepEqual(h.c.getPreviewInput().locked_positions, { 1: other.uri });
+    assert.equal(h.t.lockFor(draft[2].key), undefined);
+    assert.equal(h.c.permission("preview").allowed, false);
+    await h.t.toggleLock(draft[2].key);
+    assert.equal(h.calls.some((call) => call.path.endsWith("/locks/toggle")), false);
+    assert.match(h.t.getSnapshot().locks.error, /More than one saved lock/);
+
+    assert.equal(await h.t.removeLock(removeFirst), true);
+    assert.deepEqual(removed, [removeFirst]);
+    assert.equal(h.c.getSnapshot().working, draft);
+    assert.equal(h.t.lockFor(draft[2].key).id, removeFirst === 41 ? 42 : 41);
+    assert.equal(h.t.lockFor(draft[1].key).id, unrelated.id);
+    assert.equal(h.c.permission("preview").allowed, true);
+  });
+}
+
 test("same-instant copies and each copy with an unknown-date sibling need the adopted baseline snapshot", async () => {
   const tracks = [
     track(1), track(2, null), track(1, "2025-12-31T19:00:00-05:00"), track(3),

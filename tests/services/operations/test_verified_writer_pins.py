@@ -138,6 +138,46 @@ def test_drip_checks_the_postwrite_date_of_a_mapped_unique_row_with_no_prewrite_
             assert (saved.position, saved.occurrence_added_at) == (3, datetime.fromisoformat(OLD))
 
 
+@pytest.mark.parametrize("kind", ["drip", "raid", "archive_append"])
+def test_writers_cannot_grant_a_revision_to_a_replacement_with_a_missing_date(
+    routine, request, dates_after_writes, kind,
+):
+    if kind == "archive_append":
+        request.getfixturevalue("cleanup")
+    resource = {"drip": "target", "raid": "collection", "archive_append": "archive"}[kind]
+    playlist = routine.world.playlists[resource]
+    playlist.update(track_uris=[uri(6)], track_added_at=[OLD], snapshot_id="original")
+    pin_id = pin(routine.workspace.id, resource, 6, 0, OLD)
+    # Spotify replaced the row with the same URI; the new timestamp is temporarily unavailable.
+    playlist.update(track_added_at=[None], snapshot_id="external")
+    stamps = [NEW, NEW, None] if kind == "drip" else [None, NEW, NEW]
+    dates_after_writes["POST", f"/playlists/{resource}/items"] = stamps
+    if kind == "archive_append":
+        completed = routine.run_cleanup(routine.enqueue_cleanup("append"))
+    else:
+        row, _ = routine.enqueue(kind)
+        completed = routine.run(row)
+    assert completed.state == "succeeded", completed.journal["result"]
+    assert playlist["snapshot_id"] != "external"
+    position = playlist["track_uris"].index(uri(6))
+    with Session(db.engine) as storage:
+        saved = storage.get(TrackLock, pin_id)
+        assert saved.occurrence_added_at == datetime.fromisoformat(OLD)
+        assert saved.occurrence_snapshot_id is None
+
+    client = routine.app.test_client()
+    with client.session_transaction() as session:
+        session.update(session_values(routine.workspace))
+    with patch("shuffify.routes.require_auth", return_value=routine.factory(routine.workspace)):
+        for observed_date in (None, NEW):
+            playlist["track_added_at"][position] = observed_date
+            reply = client.post(f"/api/workshop/{resource}/locks/toggle", json={
+                "track_uri": uri(6), "position": position, "added_at": observed_date,
+                "lock_id": pin_id, "expected_snapshot_id": playlist["snapshot_id"],
+            })
+            assert (reply.status_code, reply.json["error_code"]) == (409, "stale_pin_baseline")
+
+
 @pytest.mark.parametrize(("source", "after_date"), [
     ("verified", None),
     ("verified", OLD),
