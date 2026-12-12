@@ -1,14 +1,14 @@
 """Prepare a routine shuffle once and apply its frozen ordered intent."""
 
-from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 
 from shuffify.services.executors.base_executor import JobExecutionError, PlaylistVerificationError
-from shuffify.services.operations.planner import content
+from shuffify.services.operations.planner import TRACK_ADDED_AT, content
+from shuffify.services.shuffle_service import ShuffleService
 from shuffify.services.workshop_commit_service import IncompletePlaylistRead, WorkshopCommitService
 from shuffify.shuffle_algorithms.registry import ShuffleRegistry
-from shuffify.shuffle_algorithms.utils import reassemble_with_locks, split_locked_tracks
+from shuffify.shuffle_algorithms.utils import split_locked_indices
 from shuffify.spotify.observation import current_observer
 
 from .resources import protect_verified_resources
@@ -41,7 +41,10 @@ def prepare_shuffle(runtime, config, *, prepare_key):
             target, runtime.workspace.spotify_connection.spotify_id
         )
         baseline = runtime.read_resource(target)
-        if list(observed.track_uris) != baseline["track_uris"] or observed.snapshot_id != baseline["snapshot_id"]:
+        baseline_dates = baseline.get(TRACK_ADDED_AT)
+        if (list(observed.track_uris) != baseline["track_uris"]
+                or observed.snapshot_id != baseline["snapshot_id"]
+                or (baseline_dates is not None and observed.track_added_at != baseline_dates)):
             raise IncompletePlaylistRead("Playlist changed during shuffle preparation")
         tracks = [
             {**deepcopy(track), "artists": [artist.get("name", "") if isinstance(artist, dict) else artist
@@ -50,20 +53,23 @@ def prepare_shuffle(runtime, config, *, prepare_key):
         ]
         result = {"tracks_added": 0, "tracks_total": len(tracks)}
         desired = list(observed.track_uris)
+        sources = list(range(len(tracks)))
         if tracks:
-            validated, unlocked = split_locked_tracks(tracks, config.locked_positions)
-            if validated and not unlocked:
+            _, free = split_locked_indices(tracks, config.locked_positions)
+            if not free:
                 result["skipped_reason"] = "all_tracks_locked"
             else:
-                algorithm = ShuffleRegistry.get_algorithm(config.algorithm_name)()
-                desired = list(algorithm.shuffle(unlocked, **deepcopy(config.algorithm_params)))
-                if validated:
-                    desired = reassemble_with_locks(desired, validated, len(tracks))
-        if Counter(desired) != Counter(observed.track_uris):
+                desired, sources = ShuffleService.execute_occurrences(
+                    config.algorithm_name, tracks, deepcopy(config.algorithm_params),
+                    locked_positions=config.locked_positions,
+                )
+        if len(sources) != len(tracks) or set(sources) != set(range(len(tracks))):
             raise JobExecutionError("The shuffle result must preserve every track occurrence")
         after = {**deepcopy(baseline), "track_uris": desired}
+        if desired != baseline["track_uris"]:
+            after.pop(TRACK_ADDED_AT, None)  # Spotify assigns new timestamps on replacement.
         return {"version": 1, "config": identity, "before": {target: baseline}, "desired": {target: after},
-                "result": result,
+                "result": result, "sources": sources,
                 "choices": {"algorithm": config.algorithm_name, "params": deepcopy(config.algorithm_params)}}
 
     prepared = runtime.prepare(prepare_key, prepare)
@@ -92,5 +98,11 @@ def execute_shuffle(runtime, config, *, prepare_key):
         return observed
 
     after = runtime.step(prepare_key + ".apply", apply)
-    return {"before": deepcopy(prepared["before"]), "after": {target: after},
-            "result": deepcopy(prepared["result"]), "choices": deepcopy(prepared["choices"])}
+    applied = {"before": deepcopy(prepared["before"]), "after": {target: after},
+               "result": deepcopy(prepared["result"]), "choices": deepcopy(prepared["choices"])}
+    # Older plans did not freeze a row mapping. A URI-order no-op did not move any rows.
+    sources = prepared.get("sources")
+    if (sources is not None and desired != baseline["track_uris"]
+            and baseline.get(TRACK_ADDED_AT) is not None and after.get(TRACK_ADDED_AT) is not None):
+        applied["lock_sources"] = sources
+    return applied

@@ -26,6 +26,7 @@ from shuffify.services.operations.executors.raid import RaidConfig, RaidSource, 
 from shuffify.services.operations.executors.resources import observe_resources
 from shuffify.services.operations.executors.rotate import RotateConfig, execute_rotate, prepare_rotate
 from shuffify.services.operations.executors.shuffle import ShuffleConfig, execute_shuffle, prepare_shuffle
+from shuffify.services.operations.planner import TRACK_ADDED_AT
 from shuffify.services.operations.runtime import OperationResult, VerifiedStepError
 from shuffify.services.state_service import StateService
 from shuffify.spotify.exceptions import (
@@ -282,9 +283,20 @@ def _commit(runtime, name, storage, applied):
                 for resource in applied["after"]
                 if resource == runtime.operation.payload["command"]["playlist_id"]
             )
+            after = applied["after"][target]
+            row_identity = {}
+            if name == "shuffle" and "lock_sources" in applied:
+                before = applied["before"][target]
+                row_identity = {
+                    "sources": applied["lock_sources"],
+                    "before_uris": before["track_uris"],
+                    "before_added_at": before[TRACK_ADDED_AT],
+                    "after_added_at": after[TRACK_ADDED_AT],
+                }
             updated = OperationBookkeeping(storage, runtime.workspace.id, runtime.operation.id).reconcile_locks(
                 target,
-                applied["after"][target]["track_uris"],
+                after["track_uris"],
+                **row_identity,
             )
             receipt = {"lock_reconcile": {"status": "complete", "affected_count": updated}}
         return {**applied, "receipt": receipt}
