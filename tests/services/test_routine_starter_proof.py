@@ -158,7 +158,7 @@ def test_grant_withdrawal_excludes_retained_rows_through_scrub_and_reconnect(sta
         assert remaining - retained in (0, 1)
         remaining = retained
         if result["grants_erased"]:
-            assert remaining == 0
+            assert remaining == result["grants_pending"] == 0
             break
         assert result["grants_pending"] == 1
     else:

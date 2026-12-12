@@ -115,6 +115,27 @@ def test_partial_review_is_scoped_idempotent_and_independent_of_later_success(sc
     assert db.session.get(JobExecution, first.id).state == "needs_attention"
 
 
+def test_delete_schedule_expires_only_deleted_sqlite_slot_sources(schedule):
+    from sqlalchemy import text
+
+    from shuffify.services.scheduler_service import SchedulerService
+
+    assert db.session.scalar(text("PRAGMA foreign_keys")) == 0
+    expired = skip(db.session, schedule, 0).id
+    kept = accepted(db.session, schedule, 1).id
+    starter = skip(db.session, schedule, 2)
+    starter.starter_outcome_version = 1
+    starter_id = starter.id
+    other = make_schedule(db.session, "other")
+    other_skip = skip(db.session, other, 0).id
+    db.session.commit()
+
+    SchedulerService.delete_schedule(schedule.id, schedule.workspace_id)
+    assert db.session.get(JobExecution, expired) is None and db.session.get(Slot, expired) is None
+    for retained in (kept, starter_id, other_skip):
+        assert db.session.get(JobExecution, retained) is not None and db.session.get(Slot, retained) is not None
+
+
 def test_busy_source_correction_keeps_opening_and_recovers_to_one_miss(schedule):
     first = skip(db.session, schedule, 0)
     second = skip(db.session, schedule, 1)

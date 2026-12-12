@@ -14,6 +14,7 @@ from sqlalchemy import and_, func, or_
 from shuffify.enums import ScheduleType
 from shuffify.models.activity_feed import WorkspaceFeedEvent, delete_feed_sources
 from shuffify.models.db import DeferredScheduleFire, JobExecution, PlaylistSnapshot, Schedule, db
+from shuffify.models.routine_slot_fact import RoutineSlotFact
 from shuffify.services.base import commit_failure, get_owned_entity, public_error, safe_commit
 from shuffify.services.connection_incidents import record_enabled_routine
 from shuffify.services.playlist_lock import playlist_configuration_lock, playlist_lock
@@ -245,6 +246,9 @@ class SchedulerService:
                 if db.session.get_bind().dialect.name == "sqlite":
                     # SQLite dev databases can have foreign keys disabled; a bulk
                     # delete also bypasses ORM callbacks. Expire both links and history.
+                    RoutineSlotFact.query.filter(
+                        RoutineSlotFact.workspace_id == workspace_id, RoutineSlotFact.id.in_(execution_ids),
+                    ).delete(synchronize_session=False)
                     source = WorkspaceFeedEvent.__table__.c.execution_id.in_(execution_ids)
                     delete_feed_sources(db.session.connection(), workspace_id, source)
                 PlaylistSnapshot.query.filter(
