@@ -112,6 +112,8 @@ export function recordStarterVisit(
 ) {
   return completed(api, base + "/visit", {
     method: "POST",
+    // The offer can be seen just before the browser leaves this document.
+    keepalive: true,
     json: { surface, assertion },
   });
 }
