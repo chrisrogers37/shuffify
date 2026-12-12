@@ -6,13 +6,8 @@ UNSUBMITTED = ("pending", "retryable")
 
 
 def activity_email_available(config):
-    # The production API queues mail for its worker. The split harness shares
-    # its sink port with both roles, while unit tests can inject a transport.
-    backend = config.get("EMAIL_TRANSPORT_BACKEND", "disabled")
-    if backend is None:
-        return config.get("CONFIG_NAME") == "production"
-    return (bool(config.get("HARNESS_ACTIVITY_MAIL_PORT"))
-            or callable(config.get("EMAIL_TRANSPORT")) or backend != "disabled")
+    """The API and worker share a backend name; only the worker owns delivery credentials."""
+    return config.get("EMAIL_TRANSPORT_BACKEND") in {"smtp", "resend"} or callable(config.get("EMAIL_TRANSPORT"))
 
 
 class ActivityEmailRecipient(db.Model):

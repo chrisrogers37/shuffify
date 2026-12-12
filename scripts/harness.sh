@@ -220,7 +220,7 @@ harness_cmd() {
   mapfile -t secrets < "${STATE}/secrets.env"
   clean_env "${py}"
   if [[ -n "${HARNESS_ACTIVITY_MAIL_PORT:-}" ]]; then
-    mail=(HARNESS_ACTIVITY_MAIL_PORT="${HARNESS_ACTIVITY_MAIL_PORT}" EMAIL_TRANSPORT_BACKEND=smtp
+    mail=(EMAIL_TRANSPORT_BACKEND=smtp
           EMAIL_FROM=activity@example.test EMAIL_SMTP_HOST=127.0.0.1 EMAIL_SMTP_PORT="${HARNESS_ACTIVITY_MAIL_PORT}"
           SSL_CERT_FILE="${STATE}/mail-cert.pem")
   fi
@@ -520,7 +520,7 @@ start_app() {
   log "starting the API on ${API_URL}"
   require_netguard "${py}"
   # Match the deployed process split. The API can enqueue a challenge without transport credentials.
-  harness_cmd "${py}" EMAIL_TRANSPORT_BACKEND=disabled EMAIL_FROM= EMAIL_SMTP_HOST= EMAIL_SMTP_PORT= -- \
+  harness_cmd "${py}" EMAIL_FROM= EMAIL_SMTP_PORT= -- \
     "${py}" -m gunicorn --worker-class gthread \
     --workers 1 --threads 8 --timeout 30 --bind "127.0.0.1:${API_PORT}" run:app
   # The schema check runs here for real: MIGRATE_ON_STARTUP is off, so the

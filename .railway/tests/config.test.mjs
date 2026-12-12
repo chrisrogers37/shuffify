@@ -217,7 +217,7 @@ test("configured mail uses references in just the processes that consume them", 
       assert.equal(apiVariables[name], undefined);
     }
     assert.equal(workerVariables.EMAIL_TRANSPORT_BACKEND.value, "smtp");
-    assert.equal(apiVariables.EMAIL_TRANSPORT_BACKEND, undefined);
+    assert.equal(apiVariables.EMAIL_TRANSPORT_BACKEND.value, "smtp");
   }
 });
 
@@ -332,6 +332,7 @@ test("Resend credentials are referenced only by the mail worker", async () => {
   const graph = await evaluate({ ...sourceInputs, [emailModeInput]: "resend" });
   const vars = Object.fromEntries(graph.resources.map(r => [r.name, r.variables]));
   assert.equal(vars.worker.EMAIL_TRANSPORT_BACKEND.value, "resend");
+  assert.equal(vars.api.EMAIL_TRANSPORT_BACKEND.value, "resend");
   assert.deepEqual(vars.worker.RESEND_API_KEY, { type: "sharedReference", name: "RESEND_API_KEY" });
   assert.equal(vars.api.RESEND_API_KEY, undefined);
   assert.equal(vars.worker.EMAIL_SMTP_HOST, undefined);

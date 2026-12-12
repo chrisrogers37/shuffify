@@ -280,7 +280,7 @@ def test_restore_requires_current_verification_after_a_paused_sign_in(auth_clien
 def test_api_without_transport_queues_and_worker_delivers_only_latest_request(auth_client, db_app, monkeypatch):
     ws = workspace_of("user123")
     monkeypatch.setitem(db_app.config, "CONFIG_NAME", "production")
-    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", None)
+    monkeypatch.setitem(db_app.config, "EMAIL_TRANSPORT_BACKEND", "resend")
     assert auth_client.get(PATH).json["available"]
     for address in ("first@example.test", "second@example.test"):
         assert choose(auth_client, ws.id, "replace", address=address).json["pending"] == address
@@ -384,7 +384,7 @@ def test_worker_maintenance_sends_a_request_queued_by_an_api_without_transport(p
         received.set()
 
     monkeypatch.setitem(postgres_app.config, "CONFIG_NAME", "production")
-    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT_BACKEND", None)
+    monkeypatch.setitem(postgres_app.config, "EMAIL_TRANSPORT_BACKEND", "resend")
     monkeypatch.setattr(account_maintenance, "advance", lambda *cursors: cursors)
     client = postgres_app.test_client()
     with postgres_app.app_context():

@@ -304,10 +304,6 @@ class ProdConfig(Config):
     """Production configuration."""
 
     CONFIG_NAME = "production"
-    # An API without a local backend submits its requests to the worker.
-    # An explicitly disabled backend also disables local capture for mail.
-    if os.getenv("SHUFFIFY_PROCESS_ROLE") == "api":
-        EMAIL_TRANSPORT_BACKEND = os.getenv("EMAIL_TRANSPORT_BACKEND")
     # An allowlisted subject can sign up without redeeming a waitlist invitation.
     GOOGLE_SIGNUP_SUBJECTS = frozenset(
         subject.strip() for subject in os.getenv("GOOGLE_SIGNUP_SUBJECTS", "").split(",") if subject.strip()
@@ -413,7 +409,6 @@ class HarnessConfig(Config):
     """
 
     CONFIG_NAME = "harness"
-    HARNESS_ACTIVITY_MAIL_PORT = os.getenv("HARNESS_ACTIVITY_MAIL_PORT")
     ROUTINE_STARTER_ENABLED = os.getenv("HARNESS_ROUTINE_STARTER_ENABLED") == "true"
     SECRET_KEY = os.getenv("SECRET_KEY")  # generated per checkout by harness.sh
     DEBUG = False

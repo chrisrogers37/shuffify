@@ -72,7 +72,7 @@ def _check_browser_link(link, fake, title):
 
 def test_activity_opt_in_mail_gate(alice, fake, record_property, hold_slot):
     HarnessConfig.assert_safe()
-    assert HarnessConfig.HARNESS_ACTIVITY_MAIL_PORT and HarnessConfig.EMAIL_SMTP_HOST == "127.0.0.1"
+    assert HarnessConfig.EMAIL_SMTP_HOST == "127.0.0.1"
     assert HarnessConfig.EMAIL_TRANSPORT_BACKEND == "smtp"
     state = Path(__file__).resolve().parents[2] / ".harness"
     engine = create_engine(HarnessConfig.SQLALCHEMY_DATABASE_URI, poolclass=NullPool)

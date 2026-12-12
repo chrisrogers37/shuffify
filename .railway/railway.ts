@@ -62,6 +62,7 @@ export default defineRailway((rawContext) => {
   const cache = redis("redis");
   const shared = {
     APP_CONFIG: "production",
+    EMAIL_TRANSPORT_BACKEND: emailMode === "smtp-auth" ? "smtp" : emailMode,
     DATABASE_URL: ctx.shared.DATABASE_URL,
     PUBLIC_ORIGIN: ctx.shared.PUBLIC_ORIGIN,
     REDIS_URL: cache.env.REDIS_URL,
@@ -85,7 +86,6 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      EMAIL_TRANSPORT_BACKEND: emailMode === "smtp-auth" ? "smtp" : emailMode,
       ...(emailEnabled ? { EMAIL_FROM: ctx.shared.EMAIL_FROM } : {}),
       ...(emailMode === "resend" ? { RESEND_API_KEY: ctx.shared.RESEND_API_KEY } : {}),
       ...(emailMode === "smtp" || emailMode === "smtp-auth" ? {
@@ -117,9 +117,7 @@ export default defineRailway((rawContext) => {
     },
     env: {
       ...shared,
-      ...(emailEnabled
-        ? { WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL }
-        : { EMAIL_TRANSPORT_BACKEND: "disabled" }),
+      ...(emailEnabled ? { WAITLIST_OPERATOR_EMAIL: ctx.shared.WAITLIST_OPERATOR_EMAIL } : {}),
       GOOGLE_CLIENT_ID: ctx.shared.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: ctx.shared.GOOGLE_CLIENT_SECRET,
       GOOGLE_REDIRECT_URI: ctx.shared.GOOGLE_REDIRECT_URI,

@@ -32,7 +32,7 @@ scripts/harness.sh down
 unset HARNESS_ACTIVITY_MAIL_PORT
 ```
 
-Email requires the worker’s configured transport. A workspace owner selects each activity type in Settings. A new verified alternative pauses delivery until confirmed or canceled. Existing accounts obtain a current default recipient through a verified Google sign-in. Re-enrollment and address changes apply prospectively.
+Set the same `EMAIL_TRANSPORT_BACKEND` on the API and worker so the API can advertise the worker’s mail service. An absent setting defaults to `disabled`. Configure the sender and provider credentials on the worker. A workspace owner selects each activity type in Settings. A new verified alternative pauses delivery until confirmed or canceled. Existing accounts obtain a current default recipient through a verified Google sign-in. Re-enrollment and address changes apply prospectively.
 
 ## Investigate delivery
 

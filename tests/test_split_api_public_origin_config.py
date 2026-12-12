@@ -305,12 +305,14 @@ def test_the_production_api_queues_incident_alerts_without_a_mail_transport(monk
     validate_required_env_vars("production")
 
 
-@pytest.mark.parametrize(("backend", "available"), [(None, True), ("disabled", False)])
-def test_activity_production_api_accepts_worker_mail_or_explicit_disable(monkeypatch, backend, available):
+@pytest.mark.parametrize(("backend", "available"), [
+    (None, False), ("disabled", False), ("invalid", False), ("smtp", True), ("resend", True),
+])
+def test_activity_production_api_advertises_only_the_selected_worker_backend(monkeypatch, backend, available):
     from flask import Config
 
     from shuffify.models.activity_email import activity_email_available
-    from shuffify.services.email_delivery import get_email_transport
+    from shuffify.services.activity_email import transport_for_owner
 
     set_production_credentials(monkeypatch)
     set_google_sign_in(monkeypatch)
@@ -318,10 +320,11 @@ def test_activity_production_api_accepts_worker_mail_or_explicit_disable(monkeyp
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://raccoon.fm")
     monkeypatch.delenv("EMAIL_TRANSPORT_BACKEND", raising=False)
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("EMAIL_FROM", raising=False)
     if backend is not None:
         monkeypatch.setenv("EMAIL_TRANSPORT_BACKEND", backend)
     validate_required_env_vars("production")
     settings = Config("")
     settings.from_object(runpy.run_path(config.__file__)["ProdConfig"])
     assert activity_email_available(settings) is available
-    assert get_email_transport(settings) is None
+    assert transport_for_owner(settings) is None
