@@ -33,7 +33,7 @@ def _activity_coverage(storage, owner, page):
              and (linked := linked_run_id(activity.activity_type, activity.metadata_json)) is not None}
     if links:
         commands = {row.id: row for row in storage.execute(select(
-            JobExecution.id, JobExecution.kind, JobExecution.schedule_id,
+            JobExecution.id, JobExecution.kind, JobExecution.schedule_id, JobExecution.starter_outcome_version,
         ).join(Event, Event.execution_id == JobExecution.id).where(
             JobExecution.workspace_id == owner, JobExecution.id.in_(links.values()), Event.workspace_id == owner,
             Event.source_kind == "execution", Event.transition == "recorded", Event.root_id.is_(None),
@@ -49,8 +49,10 @@ def _activity_coverage(storage, owner, page):
 def _inspect_sources(storage, owner, kind, watermark, page_size):
     if kind == "execution":
         model, key = JobExecution, JobExecution.id
-        source = select(key, JobExecution.kind, JobExecution.schedule_id).where(or_(
-            JobExecution.kind.in_(OPERATION_TYPES), JobExecution.kind.is_(None) & JobExecution.schedule_id.is_not(None),
+        source = select(key).where(or_(
+            JobExecution.kind.in_(OPERATION_TYPES),
+            JobExecution.kind.is_(None) & or_(JobExecution.schedule_id.is_not(None),
+                                              JobExecution.starter_outcome_version.is_not(None)),
         ))
     elif kind == "withdrawal":
         model, key = SpotifyGrantErasure, SpotifyGrantErasure.generation

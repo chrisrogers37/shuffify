@@ -51,6 +51,32 @@ def test_report_finds_missing_canonical_sources_before_replay_and_scopes_export(
     assert [r["record"] for r in report(runner, "export-activity", owner.id)] == ["email_settings"]
 
 
+def test_audit_covers_retained_starter_skip_and_all_linked_summaries_after_routine_deletion(db_app):
+    from shuffify.services.scheduler_service import SchedulerService
+    from tests.services.test_routine_incidents import make_schedule
+
+    routine = make_schedule(db.session)
+    owner = routine.workspace_id
+    run = JobExecution(workspace_id=owner, schedule_id=routine.id, status="skipped",
+                       starter_incarnation="retained-incarnation", starter_outcome_version=1, starter_outcome="skipped")
+    db.session.add(run)
+    db.session.flush()
+    run_id = run.id
+    for _ in range(2):
+        db.session.add(ActivityLog(workspace_id=owner, activity_type="schedule_run",
+                                   metadata_json={"execution_id": run_id}, description="Scheduled run skipped"))
+        db.session.flush()
+    db.session.commit()
+    SchedulerService.delete_schedule(routine.id, owner)
+
+    sources = activity_audit(db.session, owner, page_size=1)["sources"]
+    assert sources["activity"]["expected"] == sources["activity"]["represented"] == 2
+    assert sources["execution"]["expected"] == sources["execution"]["represented"] == 1
+    db.session.execute(delete(Event).where(Event.workspace_id == owner, Event.execution_id == run_id))
+    db.session.flush()
+    assert activity_audit(db.session, owner)["sources"]["execution"]["missing_sample"] == [run_id]
+
+
 def test_pause_cancels_only_unsubmitted_work_and_preserves_unknown_for_inspection(db_app):
     owner, other = make_workspace("paused-sends"), make_workspace("keep-sends")
     now = datetime.now(timezone.utc)
