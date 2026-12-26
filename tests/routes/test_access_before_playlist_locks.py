@@ -112,8 +112,8 @@ GONE, NOT_YOURS = "Playlist not found or not accessible.", "You do not have perm
 STALE = (409, "stale_pin_baseline", "This playlist changed. Reload from Spotify and try again.")
 ANSWERS = {
     ("setup_save", "gone"): (404, "playlist_not_found", "That playlist doesn't exist or was deleted."),
-    ("setup_save", "not_yours"): (403, "access_denied", "You can only set up your own or collaborative playlists."),
-    ("setup_save", "not_an_editor"): (403, "access_denied", "You can only set up your own or collaborative playlists."),
+    **{("setup_save", reason): (403, "access_denied", "You can only set up your own or collaborative playlists.")
+       for reason in ("not_yours", "not_an_editor")},
     ("activation", "gone"): (404, "playlist_not_found", "That playlist doesn't exist or was deleted."),
     ("activation", "not_yours"): (403, "access_denied", "You can only set up routines on playlists you can edit."),
     ("current_state", "not_an_editor"): (403, "forbidden", "Spotify refused access to this playlist."),

@@ -1225,7 +1225,7 @@ class PlaylistSetupService:
         try:
             # Everyone who edits the playlist shares its locks, so an account that cannot is refused before
             # it takes one. The review under the locks checks again.
-            _target_name(api, workspace, target_id, prove_editor=True)
+            PlaylistSetupService.check_target(workspace, target_id, api, prove_editor=True)
         except (PlaylistError, SpotifyError) as error:
             return _read_refusal(error)
         with playlist_lock(target_id, timeout_s=LOCK_WAIT_S) as execution_acquired:
